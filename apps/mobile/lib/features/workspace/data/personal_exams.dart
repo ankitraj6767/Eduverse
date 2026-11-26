@@ -20,6 +20,7 @@ class PersonalExam {
     this.startsAt,
     this.endsAt,
     this.room,
+    this.resultSelection,
   );
 
   final String _examId;
@@ -31,8 +32,12 @@ class PersonalExam {
   final String startsAt;
   final String endsAt;
   final String? room;
+  final ExamResultSelection? resultSelection;
 
-  static PersonalExam _parse(Map<String, Object?> data) {
+  static PersonalExam _parse(
+    Map<String, Object?> data,
+    _PersonalExamScope? resultScope,
+  ) {
     final start = _clock(data, 'startsAt');
     final end = _clock(data, 'endsAt');
     final room = data['room'];
@@ -43,16 +48,21 @@ class PersonalExam {
         (data.containsKey('state') && data['state'] != 'PUBLISHED')) {
       throw _invalid;
     }
+    final id = _id(data);
+    final title = _field(data, 'title', 140);
     return PersonalExam._(
-      _id(data),
+      id,
       _field(data, 'classLabel', 100),
       _field(data, 'section', 80),
       _field(data, 'subjectLabel', 100),
-      _field(data, 'title', 140),
+      title,
       _date(data, 'examOn'),
       start,
       end,
       room as String?,
+      resultScope == null
+          ? null
+          : ExamResultSelection._(resultScope, id, title),
     );
   }
 }
@@ -111,7 +121,10 @@ extension PersonalExamsDirectory on SchoolDirectory {
       '/api/v1/schools/${school.id}/my-exams',
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._lastId},
       cancel: cancel,
-      parse: PersonalExam._parse,
+      parse: (data) => PersonalExam._parse(
+        data,
+        audience == _ExamAudience.student ? scope : null,
+      ),
     );
     if (rows.length > SchoolDirectory.pageSize) throw _invalid;
     var previous = after?._lastId;

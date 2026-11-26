@@ -228,9 +228,20 @@ guardian link. The API independently validates active membership, enabled
 examinations and the applicable student placements. The visible date
 and exact 24-hour times are school-local, with no device-time conversion.
 Each page sorts its exams by date while preserving the server's opaque
-pagination. No grades, personal identifiers, links or schedule edits
-are shown. Refresh hides previous rows while checks run; leaving the
+pagination. The schedule itself contains no results, personal identifiers,
+links or edit actions. Refresh hides previous rows while checks run; leaving the
 view or locking the workspace cancels reads.
+
+### Released examination results
+
+A verified student can select **View result** for an examination listed in
+the schedule. The workspace re-verifies the student link on every read
+before fetching this exact examination's V32 `/my-exams/{examId}/result`.
+A missing released record is distinct from access denial. Scored points and
+their maximum are parsed from exact decimals, without floating-point
+rounding; absent and exempt are separate statuses, not zero scores.
+Guardians have no result action in this mobile view. Nothing can be graded,
+changed, or downloaded; leaving, refreshing or locking clears prior results.
 
 ### Native workspace capture privacy
 

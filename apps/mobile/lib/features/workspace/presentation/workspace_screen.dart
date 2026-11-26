@@ -17,6 +17,7 @@ part 'family_invoices_view.dart';
 part 'fee_plans_view.dart';
 part 'my_children_view.dart';
 part 'paged_students.dart';
+part 'personal_exam_result_view.dart';
 part 'personal_exams_view.dart';
 part 'school_invite_form.dart';
 part 'student_homework_feedback_view.dart';
@@ -108,6 +109,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   AssignedTimetableTerm? _timetableTerm;
   AdmissionCaseLink? _admission;
   FeePlanLink? _feePlan;
+  ExamResultSelection? _examResult;
   StudentPlacementLink? _studentPlacement;
   FamilyAccess? _familyFees;
   FamilyAccess? _familyHomework;
@@ -178,6 +180,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _showInvite = false;
         // A sent request may have succeeded even when the form was left.
         _load();
+      } else if (_examResult != null) {
+        _examResult = null;
       } else if (_studentWork != null) {
         _submissionForm.currentState?._forget();
         _studentWork = null;
@@ -299,11 +303,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.admissions => _admissionsPage(school),
                 _WorkspaceArea.fees => _feesPage(school),
                 _WorkspaceArea.studentHomework => _studentHomeworkPage(school),
-                _WorkspaceArea.personalExams => _PersonalExamsView(
-                  key: ValueKey(('my-exams', school.id)),
-                  school: school,
-                  runtime: widget.runtime,
-                ),
+                _WorkspaceArea.personalExams => _personalExaminations(school),
                 null => _SchoolTools(
                   school: school,
                   students: () =>
@@ -324,6 +324,24 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 ),
               },
       ),
+    );
+  }
+
+  Widget _personalExaminations(SchoolMembership school) {
+    final selection = _examResult;
+    if (selection != null) {
+      return _PersonalExamResultView(
+        key: ObjectKey(selection),
+        school: school,
+        runtime: widget.runtime,
+        selection: selection,
+      );
+    }
+    return _PersonalExamsView(
+      key: ValueKey(('my-exams', school.id)),
+      school: school,
+      runtime: widget.runtime,
+      openResult: (exam) => setState(() => _examResult = exam),
     );
   }
 

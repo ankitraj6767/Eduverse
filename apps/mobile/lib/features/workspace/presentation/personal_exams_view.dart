@@ -4,11 +4,13 @@ class _PersonalExamsView extends StatelessWidget {
   const _PersonalExamsView({
     required this.school,
     required this.runtime,
+    required this.openResult,
     super.key,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
+  final ValueChanged<ExamResultSelection> openResult;
 
   @override
   Widget build(
@@ -56,6 +58,7 @@ class _PersonalExamsView extends StatelessWidget {
           context,
         ).formatFullDate(exam.examOn);
         final room = exam.room;
+        final selection = exam.resultSelection;
         return Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -75,6 +78,11 @@ class _PersonalExamsView extends StatelessWidget {
                 Text(date),
                 Text('${exam.startsAt} to ${exam.endsAt}'),
                 if (room != null) Text('Room: $room'),
+                if (selection != null)
+                  OutlinedButton(
+                    onPressed: () => openResult(selection),
+                    child: const Text('View result'),
+                  ),
               ],
             ),
           ),

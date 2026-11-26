@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 
 import '../../schools/domain/school_brand.dart';
@@ -12,6 +14,7 @@ part 'family_homework.dart';
 part 'family_invoices.dart';
 part 'fee_plans.dart';
 part 'linked_children.dart';
+part 'personal_exam_results.dart';
 part 'personal_exams.dart';
 part 'school_invitation.dart';
 part 'student_homework.dart';
@@ -401,6 +404,7 @@ class SchoolDirectory {
     CancelToken? cancel,
     DirectoryFailure? badRequest,
     T Function()? onNotFound,
+    bool rawJson = false,
     required T Function(Object?) parse,
   }) async {
     AccessLease? rejected;
@@ -417,19 +421,27 @@ class SchoolDirectory {
       try {
         if (!_session.isCurrent(lease)) throw _signedOut;
         if (cancel?.isCancelled ?? false) throw _unavailable;
-        final response = await _dio.get<Object?>(
-          path,
-          queryParameters: query,
-          cancelToken: cancel,
-          options: Options(
-            followRedirects: false,
-            headers: {
-              'Authorization': 'Bearer ${lease.token}',
-              'Accept': 'application/json',
-              'Cache-Control': 'no-store',
-            },
-          ),
+        final options = Options(
+          followRedirects: false,
+          headers: {
+            'Authorization': 'Bearer ${lease.token}',
+            'Accept': 'application/json',
+            'Cache-Control': 'no-store',
+          },
         );
+        final response = rawJson
+            ? await _dio.get<String>(
+                path,
+                queryParameters: query,
+                cancelToken: cancel,
+                options: options,
+              )
+            : await _dio.get<Object?>(
+                path,
+                queryParameters: query,
+                cancelToken: cancel,
+                options: options,
+              );
         if (!_session.isCurrent(lease)) throw _signedOut;
         if (cancel?.isCancelled ?? false) throw _unavailable;
         return parse(response.data);

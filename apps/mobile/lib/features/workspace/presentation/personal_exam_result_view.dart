@@ -1,0 +1,77 @@
+part of 'workspace_screen.dart';
+
+typedef _ExamResultPage = ({ReleasedExamResult? result});
+
+class _PersonalExamResultView extends StatelessWidget {
+  const _PersonalExamResultView({
+    required this.school,
+    required this.runtime,
+    required this.selection,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final ExamResultSelection selection;
+
+  @override
+  Widget build(BuildContext context) => _WorkspacePager<_ExamResultPage, Never>(
+    load: (_, cancel) async => (
+      result: await runtime.directory.myExamResult(
+        school,
+        selection,
+        cancel: cancel,
+      ),
+    ),
+    signOut: runtime.session.signOut,
+    errorTitle: 'Exam result could not be verified',
+    content: (data, page, first, _) => _List(
+      count: 3,
+      item: (_, index) {
+        if (index == 0) {
+          return _Heading(
+            selection.title,
+            '${school.displayName} · Your released result',
+          );
+        }
+        if (index == 1) {
+          return _WorkspacePageStart(
+            page: page,
+            first: first,
+            label: 'Refresh result',
+          );
+        }
+        final result = data.result;
+        if (result == null) {
+          return Semantics(
+            liveRegion: true,
+            child: const Text(
+              'No released result is available for this examination.',
+            ),
+          );
+        }
+        final points = result.points;
+        return Semantics(
+          liveRegion: true,
+          child: Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                spacing: 8,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Status: ${result.status.label}'),
+                  if (points != null)
+                    Text('Points: $points out of ${result.maximumPoints}')
+                  else
+                    Text('Maximum points: ${result.maximumPoints}'),
+                  Text('Released version: ${result.version}'),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}

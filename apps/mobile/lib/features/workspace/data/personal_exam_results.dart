@@ -1,0 +1,131 @@
+part of 'school_directory.dart';
+
+enum ExamResultStatus {
+  scored('Scored'),
+  absent('Absent'),
+  exempt('Exempt');
+
+  const ExamResultStatus(this.label);
+  final String label;
+}
+
+class ExamResultSelection {
+  const ExamResultSelection._(this._scope, this._examId, this.title);
+  final _PersonalExamScope _scope;
+  final String _examId;
+  final String title;
+}
+
+class ReleasedExamResult {
+  const ReleasedExamResult._(
+    this.version,
+    this.status,
+    this._points,
+    this._maximum,
+  );
+
+  final int version;
+  final ExamResultStatus status;
+  final int? _points;
+  final int _maximum;
+
+  String? get points => _points == null ? null : _showPoints(_points);
+  String get maximumPoints => _showPoints(_maximum);
+}
+
+String _showPoints(int cents) =>
+    '${cents ~/ 100}.${(cents % 100).toString().padLeft(2, '0')}';
+
+// Keep the original decimal token: decoding to a double would turn sufficiently
+// small over-precision into a valid-looking score before validation.
+final _resultJsonToken = RegExp(
+  r'"(?:[^"\\]|\\[\s\S])*"|[{}\[\]:,]|'
+  r'-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null',
+);
+final _pointsToken = RegExp(r'^([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$');
+
+int _exactHundredths(String? token) {
+  if (token == null || token.length > 32) throw _invalid;
+  final match = _pointsToken.firstMatch(token);
+  if (match == null || match.end != token.length) throw _invalid;
+  final fraction = match[2] ?? '';
+  final exponent = match[3] == null ? 0 : int.tryParse(match[3]!);
+  if (exponent == null || exponent.abs() > 32) throw _invalid;
+  final coefficient = BigInt.parse('${match[1]}$fraction');
+  final shift = exponent + 2 - fraction.length;
+  final scale = BigInt.from(10).pow(shift.abs());
+  if (shift < 0 && coefficient.remainder(scale) != BigInt.zero) throw _invalid;
+  final cents = shift < 0 ? coefficient ~/ scale : coefficient * scale;
+  if (cents > BigInt.from(99999999)) throw _invalid;
+  return cents.toInt();
+}
+
+ReleasedExamResult _parseReleasedExamResult(Object? wire) {
+  if (wire is! String || wire.length > 4096) throw _invalid;
+  final data = jsonDecode(wire);
+  if (data is! Map<String, Object?>) throw _invalid;
+  final version = data['version'];
+  if (version is! int || version < 1 || version > 9007199254740991) {
+    throw _invalid;
+  }
+  final status = switch (data['status']) {
+    'SCORED' => ExamResultStatus.scored,
+    'ABSENT' => ExamResultStatus.absent,
+    'EXEMPT' => ExamResultStatus.exempt,
+    _ => throw _invalid,
+  };
+
+  // jsonDecode already validated the JSON structure. Scan only top-level
+  // field tokens, ignoring quoted text and nested members, for exact operands.
+  final tokens = _resultJsonToken.allMatches(wire).map((m) => m[0]!).toList();
+  final fields = <String, String>{};
+  var depth = 0;
+  for (var i = 0; i < tokens.length; i++) {
+    final token = tokens[i];
+    if (token == '{' || token == '[') {
+      depth++;
+    } else if (token == '}' || token == ']') {
+      depth--;
+    } else if (depth == 1 &&
+        token.startsWith('"') &&
+        i + 2 < tokens.length &&
+        tokens[i + 1] == ':') {
+      final key = jsonDecode(token) as String;
+      if (fields.containsKey(key)) throw _invalid;
+      fields[key] = tokens[i + 2];
+    }
+  }
+  final maximum = _exactHundredths(fields['maximumPoints']);
+  if (maximum < 1) throw _invalid;
+  if (status == ExamResultStatus.scored) {
+    final points = _exactHundredths(fields['points']);
+    if (points > maximum) throw _invalid;
+    return ReleasedExamResult._(version, status, points, maximum);
+  }
+  if (data['points'] != null) throw _invalid;
+  return ReleasedExamResult._(version, status, null, maximum);
+}
+
+extension PersonalExamResultsDirectory on SchoolDirectory {
+  Future<ReleasedExamResult?> myExamResult(
+    SchoolMembership school,
+    ExamResultSelection selection, {
+    CancelToken? cancel,
+  }) async {
+    final scope = _personalExamScope(school);
+    if (selection._scope != scope) throw _forbidden;
+    // A 404 here is loss of the student link. Do not try the result path.
+    final student = await myStudent(school, cancel: cancel);
+    if (scope != _personalExamScope(school) ||
+        student._scope != _studentHomeworkScope(school)) {
+      throw _forbidden;
+    }
+    return _read<ReleasedExamResult?>(
+      '/api/v1/schools/${school.id}/my-exams/${selection._examId}/result',
+      cancel: cancel,
+      rawJson: true,
+      onNotFound: () => null,
+      parse: _parseReleasedExamResult,
+    );
+  }
+}
