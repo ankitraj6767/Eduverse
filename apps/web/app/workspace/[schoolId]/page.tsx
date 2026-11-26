@@ -63,7 +63,8 @@ export default async function Directory({ params, searchParams }: {
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link><span aria-hidden="true">/</span><span>{school.displayName}</span></nav>
       <p className="eyebrow">{school.displayName}</p><h1>{(hasAssignedClasses || hasChildren || hasOwnStudent) && !currentRows ? 'School workspace' : 'Student directory'}</h1>
-      {(hasAssignedClasses || hasChildren || hasOwnStudent || hasHomework || hasStaffExams || hasCalendarEvents || hasMarks || hasReportTemplates || hasReportCards || [BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, ACADEMICS_READ, ACADEMICS_MANAGE, FEES_MANAGE, FEES_READ, 'schools.modules.manage'].some((permission) => school.permissions.includes(permission))) && <nav className="workspace-tools" aria-label="Workspace tools">
+      <nav className="workspace-tools" aria-label="Workspace tools">
+        <a className="button secondary" href={base + '/my-calendar'}>My school calendar <span aria-hidden="true">→</span></a>
         {[FEES_READ, FEES_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/fees'}>Fee plans <span aria-hidden="true">→</span></Link>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-report-cards'}>My report cards <span aria-hidden="true">→</span></a>}
         {hasChildren && <Link className="button secondary" href={base + '/my-children'}>My children <span aria-hidden="true">→</span></Link>}
@@ -89,7 +90,7 @@ export default async function Directory({ params, searchParams }: {
           <Link className="button secondary" href={base + '/admissions'}>Admissions <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(ROLE_MANAGE_PERMISSION) && <Link className="button secondary" href={base + '/invitations'}>School invitations <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(ROLE_MANAGE_PERMISSION) && <Link className="button secondary" href={base + '/roles'}>School roles <span aria-hidden="true">→</span></Link>}
-      </nav>}
+      </nav>
       {school.permissions.includes('students.create') && <NewStudent schoolId={school.id} />}
       {!currentRows ? (hasOwnStudent ? null : <section className="panel"><h2>Directory access isn’t enabled for your account</h2><p>Contact your school administrator if you need access.</p></section>)
         : <section className="panel directory-panel" aria-label="Students">

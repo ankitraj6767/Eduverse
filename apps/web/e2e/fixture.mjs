@@ -189,6 +189,22 @@ const calendarRead = 'calendar.read';
 const calendarManage = 'calendar.manage';
 const calendarCreates = [];
 const calendarChanges = [];
+const personalCalendarCalls = [];
+const personalCalendarRows = Array.from({ length: 27 }, (_, i) => ({
+  id: 'b88ac8bf-6223-4fcf-87ce-' + String(i + 1).padStart(12, '0'), tenant: school, scope: 'school', state: 'PUBLISHED',
+  title: i === 0 ? 'School safety day' : 'School calendar row ' + (i + 1), kind: 'EVENT',
+  startsOn: '2025-09-04', endsOn: '2025-09-04', classLabel: null, section: null,
+}));
+for (const [tenant, scope, state, title, kind, startsOn, endsOn, classLabel] of [
+  [school, 'linked', 'PUBLISHED', 'Linked class closure', 'CLOSURE', '2025-09-02', '2025-09-03', 'Grade 1'],
+  [school, 'unlinked', 'PUBLISHED', 'Unlinked class event', 'EVENT', '2025-09-05', '2025-09-05', 'Grade 2'],
+  [school, 'school', 'DRAFT', 'Private draft title', 'EVENT', '2025-09-06', '2025-09-06', null],
+  [school, 'school', 'PUBLISHED', 'Outside range', 'EVENT', '2025-10-02', '2025-10-02', null],
+  [instructorSchool, 'assigned', 'PUBLISHED', 'Assigned teacher event', 'EVENT', '2025-09-05', '2025-09-05', 'Write Class'],
+  [instructorSchool, 'unlinked', 'PUBLISHED', 'Other teacher event', 'EVENT', '2025-09-06', '2025-09-06', 'Another Class'],
+]) personalCalendarRows.push({ id: '23abc420-2590-4820-bb81-' + String(personalCalendarRows.length).padStart(12, '0'),
+  tenant, scope, state, title, kind, startsOn, endsOn, classLabel, section: classLabel ? 'A' : null });
+
 const calendarRows = new Map([
   [school, []], [instructorSchool, []],
   [limited, [{ id: 'cc4a9913-00c8-4eb4-9800-d72258d39ea7', yearId: seedYear, classId: null, title: 'Fixture read-only event',
@@ -343,6 +359,7 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
+  if (path.pathname === '/health/my-calendar') return json(200, personalCalendarCalls);
   if (path.pathname === '/health/calendar-events') return json(200, { states: calendarChanges, creates: calendarCreates,
     broadInstructorCalls: instructorCalls.filter((path) => /\/academic-years(?:\/[0-9a-f-]+\/classes)?$/.test(path)) });
   if (path.pathname === '/health/attendance-corrections') {
@@ -532,6 +549,24 @@ const requestHandler = async (request, response) => {
     return json(200, saved);
   }
   const family = request.headers.authorization === 'Bearer ' + familyAccessToken;
+  const personalCalendarRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-calendar$/);
+  if (personalCalendarRoute) {
+    const [, tenant] = personalCalendarRoute;
+    const staff = request.headers.authorization === 'Bearer ' + accessToken;
+    if (!(staff && [school, instructorSchool].includes(tenant)) && !((student || family) && tenant === school)) return json(403, {});
+    if (request.method !== 'GET') return json(405, {});
+    const from = path.searchParams.get('from');
+    const to = path.searchParams.get('to');
+    const after = path.searchParams.get('after') || '';
+    if (!from || !to || from > to || Date.parse(to) - Date.parse(from) > 366 * 86400000) return json(400, {});
+    personalCalendarCalls.push({ tenant, from, to, after });
+    const visible = personalCalendarRows.filter((row) => row.tenant === tenant && row.state === 'PUBLISHED' && row.id > after &&
+      row.startsOn <= to && row.endsOn >= from && (row.scope === 'school' ||
+        (row.scope === 'linked' && (student || family)) || (row.scope === 'assigned' && staff && tenant === instructorSchool)));
+    return json(200, visible.sort((a,b) => a.id.localeCompare(b.id)).slice(0, Number(path.searchParams.get('limit') || '50'))
+      .map(({ tenant: _tenant, scope: _scope, ...row }) => ({ ...row, studentEmail: 'private-calendar-fixture@example.test' })));
+  }
+
   const familyReportList = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-report-cards(?:\/children\/([0-9a-f-]+))?$/);
   const reportPdfRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/terms\/([0-9a-f-]+)\/my-report-card(?:\/children\/([0-9a-f-]+))?\/pdf$/);
   if (reportPdfRoute) {

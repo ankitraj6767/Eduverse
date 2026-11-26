@@ -1,0 +1,59 @@
+import type { Metadata } from 'next';
+import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { ApiError } from '../../../../lib/api';
+import { myCalendarEvents } from '../../../../lib/my-calendar-api';
+import { chooseCalendarRange, MY_CALENDAR_PAGE, personalCalendarUrl } from '../../../../lib/my-calendar-contracts';
+import { HomeworkFrame } from '../homework/frame';
+import styles from './calendar.module.css';
+
+export const metadata: Metadata = { title: 'My school calendar', robots: { index: false, follow: false } };
+export const dynamic = 'force-dynamic';
+export default async function MyCalendarPage({ params, searchParams }: {
+  params: Promise<{ schoolId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const { school, token } = await signedSchool((await params).schoolId);
+  const selection = chooseCalendarRange(await searchParams);
+  const range = selection.kind === 'valid' ? selection.range : null;
+  const result = range ? await academicView(myCalendarEvents(token, school.id, range).catch((error: unknown) => {
+    if (error instanceof ApiError && error.status === 403) return null;
+    throw error;
+  })) : [];
+  const rows = result?.slice(0, MY_CALENDAR_PAGE) ?? [];
+  const last = rows.at(-1);
+  const root = personalCalendarUrl(school.id);
+  const unpaged = range ? { from: range.from, to: range.to } : null;
+  const older = range?.after && unpaged ? personalCalendarUrl(school.id, unpaged) : null;
+  const newer = last && result && result.length > MY_CALENDAR_PAGE && unpaged ?
+    personalCalendarUrl(school.id, { ...unpaged, after: last.id }) : null;
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption={school.displayName} title="My school calendar">
+    <p className="lead">See published school-wide dates and only the class dates you’re authorized to see. Dates use the school’s local calendar.</p>
+    <section className={'panel ' + styles.panel} aria-labelledby="calendar-range">
+      <h2 id="calendar-range">Choose a date range</h2>
+      <form method="get" className={styles.form} action={root} aria-label="Choose school calendar dates">
+        <label>From date<input name="from" type="date" min="1900-01-01" max="9999-12-31" defaultValue={range?.from} required /></label>
+        <label>To date<input name="to" type="date" min="1900-01-01" max="9999-12-31" defaultValue={range?.to} required /></label>
+        <button type="submit" className="button">Show calendar dates</button>
+      </form>
+      <p className="hint">Both dates are inclusive. Choose an end date no more than 366 days after the start.</p>
+      {selection.kind === 'invalid' && <p className="alert" role="alert">Choose two valid dates in order, no more than 366 days apart.</p>}
+    </section>
+    {range && <section className={'panel ' + styles.panel + ' ' + styles.results} aria-labelledby="calendar-events">
+      <h2 id="calendar-events">Published calendar dates</h2>
+      <p className="hint"><time dateTime={range.from}>{range.from}</time> to <time dateTime={range.to}>{range.to}</time> · School local dates</p>
+      {result === null ? <p role="status">The school calendar is not available for this workspace.</p> : rows.length ?
+        <ul className={styles.eventList}>{[...rows].sort((a, b) => a.startsOn.localeCompare(b.startsOn) || a.title.localeCompare(b.title)).map((row) =>
+          <li key={row.id} className={styles.event + (row.kind === 'CLOSURE' ? ' ' + styles.closure : '')}>
+            <p className="eyebrow">{row.kind === 'CLOSURE' ? 'Attendance closure' : 'Event'}</p>
+            <h3>{row.title}</h3>
+            <p><time dateTime={row.startsOn}>{row.startsOn}</time>{row.endsOn !== row.startsOn &&
+              <> through <time dateTime={row.endsOn}>{row.endsOn}</time></>}</p>
+            <p className="hint">{row.classLabel ? row.classLabel + ' · Section ' + row.section : 'School-wide'}</p>
+            {row.kind === 'CLOSURE' && <p className="hint">Attendance marking is closed for these dates in the indicated scope.</p>}
+          </li>)}</ul> : <p>No published calendar dates are available on this page.</p>}
+      {result !== null && (older || newer) && <nav className="pagination" aria-label="Calendar pages">
+        {older && <a className="button secondary" href={older}>First page</a>}
+        {newer && <a className="button secondary" href={newer}>Next page</a>}
+      </nav>}
+    </section>}
+  </HomeworkFrame>;
+}
