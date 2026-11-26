@@ -1562,7 +1562,8 @@ class SchoolDirectoryTest {
                 insert into membership_role(school_id,subject,role_id) values ('%1$s','exam-entry','c8641045-84e4-4e3e-84ce-ba45bfff5341');
                 insert into role_permission values ('%1$s','c8641045-84e4-4e3e-84ce-ba45bfff5341','exams.marks.enter');
                 insert into role_permission values ('%1$s','%2$s','exams.read'),('%1$s','%2$s','exams.manage'),('%1$s','%2$s','schools.modules.manage'),
-                    ('%1$s','%2$s','exams.marks.approve'),('%1$s','%2$s','exams.marks.publish');
+                    ('%1$s','%2$s','exams.marks.approve'),('%1$s','%2$s','exams.marks.publish'),
+                    ('%1$s','%2$s','reports.cards.template'),('%1$s','%2$s','reports.cards.draft');
                 """.formatted(B,MANAGER));
         }
         try {
@@ -1617,7 +1618,7 @@ class SchoolDirectoryTest {
             mvc.perform(get(mine).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].id").value(exam)).andExpect(jsonPath("$[0].startsAt").value("09:00"))
                 .andExpect(jsonPath("$[0].studentId").doesNotExist());
-            verifyExamMarks(school,student,year,cls,exam,second,admin,entry,family);
+            verifyExamMarks(school,student,year,term,cls,exam,second,admin,entry,family);
             mvc.perform(put(school+"/modules/exams").with(admin).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"enabled\":false,\"expectedRevision\":0}")).andExpect(status().isOk());
             mvc.perform(get(mine).with(family)).andExpect(status().isForbidden());
@@ -1634,12 +1635,12 @@ class SchoolDirectoryTest {
                 System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
                 var sql=c.createStatement()) {
                 sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER
-                    +"' and permission in ('exams.read','exams.manage','schools.modules.manage','exams.marks.approve','exams.marks.publish')");
+                    +"' and permission in ('exams.read','exams.manage','schools.modules.manage','exams.marks.approve','exams.marks.publish','reports.cards.template','reports.cards.draft')");
             }
         }
     }
 
-    private void verifyExamMarks(String school,String student,String year,String cls,String exam,String otherExam,
+    private void verifyExamMarks(String school,String student,String year,String term,String cls,String exam,String otherExam,
             org.springframework.test.web.servlet.request.RequestPostProcessor admin,
             org.springframework.test.web.servlet.request.RequestPostProcessor entry,
             org.springframework.test.web.servlet.request.RequestPostProcessor family) throws Exception {
@@ -1739,6 +1740,26 @@ class SchoolDirectoryTest {
         mvc.perform(get(mark).with(family)).andExpect(status().isForbidden());
         mvc.perform(get(school+"/my-exams/"+exam+"/result").with(family)).andExpect(status().isNotFound());
         mvc.perform(get(familyResult.replace(B.toString(),A.toString())).with(family)).andExpect(status().isNotFound());
+        String template=id(mvc.perform(post(school+"/report-card-templates").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("""
+                {"key":"exam-year-qa","label":"Synthetic term card","expectedVersion":0,"sections":[
+                    {"kind":"EXAM_RESULTS","heading":"Results"},{"kind":"TEACHER_REMARKS","heading":"Comments"}]}
+                """)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String report=school+"/academic-years/"+year+"/terms/"+term+"/students/"+student+"/report-card";
+        String draft="""
+            {"templateId":"%s","expectedRevision":0,"teacherRemarks":"Synthetic remark"}
+            """.formatted(template);
+        mvc.perform(put(report).with(entry).contentType(MediaType.APPLICATION_JSON).content(draft))
+            .andExpect(status().isForbidden());
+        mvc.perform(put(report).with(admin).contentType(MediaType.APPLICATION_JSON).content(draft))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.version").value(1)).andExpect(jsonPath("$.content.exams.length()").value(1))
+            .andExpect(jsonPath("$.content.exams[0].examId").value(exam))
+            .andExpect(jsonPath("$.content.exams[0].markVersion").value(1))
+            .andExpect(jsonPath("$.content.exams[0].gradeLabel").value("Higher band"))
+            .andExpect(jsonPath("$.content.teacherRemarks").value("Synthetic remark"));
+        mvc.perform(get(report).with(family)).andExpect(status().isForbidden());
+        mvc.perform(get(report).with(own)).andExpect(status().isForbidden());
         mvc.perform(put(mark).with(entry).contentType(MediaType.APPLICATION_JSON)
             .content("{\"status\":\"ABSENT\",\"expectedRevision\":3}")).andExpect(status().isOk())
             .andExpect(jsonPath("$.version").value(2)).andExpect(jsonPath("$.releasedVersion").value(1))
@@ -1749,7 +1770,16 @@ class SchoolDirectoryTest {
         mvc.perform(put(mark+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
             .content("{\"action\":\"WITHDRAW\",\"expectedRevision\":4,\"version\":1}")).andExpect(status().isOk());
         mvc.perform(get(familyResult).with(family)).andExpect(status().isNotFound());
+        mvc.perform(put(report).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(draft.replace("expectedRevision\":0","expectedRevision\":1")))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.version").value(2))
+            .andExpect(jsonPath("$.content.exams.length()").value(0));
+        mvc.perform(get(report).with(admin).param("version","1")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.cardRevision").value(2)).andExpect(jsonPath("$.version").value(1))
+            .andExpect(jsonPath("$.content.exams[0].markVersion").value(1));
+        mvc.perform(put(report).with(admin).contentType(MediaType.APPLICATION_JSON).content(draft)).andExpect(status().isConflict());
         assertThat(app.queryForObject("select count(*) from exam_mark_version",Long.class)).isZero();
+        assertThat(app.queryForObject("select count(*) from school_report_card_revision",Long.class)).isZero();
     }
 
     @Test
@@ -1785,8 +1815,8 @@ class SchoolDirectoryTest {
             String next=id(mvc.perform(post(path).with(manager).contentType(MediaType.APPLICATION_JSON)
                 .content(draft.replace("expectedVersion\":0","expectedVersion\":1").replace("Subjects","Assessments")))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.version").value(2)).andReturn().getResponse().getContentAsString());
-            mvc.perform(get(path).with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
-                .andExpect(jsonPath("$[0].id").value(next));
+            mvc.perform(get(path).with(manager)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.key == 'term-summary')].id").value(org.hamcrest.Matchers.contains(next)));
             mvc.perform(get(path+"/"+first).with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.sections[1].heading").value("Subjects"));
             mvc.perform(get(path+"/"+next).with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.sections[1].heading").value("Assessments"));
             mvc.perform(get(path.replace(B.toString(),A.toString())+"/"+first).with(manager)).andExpect(status().isForbidden());

@@ -2299,6 +2299,45 @@ paths:
               schema: {$ref: '#/components/schemas/ReportTemplate'}
         '403': {description: Report template access not allowed}
         '404': {description: Exact revision not found at the school}
+  /api/v1/schools/{school}/academic-years/{year}/terms/{term}/students/{student}/report-card:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: term, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readReportCardDraft
+      description: Staff-only. Requires report drafting and assigned-class or school-wide academic scope. Never a student or guardian endpoint.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: version, schema: {type: integer, minimum: 1, maximum: 9007199254740991}}
+      responses:
+        '200':
+          description: Private current draft or explicitly versioned historical snapshot, not cacheable
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReportCardDraft'}
+        '403': {description: Staff capability required}
+        '404': {description: Draft not found in permitted scope}
+    put:
+      operationId: recordReportCardDraft
+      description: Captures only released exam versions and recorded attendance for the selected term and exactly placed student. Does not approve, publish or notify.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NewReportCardDraft'}
+      responses:
+        '200':
+          description: New private immutable draft revision
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReportCardDraft'}
+        '400': {description: Invalid template remark inputs}
+        '403': {description: Drafting capability or separate principal remark permission missing}
+        '404': {description: Student, term or template is absent or outside scope}
+        '409': {description: Draft revision changed, required module disabled or exam count exceeds limit}
 components:
   requestBodies:
     RoleMembership:
@@ -2743,6 +2782,57 @@ components:
           required: [bands]
           properties:
             bands: {type: array, items: {$ref: '#/components/schemas/ExamGradingBand'}}
+    NewReportCardDraft:
+      type: object
+      required: [templateId, expectedRevision]
+      properties:
+        templateId: {type: string, format: uuid}
+        expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
+        teacherRemarks: {type: [string, 'null'], maxLength: 1600}
+        principalRemarks: {type: [string, 'null'], maxLength: 1600}
+    ReportCardDraft:
+      type: object
+      required: [id, templateId, cardRevision, version, content]
+      properties:
+        id: {type: string, format: uuid}
+        templateId: {type: string, format: uuid}
+        cardRevision: {type: integer, minimum: 1, maximum: 9007199254740991}
+        version: {type: integer, minimum: 1, maximum: 9007199254740991}
+        content:
+          type: object
+          required: [studentName, classLabel, section, termLabel, templateLabel, sections, exams, attendance]
+          properties:
+            studentName: {type: string}
+            classLabel: {type: string}
+            section: {type: string}
+            termLabel: {type: string}
+            templateLabel: {type: string}
+            sections: {type: array, items: {$ref: '#/components/schemas/ReportTemplateSection'}}
+            exams:
+              type: array
+              maxItems: 100
+              items:
+                type: object
+                required: [examId, markVersion, examTitle, subjectLabel, status, maximumPoints]
+                properties:
+                  examId: {type: string, format: uuid}
+                  markVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+                  examTitle: {type: string}
+                  subjectLabel: {type: string}
+                  status: {type: string, enum: [SCORED, ABSENT, EXEMPT]}
+                  points: {type: [number, 'null']}
+                  maximumPoints: {type: number}
+                  gradeLabel: {type: [string, 'null']}
+            attendance:
+              type: array
+              items:
+                type: object
+                required: [status, recordedDays]
+                properties:
+                  status: {type: string, enum: [PRESENT, ABSENT, LATE, EXCUSED]}
+                  recordedDays: {type: integer, minimum: 1}
+            teacherRemarks: {type: [string, 'null'], maxLength: 1600}
+            principalRemarks: {type: [string, 'null'], maxLength: 1600}
     ReportTemplateSection:
       type: object
       required: [kind, heading]
