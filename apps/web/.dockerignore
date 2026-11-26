@@ -1,0 +1,25 @@
+# Allow only web build sources. Host dependencies, test fixtures, local config
+# and build output never enter the build context.
+**
+!Dockerfile
+!.dockerignore
+!package.json
+!package-lock.json
+!tsconfig.json
+!next.config.ts
+!postcss.config.mjs
+!app/
+!app/**
+!lib/
+!lib/**
+!public/
+!public/**
+
+# Disallow local credentials even if accidentally placed under an allowed tree.
+**/.env
+**/.env.*
+**/.npmrc
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
