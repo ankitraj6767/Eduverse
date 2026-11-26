@@ -1,0 +1,110 @@
+import { expect as standardExpect, test, type Page } from '@playwright/test';
+
+const expect = standardExpect.configure({ timeout: 20_000 });
+test.describe.configure({ timeout: 120_000 });
+const school = '/workspace/4b015a56-bceb-48ae-bdcd-536e529ee9e6';
+const foreign = '/workspace/9fcae20e-72b9-49aa-8a9f-df6d53ff84c8';
+const base = school + '/my-transport/trips';
+const trace = 'http://127.0.0.1:8024/health/member-transport-trips';
+const child = 'f4140406-c255-4030-832e-9e09760a5dbc';
+const date = '2026-11-25';
+async function login(page: Page) {
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+}
+
+test('student explicitly chooses an authoritative school-local date, with historical, empty and unavailable states distinct', async ({ page, context, request }) => {
+  await page.goto(base + '?view=self');
+  await expect(page).toHaveURL(/\/workspace$/);
+  await context.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await login(page);
+  await request.post(trace, { data: { mode: 'normal', reset: true } });
+  try {
+    await page.goto(school + '/my-transport');
+    await page.getByRole('link', { name: 'View my stop' }).click();
+    await expect(page.getByText('Current fixture stop')).toBeVisible();
+    await page.getByRole('link', { name: 'Recorded transport trips' }).click();
+    await page.getByRole('link', { name: 'View my trips' }).click();
+    const picker = page.getByLabel('School-local service date');
+    await expect(picker).toHaveValue('');
+    await expect(picker).toHaveAttribute('min', '2026-10-27');
+    await expect(picker).toHaveAttribute('max', '2026-11-27');
+    await expect(page.getByText('Available dates: 2026-10-27 through 2026-11-27 (Asia/Kolkata).')).toBeVisible();
+    expect(await (await request.get(trace)).json()).toEqual([]);
+    await page.goto(base + '?view=self&day=2026-10-26');
+    await expect(page.getByRole('main').getByRole('alert')).toContainText('previous 31 days');
+    expect(await (await request.get(trace)).json()).toEqual([]);
+    await picker.fill(date);
+    await page.getByRole('button', { name: 'Show recorded trips' }).click();
+    await expect(page.getByRole('heading', { name: 'Recorded trips for ' + date })).toBeVisible();
+    await expect(page.getByText('<b>Old recorded stop</b>', { exact: true })).toBeVisible();
+    await expect(page.getByText('Current fixture stop')).toHaveCount(0);
+    await expect(page.locator('time[datetime="07:25"]')).toHaveText('07:25');
+    await expect(page.getByText('Recorded as ended')).toBeVisible();
+    await expect(page.getByText('Boarded', { exact: true })).toBeVisible();
+    expect(await page.content()).not.toContain('fixture-private-trip-opaque');
+    expect(await page.getByRole('link', { name: /track|map/i }).count()).toBe(0);
+    expect(await (await request.get(trace)).json()).toEqual([{ child: null, day: date }]);
+    await page.setViewportSize({ width: 320, height: 760 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+
+    await page.goto(base + '?view=self&day=2026-11-26');
+    await expect(page.getByText('No recorded trips were found for this date.')).toBeVisible();
+    for (const mode of ['unavailable', 'wrong-day']) {
+      await request.post(trace, { data: { mode } });
+      await page.goto(base + '?view=self&day=' + date);
+      await expect(page.getByText('Trip history is unavailable right now.', { exact: false })).toBeVisible();
+      await expect(page.getByText('No recorded trips were found for this date.')).toHaveCount(0);
+    }
+    await request.post(trace, { data: { mode: 'window-unavailable', reset: true } });
+    await page.goto(base + '?view=self&day=' + date);
+    await expect(page.getByText('The school’s date window is unavailable right now.', { exact: false })).toBeVisible();
+    await expect(picker).toBeDisabled();
+    expect(await (await request.get(trace)).json()).toEqual([]);
+  } finally { await request.post(trace, { data: { mode: null } }); }
+});
+
+test('guardian must explicitly choose an exactly linked child and a date; replay and revocation fail closed', async ({ page, context, request, browser, baseURL }) => {
+  await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await login(page);
+  await request.post(trace, { data: { mode: 'normal', reset: true } });
+  const siblingSession = await browser.newContext({ baseURL });
+  try {
+    await page.goto(base);
+    await expect(page.getByText('Synthetic Learner', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'View my trips' })).toHaveCount(0);
+    await page.getByRole('link', { name: 'Choose a linked child' }).click();
+    const choose = page.getByRole('link', { name: 'View trips for Synthetic Learner' });
+    const href = await choose.getAttribute('href');
+    expect(href).not.toContain(child);
+    expect(await page.content()).not.toContain(child);
+    await choose.click();
+    await expect(page.getByLabel('School-local service date')).toHaveValue('');
+    expect(await (await request.get(trace)).json()).toEqual([]);
+    expect((await page.goto(base + '?view=children&child=' + child + '&day=' + date))?.status()).toBe(404);
+    expect((await page.goto(base + '?view=children&day=' + date))?.status()).toBe(404);
+    expect((await page.goto(foreign + '/my-transport/trips?view=self&day=' + date))?.status()).toBe(404);
+    await siblingSession.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+    const other = await siblingSession.newPage();
+    await login(other);
+    expect((await other.goto(href! + '&day=' + date))?.status()).toBe(404);
+    expect(await (await request.get(trace)).json()).toEqual([]);
+
+    const result = await page.goto(href! + '&day=' + date);
+    expect(result?.headers()['cache-control']).toContain('no-store');
+    await expect(page.getByRole('heading', { name: 'Trips for Synthetic Learner' })).toBeVisible();
+    await expect(page.getByText('Child recorded stop')).toBeVisible();
+    await expect(page.getByText('No mark recorded')).toBeVisible();
+    expect(await page.content()).not.toContain(child);
+    expect(await (await request.get(trace)).json()).toEqual([{ child, day: date }]);
+    await request.post(trace, { data: { mode: 'revoked' } });
+    expect((await page.reload({ waitUntil: 'domcontentloaded' }))?.status()).toBe(404);
+    await expect(page.getByText('Child recorded stop')).toHaveCount(0);
+    await request.post(trace, { data: { mode: 'off' } });
+    expect((await page.goto(base))?.status()).toBe(404);
+  } finally {
+    await request.post(trace, { data: { mode: null } });
+    await siblingSession.close();
+  }
+});

@@ -85,5 +85,5 @@ export async function publishTransportRoute(rawSchool:string,rawRoute:string,for
     refresh(school.id,id.data);
     return {kind:'success',message:input.data.state==='PUBLISHED'?'Route published. Its ordered stops and times are now frozen.':'Route archived permanently.'};
   }catch(error){return errorResult(error,input.data.state==='ARCHIVED'?{kind:'stale',
-    message:'Archiving was blocked. The route may have changed or may still have active assignments. Reload and review; no assignments were removed.'}:stale);}
+    message:'Archiving was blocked. The route may have changed or may still have active assignments or open trips. Reload and review; no assignments or trips were changed.'}:stale);}
 }

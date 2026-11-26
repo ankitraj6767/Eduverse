@@ -1,0 +1,10 @@
+.actions { display: flex; flex-wrap: wrap; gap: 0.6rem 0.75rem; }
+.dateForm { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; }
+.dateForm label { flex-basis: 100%; }
+.dateForm input { min-inline-size: 0; max-inline-size: 100%; }
+.trips { padding: 0; margin: 1rem 0; list-style: none; }
+.trips li { border-block-start: 1px solid var(--line, #dce4ea); padding-block: 1rem; overflow-wrap: anywhere; }
+.trips h3 { margin: 0.4rem 0 0.75rem; }
+.trips dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: 1rem; margin: 0; }
+.trips dt { font-weight: 650; }
+.trips dd { margin: 0.35rem 0 0; }

@@ -117,6 +117,23 @@ const supervisorFixtureRoutes = new Map([
     stops:[{id:'a65f89af-fb1a-4ab6-9dce-eda0c937c8d8',position:1,label:'Unrelated stop fixture',pickup:'07:45',dropOff:null}],
   }],
 ]);
+const fixtureTripPlanner='dada2dcd-db86-4970-a10b-8e7c7d1f4885';
+const fixtureTripOperator='194d637c-635e-4bb7-9a08-7e03098e1787';
+const fixtureTripRoute='22039868-0949-464c-a87d-974d718e97b6';
+const fixtureTripSibling='8f089165-0de7-4e76-a499-109c0527d74e';
+const fixtureTripId='9167f5b1-4973-4290-a0a5-710b73dbcc6d';
+const fixtureFutureTripId='ab8ec2ce-af45-47ec-b506-df6a84519afe';
+const fixtureRider='0d3e5eb4-28df-49d8-9ca0-153a142e3b5a';
+const fixtureSchoolToday='2026-11-26';
+const fixtureTripRoutes=[
+  {id:fixtureTripRoute,code:'TRIP-A',label:'Fictional operable route',state:'PUBLISHED'},
+  {id:fixtureTripSibling,code:'TRIP-B',label:'Unrelated sibling trip route',state:'PUBLISHED'},
+];
+const fixtureTripRecords=new Map([[fixtureTripPlanner,new Map()],[fixtureTripOperator,new Map([
+  [fixtureTripId,{id:fixtureTripId,serviceOn:fixtureSchoolToday,direction:'PICKUP',state:'READY',revision:0,riders:[]}],
+  [fixtureFutureTripId,{id:fixtureFutureTripId,serviceOn:'2026-11-27',direction:'DROP_OFF',state:'READY',revision:0,riders:[]}],
+])]]);
+const fixtureTripEvents=[];
 const transportStaffManager = '9339af71-6934-421c-a8d8-889b5c1db7c8';
 const transportStaffReader = '2714133b-fc5a-4ac3-8e29-223f3c6b52a2';
 const transportStaffDisabled = '99077a59-1ff6-4db4-ae26-4c769dd182dc';
@@ -467,6 +484,8 @@ const fixtureSchoolNotices = Array.from({ length: 25 }, (_, i) => ({
   publishedAt: '2026-11-26T13:54:19.123456+05:30', privateDraftMetadata: 'must-not-expose-notice-fixture',
 }));
 const fixtureClassNotice = { ...fixtureSchoolNotices[0], cursor: memberNoticeId(0), audience: 'CLASS' };
+let memberTransportTripMode = null;
+const memberTransportTripCalls = [];
 let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
@@ -556,6 +575,7 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
+  if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
   if(path.pathname==='/health/transport-supervisor'){
     if(request.method==='POST'){
@@ -776,6 +796,45 @@ const requestHandler = async (request, response) => {
     const classTitle = child ? 'Exact child class notice' : bearer === 'Bearer ' + studentToken ? 'Own class notice' : null;
     const rows = classTitle && memberAnnouncementMode !== 'withdrawn' ? [{ ...fixtureClassNotice, title: classTitle }, ...fixtureSchoolNotices] : fixtureSchoolNotices;
     return json(200, rows.filter(({ cursor }) => cursor > after).slice(0, limit));
+  }
+  if (path.pathname === '/health/member-transport-trips') {
+    if (request.method === 'GET') return json(200, memberTransportTripCalls);
+    if (request.method !== 'POST') return json(405, {});
+    const { mode, reset } = JSON.parse(await read(request));
+    if (![null, 'normal', 'off', 'unavailable', 'window-unavailable', 'wrong-day', 'revoked'].includes(mode)) return json(400, {});
+    memberTransportTripMode = mode;
+    if (reset) memberTransportTripCalls.length = 0;
+    return json(200, { mode });
+  }
+  const fixtureTripMember = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-transport\/(capabilities|trip-window|assignment|(?:children\/([0-9a-f-]+)\/)?trips)$/);
+  if (fixtureTripMember && memberTransportTripMode !== null) {
+    const [, tenant, operation, child] = fixtureTripMember;
+    const bearer = request.headers.authorization;
+    if (request.method !== 'GET') return json(405, {});
+    if (tenant !== school || ![familyAccessToken, studentToken, accessToken].some((token) => bearer === 'Bearer ' + token))
+      return json(403, {});
+    if (operation === 'capabilities') return json(200, { enabled: memberTransportTripMode !== 'off' });
+    const timezone = 'Asia/Kolkata';
+    if (memberTransportTripMode === 'off') return json(403, {});
+    if (operation === 'trip-window') {
+      if (memberTransportTripMode === 'window-unavailable') return json(503, {});
+      return json(200, { schoolToday: '2026-11-27', earliestDay: '2026-10-27', timezone });
+    }
+    if (operation === 'assignment') return bearer === 'Bearer ' + studentToken
+      ? json(200, { routeLabel: 'Current fixture route', stopLabel: 'Current fixture stop', pickup: '07:45', dropOff: null, timezone })
+      : json(404, {});
+    const day = path.searchParams.get('day');
+    memberTransportTripCalls.push({ child: child ?? null, day });
+    if (!day || day < '2026-10-27' || day > '2026-11-27') return json(400, {});
+    if (memberTransportTripMode === 'revoked' ||
+      (child ? bearer !== 'Bearer ' + familyAccessToken || child !== fixtureStudentId : bearer !== 'Bearer ' + studentToken))
+      return json(404, {});
+    if (memberTransportTripMode === 'unavailable') return json(503, {});
+    if (day !== '2026-11-25') return json(200, []);
+    return json(200, [{ serviceOn: memberTransportTripMode === 'wrong-day' ? '2026-11-24' : day,
+      routeLabel: 'Historic fixture route', stopLabel: child ? 'Child recorded stop' : '<b>Old recorded stop</b>',
+      direction: child ? 'DROP_OFF' : 'PICKUP', state: child ? 'STARTED' : 'ENDED', attendance: child ? 'UNMARKED' : 'BOARDED',
+      scheduledTime: '07:25', timezone, routeId: 'fixture-private-trip-opaque', studentId: fixtureStudentId }]);
   }
   if (path.pathname === '/health/my-calendar') return json(200, personalCalendarCalls);
   if (path.pathname === '/health/calendar-events') return json(200, { states: calendarChanges, creates: calendarCreates,
@@ -1224,6 +1283,8 @@ const requestHandler = async (request, response) => {
     { id: assignmentNoRead, slug:'fixture-transport-no-students', displayName:'Fixture Assignment No Student Grant', permissions:['transport.assignments.manage'] },
     { id: transportScopedSchool, slug:'fixture-transport-supervisor', displayName:'Fixture Route Supervisor', permissions:['transport.routes.assigned'] },
     { id: transportNoRouteGrant, slug:'fixture-transport-no-grant', displayName:'Fixture Supervisor Without Grant', permissions:['transport.routes.assigned'] },
+    { id: fixtureTripPlanner, slug:'fixture-trip-planner', displayName:'Fixture Trip Planner', permissions:['transport.trips.manage'] },
+    { id: fixtureTripOperator, slug:'fixture-trip-operator', displayName:'Fixture Trip Operator', permissions:['transport.trips.assigned'] },
     { id: transportStaffManager, slug:'fixture-transport-manager', displayName:'Fixture Transport Manager', permissions:['transport.routes.manage'] },
     { id: transportStaffReader, slug:'fixture-transport-reader', displayName:'Fixture Transport Reader', permissions:['transport.routes.read'] },
     { id: transportStaffDisabled, slug:'fixture-transport-disabled', displayName:'Fixture Disabled Transport', permissions:['transport.routes.manage'] },
@@ -1466,6 +1527,66 @@ const requestHandler = async (request, response) => {
       if(record.active){record.active=false;fixtureAssignmentEvents.push({event:'revoked',record:record.id});}
       else fixtureAssignmentEvents.push({event:'revoke-replayed',record:record.id});
       return json(200,show(record));
+    }
+    return json(405,{});
+  }
+  const fixtureTripDiscovery=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/transport\/trip-(capabilities|routes)$/);
+  if(fixtureTripDiscovery) {
+    const [,tenant,mode]=fixtureTripDiscovery;
+    if(!fixtureTripRecords.has(tenant)||request.method!=='GET')return json(403,{});
+    const canPlan=tenant===fixtureTripPlanner;
+    if(mode==='capabilities')return json(200,{canRead:true,canPlan,schoolToday:fixtureSchoolToday,timezone:'Asia/Kolkata'});
+    const after=path.searchParams.get('after')||'';
+    return json(200,fixtureTripRoutes.filter((item)=>item.id>after&&(canPlan||item.id===fixtureTripRoute)));
+  }
+  const fixtureTripPath=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/transport\/routes\/([0-9a-f-]+)\/trips(?:\/([0-9a-f-]+)(?:\/(state|riders)(?:\/([0-9a-f-]+)\/mark)?)?)?$/);
+  if(fixtureTripPath) {
+    const [,tenant,route,id,mode,student]=fixtureTripPath;
+    const rows=fixtureTripRecords.get(tenant);
+    const manager=tenant===fixtureTripPlanner;
+    if(!rows)return json(403,{});
+    if(route!==fixtureTripRoute){
+      if(manager&&route===fixtureTripSibling&&request.method==='GET'&&!id)return json(200,[]);
+      return json(404,{});
+    }
+    const selected=rows.get(id);
+    const present=({riders,...row})=>row;
+    const page=(items,key)=>items.filter((item)=>item[key]>(path.searchParams.get('after')||''))
+      .sort((a,b)=>a[key].localeCompare(b[key])).slice(0,Number(path.searchParams.get('limit')||'40'));
+    if(request.method==='GET'&&!id){
+      const from=path.searchParams.get('from'),to=path.searchParams.get('to');
+      return json(200,page([...rows.values()].filter((row)=>row.serviceOn>=from&&row.serviceOn<=to),'id').map(present));
+    }
+    if(request.method==='POST'&&!id){
+      if(!manager)return json(403,{});
+      const {serviceOn,direction}=JSON.parse(await read(request));
+      const newId=crypto.randomUUID();
+      const planned={id:newId,serviceOn,direction,state:'READY',revision:0,riders:[]};
+      rows.set(newId,planned);fixtureTripEvents.push({event:'planned',id:newId});
+      return json(201,present(planned));
+    }
+    if(!selected)return json(404,{});
+    if(request.method==='GET'&&!mode)return json(200,present(selected));
+    if(request.method==='GET'&&mode==='riders'&&!student)
+      return json(200,page(selected.riders,'studentId').map((row)=>({...row,privateName:'never-show-unrelated-rider',phone:'never-show-contact'})));
+    if(request.method==='PUT'&&mode==='state'){
+      const {state,expectedRevision}=JSON.parse(await read(request));
+      if(selected.revision!==expectedRevision)return json(409,{});
+      if(state==='STARTED'){
+        if(selected.state!=='READY'||selected.serviceOn!==fixtureSchoolToday)return json(409,{});
+        selected.riders=[{studentId:fixtureRider,studentName:'Fictional frozen rider',stopLabel:'Synthetic boarding stop',mark:'UNMARKED',revision:0}];
+      }else if(state==='ENDED'){if(selected.state!=='STARTED')return json(409,{});}
+      else if(!manager||state!=='CANCELLED'||!['READY','STARTED'].includes(selected.state))return json(403,{});
+      selected.state=state;selected.revision++;fixtureTripEvents.push({event:state,id});
+      return json(200,present(selected));
+    }
+    if(request.method==='PUT'&&mode==='riders'&&student){
+      const rider=selected.riders.find((row)=>row.studentId===student);
+      const {mark,expectedRevision}=JSON.parse(await read(request));
+      if(!rider||selected.state!=='STARTED'||rider.revision!==expectedRevision||
+        !['ABSENT',selected.direction==='PICKUP'?'BOARDED':'DROPPED_OFF'].includes(mark))return json(409,{});
+      rider.mark=mark;rider.revision++;fixtureTripEvents.push({event:mark,id});
+      return json(200,rider);
     }
     return json(405,{});
   }

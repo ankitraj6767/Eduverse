@@ -85,7 +85,7 @@ export function RoutePublicationForm({school,route,revision,target,code,label,st
   return <form action={submit} className={styles.form} aria-label={publish?'Review route publication':'Review route archival'}>
     <p><strong>Exact route:</strong> {label} ({code}) · {stopCount} {stopCount===1?'stop':'stops'}</p>
     <p>{publish?'Publishing freezes this route’s name, stop order and planned times.':
-      'Archiving is permanent and is blocked while learners are assigned. This action does not remove assignments.'}</p>
+      'Archiving is permanent and is blocked while learners are assigned or trips are still open. This action does not remove assignments or close trips.'}</p>
     <fieldset className={styles.form} disabled={busy||state.kind==='success'||state.kind==='stale'}>
       <input type="hidden" name="expectedRevision" value={revision}/>
       <input type="hidden" name="state" value={target}/>

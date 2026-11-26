@@ -1,0 +1,59 @@
+import 'server-only';
+import {z} from 'zod';
+import {response} from './api';
+import {transportId} from './transport-staff-contracts';
+import {exactTrip,tripCapability,tripRider,tripRoute,TRIP_PAGE,
+  type TripScope,type planTripInput,type transitionTripInput,type markTripInput} from './transport-trip-contracts';
+
+const base=(school:string)=>'/api/v1/schools/'+transportId.parse(school)+'/transport';
+const routePath=(scope:TripScope)=>base(scope.school)+'/routes/'+transportId.parse(scope.route)+'/trips';
+const item=(scope:TripScope,trip:string)=>routePath(scope)+'/'+transportId.parse(trip);
+const page=(after?:string,extra?:Record<string,string>)=>'?'+new URLSearchParams({
+  limit:String(TRIP_PAGE+1),...(after?{after:transportId.parse(after)}:{}),...extra,
+});
+function ordered<T>(rows:T[],key:(item:T)=>string,after?:string){
+  if(rows.some((row,i)=>key(row)<=(i?key(rows[i-1]):after??'')))throw new Error('Unexpected trip page order');
+  return rows;
+}
+export async function staffTripCapability(token:string,school:string){
+  return tripCapability.parse(await(await response(base(school)+'/trip-capabilities',token)).json());
+}
+export async function staffOperableTripRoutes(token:string,school:string,after?:string){
+  const rows=z.array(tripRoute).max(TRIP_PAGE+1).parse(await(await response(base(school)+'/trip-routes'+page(after),token)).json());
+  return ordered(rows,({id})=>id,after);
+}
+export async function staffTrips(token:string,scope:TripScope,from:string,to:string,after?:string){
+  const rows=z.array(exactTrip).max(TRIP_PAGE+1).parse(await(await response(routePath(scope)+page(after,{from,to}),token)).json());
+  if(rows.some(({serviceOn})=>serviceOn<from||serviceOn>to))throw new Error('Trip outside exact date window');
+  return ordered(rows,({id})=>id,after);
+}
+export async function staffExactTrip(token:string,scope:TripScope,id:string){
+  const row=exactTrip.parse(await(await response(item(scope,id),token)).json());
+  if(row.id!==id)throw new Error('Unexpected trip identity');
+  return row;
+}
+export async function staffTripRiders(token:string,scope:TripScope,trip:string,after?:string){
+  const rows=z.array(tripRider).max(TRIP_PAGE+1).parse(await(await response(item(scope,trip)+'/riders'+page(after),token)).json());
+  return ordered(rows,({studentId})=>studentId,after);
+}
+export async function planStaffTrip(token:string,scope:TripScope,input:z.output<typeof planTripInput>){
+  const result=await response(routePath(scope),token,input,'POST');
+  const row=exactTrip.parse(await result.json());
+  if(result.status!==201||row.revision!==0||row.state!=='READY'||row.serviceOn!==input.serviceOn||row.direction!==input.direction)
+    throw new Error('Trip plan not confirmed');
+  return row;
+}
+export async function transitionStaffTrip(token:string,scope:TripScope,id:string,input:z.output<typeof transitionTripInput>){
+  const result=await response(item(scope,id)+'/state',token,input,'PUT');
+  const row=exactTrip.parse(await result.json());
+  if(result.status!==200||row.id!==id||row.state!==input.state||row.revision!==input.expectedRevision+1)
+    throw new Error('Trip state not confirmed');
+  return row;
+}
+export async function markStaffTripRider(token:string,scope:TripScope,id:string,student:string,input:z.output<typeof markTripInput>){
+  const result=await response(item(scope,id)+'/riders/'+transportId.parse(student)+'/mark',token,input,'PUT');
+  const row=tripRider.parse(await result.json());
+  if(result.status!==200||row.studentId!==student||row.mark!==input.mark||row.revision!==input.expectedRevision+1)
+    throw new Error('Rider mark not confirmed');
+  return row;
+}

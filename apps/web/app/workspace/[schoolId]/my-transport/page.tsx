@@ -8,6 +8,7 @@ import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import { currentMemberStop, memberTransportEnabled } from '../../../../lib/member-transport-api';
 import { memberTransportQuery, memberTransportUrl } from '../../../../lib/member-transport-contracts';
 import { openTransportSelection, sealTransportSelection } from '../../../../lib/member-transport-ticket';
+import { memberTransportTripUrl } from '../../../../lib/member-transport-trip-contracts';
 import { ownStudent } from '../../../../lib/student-homework-api';
 import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
@@ -59,6 +60,7 @@ export default async function MyTransportStop({ params, searchParams }: {
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="My transport stop">
     <RevalidatePrivatePage />
+    <p><a className="button secondary" href={memberTransportTripUrl(school.id)}>Recorded transport trips</a></p>
     <p className="lead">See the school’s scheduled pickup and drop-off for one assigned stop. This page does not show vehicle location or delays.</p>
     {!view && <section className="panel" aria-labelledby="transport-owner">
       <h2 id="transport-owner">Choose whose stop to view</h2>
