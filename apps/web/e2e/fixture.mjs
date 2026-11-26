@@ -241,6 +241,27 @@ let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
 const familyReportRequests = [];
+let reportPdfMode = 'ok';
+let reportPdfRequests = 0;
+function exampleReportPdf() {
+  const content = 'BT /F1 12 Tf 72 720 Td (Synthetic report fixture) Tj ET';
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Length ' + Buffer.byteLength(content) + ' >>\nstream\n' + content + '\nendstream'];
+  let bytes = '%PDF-1.4\n';
+  const offsets = [];
+  for (const [index, object] of objects.entries()) {
+    offsets.push(Buffer.byteLength(bytes));
+    bytes += (index + 1) + ' 0 obj\n' + object + '\nendobj\n';
+  }
+  const xref = Buffer.byteLength(bytes);
+  bytes += 'xref\n0 ' + (objects.length + 1) + '\n0000000000 65535 f \n';
+  for (const offset of offsets) bytes += String(offset).padStart(10, '0') + ' 00000 n \n';
+  return Buffer.from(bytes + 'trailer\n<< /Size ' + (objects.length + 1) + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n');
+}
+
 const fixtureFamilyReportYear = '9ba9b2cc-ecb4-498f-9d0a-63c14ee90c19';
 const fixtureFamilyReports = Array.from({ length: 21 }, (_, index) => ({
   cursor: '12f96c77-4e5e-4284-9c34-' + String(index+1).padStart(12, '0'),
@@ -310,6 +331,14 @@ const requestHandler = async (request, response) => {
     if (typeof released !== 'boolean') return json(400, {});
     firstPersonalResultReleased = released;
     return json(200, { released });
+  }
+  if (path.pathname === '/health/report-pdf') {
+    if (request.method === 'GET') return json(200, { requests: reportPdfRequests });
+    if (request.method !== 'POST') return json(405, {});
+    const { mode } = JSON.parse(await read(request));
+    if (!['ok', 'busy', 'bad-magic', 'oversize', 'wrong-type'].includes(mode)) return json(400, {});
+    reportPdfMode = mode;
+    return json(200, { updated: true });
   }
   if (path.pathname === '/health/family-reports') {
     if (request.method === 'GET') return json(200, familyReportRequests);
@@ -453,6 +482,25 @@ const requestHandler = async (request, response) => {
   }
   const family = request.headers.authorization === 'Bearer ' + familyAccessToken;
   const familyReportList = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-report-cards(?:\/children\/([0-9a-f-]+))?$/);
+  const reportPdfRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/terms\/([0-9a-f-]+)\/my-report-card(?:\/children\/([0-9a-f-]+))?\/pdf$/);
+  if (reportPdfRoute) {
+    reportPdfRequests++;
+    const [, tenant, year, term, child] = reportPdfRoute;
+    if (request.method !== 'GET' || request.headers.accept !== 'application/pdf') return json(405, {});
+    if (tenant !== school || !familyReportReleased || (child ? !family || !familyReportLinked || child !== fixtureStudentId : !student))
+      return json(404, {});
+    const card = fixtureFamilyReports.find((row) => row.yearId === year && row.termId === term);
+    if (!card || String(card.version) !== path.searchParams.get('version')) return json(404, {});
+    if (reportPdfMode === 'busy') return json(503, {});
+    const blob = reportPdfMode === 'bad-magic' ? Buffer.from('malformed image document %%EOF\n') :
+      reportPdfMode === 'oversize' ? Buffer.alloc(3_000_001) : exampleReportPdf();
+    response.writeHead(200, {
+      'Content-Type': reportPdfMode === 'wrong-type' ? 'text/html' : 'application/pdf',
+      'Content-Length': blob.length, 'Cache-Control': 'no-store',
+    });
+    response.end(blob);
+    return;
+  }
   const familyReportDetail = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/terms\/([0-9a-f-]+)\/my-report-card(?:\/children\/([0-9a-f-]+))?$/);
   if (familyReportList || familyReportDetail) {
     const detail = Boolean(familyReportDetail);

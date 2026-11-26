@@ -12,6 +12,7 @@ import { ownStudent } from '../../../../lib/student-homework-api';
 import { EduverseMark } from '../../../mark';
 import { PrintReport, RevalidatePrivatePage } from './print-controls';
 import { ReportSheet } from './report-sheet';
+import { ReportPdfButton } from './pdf-button';
 import styles from './released-report.module.css';
 
 export const metadata: Metadata = { title: 'My report cards', robots: { index: false, follow: false } };
@@ -104,9 +105,13 @@ export default async function MyReportCardsPage({ params, searchParams }: {
         <Pagination label="Report card pages" first={after && route(inMode)} next={records.length > FAMILY_REPORT_PAGE && lastReport ?
           route({ ...inMode, after: lastReport.cursor }) : undefined} />
       </section>}
-      {details && <>
+      {details && selected && mode && <>
         <div className={styles.controls}>
           <a className="button secondary" href={route(reportPage)}>Back to released reports</a>
+          <ReportPdfButton url={base + '/pdf?' + new URLSearchParams({
+            mode, report: selected.cursor, version: String(selected.version),
+            ...(child ? { child } : {}), ...(childAfter ? { childAfter } : {}), ...(after ? { after } : {}),
+          })} />
           <PrintReport />
         </div>
         <ReportSheet report={details} schoolName={school.displayName} />
