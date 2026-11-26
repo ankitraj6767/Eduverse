@@ -1551,14 +1551,19 @@ class SchoolDirectoryTest {
     void examSessionsAreConflictCheckedAndVisibleOnlyToEligibleFamilies() throws Exception {
         var admin=jwt().jwt(j->j.subject("academics-manager"));
         var family=jwt().jwt(j->j.subject("exam-family"));
+        var entry=jwt().jwt(j->j.subject("exam-entry"));
         String school="/api/v1/schools/"+B;
         try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
             System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
             var sql=c.createStatement()) {
             sql.execute("""
-                insert into school_membership(school_id,subject) values ('%s','exam-family');
-                insert into role_permission values ('%s','%s','exams.read'),('%s','%s','exams.manage'),('%s','%s','schools.modules.manage');
-                """.formatted(B,B,MANAGER,B,MANAGER,B,MANAGER));
+                insert into school_membership(school_id,subject) values ('%1$s','exam-family'),('%1$s','exam-entry'),('%1$s','exam-student');
+                insert into school_role(school_id,id,label) values ('%1$s','c8641045-84e4-4e3e-84ce-ba45bfff5341','Synthetic exam entry');
+                insert into membership_role(school_id,subject,role_id) values ('%1$s','exam-entry','c8641045-84e4-4e3e-84ce-ba45bfff5341');
+                insert into role_permission values ('%1$s','c8641045-84e4-4e3e-84ce-ba45bfff5341','exams.marks.enter');
+                insert into role_permission values ('%1$s','%2$s','exams.read'),('%1$s','%2$s','exams.manage'),('%1$s','%2$s','schools.modules.manage'),
+                    ('%1$s','%2$s','exams.marks.approve'),('%1$s','%2$s','exams.marks.publish');
+                """.formatted(B,MANAGER));
         }
         try {
             String years=school+"/academic-years";
@@ -1612,6 +1617,7 @@ class SchoolDirectoryTest {
             mvc.perform(get(mine).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].id").value(exam)).andExpect(jsonPath("$[0].startsAt").value("09:00"))
                 .andExpect(jsonPath("$[0].studentId").doesNotExist());
+            verifyExamMarks(school,student,year,cls,exam,second,admin,entry,family);
             mvc.perform(put(school+"/modules/exams").with(admin).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"enabled\":false,\"expectedRevision\":0}")).andExpect(status().isOk());
             mvc.perform(get(mine).with(family)).andExpect(status().isForbidden());
@@ -1628,9 +1634,78 @@ class SchoolDirectoryTest {
                 System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
                 var sql=c.createStatement()) {
                 sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER
-                    +"' and permission in ('exams.read','exams.manage','schools.modules.manage')");
+                    +"' and permission in ('exams.read','exams.manage','schools.modules.manage','exams.marks.approve','exams.marks.publish')");
             }
         }
+    }
+
+    private void verifyExamMarks(String school,String student,String year,String cls,String exam,String otherExam,
+            org.springframework.test.web.servlet.request.RequestPostProcessor admin,
+            org.springframework.test.web.servlet.request.RequestPostProcessor entry,
+            org.springframework.test.web.servlet.request.RequestPostProcessor family) throws Exception {
+        String prefix=school+"/exam-sessions/"+exam;
+        String mark=prefix+"/students/"+student+"/mark";
+        String familyResult=school+"/my-exams/"+exam+"/children/"+student+"/result";
+        String scored="{\"status\":\"SCORED\",\"points\":77.50,\"expectedRevision\":0}";
+        mvc.perform(put(mark).with(entry).contentType(MediaType.APPLICATION_JSON).content(scored))
+            .andExpect(status().isNotFound());
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var assign=c.prepareStatement("insert into class_staff values (?,?,?,'exam-entry',false)")) {
+            assign.setObject(1,B); assign.setObject(2,UUID.fromString(year)); assign.setObject(3,UUID.fromString(cls));
+            assign.executeUpdate();
+        }
+        mvc.perform(post(prefix+"/mark-policy").with(entry).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"maximumPoints\":100}")).andExpect(status().isForbidden());
+        mvc.perform(post(prefix+"/mark-policy").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"maximumPoints\":100}")).andExpect(status().isCreated());
+        mvc.perform(post(prefix+"/mark-policy").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"maximumPoints\":90}")).andExpect(status().isConflict());
+        mvc.perform(put(mark).with(entry).contentType(MediaType.APPLICATION_JSON)
+            .content(scored.replace("77.50","101"))).andExpect(status().isBadRequest());
+        mvc.perform(put(mark).with(entry).contentType(MediaType.APPLICATION_JSON)
+            .content(scored.replace("77.50","77.501"))).andExpect(status().isBadRequest());
+        mvc.perform(get(mark.replace(exam,otherExam)).with(entry)).andExpect(status().isNotFound());
+        mvc.perform(put(mark).with(entry).contentType(MediaType.APPLICATION_JSON).content(scored))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1)).andExpect(jsonPath("$.revision").value(1));
+        mvc.perform(get(familyResult).with(family)).andExpect(status().isNotFound());
+        String approve="{\"action\":\"APPROVE\",\"expectedRevision\":1,\"version\":1}";
+        mvc.perform(put(mark+"/state").with(entry).contentType(MediaType.APPLICATION_JSON)
+            .content(approve)).andExpect(status().isForbidden());
+        mvc.perform(put(mark+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(approve.replace("APPROVE","RELEASE"))).andExpect(status().isConflict());
+        mvc.perform(put(mark+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(approve)).andExpect(status().isOk()).andExpect(jsonPath("$.approvedVersion").value(1));
+        mvc.perform(get(familyResult).with(family)).andExpect(status().isNotFound());
+        String release="{\"action\":\"RELEASE\",\"expectedRevision\":2,\"version\":1}";
+        mvc.perform(put(mark+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(release)).andExpect(status().isOk()).andExpect(jsonPath("$.releasedVersion").value(1));
+        mvc.perform(get(familyResult).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.points").value(77.50))
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.studentId").doesNotExist());
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var link=c.prepareStatement("insert into student_account(school_id,student_id,subject) values (?,?,'exam-student')")) {
+            link.setObject(1,B); link.setObject(2,UUID.fromString(student)); link.executeUpdate();
+        }
+        var own=jwt().jwt(j->j.subject("exam-student"));
+        mvc.perform(get(school+"/my-exams/"+exam+"/result").with(own)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.version").value(1)).andExpect(jsonPath("$.studentId").doesNotExist());
+        mvc.perform(get(familyResult).with(own)).andExpect(status().isNotFound());
+        mvc.perform(get(familyResult.replace(student,UUID.randomUUID().toString())).with(family)).andExpect(status().isNotFound());
+        mvc.perform(get(mark).with(family)).andExpect(status().isForbidden());
+        mvc.perform(get(school+"/my-exams/"+exam+"/result").with(family)).andExpect(status().isNotFound());
+        mvc.perform(get(familyResult.replace(B.toString(),A.toString())).with(family)).andExpect(status().isNotFound());
+        mvc.perform(put(mark).with(entry).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"status\":\"ABSENT\",\"expectedRevision\":3}")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.version").value(2)).andExpect(jsonPath("$.releasedVersion").value(1))
+            .andExpect(jsonPath("$.approvedVersion").isEmpty());
+        mvc.perform(get(familyResult).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1));
+        mvc.perform(put(mark+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(release)).andExpect(status().isConflict());
+        mvc.perform(put(mark+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"action\":\"WITHDRAW\",\"expectedRevision\":4,\"version\":1}")).andExpect(status().isOk());
+        mvc.perform(get(familyResult).with(family)).andExpect(status().isNotFound());
+        assertThat(app.queryForObject("select count(*) from exam_mark_version",Long.class)).isZero();
     }
 
     private static String id(String json) throws Exception {

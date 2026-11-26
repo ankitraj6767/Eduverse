@@ -1,0 +1,243 @@
+package com.eduverse;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
+import java.util.UUID;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api/v1/schools/{school}")
+class ExamMarks {
+    private final ExamMarkService marks;
+    ExamMarks(ExamMarkService marks) { this.marks=marks; }
+
+    @PostMapping("/exam-sessions/{exam}/mark-policy")
+    @ResponseStatus(HttpStatus.CREATED)
+    ExamPolicy policy(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID exam,
+            @Valid @RequestBody ExamPolicy input) {
+        return marks.setup(SchoolDirectory.subject(jwt),school,exam,input);
+    }
+
+    @GetMapping("/exam-sessions/{exam}/students/{student}/mark")
+    ExamMarkView read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID exam,@PathVariable UUID student) {
+        return marks.read(SchoolDirectory.subject(jwt),school,exam,student);
+    }
+
+    @PutMapping("/exam-sessions/{exam}/students/{student}/mark")
+    ExamMarkView record(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID exam,@PathVariable UUID student,
+            @Valid @RequestBody SaveExamMark input) {
+        return marks.record(SchoolDirectory.subject(jwt),school,exam,student,input);
+    }
+
+    @PutMapping("/exam-sessions/{exam}/students/{student}/mark/state")
+    ExamMarkView transition(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID exam,@PathVariable UUID student,
+            @Valid @RequestBody ExamMarkTransition input) {
+        return marks.transition(SchoolDirectory.subject(jwt),school,exam,student,input);
+    }
+
+    @GetMapping("/my-exams/{exam}/result")
+    ResponseEntity<ReleasedExamMark> mine(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID exam) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(marks.released(SchoolDirectory.subject(jwt),school,exam,null));
+    }
+
+    @GetMapping("/my-exams/{exam}/children/{student}/result")
+    ResponseEntity<ReleasedExamMark> child(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID exam,@PathVariable UUID student) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(marks.released(SchoolDirectory.subject(jwt),school,exam,student));
+    }
+}
+
+record ExamPolicy(@NotNull @DecimalMin(value="0.01") @Digits(integer=6,fraction=2) BigDecimal maximumPoints) {}
+record SaveExamMark(@NotBlank @Pattern(regexp="SCORED|ABSENT|EXEMPT") String status,
+                    @DecimalMin(value="0") @Digits(integer=6,fraction=2) BigDecimal points,
+                    @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+record ExamMarkTransition(@NotBlank @Pattern(regexp="APPROVE|RELEASE|WITHDRAW") String action,
+                         @NotNull @Min(1) @Max(9007199254740990L) Long expectedRevision,
+                         @NotNull @Min(1) @Max(9007199254740991L) Long version) {}
+record ExamMarkView(long revision,long version,Long approvedVersion,Long releasedVersion,
+                    String status,BigDecimal points,BigDecimal maximumPoints) {}
+record ReleasedExamMark(long version,String status,BigDecimal points,BigDecimal maximumPoints) {}
+record ExamMarkSession(UUID yearId,UUID classId,String state) {}
+
+@Service
+class ExamMarkService {
+    private static final String ENTER="exams.marks.enter";
+    private static final String APPROVE="exams.marks.approve";
+    private static final String PUBLISH="exams.marks.publish";
+    private static final String MANAGE="exams.manage";
+    private final JdbcClient db;
+    private final SchoolService schools;
+    private final ClassStaffService staff;
+
+    ExamMarkService(JdbcClient db,SchoolService schools,ClassStaffService staff) {
+        this.db=db; this.schools=schools; this.staff=staff;
+    }
+
+    @Transactional
+    ExamPolicy setup(String actor,UUID school,UUID exam,ExamPolicy input) {
+        var session=authorize(actor,school,exam,MANAGE);
+        if(session.state().equals("CANCELLED")) throw conflict();
+        int created=db.sql("""
+            insert into exam_mark_policy(school_id,exam_id,maximum_points) values(:school,:exam,:maximum)
+            on conflict do nothing
+            """).param("school",school).param("exam",exam).param("maximum",input.maximumPoints()).update();
+        if(created==0) throw conflict();
+        audit(actor,school,exam,null,"exams.marks.policy-created");
+        return input;
+    }
+
+    @Transactional
+    ExamMarkView read(String actor,UUID school,UUID exam,UUID student) {
+        authorize(actor,school,exam,null);
+        return view(school,exam,student,false);
+    }
+
+    @Transactional
+    ExamMarkView record(String actor,UUID school,UUID exam,UUID student,SaveExamMark input) {
+        var session=authorize(actor,school,exam,ENTER);
+        if(session.state().equals("CANCELLED")) throw conflict();
+        var maximum=key("select maximum_points from exam_mark_policy where school_id=:school and exam_id=:exam",
+            school,exam).query(BigDecimal.class).optional().orElseThrow(ExamMarkService::notFound);
+        if((input.points()!=null)!=input.status().equals("SCORED")
+                ||(input.points()!=null&&input.points().compareTo(maximum)>0))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        boolean placed=key("""
+            select exists(select 1 from student_placement where school_id=:school and year_id=:year and class_id=:class and student_id=:student)
+            """,school,exam).param("year",session.yearId()).param("class",session.classId()).param("student",student).query(Boolean.class).single();
+        if(!placed) throw notFound();
+        long previous;
+        if(input.expectedRevision()==0) {
+            int created=mark("""
+                insert into exam_mark(school_id,exam_id,year_id,class_id,student_id)
+                values(:school,:exam,:year,:class,:student) on conflict do nothing
+                """,school,exam,student).param("year",session.yearId()).param("class",session.classId()).update();
+            if(created==0) throw conflict();
+            previous=0;
+        } else {
+            var current=view(school,exam,student,true);
+            if(current.revision()!=input.expectedRevision()) throw conflict();
+            previous=current.version();
+        }
+        long next=previous+1;
+        mark("""
+            insert into exam_mark_version(school_id,exam_id,student_id,version,mark_status,points)
+            values(:school,:exam,:student,:next,:status,:points)
+            """,school,exam,student).param("next",next).param("status",input.status())
+            .param("points",input.points(),java.sql.Types.NUMERIC).update();
+        mark("""
+            update exam_mark set current_version=:next,approved_version=null,revision=revision+1
+            where school_id=:school and exam_id=:exam and student_id=:student
+            """,school,exam,student).param("next",next).update();
+        audit(actor,school,exam,student,"exams.marks.recorded");
+        return view(school,exam,student,false);
+    }
+
+    @Transactional
+    ExamMarkView transition(String actor,UUID school,UUID exam,UUID student,ExamMarkTransition input) {
+        var action=input.action();
+        var session=authorize(actor,school,exam,action.equals("APPROVE")?APPROVE:PUBLISH);
+        var current=view(school,exam,student,true);
+        if(current.revision()!=input.expectedRevision()) throw conflict();
+        String set;
+        switch(action) {
+            case "APPROVE" -> {
+                if(session.state().equals("CANCELLED")||current.version()!=input.version()||current.approvedVersion()!=null) throw conflict();
+                set="approved_version=current_version";
+            }
+            case "RELEASE" -> {
+                if(!session.state().equals("PUBLISHED")||current.version()!=input.version()
+                    ||!input.version().equals(current.approvedVersion())||input.version().equals(current.releasedVersion())) throw conflict();
+                set="released_version=approved_version";
+            }
+            case "WITHDRAW" -> {
+                if(!input.version().equals(current.releasedVersion())) throw conflict();
+                set="released_version=null";
+            }
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+        mark("update exam_mark set "+set+",revision=revision+1 where school_id=:school and exam_id=:exam and student_id=:student",
+            school,exam,student).update();
+        audit(actor,school,exam,student,"exams.marks."+action.toLowerCase(java.util.Locale.ROOT));
+        return view(school,exam,student,false);
+    }
+
+    @Transactional
+    ReleasedExamMark released(String actor,UUID school,UUID exam,UUID child) {
+        schools.scope(school);
+        SchoolModuleService.lock(db,school,"exams",true);
+        String link=child==null
+            ? " and exists(select 1 from student_account a where a.school_id=m.school_id and a.student_id=m.student_id and a.subject=:actor and a.revoked_at is null)"
+            : " and m.student_id=:student and exists(select 1 from guardian_relationship a where a.school_id=m.school_id and a.student_id=m.student_id and a.subject=:actor and a.revoked_at is null)";
+        var query=key("""
+            select v.version,v.mark_status as status,v.points,p.maximum_points
+            from exam_mark m join exam_session e on e.school_id=m.school_id and e.id=m.exam_id
+            join exam_mark_policy p on p.school_id=m.school_id and p.exam_id=m.exam_id
+            join exam_mark_version v on v.school_id=m.school_id and v.exam_id=m.exam_id and v.student_id=m.student_id and v.version=m.released_version
+            join school s on s.id=m.school_id and s.active
+            join school_membership member on member.school_id=m.school_id and member.subject=:actor and member.active
+            join school_module_catalog module on module.module_key='exams'
+            left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+            where m.school_id=:school and m.exam_id=:exam and e.state='PUBLISHED'
+                and coalesce(setting.enabled,module.default_enabled)
+            """+link,school,exam).param("actor",actor);
+        if(child!=null) query.param("student",child);
+        return query.query(ReleasedExamMark.class).optional().orElseThrow(ExamMarkService::notFound);
+    }
+
+    private ExamMarkSession authorize(String actor,UUID school,UUID exam,String permission) {
+        schools.scope(school);
+        checkPermission(actor,school,permission);
+        SchoolModuleService.lock(db,school,"exams",true);
+        checkPermission(actor,school,permission);
+        var session=key("select year_id,class_id,state from exam_session where school_id=:school and id=:exam for share",
+            school,exam).query(ExamMarkSession.class).optional().orElseThrow(ExamMarkService::notFound);
+        if(!schools.hasPermission(actor,school,MANAGE)) {
+            ClassStaffService.scopedLock(db,school,session.yearId(),session.classId(),actor,true);
+            if(!staff.assigned(actor,school,session.yearId(),session.classId(),false)) throw notFound();
+        }
+        return session;
+    }
+
+    private void checkPermission(String actor,UUID school,String permission) {
+        if(permission!=null) schools.require(actor,school,permission);
+        else if(!schools.hasPermission(actor,school,ENTER)&&!schools.hasPermission(actor,school,APPROVE)
+                &&!schools.hasPermission(actor,school,PUBLISH)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    }
+
+    private ExamMarkView view(UUID school,UUID exam,UUID student,boolean lock) {
+        return mark("""
+            select m.revision,v.version,m.approved_version,m.released_version,v.mark_status as status,v.points,p.maximum_points
+            from exam_mark m join exam_mark_version v on v.school_id=m.school_id and v.exam_id=m.exam_id and v.student_id=m.student_id and v.version=m.current_version
+            join exam_mark_policy p on p.school_id=m.school_id and p.exam_id=m.exam_id
+            where m.school_id=:school and m.exam_id=:exam and m.student_id=:student
+            """+(lock?" for update of m":""),school,exam,student).query(ExamMarkView.class).optional().orElseThrow(ExamMarkService::notFound);
+    }
+
+    private JdbcClient.StatementSpec key(String sql,UUID school,UUID exam) {
+        return db.sql(sql).param("school",school).param("exam",exam);
+    }
+
+    private JdbcClient.StatementSpec mark(String sql,UUID school,UUID exam,UUID student) {
+        return key(sql,school,exam).param("student",student);
+    }
+
+    private void audit(String actor,UUID school,UUID exam,UUID student,String verb) {
+        db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
+            values(:audit,:school,:actor,:verb,:exam,:student)
+            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
+            .param("verb",verb).param("exam",exam).param("student",student,java.sql.Types.OTHER).update();
+    }
+
+    private static ResponseStatusException conflict() { return new ResponseStatusException(HttpStatus.CONFLICT); }
+    private static ResponseStatusException notFound() { return new ResponseStatusException(HttpStatus.NOT_FOUND); }
+}

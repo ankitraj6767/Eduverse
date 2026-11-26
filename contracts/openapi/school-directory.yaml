@@ -2047,6 +2047,120 @@ paths:
             application/json:
               schema: {type: array, items: {$ref: '#/components/schemas/PersonalExamSession'}}
         '403': {description: Active membership required or exams module disabled}
+  /api/v1/schools/{school}/exam-sessions/{exam}/mark-policy:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: exam, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: defineExamMarkPolicy
+      description: A school examination manager sets a single immutable maximum before any marks are recorded.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExamMarkPolicy'}
+      responses:
+        '201':
+          description: ExamMarkPolicy
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExamMarkPolicy'}
+        '400': {description: Invalid status, maximum, score or numeric precision}
+        '403': {description: Missing capability or module access}
+        '404': {description: No matching visible record}
+        '409': {description: Revision changed or transition is not allowed}
+  /api/v1/schools/{school}/exam-sessions/{exam}/students/{student}/mark:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: exam, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readExamStudentMark
+      description: Returns current staff-visible mark revision with assigned-class or school-level exam scope.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: ExamMarkView
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExamMarkView'}
+        '403': {description: Missing capability or module access}
+        '404': {description: No matching visible record}
+    put:
+      operationId: recordExamStudentMark
+      description: Requires mark-entry permission and scope. Recording a correction creates a new immutable version and does not publish it.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SaveExamMark'}
+      responses:
+        '200':
+          description: ExamMarkView
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExamMarkView'}
+        '400': {description: Invalid status, maximum, score or numeric precision}
+        '403': {description: Missing capability or module access}
+        '404': {description: No matching visible record}
+        '409': {description: Revision changed or transition is not allowed}
+  /api/v1/schools/{school}/exam-sessions/{exam}/students/{student}/mark/state:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: exam, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: changeExamStudentMarkState
+      description: Requires the separate approval or publication grant and exact revision and version. Withdraw explicitly identifies the currently released version.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExamMarkTransition'}
+      responses:
+        '200':
+          description: ExamMarkView
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExamMarkView'}
+        '400': {description: Invalid status, maximum, score or numeric precision}
+        '403': {description: Missing capability or module access}
+        '404': {description: No matching visible record}
+        '409': {description: Revision changed or transition is not allowed}
+  /api/v1/schools/{school}/my-exams/{exam}/result:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: exam, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readOwnReleasedExamMark
+      description: Returns only the released mark for the current actively linked student and a still-published exam.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: ReleasedExamMark
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReleasedExamMark'}
+        '404': {description: No matching visible record}
+  /api/v1/schools/{school}/my-exams/{exam}/children/{student}/result:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: exam, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readLinkedChildReleasedExamMark
+      description: Returns only the released mark for the exact child linked to this guardian and a still-published exam.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: ReleasedExamMark
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReleasedExamMark'}
+        '404': {description: No matching visible record}
 components:
   requestBodies:
     RoleMembership:
@@ -2439,6 +2553,42 @@ components:
             subjectId: {type: string, format: uuid}
             state: {type: string, enum: [DRAFT, PUBLISHED, CANCELLED]}
             revision: {type: integer, minimum: 0, maximum: 9007199254740991}
+    ExamMarkPolicy:
+      type: object
+      required: [maximumPoints]
+      properties:
+        maximumPoints: {type: number, minimum: 0.01, maximum: 999999.99, multipleOf: 0.01}
+    SaveExamMark:
+      type: object
+      required: [status, expectedRevision]
+      properties:
+        status: {type: string, enum: [SCORED, ABSENT, EXEMPT]}
+        points: {type: [number, 'null'], minimum: 0, maximum: 999999.99, multipleOf: 0.01}
+        expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
+    ExamMarkTransition:
+      type: object
+      required: [action, expectedRevision, version]
+      properties:
+        action: {type: string, enum: [APPROVE, RELEASE, WITHDRAW]}
+        expectedRevision: {type: integer, minimum: 1, maximum: 9007199254740990}
+        version: {type: integer, minimum: 1, maximum: 9007199254740991}
+    ReleasedExamMark:
+      type: object
+      required: [version, status, maximumPoints]
+      properties:
+        version: {type: integer, minimum: 1, maximum: 9007199254740991}
+        status: {type: string, enum: [SCORED, ABSENT, EXEMPT]}
+        points: {type: [number, 'null'], minimum: 0, maximum: 999999.99, multipleOf: 0.01}
+        maximumPoints: {type: number, minimum: 0.01, maximum: 999999.99, multipleOf: 0.01}
+    ExamMarkView:
+      allOf:
+        - {$ref: '#/components/schemas/ReleasedExamMark'}
+        - type: object
+          required: [revision]
+          properties:
+            revision: {type: integer, minimum: 1, maximum: 9007199254740991}
+            approvedVersion: {type: [integer, 'null'], minimum: 1, maximum: 9007199254740991}
+            releasedVersion: {type: [integer, 'null'], minimum: 1, maximum: 9007199254740991}
     ModuleSetting:
       type: object
       required: [key, enabled, revision]
