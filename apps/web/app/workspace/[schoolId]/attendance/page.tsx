@@ -5,6 +5,8 @@ import { academicClasses, academicYears, ApiError, attendanceRoster, DIRECTORY_L
 import { ATTENDANCE_MANAGE, attendanceDateSchema, attendanceStatusLabels, canAccessAttendance } from '../../../../lib/attendance-contracts';
 import { sessionToken } from '../../../../lib/auth';
 import { cursorSchema, schoolIdSchema } from '../../../../lib/contracts';
+import { maybeAttendanceCorrectionCapabilities } from '../../../../lib/attendance-correction-api';
+import { CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionsUrl } from '../../../../lib/attendance-correction-contracts';
 import { EduverseMark } from '../../../mark';
 import { MarkEditor } from './row';
 
@@ -45,6 +47,9 @@ export default async function ClassAttendance({ params, searchParams }: {
   const inYear = parsed.success && parsed.data >= year.startsOn && parsed.data <= year.endsOn;
   const date = inYear ? parsed.data : null;
   const roster = date ? await checked(attendanceRoster(token, school.id, year.id, classRecord.id, date, cursor.data)) : [];
+  const scope = date ? { schoolId: school.id, yearId: year.id, classId: classRecord.id, date } : null;
+  const correctionOptions = scope && [CORRECTIONS_REQUEST, CORRECTIONS_DECIDE].some((key) => school.permissions.includes(key)) ?
+    await checked(maybeAttendanceCorrectionCapabilities(token, scope)) : null;
   const pageRows = roster.slice(0, DIRECTORY_LIMIT);
   const canMark = school.permissions.includes(ATTENDANCE_MANAGE);
   const classQuery = { year: year.id, class: classRecord.id };
@@ -75,13 +80,15 @@ export default async function ClassAttendance({ params, searchParams }: {
 
       {date && <section className="panel attendance-roster" aria-labelledby="attendance-heading">
         <h2 id="attendance-heading">Attendance for <time dateTime={date}>{date}</time></h2>
+        {scope && correctionOptions && <p><a className="button secondary" href={correctionsUrl(scope)}>Attendance corrections</a></p>}
+        {correctionOptions?.requiresApprovalForExisting && <p className="hint">Existing marks require an approved correction. New marks still use the attendance form.</p>}
         {!school.permissions.includes(ATTENDANCE_MANAGE) && <p className="hint">Your account can view attendance but cannot edit it.</p>}
         {pageRows.length ? <ul className="attendance-list">{pageRows.map((row) => {
           const mark = row.status === null ? undefined : { studentId: row.studentId, status: row.status, revision: row.revision };
           return <li key={row.studentId}>
             <div><strong>{row.displayName}</strong><p className="hint">Student number: {row.studentNumber}</p></div>
             <div><p className="attendance-status">{mark ? attendanceStatusLabels[mark.status] : 'Not marked'}</p>
-              {canMark && <MarkEditor key={date + ':' + row.studentId} studentName={row.displayName + ' (' + row.studentNumber + ')'}
+              {canMark && (!mark || !correctionOptions?.requiresApprovalForExisting) && <MarkEditor key={date + ':' + row.studentId} studentName={row.displayName + ' (' + row.studentNumber + ')'}
                 context={{ schoolId: school.id, yearId: year.id, classId: classRecord.id, date, studentId: row.studentId }} current={mark} />}
             </div>
           </li>;

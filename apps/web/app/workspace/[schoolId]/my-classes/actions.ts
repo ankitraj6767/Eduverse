@@ -5,6 +5,7 @@ import { headers } from 'next/headers';
 import { ApiError, markAttendance, memberships } from '../../../../lib/api';
 import { assignedClasses } from '../../../../lib/assigned-class-api';
 import { attendanceDateSchema, attendanceInputSchema, type AttendanceMark } from '../../../../lib/attendance-contracts';
+import { CORRECTIONS_REQUEST } from '../../../../lib/attendance-correction-contracts';
 import { appOrigin, sessionToken } from '../../../../lib/auth';
 import { schoolIdSchema } from '../../../../lib/contracts';
 
@@ -21,8 +22,11 @@ export async function saveAssignedMark(context: AssignedMarkContext, form: FormD
   if (!input.success) return fail('Choose an attendance status and try again.');
   const token = await sessionToken();
   if (!token) return fail('Sign in again before saving a mark.');
+  let canRequestCorrection = false;
   try {
-    if (!(await memberships(token)).some(({ id }) => id === schoolId)) return fail('School workspace not available.');
+    const school = (await memberships(token)).find(({ id }) => id === schoolId);
+    if (!school) return fail('School workspace not available.');
+    canRequestCorrection = school.permissions.includes(CORRECTIONS_REQUEST);
     const group = (await assignedClasses(token, schoolId)).find((item) => item.yearId === yearId && item.classId === classId);
     if (!group?.attendanceAvailable || !group.canMarkAttendance) return fail('You do not have permission to mark attendance for this class.');
     if (date < group.startsOn || date > group.endsOn) return fail('Choose a date within this academic year.');
@@ -38,6 +42,9 @@ export async function saveAssignedMark(context: AssignedMarkContext, form: FormD
       if (error.status === 403) return fail('Attendance is not available for your class assignment.');
       if (error.status === 404) return fail('The class or roster entry is no longer available.');
       if (error.status === 400) return fail('Marks must be within the academic year and cannot be for a future date in the school’s time zone.');
+      if (error.status === 423) return fail('Attendance marking is closed for this day.');
+      if (error.status === 422) return fail('This school requires an approved correction to change recorded attendance. ' +
+        (canRequestCorrection ? 'Use Attendance corrections.' : 'Ask an administrator for correction access.'));
       if (error.status === 409) return { kind: 'conflict', message: 'Another editor changed this mark. Your selection was not saved. Reload before trying again.' };
     }
     return fail('We could not confirm the mark. Reload attendance before trying again.');

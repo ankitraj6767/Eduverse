@@ -1,0 +1,97 @@
+import { expect as standardExpect, test, type Page } from '@playwright/test';
+
+const expect = standardExpect.configure({ timeout: 20_000 });
+test.describe.configure({ timeout: 120_000 });
+
+const school = '/workspace/4b015a56-bceb-48ae-bdcd-536e529ee9e6';
+const year = 'dc8631a2-0982-43d0-aa14-5c945dbfb16b';
+const group = '77ffbbe7-bd89-4554-802e-ea34ea4715fa';
+const date = '2025-07-10';
+const studentId = 'f4140406-c255-4030-832e-9e09760a5dbc';
+const query = new URLSearchParams({ year, class: group, date });
+const attendance = school + '/attendance?' + query;
+const corrections = school + '/attendance/corrections?' + query;
+const control = 'http://127.0.0.1:8024/health/attendance-corrections';
+async function login(page: Page) {
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+}
+async function requestCorrection(page: Page, status: string, text: string) {
+  await page.goto(corrections);
+  await page.getByRole('link', { name: 'Request correction for Synthetic Learner' }).click();
+  const form = page.getByRole('form', { name: 'Request attendance correction' });
+  await expect(form.getByLabel('Proposed attendance status')).toBeEnabled();
+  await form.getByLabel('Proposed attendance status').selectOption(status);
+  await form.getByLabel('Request reason').fill(text);
+  await form.getByRole('button', { name: 'Submit correction request' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'The official attendance mark did not change.' })).toBeVisible();
+}
+async function decide(page: Page, decision: string, reason: string) {
+  const form = page.getByRole('form', { name: 'Decide correction for Synthetic Learner' });
+  await expect(form.getByRole('combobox', { name: 'Decision', exact: true })).toBeEnabled();
+  await form.getByRole('combobox', { name: 'Decision', exact: true }).selectOption(decision);
+  await form.getByLabel('Decision reason').fill(reason);
+  await form.getByRole('checkbox').check();
+  await form.getByRole('button', { name: 'Save decision' }).click();
+}
+test('existing marks follow independent correction review; request and reject leave the mark untouched', async ({ page, browser, baseURL, request }) => {
+  expect((await request.post(control, { data: { reset: true } })).ok()).toBeTruthy();
+  await login(page);
+  await page.goto(attendance);
+  await expect(page.getByText('Existing marks require an approved correction.', { exact: false })).toBeVisible();
+  const marked = page.getByRole('listitem').filter({ hasText: 'Synthetic Learner' });
+  await expect(marked.getByRole('form')).toHaveCount(0);
+  await expect(page.getByRole('listitem').filter({ hasText: 'Fixture Roster Member 01' }).getByRole('form')).toHaveCount(1);
+  await page.getByRole('link', { name: 'Attendance corrections' }).click();
+  await expect(page.getByRole('heading', { name: 'Attendance corrections' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Request correction for Fixture Roster Member 01' })).toHaveCount(0);
+  expect((await page.goto(corrections + '&student=03f72457-534a-4a78-9173-aa975debdaff'))?.status()).toBe(404);
+  expect((await page.goto(corrections.replace(date, '2027-07-10')))?.status()).toBe(404);
+
+  const reviewerContext = await browser.newContext({ baseURL });
+  try {
+    await reviewerContext.addCookies([{ name: 'fixture-correction-reviewer', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+    const reviewer = await reviewerContext.newPage();
+    await login(reviewer);
+    await requestCorrection(page, 'PRESENT', '<em>Roster clarification</em>');
+    await expect(page.getByRole('form', { name: 'Decide correction for Synthetic Learner' })).toHaveCount(0);
+    await expect(page.getByText('Another authorized staff member must review this request.')).toBeVisible();
+    expect(await (await request.get(control)).json()).toMatchObject({ status: 'ABSENT', revision: 1 });
+    await reviewer.goto(corrections);
+    await expect(reviewer.getByRole('heading', { name: 'Request a correction' })).toHaveCount(0);
+    expect((await reviewer.goto(corrections + '&student=' + studentId))?.status()).toBe(404);
+    await reviewer.goto(corrections);
+    await expect(reviewer.getByText('<em>Roster clarification</em>', { exact: true })).toBeVisible();
+    await expect(reviewer.locator('em', { hasText: 'Roster clarification' })).toHaveCount(0);
+    await decide(reviewer, 'REJECT', 'Original mark verified.');
+    await expect(reviewer.getByRole('status').filter({ hasText: 'Correction rejected.' })).toBeVisible();
+    expect(await (await request.get(control)).json()).toMatchObject({ status: 'ABSENT', revision: 1 });
+
+    await requestCorrection(page, 'PRESENT', 'New evidence reviewed.');
+    await reviewer.reload();
+    await decide(reviewer, 'APPROVE', 'Attendance check independently confirmed.');
+    await expect(reviewer.getByRole('status').filter({ hasText: 'applied to the official attendance mark.' })).toBeVisible();
+    expect(await (await request.get(control)).json()).toMatchObject({ status: 'PRESENT', revision: 2 });
+    await reviewer.setViewportSize({ width: 320, height: 780 });
+    expect(await reviewer.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  } finally { await reviewerContext.close(); }
+});
+test('approval cannot overwrite a newer official mark; stale decision offers a reload', async ({ page, browser, baseURL, request }) => {
+  expect((await request.post(control, { data: { reset: true } })).ok()).toBeTruthy();
+  await login(page);
+  await requestCorrection(page, 'EXCUSED', 'Review candidate before replacement.');
+  const reviewerContext = await browser.newContext({ baseURL });
+  try {
+    await reviewerContext.addCookies([{ name: 'fixture-correction-reviewer', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+    const reviewer = await reviewerContext.newPage();
+    await login(reviewer);
+    await reviewer.goto(corrections);
+    expect((await request.post(control, { data: { status: 'LATE' } })).ok()).toBeTruthy();
+    await decide(reviewer, 'APPROVE', 'I reviewed the initial mark.');
+    await expect(reviewer.getByRole('alert').filter({ hasText: 'The mark or request changed' })).toBeVisible();
+    await expect(reviewer.getByRole('button', { name: 'Save decision' })).toBeDisabled();
+    await expect(reviewer.getByRole('button', { name: 'Reload current attendance' })).toBeVisible();
+    expect(await (await request.get(control)).json()).toMatchObject({ status: 'LATE', revision: 2 });
+  } finally { await reviewerContext.close(); }
+});

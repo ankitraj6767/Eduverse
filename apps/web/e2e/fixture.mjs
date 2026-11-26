@@ -183,6 +183,19 @@ const fixtureMarkExams = [
 }));
 const placements = new Map([[seedYear + ':f4140406-c255-4030-832e-9e09760a5dbc', seedGrade]]);
 const attendanceMarks = new Map();
+const correctionReviewerToken = 'synthetic-correction-reviewer-bearer';
+const correctionsRequest = 'attendance.corrections.request';
+const correctionsDecide = 'attendance.corrections.decide';
+const correctionFixtureDay = '2025-07-10';
+const correctionFixtureStudent = 'f4140406-c255-4030-832e-9e09760a5dbc';
+const correctionFixtureKey = seedGrade + ':' + correctionFixtureDay;
+const fixtureCorrections = new Map();
+function resetCorrections() {
+  fixtureCorrections.clear();
+  attendanceMarks.set(correctionFixtureKey, new Map([[correctionFixtureStudent, { studentId: correctionFixtureStudent, status: 'ABSENT', revision: 1 }]]));
+}
+resetCorrections();
+
 const accessToken = 'synthetic-fixture-bearer';
 const reportTemplateConfigure = 'reports.cards.template';
 const reportTemplateDraft = 'reports.cards.draft';
@@ -319,6 +332,16 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
+  if (path.pathname === '/health/attendance-corrections') {
+    let mark = attendanceMarks.get(correctionFixtureKey).get(correctionFixtureStudent);
+    if (request.method === 'GET') return json(200, mark);
+    if (request.method !== 'POST') return json(405, {});
+    const body = JSON.parse(await read(request));
+    if (body.reset === true) { resetCorrections(); return json(200, { reset: true }); }
+    if (!['PRESENT','ABSENT','LATE','EXCUSED'].includes(body.status)) return json(400, {});
+    attendanceMarks.get(correctionFixtureKey).set(correctionFixtureStudent, { ...mark, status: body.status, revision: mark.revision + 1 });
+    return json(200, { updated: true });
+  }
   if (path.pathname === '/health/report-card-drafts') return json(200, reportDraftRequests);
   if (path.pathname === '/health/report-card-schedules') {
     if (request.method === 'GET') return json(200, reportScheduleCalls);
@@ -400,7 +423,8 @@ const requestHandler = async (request, response) => {
     const platform = (request.headers.cookie || '').split(/;\s*/).includes('fixture-operator=enabled');
     const family = (request.headers.cookie || '').split(/;\s*/).includes('fixture-family=enabled');
     const student = (request.headers.cookie || '').split(/;\s*/).includes('fixture-student=enabled');
-    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student });
+    const correctionReviewer = (request.headers.cookie || '').split(/;\s*/).includes('fixture-correction-reviewer=enabled');
+    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student, correctionReviewer });
     return go(callback + '?' + new URLSearchParams({ code, state: q.get('state') }));
   }
   if (path.pathname === '/token') {
@@ -419,8 +443,8 @@ const requestHandler = async (request, response) => {
     }
     const idToken = await new SignJWT({ nonce: details.nonce })
       .setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).setAudience('fixture').setIssuer(issuer)
-      .setSubject(details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
-    return json(200, { access_token: details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
+      .setSubject(details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : details.correctionReviewer ? 'synthetic-correction-reviewer' : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    return json(200, { access_token: details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : details.correctionReviewer ? correctionReviewerToken : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
   }
   if (path.pathname === '/end-session') return go(origin + '/workspace');
   if (path.pathname === '/api/v1/public/schools/orchard') {
@@ -599,9 +623,67 @@ const requestHandler = async (request, response) => {
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-children')
     return json(200, familyReportLinked ? [{ studentId: fixtureStudentId, displayName: 'Synthetic Learner' }] : []);
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-classes') return json(200, []);
+  const correctionReviewer = request.headers.authorization === 'Bearer ' + correctionReviewerToken;
+  if (correctionReviewer && path.pathname === '/api/v1/me/schools')
+    return json(200, [{ id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [correctionsDecide] }]);
+  const correctionRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/attendance\/(\d{4}-\d{2}-\d{2})\/corrections(?:\/(capabilities|source-marks|([0-9a-f-]+)\/decision))?$/);
+  if (correctionRoute) {
+    const [, tenant, year, cls, date, operation, correctionId] = correctionRoute;
+    const canRequest = request.headers.authorization === 'Bearer ' + accessToken;
+    if (!canRequest && !correctionReviewer) return json(403, {});
+    if (tenant !== school || year !== seedYear || cls !== seedGrade) return json(404, {});
+    if (date !== correctionFixtureDay) return json(400, {});
+    const ownActor = correctionReviewer ? 'reviewer' : 'requester';
+    const page = (items, id) => {
+      const after = path.searchParams.get('after') || '';
+      const limit = Number(path.searchParams.get('limit') || '50');
+      return items.filter((row) => row[id] > after).sort((a,b) => a[id].localeCompare(b[id])).slice(0, limit);
+    };
+    const bucket = attendanceMarks.get(correctionFixtureKey);
+    const name = (studentId) => [...students.values()].find(({id}) => studentId === id)?.displayName;
+    const view = ({ actor, ...record }) => ({ ...record, canDecide: actor !== ownActor && record.state === 'PENDING' });
+    if (request.method === 'GET' && operation === 'capabilities') return json(200, {
+      canRequest, canDecide: true, requiresApprovalForExisting: true, classLabel: 'Grade 1', section: 'A', yearLabel: '2025–26',
+    });
+    if (request.method === 'GET' && operation === 'source-marks') {
+      if (!canRequest) return json(403, {});
+      return json(200, page([...bucket.values()].map((record) => ({ ...record, studentName: name(record.studentId),
+        extraNumber: 'Never expose roster metadata' })), 'studentId'));
+    }
+    if (request.method === 'GET' && !operation) return json(200, page([...fixtureCorrections.values()], 'id').map(view));
+    if (request.method === 'POST' && !operation) {
+      if (!canRequest) return json(403, {});
+      const { studentId, requestedStatus, expectedMarkRevision, reason } = JSON.parse(await read(request));
+      const mark = bucket.get(studentId);
+      if (!mark) return json(404, {});
+      if (mark.revision !== expectedMarkRevision || mark.status === requestedStatus ||
+          [...fixtureCorrections.values()].some((row) => row.studentId === studentId && row.state === 'PENDING')) return json(409, {});
+      const row = { actor: ownActor, id: crypto.randomUUID(), studentId, studentName: name(studentId), originalStatus: mark.status,
+        requestedStatus, originalRevision: mark.revision, state: 'PENDING', revision: 0, reason, decisionReason: null };
+      fixtureCorrections.set(row.id, row);
+      return json(201, view(row));
+    }
+    if (request.method === 'PUT' && correctionId) {
+      const record = fixtureCorrections.get(correctionId);
+      if (!record) return json(404, {});
+      if (record.actor === ownActor) return json(403, {});
+      const { decision, expectedRevision, reason } = JSON.parse(await read(request));
+      if (record.state !== 'PENDING' || expectedRevision !== record.revision) return json(409, {});
+      if (decision === 'APPROVE') {
+        const mark = bucket.get(record.studentId);
+        if (!mark || mark.revision !== record.originalRevision || mark.status !== record.originalStatus) return json(409, {});
+        bucket.set(record.studentId, { ...mark, status: record.requestedStatus, revision: mark.revision + 1 });
+      } else if (decision !== 'REJECT') return json(400, {});
+      record.state = decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+      record.revision = 1;
+      record.decisionReason = reason;
+      return json(200, view(record));
+    }
+    return json(405, {});
+  }
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [reportTemplateConfigure, draftPermission, reportApproverPermission, reportPublishPermission, 'fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [reportTemplateConfigure, draftPermission, reportApproverPermission, reportPublishPermission, 'fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', correctionsRequest, correctionsDecide, homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
     { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },
@@ -1155,6 +1237,7 @@ const requestHandler = async (request, response) => {
     const { expectedRevision, status } = JSON.parse(await read(request));
     if (!['PRESENT', 'ABSENT', 'LATE', 'EXCUSED'].includes(status)) return json(400, {});
     const old = bucket.get(studentId);
+    if (key === correctionFixtureKey && expectedRevision > 0) return json(422, {});
     if ((old?.revision || 0) !== expectedRevision) return json(409, {});
     const saved = { studentId, status, revision: expectedRevision + 1 };
     bucket.set(studentId, saved);

@@ -8,6 +8,8 @@ import { sessionToken } from '../../../../lib/auth';
 import { cursorSchema, schoolIdSchema } from '../../../../lib/contracts';
 import { HOMEWORK_MANAGE, HOMEWORK_READ, homeworkUrl } from '../../../../lib/homework-contracts';
 import homeworkStyles from '../homework/homework.module.css';
+import { maybeAttendanceCorrectionCapabilities } from '../../../../lib/attendance-correction-api';
+import { CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionsUrl } from '../../../../lib/attendance-correction-contracts';
 import { EduverseMark } from '../../../mark';
 import { AssignedMarkForm } from './mark-form';
 
@@ -46,6 +48,9 @@ export default async function MyClasses({ params, searchParams }: {
   const date = group && day.success && day.data >= group.startsOn && day.data <= group.endsOn ? day.data : null;
   const roster = group && query.date === undefined ? await checked(classRoster(token, school.id, group.yearId, group.classId, cursor.data)) : null;
   const marks = group && date ? await checked(attendanceRoster(token, school.id, group.yearId, group.classId, date, cursor.data)) : null;
+  const scope = group && date ? { schoolId: school.id, yearId: group.yearId, classId: group.classId, date } : null;
+  const correctionOptions = scope && [CORRECTIONS_REQUEST, CORRECTIONS_DECIDE].some((key) => school.permissions.includes(key)) ?
+    await checked(maybeAttendanceCorrectionCapabilities(token, scope)) : null;
   const next = (marks ?? roster)?.at(DIRECTORY_LIMIT - 1)?.studentNumber;
   const more = (marks ?? roster ?? []).length > DIRECTORY_LIMIT;
   const base = '/workspace/' + school.id + '/my-classes';
@@ -92,12 +97,14 @@ export default async function MyClasses({ params, searchParams }: {
       </section>}
       {group && date && marks && <section className="panel attendance-roster" aria-labelledby="assigned-attendance">
         <h2 id="assigned-attendance">Attendance for <time dateTime={date}>{date}</time></h2>
+        {scope && correctionOptions && <p><a className="button secondary" href={correctionsUrl(scope)}>Attendance corrections</a></p>}
+        {correctionOptions?.requiresApprovalForExisting && <p className="hint">Existing marks require an approved correction. New marks still use the attendance form.</p>}
         {!group.canMarkAttendance && <p className="hint">Your class assignment lets you view attendance, but not change it.</p>}
         {marks.length ? <ul className="attendance-list">{marks.slice(0, DIRECTORY_LIMIT).map((row) => {
           const mark = row.status === null ? undefined : { studentId: row.studentId, status: row.status, revision: row.revision };
           return <li key={row.studentId}><div><strong>{row.displayName}</strong><p className="hint">Student number: {row.studentNumber}</p></div>
             <div><p className="attendance-status">{mark ? attendanceStatusLabels[mark.status] : 'Not marked'}</p>
-              {group.canMarkAttendance && <AssignedMarkForm key={date + ':' + row.studentId} studentName={row.displayName + ' (' + row.studentNumber + ')'}
+              {group.canMarkAttendance && (!mark || !correctionOptions?.requiresApprovalForExisting) && <AssignedMarkForm key={date + ':' + row.studentId} studentName={row.displayName + ' (' + row.studentNumber + ')'}
                 context={{ schoolId: school.id, yearId: group.yearId, classId: group.classId, date, studentId: row.studentId }} current={mark} />}
             </div></li>;
         })}</ul> : <p className="hint">No students are listed on this page.</p>}
