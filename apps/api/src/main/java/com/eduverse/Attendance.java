@@ -99,6 +99,8 @@ class AttendanceService {
     @Transactional
     AttendanceMark mark(String actor,UUID school,UUID year,UUID classId,LocalDate date,UUID student,AttendanceInput body) {
         authorize(actor,school,year,classId,date,true,false);
+        if(SchoolCalendarService.closed(db,school,year,classId,date))
+            throw new ResponseStatusException(HttpStatus.LOCKED,"Published school calendar closure blocks direct attendance marking");
         if(body.expectedRevision()!=0&&requiresCorrectionApproval(db,school))
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"This school requires an approved correction to change a recorded mark");
         boolean onRoster=db.sql("""

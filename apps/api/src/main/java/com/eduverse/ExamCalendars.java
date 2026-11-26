@@ -106,6 +106,8 @@ class ExamCalendarService {
             """).param("school",school).param("year",body.yearId()).param("class",body.classId()).param("subject",body.subjectId())
             .query(Boolean.class).single();
         if(!exists) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if(SchoolCalendarService.closed(db,school,body.yearId(),body.classId(),body.examOn()))
+            throw new ResponseStatusException(HttpStatus.LOCKED,"Published school calendar closure blocks this exam date");
         String room=body.room()==null||body.room().isBlank()?null:body.room().strip();
         String canonical=room==null?null:room.toLowerCase(Locale.ROOT);
         if(canonical!=null && canonical.length()>100) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
@@ -133,6 +135,8 @@ class ExamCalendarService {
         access(actor,school,true);
         var existing=find(school,id);
         if(existing.state().equals("CANCELLED")) throw new ResponseStatusException(HttpStatus.CONFLICT);
+        if(body.state().equals("PUBLISHED")&&SchoolCalendarService.closed(db,school,existing.yearId(),existing.classId(),existing.examOn()))
+            throw new ResponseStatusException(HttpStatus.LOCKED,"Published school calendar closure blocks exam publication");
         int count=db.sql("""
             update exam_session set state=:state,revision=revision+1
             where school_id=:school and id=:id and state<>'CANCELLED' and revision=:expected

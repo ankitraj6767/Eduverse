@@ -314,7 +314,7 @@ class SchoolDirectoryTest {
             var s=c.createStatement()) {
             s.execute("""
                 insert into role_permission values ('%1$s','%2$s','attendance.read'),('%1$s','%2$s','attendance.manage'),
-                    ('%1$s','%2$s','attendance.corrections.decide')
+                    ('%1$s','%2$s','attendance.corrections.decide'),('%1$s','%2$s','calendar.manage')
                 """.formatted(B,MANAGER));
         }
         try {
@@ -364,11 +364,21 @@ class SchoolDirectoryTest {
                 assertThat(rs.getLong(1)).isEqualTo(2);
             }
             verifyAttendanceCorrections(roster,student,year,cohort,admin);
+            String calendar="/api/v1/schools/"+B+"/calendar-events";
+            String closure=id(mvc.perform(post(calendar).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                   {"yearId":"%s","title":"Synthetic closure","kind":"CLOSURE","startsOn":"2025-01-20","endsOn":"2025-01-20"}
+                   """.formatted(year))).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            mvc.perform(put(calendar+"/"+closure+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"state\":\"PUBLISHED\",\"expectedRevision\":0}")).andExpect(status().isOk());
+            mvc.perform(put(roster+"/"+student).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"PRESENT\",\"expectedRevision\":6}")).andExpect(status().isLocked());
+            mvc.perform(get(roster).with(admin)).andExpect(jsonPath("$[0].revision").value(6));
         } finally {
             try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
                 System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
                 var s=c.createStatement()) {
-                s.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission in ('attendance.read','attendance.manage','attendance.corrections.decide')");
+                s.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission in ('attendance.read','attendance.manage','attendance.corrections.decide','calendar.manage')");
             }
         }
     }
@@ -1673,7 +1683,8 @@ class SchoolDirectoryTest {
                 insert into role_permission values ('%1$s','%2$s','exams.read'),('%1$s','%2$s','exams.manage'),('%1$s','%2$s','schools.modules.manage'),
                     ('%1$s','%2$s','exams.marks.approve'),('%1$s','%2$s','exams.marks.publish'),
                     ('%1$s','%2$s','reports.cards.template'),('%1$s','%2$s','reports.cards.draft'),
-                    ('%1$s','%2$s','reports.cards.approve'),('%1$s','%2$s','reports.cards.publish');
+                    ('%1$s','%2$s','reports.cards.approve'),('%1$s','%2$s','reports.cards.publish'),
+                    ('%1$s','%2$s','calendar.manage');
                 """.formatted(B,MANAGER));
         }
         try {
@@ -1721,10 +1732,35 @@ class SchoolDirectoryTest {
                 .content(session.replace(cls,otherClass).replace("Hall A","Hall B")))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
             String publication="{\"state\":\"PUBLISHED\",\"expectedRevision\":0}";
-            mvc.perform(put(schedule+"/"+exam+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+            String calendar=school+"/calendar-events", visible=school+"/my-calendar?from=2030-04-01&to=2030-04-30";
+            String closure="""
+                {"yearId":"%s","classId":"%s","title":"Synthetic school closure","kind":"CLOSURE","startsOn":"2030-04-15","endsOn":"2030-04-15"}
+                """.formatted(year,cls);
+            mvc.perform(get(visible).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(post(calendar).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(closure.replace("2030-04-15","2031-01-01"))).andExpect(status().isBadRequest());
+            String holiday=id(mvc.perform(post(calendar).with(admin).contentType(MediaType.APPLICATION_JSON).content(closure))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.state").value("DRAFT")).andReturn().getResponse().getContentAsString());
+            mvc.perform(get(visible).with(family)).andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(put(calendar+"/"+holiday+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
                 .content(publication)).andExpect(status().isOk());
+            mvc.perform(get(visible).with(family)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].kind").value("CLOSURE")).andExpect(jsonPath("$[0].classLabel").value("Grade six"))
+                .andExpect(jsonPath("$[0].classId").doesNotExist()).andExpect(jsonPath("$[0].studentId").doesNotExist());
+            mvc.perform(get(visible).with(entry)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(get(calendar+"?from=2030-04-01&to=2030-04-30").with(family)).andExpect(status().isForbidden());
+            mvc.perform(put(schedule+"/"+exam+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(publication)).andExpect(status().isLocked());
+            mvc.perform(post(schedule).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(session.replace("09:00","12:00").replace("10:30","13:00"))).andExpect(status().isLocked());
             mvc.perform(put(schedule+"/"+second+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
                 .content(publication)).andExpect(status().isOk());
+            mvc.perform(put(calendar+"/"+holiday+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"state\":\"CANCELLED\",\"expectedRevision\":1}")).andExpect(status().isOk());
+            mvc.perform(get(visible).with(family)).andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(put(schedule+"/"+exam+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(publication)).andExpect(status().isOk());
+            assertThat(app.queryForObject("select count(*) from school_calendar_event",Long.class)).isZero();
             mvc.perform(get(mine).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].id").value(exam)).andExpect(jsonPath("$[0].startsAt").value("09:00"))
                 .andExpect(jsonPath("$[0].studentId").doesNotExist());
@@ -1745,7 +1781,7 @@ class SchoolDirectoryTest {
                 System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
                 var sql=c.createStatement()) {
                 sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER
-                    +"' and permission in ('exams.read','exams.manage','schools.modules.manage','exams.marks.approve','exams.marks.publish','reports.cards.template','reports.cards.draft','reports.cards.approve','reports.cards.publish')");
+                    +"' and permission in ('exams.read','exams.manage','schools.modules.manage','exams.marks.approve','exams.marks.publish','reports.cards.template','reports.cards.draft','reports.cards.approve','reports.cards.publish','calendar.manage')");
             }
         }
     }

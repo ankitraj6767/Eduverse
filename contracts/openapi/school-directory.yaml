@@ -335,6 +335,7 @@ paths:
         '404': {description: Class not found or student not on its roster}
         '409': {description: Stale revision. Reload before saving again}
         '422': {description: Existing attendance records require the separate correction approval workflow at this school}
+        '423': {description: Published school calendar closure blocks this date in the selected scope}
   /api/v1/schools/{school}/members:
     parameters:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
@@ -2004,6 +2005,7 @@ paths:
         '403': {description: Not authorized or module disabled}
         '404': {description: Selected class, term, or subject not found in the academic year}
         '409': {description: Overlapping class or room schedule}
+        '423': {description: Published school calendar closure blocks this date in the selected scope}
   /api/v1/schools/{school}/exam-sessions/{id}/state:
     parameters:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
@@ -2031,6 +2033,7 @@ paths:
         '403': {description: Not authorized or module disabled}
         '404': {description: Schedule not found}
         '409': {description: Stale revision or cancelled session}
+        '423': {description: Published school calendar closure blocks this date in the selected scope}
   /api/v1/schools/{school}/my-exams:
     parameters:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
@@ -2731,6 +2734,88 @@ paths:
               schema: {type: array, items: {$ref: '#/components/schemas/AttendanceCorrectionSource'}}
         '403': {description: Not authorized or module disabled}
         '404': {description: Exact class/day context not found}
+  /api/v1/schools/{school}/calendar-events:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listStaffCalendarEvents
+      description: Requires calendar.read or calendar.manage. Shows school-wide and class drafts and events.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: from, required: true, schema: {type: string, format: date}}
+        - {in: query, name: to, required: true, schema: {type: string, format: date}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Calendar window overlapping the inclusive school-local date range
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/SchoolCalendarEvent'}}
+        '400': {description: Invalid date bounds}
+        '403': {description: No calendar access or calendar module disabled}
+    post:
+      operationId: createSchoolCalendarEvent
+      description: Creates a private school-wide or exact class calendar draft inside one academic year.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NewSchoolCalendarEvent'}
+      responses:
+        '201':
+          description: Audited scoped calendar event
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SchoolCalendarEvent'}
+        '400': {description: Invalid event range or input}
+        '403': {description: No management grant or module disabled}
+        '404': {description: Exact event or academic scope not present}
+        '409': {description: State is stale or the event is terminal}
+  /api/v1/schools/{school}/calendar-events/{id}/state:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: changeSchoolCalendarEventState
+      description: Publishes, withdraws to draft, or permanently cancels an exact revision. Published closures block new direct marks and exam creation or publication for that scope.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SchoolCalendarState'}
+      responses:
+        '200':
+          description: Audited scoped calendar event
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SchoolCalendarEvent'}
+        '400': {description: Invalid event range or input}
+        '403': {description: No management grant or module disabled}
+        '404': {description: Exact event or academic scope not present}
+        '409': {description: State is stale or the event is terminal}
+  /api/v1/schools/{school}/my-calendar:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listMyCalendarEvents
+      description: Active members see published school events plus authorized assigned or linked child class events.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: from, required: true, schema: {type: string, format: date}}
+        - {in: query, name: to, required: true, schema: {type: string, format: date}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Calendar window overlapping the inclusive school-local date range
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/PublishedSchoolCalendarEvent'}}
+        '400': {description: Invalid date bounds}
+        '403': {description: No calendar access or calendar module disabled}
 components:
   requestBodies:
     RoleMembership:
@@ -3237,6 +3322,42 @@ components:
         expectedRevision: {type: integer, const: 0}
         decision: {type: string, enum: [APPROVE, REJECT]}
         reason: {type: string, minLength: 1, maxLength: 400}
+    NewSchoolCalendarEvent:
+      type: object
+      required: [yearId, title, kind, startsOn, endsOn]
+      properties:
+        yearId: {type: string, format: uuid}
+        classId: {type: [string, 'null'], format: uuid}
+        title: {type: string, minLength: 1, maxLength: 120}
+        kind: {type: string, enum: [EVENT, CLOSURE]}
+        startsOn: {type: string, format: date}
+        endsOn: {type: string, format: date}
+    SchoolCalendarState:
+      type: object
+      required: [state, expectedRevision]
+      properties:
+        state: {type: string, enum: [DRAFT, PUBLISHED, CANCELLED]}
+        expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
+    SchoolCalendarEvent:
+      allOf:
+        - {$ref: '#/components/schemas/NewSchoolCalendarEvent'}
+        - type: object
+          required: [id, state, revision]
+          properties:
+            id: {type: string, format: uuid}
+            state: {type: string, enum: [DRAFT, PUBLISHED, CANCELLED]}
+            revision: {type: integer, minimum: 0, maximum: 9007199254740991}
+    PublishedSchoolCalendarEvent:
+      type: object
+      required: [id, title, kind, startsOn, endsOn]
+      properties:
+        id: {type: string, format: uuid}
+        title: {type: string, maxLength: 120}
+        kind: {type: string, enum: [EVENT, CLOSURE]}
+        startsOn: {type: string, format: date}
+        endsOn: {type: string, format: date}
+        classLabel: {type: [string, 'null']}
+        section: {type: [string, 'null']}
     AttendanceCorrectionCapabilities:
       type: object
       required: [canRequest, canDecide, requiresApprovalForExisting, classLabel, section, yearLabel]
