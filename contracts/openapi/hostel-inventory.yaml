@@ -1,0 +1,727 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private hostel inventory
+  version: 0.1.0
+  description: Default-off staff inventory only. Active membership and hostel.inventory.read
+    are required for reads; hostel.inventory.manage independently permits writes. By default
+    only active rows in active ancestry are visible. Wrong school/ancestry and hidden rows return
+    not found after authorization. No student assignment, occupancy, personal data, or public
+    endpoints are provided. Inventory labels are for building and room names, not people.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/hostel/inventory-capabilities:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    get:
+      operationId: getHostelInventoryCapabilities
+      summary: Check independent private hostel inventory permissions
+      description: Requires either hostel.inventory.read or hostel.inventory.manage for an active
+        school membership. Disabled modules return 403.
+      responses:
+        '200':
+          description: Authorized no-store inventory result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostelInventoryCapabilities'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/schools/{school}/hostel/buildings:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    get:
+      operationId: listHostelBuildings
+      summary: List exact private hostel buildings
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/After'
+      - $ref: '#/components/parameters/IncludeInactive'
+      responses:
+        '200':
+          description: Authorized no-store inventory result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/HostelBuilding'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: createHostelBuilding
+      summary: Create an active hostel building
+      description: Code is unique in the exact school, including inactive records. New records
+        start at revision 0.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewHostelBuilding'
+      responses:
+        '201':
+          description: Authorized no-store inventory result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostelBuilding'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/hostel/buildings/{building}:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Building'
+    get:
+      operationId: getHostelBuilding
+      summary: Read the exact private hostel building
+      parameters:
+      - $ref: '#/components/parameters/IncludeInactive'
+      responses:
+        '200':
+          description: Authorized no-store inventory result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostelBuilding'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: saveHostelBuilding
+      summary: Update the exact hostel building
+      description: Code cannot change. Deactivation hides descendants in active-only browsing
+        without modifying their own flags. An accepted write increments revision by one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveHostelBuilding'
+      responses:
+        '200':
+          description: Authorized no-store inventory result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostelBuilding'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/hostel/buildings/{building}/rooms:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Building'
+    get:
+      operationId: listHostelRooms
+      summary: List exact private hostel rooms
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/After'
+      - $ref: '#/components/parameters/IncludeInactive'
+      responses:
+        '200':
+          description: Authorized no-store inventory result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/HostelRoom'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createHostelRoom
+      summary: Create an active hostel room
+      description: Code is unique in the exact building, including inactive records. New records
+        start at revision 0. The building must be active.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewHostelRoom'
+      responses:
+        '201':
+          description: Authorized no-store inventory result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostelRoom'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/hostel/buildings/{building}/rooms/{room}:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Building'
+    - $ref: '#/components/parameters/Room'
+    get:
+      operationId: getHostelRoom
+      summary: Read the exact private hostel room
+      parameters:
+      - $ref: '#/components/parameters/IncludeInactive'
+      responses:
+        '200':
+          description: Authorized no-store inventory result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostelRoom'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: saveHostelRoom
+      summary: Update the exact hostel room
+      description: Code and building cannot change. Building must be active. Capacity cannot
+        fall below the number of active beds. Deactivation hides descendants in active-only browsing
+        without modifying them. An accepted write increments revision by one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveHostelRoom'
+      responses:
+        '200':
+          description: Authorized no-store inventory result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostelRoom'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/hostel/buildings/{building}/rooms/{room}/beds:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Building'
+    - $ref: '#/components/parameters/Room'
+    get:
+      operationId: listHostelBeds
+      summary: List exact private hostel beds
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/After'
+      - $ref: '#/components/parameters/IncludeInactive'
+      responses:
+        '200':
+          description: Authorized no-store inventory result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/HostelBed'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createHostelBed
+      summary: Create an active hostel bed
+      description: Code is unique in the exact room, including inactive records. New records
+        start at revision 0. Both ancestors must be active and the room must have unused active-bed
+        capacity.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewHostelBed'
+      responses:
+        '201':
+          description: Authorized no-store inventory result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostelBed'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/hostel/buildings/{building}/rooms/{room}/beds/{bed}:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Building'
+    - $ref: '#/components/parameters/Room'
+    - $ref: '#/components/parameters/Bed'
+    get:
+      operationId: getHostelBed
+      summary: Read the exact private hostel bed
+      parameters:
+      - $ref: '#/components/parameters/IncludeInactive'
+      responses:
+        '200':
+          description: Authorized no-store inventory result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostelBed'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: saveHostelBed
+      summary: Update the exact hostel bed
+      description: Code and ancestry cannot change. Both ancestors must be active. Reactivation
+        needs unused active-bed capacity. An accepted write increments revision by one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveHostelBed'
+      responses:
+        '200':
+          description: Authorized no-store inventory result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostelBed'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    School:
+      in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Building:
+      in: path
+      name: building
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Room:
+      in: path
+      name: room
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Bed:
+      in: path
+      name: bed
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Limit:
+      in: query
+      name: limit
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 40
+    After:
+      in: query
+      name: after
+      description: Exclusive UUID keyset; pass the final ID to the same collection and visibility
+        filter for the next page. Rows are in ascending database UUID order.
+      schema:
+        type: string
+        format: uuid
+    IncludeInactive:
+      in: query
+      name: includeInactive
+      description: Include rows with inactive flags or ancestors. True requires both read and
+        manage.
+      schema:
+        type: boolean
+        default: false
+  schemas:
+    HostelInventoryCapabilities:
+      type: object
+      required:
+      - canRead
+      - canManage
+      properties:
+        canRead:
+          type: boolean
+        canManage:
+          type: boolean
+      additionalProperties: false
+    HostelBuilding:
+      type: object
+      required:
+      - id
+      - code
+      - label
+      - active
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          pattern: ^[A-Z0-9][A-Z0-9_-]{0,31}$
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Trimmed; control characters are not allowed.
+        active:
+          type: boolean
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          format: int64
+      additionalProperties: false
+    NewHostelBuilding:
+      type: object
+      required:
+      - code
+      - label
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 32
+          description: The trimmed value is ASCII alphanumeric first, then ASCII letters, digits,
+            underscores or hyphens. Stored uppercase and immutable.
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Trimmed; control characters are not allowed.
+    SaveHostelBuilding:
+      type: object
+      required:
+      - label
+      - active
+      - expectedRevision
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Trimmed; control characters are not allowed.
+        active:
+          type: boolean
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+          format: int64
+    HostelRoom:
+      type: object
+      required:
+      - id
+      - buildingId
+      - code
+      - label
+      - floorLabel
+      - capacity
+      - active
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        buildingId:
+          type: string
+          format: uuid
+        code:
+          type: string
+          pattern: ^[A-Z0-9][A-Z0-9_-]{0,31}$
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Trimmed; control characters are not allowed.
+        floorLabel:
+          type: string
+          minLength: 1
+          maxLength: 40
+          description: Trimmed; control characters are not allowed.
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 30
+        active:
+          type: boolean
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          format: int64
+      additionalProperties: false
+    NewHostelRoom:
+      type: object
+      required:
+      - code
+      - label
+      - floorLabel
+      - capacity
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 32
+          description: The trimmed value is ASCII alphanumeric first, then ASCII letters, digits,
+            underscores or hyphens. Stored uppercase and immutable.
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Trimmed; control characters are not allowed.
+        floorLabel:
+          type: string
+          minLength: 1
+          maxLength: 40
+          description: Trimmed; control characters are not allowed.
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 30
+    SaveHostelRoom:
+      type: object
+      required:
+      - label
+      - floorLabel
+      - capacity
+      - active
+      - expectedRevision
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Trimmed; control characters are not allowed.
+        floorLabel:
+          type: string
+          minLength: 1
+          maxLength: 40
+          description: Trimmed; control characters are not allowed.
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 30
+        active:
+          type: boolean
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+          format: int64
+    HostelBed:
+      type: object
+      required:
+      - id
+      - buildingId
+      - roomId
+      - code
+      - active
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        buildingId:
+          type: string
+          format: uuid
+        roomId:
+          type: string
+          format: uuid
+        code:
+          type: string
+          pattern: ^[A-Z0-9][A-Z0-9_-]{0,31}$
+        active:
+          type: boolean
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          format: int64
+      additionalProperties: false
+    NewHostelBed:
+      type: object
+      required:
+      - code
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 32
+          description: The trimmed value is ASCII alphanumeric first, then ASCII letters, digits,
+            underscores or hyphens. Stored uppercase and immutable.
+    SaveHostelBed:
+      type: object
+      required:
+      - active
+      - expectedRevision
+      properties:
+        active:
+          type: boolean
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+          format: int64
+  responses:
+    Invalid:
+      description: Invalid input or pagination.
+    Unauthenticated:
+      description: Missing or invalid authentication.
+    Forbidden:
+      description: Module disabled, inactive or missing membership, or required permission absent.
+    NotFound:
+      description: An exact requested ancestor or record is not visible in this school and scope.
+    Conflict:
+      description: Stale revision, duplicate code in scope, inactive ancestor or capacity constraint.
