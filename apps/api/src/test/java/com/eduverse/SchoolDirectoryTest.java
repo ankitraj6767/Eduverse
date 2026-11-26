@@ -73,6 +73,8 @@ class SchoolDirectoryTest {
                 values ('%s','%s','schools.roles.manage'),('%s','%s','students.read');
                 insert into membership_role values ('%s','role-manager','%s');
                 """.formatted(C,C,MANAGER,C,MANAGER,C,MANAGER,C,MANAGER));
+            s.execute("insert into school_membership(school_id,subject) values ('"+C+"','role-recipient')");
+
         }
     }
 
@@ -173,5 +175,32 @@ class SchoolDirectoryTest {
             .andExpect(jsonPath("$.revision").value(1));
         mvc.perform(put("/api/v1/schools/{school}/roles/{role}",C,id).with(manager)
             .contentType(MediaType.APPLICATION_JSON).content(edit)).andExpect(status().isConflict());
+    }
+
+    @Test
+    void grantAndRevokeOnlyAuthorizedExistingMemberships() throws Exception {
+        var manager=jwt().jwt(j->j.subject("role-manager"));
+        var recipient=jwt().jwt(j->j.subject("role-recipient"));
+        String path="/api/v1/schools/{school}/roles/{role}/members";
+        String target="""
+            {"subject":"role-recipient"}
+            """;
+        var create=mvc.perform(post("/api/v1/schools/{school}/roles",C).with(manager)
+            .contentType(MediaType.APPLICATION_JSON).content("""
+              {"label":"Second catalog reader","permissions":["students.read"]}
+              """)).andExpect(status().isCreated()).andReturn();
+        var id=new com.fasterxml.jackson.databind.ObjectMapper().readTree(create.getResponse().getContentAsString())
+            .get("id").asText();
+        mvc.perform(put(path,C,id).with(manager).contentType(MediaType.APPLICATION_JSON)
+            .content(target.replace("role-recipient","other"))).andExpect(status().isNotFound());
+        mvc.perform(put(path,C,MANAGER).with(manager).contentType(MediaType.APPLICATION_JSON)
+            .content(target)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/schools/{id}/students",C).with(recipient)).andExpect(status().isForbidden());
+        for(int i=0;i<2;i++) mvc.perform(put(path,C,id).with(manager)
+            .contentType(MediaType.APPLICATION_JSON).content(target)).andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/schools/{id}/students",C).with(recipient)).andExpect(status().isOk());
+        for(int i=0;i<2;i++) mvc.perform(delete(path,C,id).with(manager)
+            .contentType(MediaType.APPLICATION_JSON).content(target)).andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/schools/{id}/students",C).with(recipient)).andExpect(status().isForbidden());
     }
 }

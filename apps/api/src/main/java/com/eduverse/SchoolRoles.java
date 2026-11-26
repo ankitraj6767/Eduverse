@@ -52,8 +52,23 @@ class SchoolRoles {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Role label already exists");
         }
     }
+    @PutMapping("/{role}/members")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void assign(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID role,
+                @Valid @RequestBody RoleMember body) {
+        roles.changeAssignment(SchoolDirectory.subject(jwt),school,role,body.subject(),true);
+    }
+
+    @DeleteMapping("/{role}/members")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void unassign(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID role,
+                  @Valid @RequestBody RoleMember body) {
+        roles.changeAssignment(SchoolDirectory.subject(jwt),school,role,body.subject(),false);
+    }
+
 }
 
+record RoleMember(@NotBlank @Size(max=255) String subject) {}
 record RoleRecord(UUID id,String label,List<String> permissions,long revision) {}
 record NewRole(@NotBlank @Size(max=100) String label,
                @NotNull @Size(max=3) List<@NotBlank @Size(max=80) String> permissions) {}
@@ -86,10 +101,7 @@ class SchoolRoleService {
 
     @Transactional
     RoleRecord save(String subject,UUID school,UUID role,String label,List<String> values,Long expected) {
-        schoolService.require(subject,school,MANAGE);
-        db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as tenant_lock")
-            .param("key","roles:"+school).query(Integer.class).single();
-        schoolService.require(subject,school,MANAGE);
+        manageLocked(subject,school);
         Set<String> requested=new HashSet<>(values);
         if (requested.size()!=values.size() || !DELEGABLE.containsAll(requested)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Unknown, duplicate or non-delegable permission");
@@ -127,6 +139,42 @@ class SchoolRoleService {
             """).param("audit",UUID.randomUUID()).param("school",school).param("subject",subject)
             .param("action",create?"school.role.created":"school.role.updated").param("id",id).update();
         return new RoleRecord(id,label.strip(),requested.stream().sorted().toList(),revision);
+    }
+
+    @Transactional
+    void changeAssignment(String actor,UUID school,UUID role,String target,boolean grant) {
+        manageLocked(actor,school);
+        RoleRecord definition=db.sql(ROLE_SELECT+" and r.id=:id group by r.id,r.school_id")
+            .param("school",school).param("id",role).query(SchoolRoleService::map).optional()
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if (definition.permissions().contains(MANAGE)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        for (String permission:definition.permissions()) schoolService.require(actor,school,permission);
+        boolean targetExists=db.sql("""
+            select exists(select 1 from school_membership where school_id=:school and subject=:target
+                and (not :grant or active))
+            """).param("school",school).param("target",target).param("grant",grant).query(Boolean.class).single();
+        if (!targetExists) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        schoolService.scope(school);
+        String statement=grant ? """
+            insert into membership_role(school_id,subject,role_id) values(:school,:target,:role)
+            on conflict do nothing
+            """ : "delete from membership_role where school_id=:school and subject=:target and role_id=:role";
+        int changed=db.sql(statement).param("school",school).param("target",target).param("role",role).update();
+        if (changed!=0) {
+            db.sql("""
+                insert into audit_event(id,school_id,actor_subject,action,resource_id,target_subject)
+                values(:audit,:school,:actor,:action,:role,:target)
+                """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
+                .param("action",grant?"school.role.assigned":"school.role.revoked")
+                .param("role",role).param("target",target).update();
+        }
+    }
+
+    private void manageLocked(String actor,UUID school) {
+        schoolService.require(actor,school,MANAGE);
+        db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as tenant_lock")
+            .param("key","roles:"+school).query(Integer.class).single();
+        schoolService.require(actor,school,MANAGE);
     }
 
     private static RoleRecord map(ResultSet rs,int i) throws SQLException {

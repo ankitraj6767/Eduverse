@@ -154,7 +154,39 @@ paths:
         '403': {description: Actor cannot edit this role or delegate requested permission}
         '404': {description: Role not found in this school}
         '409': {description: Stale revision or duplicate label}
+  /api/v1/schools/{school}/roles/{role}/members:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: role, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: assignSchoolRole
+      security: [{bearerAuth: []}]
+      requestBody:
+        $ref: '#/components/requestBodies/RoleMembership'
+      responses:
+        '204': {description: Role assignment exists}
+        '403': {description: Actor cannot assign this role}
+        '404': {description: Role or active membership not found in this school}
+    delete:
+      operationId: revokeSchoolRole
+      security: [{bearerAuth: []}]
+      requestBody:
+        $ref: '#/components/requestBodies/RoleMembership'
+      responses:
+        '204': {description: Role assignment does not exist}
+        '403': {description: Actor cannot revoke this role}
+        '404': {description: Role or membership not found in this school}
 components:
+  requestBodies:
+    RoleMembership:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [subject]
+            properties:
+              subject: {type: string, minLength: 1, maxLength: 255, description: Existing identity subject in this school}
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
