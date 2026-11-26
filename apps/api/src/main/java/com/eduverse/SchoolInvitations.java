@@ -63,6 +63,7 @@ record InviteRecipient(@NotBlank @Email @Size(max=254) String email) {
 record RedeemInvite(@NotBlank @Pattern(regexp="[A-Za-z0-9_-]{43}") String token) {
     @Override public String toString() { return "RedeemInvite[token=REDACTED]"; }
 }
+record EnrollmentInvite(UUID id,UUID guardianStudentId) {}
 record IssuedInvite(UUID id,OffsetDateTime expiresAt,String token) {
     @Override public String toString() { return "IssuedInvite[id="+id+", expiresAt="+expiresAt+", token=REDACTED]"; }
 }
@@ -78,6 +79,20 @@ class SchoolInvitationService {
     @Transactional
     IssuedInvite issue(String actor,UUID school,String email) {
         schools.require(actor,school,"schools.roles.manage");
+        return create(actor,school,email,null);
+    }
+
+    @Transactional
+    IssuedInvite issueGuardian(String actor,UUID school,UUID student,String email) {
+        requireGuardianManager(actor,school);
+        schools.scope(school);
+        boolean exists=db.sql("select exists(select 1 from student where school_id=:school and id=:student)")
+            .param("school",school).param("student",student).query(Boolean.class).single();
+        if (!exists) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return create(actor,school,email,student);
+    }
+
+    private IssuedInvite create(String actor,UUID school,String email,UUID guardianStudent) {
         schools.scope(school);
         String recipient=normalizedEmail(email);
         byte[] bytes=new byte[32];
@@ -85,37 +100,50 @@ class SchoolInvitationService {
         String token=Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
         UUID invite=UUID.randomUUID();
         OffsetDateTime expiry=db.sql("""
-            insert into school_member_invite(school_id,id,email,token_hash) values(:school,:id,:email,:hash)
-            returning expires_at
+            insert into school_member_invite(school_id,id,email,token_hash,guardian_student_id)
+            values(:school,:id,:email,:hash,:guardian) returning expires_at
             """).param("school",school).param("id",invite).param("email",recipient).param("hash",digest(token))
-            .query(OffsetDateTime.class).single();
-        audit(actor,school,invite,"school.invite.issued",null);
+            .param("guardian",guardianStudent).query(OffsetDateTime.class).single();
+        audit(actor,school,invite,guardianStudent==null?"school.invite.issued":"school.guardian-invite.issued",null);
         return new IssuedInvite(invite,expiry,token);
     }
 
     @Transactional
     void revoke(String actor,UUID school,UUID invite) {
         schools.require(actor,school,"schools.roles.manage");
+        revoke(actor,school,invite,null);
+    }
+
+    @Transactional
+    void revokeGuardian(String actor,UUID school,UUID student,UUID invite) {
+        requireGuardianManager(actor,school);
+        revoke(actor,school,invite,student);
+    }
+
+    private void revoke(String actor,UUID school,UUID invite,UUID student) {
         schools.scope(school);
-        int count=db.sql("""
+        var sql="""
             update school_member_invite set revoked_at=now()
             where school_id=:school and id=:id and revoked_at is null and redeemed_at is null and expires_at>now()
-            """).param("school",school).param("id",invite).update();
-        if (count==0) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        audit(actor,school,invite,"school.invite.revoked",null);
+            """;
+        var query=db.sql(sql+(student==null?" and guardian_student_id is null":" and guardian_student_id=:student"))
+            .param("school",school).param("id",invite);
+        if (student!=null) query.param("student",student);
+        if (query.update()==0) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        audit(actor,school,invite,student==null?"school.invite.revoked":"school.guardian-invite.revoked",null);
     }
 
     @Transactional
     void redeem(String subject,UUID school,String email,String token) {
         schools.scope(school);
-        UUID invitation=db.sql("""
+        EnrollmentInvite invitation=db.sql("""
             update school_member_invite i set redeemed_at=now()
             where i.school_id=:school and i.token_hash=:hash and i.email=:email
                   and i.expires_at>now() and i.redeemed_at is null and i.revoked_at is null
                   and exists (select 1 from school where id=:school and active)
-            returning i.id
+            returning i.id,i.guardian_student_id
             """).param("school",school).param("hash",digest(token)).param("email",normalizedEmail(email))
-            .query(UUID.class).optional().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+            .query(EnrollmentInvite.class).optional().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
         db.sql("select set_config('eduverse.enrollment_subject',:subject,true)")
             .param("subject",subject).query(String.class).single();
         int inserted=db.sql("""
@@ -127,7 +155,31 @@ class SchoolInvitationService {
                 .param("school",school).param("subject",subject).query(Boolean.class).single();
             if (!active) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         }
-        audit(subject,school,invitation,"school.invite.redeemed",subject);
+        if (invitation.guardianStudentId()!=null) linkGuardian(subject,school,invitation.guardianStudentId());
+        audit(subject,school,invitation.id(),"school.invite.redeemed",subject);
+    }
+
+    private void linkGuardian(String subject,UUID school,UUID student) {
+        GuardianService.lock(db,school,student,subject);
+        int added=db.sql("""
+            insert into guardian_relationship(school_id,student_id,subject)
+            values(:school,:student,:subject) on conflict do nothing
+            """).param("school",school).param("student",student).param("subject",subject).update();
+        if (added==0) {
+            boolean stillAllowed=db.sql("""
+                select revoked_at is null from guardian_relationship
+                where school_id=:school and student_id=:student and subject=:subject
+                """).param("school",school).param("student",student).param("subject",subject)
+                .query(Boolean.class).single();
+            if (!stillAllowed) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        } else {
+            audit(subject,school,student,"school.guardian.linked",subject);
+        }
+    }
+
+    private void requireGuardianManager(String actor,UUID school) {
+        schools.require(actor,school,"students.read");
+        schools.require(actor,school,"students.guardians.manage");
     }
 
     private void audit(String actor,UUID school,UUID invite,String action,String target) {

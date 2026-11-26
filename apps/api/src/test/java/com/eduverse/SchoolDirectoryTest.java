@@ -621,6 +621,78 @@ class SchoolDirectoryTest {
         }
     }
 
+    @Test
+    void guardianInvitationsGrantOnlySelectedChildrenAcrossSeparateSchools() throws Exception {
+        var managerA=jwt().jwt(j->j.subject("writer"));
+        var managerB=jwt().jwt(j->j.subject("academics-manager"));
+        var guardian=jwt().jwt(j->j.subject("verified-guardian").claim("email","guardian@example.test")
+            .claim("email_verified",true));
+        String a="/api/v1/schools/"+A, b="/api/v1/schools/"+B;
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var s=c.createStatement()) {
+            s.execute("""
+                insert into role_permission values
+                ('%s','%s','students.guardians.manage'),('%s','%s','students.guardians.manage')
+                """.formatted(A,ROLE,B,MANAGER));
+        }
+        try {
+            var json=new com.fasterxml.jackson.databind.ObjectMapper();
+            String learnerA=id(mvc.perform(post(a+"/students").with(managerA).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"studentNumber\":\"DEMO-GUARD-A\",\"displayName\":\"Synthetic Child One\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String learnerB=id(mvc.perform(post(b+"/students").with(managerB).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"studentNumber\":\"DEMO-GUARD-B\",\"displayName\":\"Synthetic Child Two\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String inviteA=a+"/students/"+learnerA+"/guardian-invites";
+            String inviteB=b+"/students/"+learnerB+"/guardian-invites";
+            String email="{\"email\":\"guardian@example.test\"}";
+            mvc.perform(post(inviteA.replace(learnerA,learnerB)).with(managerA)
+                .contentType(MediaType.APPLICATION_JSON).content(email)).andExpect(status().isNotFound());
+            mvc.perform(post(inviteA).with(guardian).contentType(MediaType.APPLICATION_JSON).content(email))
+                .andExpect(status().isForbidden());
+            String tokenA=json.readTree(mvc.perform(post(inviteA).with(managerA).contentType(MediaType.APPLICATION_JSON).content(email))
+                .andExpect(status().isCreated()).andExpect(header().string("Cache-Control","no-store"))
+                .andReturn().getResponse().getContentAsString()).get("token").asText();
+            String tokenB=json.readTree(mvc.perform(post(inviteB).with(managerB).contentType(MediaType.APPLICATION_JSON).content(email))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).get("token").asText();
+            var tokenBody="{\"token\":\"%s\"}";
+            mvc.perform(post(b+"/member-invites/redeem").with(guardian).contentType(MediaType.APPLICATION_JSON)
+                .content(tokenBody.formatted(tokenA))).andExpect(status().isNotFound());
+            mvc.perform(post(a+"/member-invites/redeem").with(guardian).contentType(MediaType.APPLICATION_JSON)
+                .content(tokenBody.formatted(tokenA))).andExpect(status().isNoContent());
+            mvc.perform(post(b+"/member-invites/redeem").with(guardian).contentType(MediaType.APPLICATION_JSON)
+                .content(tokenBody.formatted(tokenB))).andExpect(status().isNoContent());
+            mvc.perform(get(a+"/my-children").with(guardian)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].studentId").value(learnerA));
+            mvc.perform(get(b+"/my-children").with(guardian)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].studentId").value(learnerB));
+            mvc.perform(get(a+"/students").with(guardian)).andExpect(status().isForbidden());
+            mvc.perform(get(b+"/students/"+learnerB).with(guardian)).andExpect(status().isForbidden());
+            var links=a+"/students/"+learnerA+"/guardians";
+            mvc.perform(get(links).with(managerA)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].subject").value("verified-guardian"));
+            mvc.perform(get(links).with(guardian)).andExpect(status().isForbidden());
+            mvc.perform(delete(links).with(managerA).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"subject\":\"verified-guardian\"}")).andExpect(status().isNoContent());
+            mvc.perform(get(a+"/my-children").with(guardian)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(get(b+"/my-children").with(guardian)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1));
+            String replacement=json.readTree(mvc.perform(post(inviteA).with(managerA).contentType(MediaType.APPLICATION_JSON).content(email))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).get("token").asText();
+            mvc.perform(post(a+"/member-invites/redeem").with(guardian).contentType(MediaType.APPLICATION_JSON)
+                .content(tokenBody.formatted(replacement))).andExpect(status().isForbidden());
+            assertThat(app.queryForObject("select count(*) from guardian_relationship",Long.class)).isZero();
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var s=c.createStatement()) {
+                s.execute("delete from role_permission where school_id in ('"+A+"','"+B+"') and permission='students.guardians.manage'");
+            }
+        }
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }

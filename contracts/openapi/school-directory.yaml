@@ -409,7 +409,7 @@ paths:
     post:
       operationId: redeemSchoolMemberInvite
       security: [{bearerAuth: []}]
-      description: Requires a verified identity email matching the invitation. Grants membership only; no role is granted.
+      description: Requires a verified identity email matching the invitation. Grants school membership and, for a guardian-specific invitation, one student relationship. No role is granted.
       requestBody:
         required: true
         content:
@@ -593,6 +593,94 @@ paths:
         '401': {description: Authentication required}
         '403': {description: Missing required permissions}
         '404': {description: Class not found in this school}
+  /api/v1/schools/{school}/my-children:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listMyLinkedChildren
+      description: Returns minimal summaries of students linked to the current active member in this school.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Page ordered by student ID
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/LinkedChild'}}
+        '401': {description: Authentication required}
+        '403': {description: Active school membership required}
+  /api/v1/schools/{school}/students/{student}/guardian-invites:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: issueGuardianInvite
+      description: Requires students.read and students.guardians.manage. The code is redeemed through the school invitation endpoint with a matching verified email.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [email], properties: {email: {type: string, format: email, maxLength: 254}}}
+      responses:
+        '201':
+          description: One-time 24-hour invitation code. Treat it as a credential.
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IssuedGuardianInvite'}
+        '400': {description: Invalid email}
+        '401': {description: Authentication required}
+        '403': {description: Guardian management and student read required}
+        '404': {description: Student not found in this school}
+  /api/v1/schools/{school}/students/{student}/guardian-invites/{invite}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: invite, required: true, schema: {type: string, format: uuid}}
+    delete:
+      operationId: revokeGuardianInvite
+      security: [{bearerAuth: []}]
+      responses:
+        '204': {description: Pending invitation revoked}
+        '401': {description: Authentication required}
+        '403': {description: Guardian management and student read required}
+        '404': {description: Pending invitation not found for this student}
+  /api/v1/schools/{school}/students/{student}/guardians:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listStudentGuardians
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: after, schema: {type: string, maxLength: 255}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Page of active guardian identities, ordered by subject; no contact details
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/GuardianLink'}}
+        '401': {description: Authentication required}
+        '403': {description: Guardian management and student read required}
+        '404': {description: Student not found in this school}
+    delete:
+      operationId: revokeStudentGuardian
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [subject], properties: {subject: {type: string, minLength: 1, maxLength: 255}}}
+      responses:
+        '204': {description: Relationship revoked or already inactive}
+        '401': {description: Authentication required}
+        '403': {description: Guardian management and student read required}
+        '404': {description: Student not found in this school}
 components:
   requestBodies:
     RoleMembership:
@@ -607,6 +695,25 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    LinkedChild:
+      type: object
+      required: [studentId, displayName]
+      properties:
+        studentId: {type: string, format: uuid}
+        displayName: {type: string, maxLength: 160}
+    GuardianLink:
+      type: object
+      required: [subject, verifiedAt]
+      properties:
+        subject: {type: string, maxLength: 255}
+        verifiedAt: {type: string, format: date-time}
+    IssuedGuardianInvite:
+      type: object
+      required: [id, expiresAt, token]
+      properties:
+        id: {type: string, format: uuid}
+        expiresAt: {type: string, format: date-time}
+        token: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
     AssignedClass:
       type: object
       required: [yearId, yearLabel, startsOn, endsOn, classId, label, section, attendanceAvailable, canMarkAttendance]
