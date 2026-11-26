@@ -26,7 +26,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @SpringBootTest(properties={"EDU_PLATFORM_PROVISIONER_SUBJECTS=synthetic-provisioner",
-    "EDU_DOCUMENT_INGEST_SUBJECTS=synthetic-ingest","EDU_DOCUMENT_SCANNER_SUBJECTS=synthetic-scanner"})
+    "EDU_DOCUMENT_INGEST_SUBJECTS=synthetic-ingest","EDU_DOCUMENT_SCANNER_SUBJECTS=synthetic-scanner",
+    "eduverse.scheduled-report-release=true","eduverse.scheduled-report-release-delay-ms=3600000"})
 @AutoConfigureMockMvc
 @Import(SchoolDirectoryTest.TestJwt.class)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
@@ -39,6 +40,7 @@ class SchoolDirectoryTest {
     static final UUID READER=UUID.fromString("ab200000-0000-4000-8000-000000000002");
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate app;
+    @Autowired ReportCardScheduleService reportSchedules;
     @TestConfiguration(proxyBeanMethods=false)
     static class TestJwt {
         @Bean JwtDecoder decoder() {
@@ -1852,7 +1854,85 @@ class SchoolDirectoryTest {
         mvc.perform(put(report).with(admin).contentType(MediaType.APPLICATION_JSON).content(draft)).andExpect(status().isConflict());
         assertThat(app.queryForObject("select count(*) from exam_mark_version",Long.class)).isZero();
         assertThat(app.queryForObject("select count(*) from school_report_card_revision",Long.class)).isZero();
+        verifyScheduledReport(report,review,childReport,draft,admin,entry,family);
         verifyReportCohorts(school,student,year,term,cls,admin,entry,family);
+    }
+
+    private void verifyScheduledReport(String report,String review,String familyReport,String draft,
+            org.springframework.test.web.servlet.request.RequestPostProcessor admin,
+            org.springframework.test.web.servlet.request.RequestPostProcessor entry,
+            org.springframework.test.web.servlet.request.RequestPostProcessor family) throws Exception {
+        String url=report+"/schedule", future=java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(20).toString();
+        String scheduled="""
+            {"publishAt":"%s","version":2,"expectedReviewRevision":4,"expectedScheduleRevision":0}
+            """.formatted(future);
+        mvc.perform(get(url+"/availability").with(entry)).andExpect(status().isForbidden());
+        mvc.perform(get(url+"/availability").with(admin)).andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(true));
+        mvc.perform(get(url).with(admin)).andExpect(status().isNotFound());
+        mvc.perform(put(url).with(entry).contentType(MediaType.APPLICATION_JSON).content(scheduled)).andExpect(status().isForbidden());
+        mvc.perform(put(url).with(admin).contentType(MediaType.APPLICATION_JSON).content(scheduled)).andExpect(status().isConflict());
+        mvc.perform(put(review).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"action\":\"APPROVE\",\"expectedReviewRevision\":3,\"version\":2}")).andExpect(status().isOk());
+        mvc.perform(put(url).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(scheduled.replace(future,"2000-01-01T05:30:00+05:30"))).andExpect(status().isBadRequest());
+        mvc.perform(put(url).with(admin).contentType(MediaType.APPLICATION_JSON).content(scheduled))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.state").value("PENDING")).andExpect(jsonPath("$.scheduleRevision").value(1));
+        assertThat(reportSchedules.next(B)).isFalse();
+        mvc.perform(get(familyReport).with(family)).andExpect(status().isNotFound());
+        mvc.perform(put(url+"/cancel").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"expectedScheduleRevision\":1}")).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("CANCELLED"));
+        mvc.perform(put(url).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(scheduled.replace("expectedScheduleRevision\":0","expectedScheduleRevision\":2")))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.scheduleRevision").value(3));
+        markSyntheticReportDue();
+        assertThat(reportSchedules.next(B)).isTrue();
+        assertThat(reportSchedules.next(B)).isFalse();
+        mvc.perform(get(url).with(admin)).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("RELEASED"))
+            .andExpect(jsonPath("$.scheduleRevision").value(4));
+        mvc.perform(get(familyReport).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(2));
+        mvc.perform(put(report).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(draft.replace("expectedRevision\":0","expectedRevision\":2"))).andExpect(status().isOk());
+        mvc.perform(put(review).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"action\":\"APPROVE\",\"expectedReviewRevision\":5,\"version\":3}")).andExpect(status().isOk());
+        mvc.perform(put(url).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(scheduled.replace("version\":2","version\":3").replace("expectedReviewRevision\":4","expectedReviewRevision\":6")
+                .replace("expectedScheduleRevision\":0","expectedScheduleRevision\":4"))).andExpect(status().isOk());
+        mvc.perform(put(report).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(draft.replace("expectedRevision\":0","expectedRevision\":3"))).andExpect(status().isOk());
+        markSyntheticReportDue();
+        var rejection=org.junit.jupiter.api.Assertions.assertThrows(ScheduledReleaseRejected.class,()->reportSchedules.next(B));
+        reportSchedules.blocked(rejection.target());
+        mvc.perform(get(url).with(admin)).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("BLOCKED"));
+        mvc.perform(get(familyReport).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(2));
+        mvc.perform(put(review).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"action\":\"APPROVE\",\"expectedReviewRevision\":6,\"version\":4}")).andExpect(status().isOk());
+        mvc.perform(put(url).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(scheduled.replace("version\":2","version\":4").replace("expectedReviewRevision\":4","expectedReviewRevision\":7")
+                .replace("expectedScheduleRevision\":0","expectedScheduleRevision\":6"))).andExpect(status().isOk());
+        markSyntheticReportDue();
+        try(var con=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=con.createStatement()) {
+            sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission='reports.cards.publish'");
+            try {
+                var revoked=org.junit.jupiter.api.Assertions.assertThrows(ScheduledReleaseRejected.class,()->reportSchedules.next(B));
+                reportSchedules.blocked(revoked.target());
+            } finally {
+                sql.execute("insert into role_permission values ('"+B+"','"+MANAGER+"','reports.cards.publish')");
+            }
+        }
+        mvc.perform(get(url).with(admin)).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("BLOCKED"));
+        mvc.perform(get(familyReport).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(2));
+    }
+
+    private void markSyntheticReportDue() throws Exception {
+        try(var con=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=con.prepareStatement("update school_report_card_schedule set publish_at=now()-interval '1 minute' where school_id=? and state='PENDING'")) {
+            sql.setObject(1,B);
+            assertThat(sql.executeUpdate()).isEqualTo(1);
+        }
     }
 
     private void verifyReportCohorts(String school,String student,String year,String term,String cls,
