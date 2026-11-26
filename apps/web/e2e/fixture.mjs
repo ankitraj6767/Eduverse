@@ -11,6 +11,18 @@ const school = '4b015a56-bceb-48ae-bdcd-536e529ee9e6';
 const foreign = '18fb5383-c059-4782-b33f-052a73d8f850';
 let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
+const instructorSchool = '8554818c-eb0d-41af-8c34-e89ed704ac82';
+const instructorYear = '2c4aff88-e3bb-4c7b-a0f3-6edcf7d4c73f';
+const instructorClasses = [
+  ['cc7179b4-2e10-4c28-ac76-543144c29a27', 'Write Class', true, true],
+  ['a941b6f2-b08c-4f00-8cf7-ee0903108564', 'Read Class', true, false],
+  ['4f04eac7-5885-4e4b-a641-077e632cd7be', 'Disabled Attendance Class', false, false],
+].map(([classId, label, attendanceAvailable, canMarkAttendance]) => ({
+  yearId: instructorYear, yearLabel: 'Fixture Year', startsOn: '2025-06-01', endsOn: '2026-12-31', classId,
+  label, section: 'A', attendanceAvailable, canMarkAttendance,
+}));
+const instructorCalls = [];
+const instructorMarks = new Map();
 const management = 'schools.roles.manage';
 const delegation = ['students.read', 'students.create', 'schools.brand.configure', 'academics.read', 'academics.manage'];
 const protectedRole = '9759de50-def7-4033-96e7-a07655b789f9';
@@ -56,6 +68,7 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
+  if (path.pathname === '/health/assigned-class-requests') return json(200, instructorCalls);
   if (path.pathname === '/health/role-assignments') return json(200, { active: [...assignments], requests: assignmentRequests, memberRequests });
   if (path.pathname === '/.well-known/openid-configuration') return json(200, {
     issuer, authorization_endpoint: issuer + '/authorize', token_endpoint: issuer + '/token',
@@ -105,8 +118,35 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/api/v1/me/schools') return json(200, [
     { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['students.read','students.create','students.update','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
+    { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', 'academics.read', management] },
   ]);
+  const assignedList = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-classes$/);
+  if (assignedList) return json(200, assignedList[1] === instructorSchool ? instructorClasses : []);
+  if (path.pathname.startsWith('/api/v1/schools/' + instructorSchool + '/')) {
+    instructorCalls.push(path.pathname);
+    const scoped = path.pathname.match(/^\/api\/v1\/schools\/[^/]+\/academic-years\/([^/]+)\/classes\/([^/]+)\/(students|attendance\/(\d{4}-\d{2}-\d{2})\/(roster|[^/]+))$/);
+    if (!scoped) return json(403, {});
+    const [, year, classId, operation, day, tail] = scoped;
+    const group = instructorClasses.find((entry) => entry.yearId === year && entry.classId === classId);
+    if (!group) return json(403, {});
+    const student = { id: 'b8f28e18-bb65-43f6-90e2-7b58b073b4db', studentNumber: 'TEACH-1', displayName: 'Scoped Synthetic Learner' };
+    if (operation === 'students' && request.method === 'GET') return json(200, [student]);
+    if (!group.attendanceAvailable) return json(403, {});
+    if (day < group.startsOn || day > group.endsOn) return json(400, {});
+    const key = classId + ':' + day;
+    const mark = instructorMarks.get(key);
+    if (tail === 'roster' && request.method === 'GET') return json(200, [
+      { studentId: student.id, studentNumber: student.studentNumber, displayName: student.displayName, status: mark?.status ?? null, revision: mark?.revision ?? null },
+    ]);
+    if (request.method !== 'PUT' || !group.canMarkAttendance) return json(403, {});
+    if (student.id !== tail) return json(404, {});
+    const { expectedRevision, status } = JSON.parse(await read(request));
+    if ((mark?.revision ?? 0) !== expectedRevision) return json(409, {});
+    const saved = { studentId: student.id, status, revision: expectedRevision + 1 };
+    instructorMarks.set(key, saved);
+    return json(200, saved);
+  }
   const attendance = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/attendance\/(\d{4}-\d{2}-\d{2})(?:\/(roster|[0-9a-f-]+))?$/);
   if (attendance) {
     const [, tenant, yearId, classId, date, studentId] = attendance;

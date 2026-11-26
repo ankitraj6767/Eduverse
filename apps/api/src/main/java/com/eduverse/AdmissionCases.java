@@ -1,0 +1,170 @@
+package com.eduverse;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api/v1/schools/{school}/admission-cases")
+class AdmissionCases {
+    private final AdmissionCaseService cases;
+    AdmissionCases(AdmissionCaseService cases) { this.cases=cases; }
+
+    @GetMapping
+    List<AdmissionCase> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
+        return cases.list(SchoolDirectory.subject(jwt),school,limit,after);
+    }
+    @GetMapping("/{id}")
+    AdmissionCase read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id) {
+        return cases.read(SchoolDirectory.subject(jwt),school,id);
+    }
+    @GetMapping("/{id}/history")
+    List<CaseHistory> history(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id,
+            @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,
+            @RequestParam(defaultValue="-1") @Min(-1) long after) {
+        return cases.history(SchoolDirectory.subject(jwt),school,id,limit,after);
+    }
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    AdmissionCase create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@Valid @RequestBody NewAdmissionCase body) {
+        try { return cases.create(SchoolDirectory.subject(jwt),school,body); }
+        catch (DuplicateKeyException error) { throw new ResponseStatusException(HttpStatus.CONFLICT,"Admission reference already exists"); }
+    }
+    @PostMapping("/{id}/moves")
+    AdmissionCase move(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id,
+            @Valid @RequestBody AdmissionMove body) {
+        return cases.move(SchoolDirectory.subject(jwt),school,id,body);
+    }
+}
+
+record AdmissionCase(UUID id,UUID pipelineId,String reference,String applicantName,String stageKey,String stageLabel,String outcome,long revision) {}
+record NewAdmissionCase(@NotNull UUID pipelineId,@NotBlank @Pattern(regexp="^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$") String reference,
+                        @NotBlank @Size(max=160) String applicantName) {}
+record AdmissionMove(@NotBlank @Pattern(regexp="^[a-z][a-z0-9-]{0,23}$") String targetStage,
+                     @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+record CaseHistory(long revision,String previousStage,String nextStage,OffsetDateTime occurredAt) {}
+
+@Service
+class AdmissionCaseService {
+    private static final String SELECT="""
+        select a.id,a.pipeline_id,a.reference,a.applicant_name,a.stage_key,s.label as stage_label,s.outcome,a.revision
+        from admission_case a join admission_stage s on s.school_id=a.school_id and s.pipeline_id=a.pipeline_id
+            and s.stage_key=a.stage_key
+        where a.school_id=:school
+        """;
+    private final JdbcClient db;
+    private final SchoolService schools;
+    AdmissionCaseService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
+
+    @Transactional
+    List<AdmissionCase> list(String actor,UUID school,int limit,UUID after) {
+        authorize(actor,school,"admissions.read");
+        var query=db.sql(SELECT+(after==null?"":" and a.id>:after")+" order by a.id limit :limit")
+            .param("school",school).param("limit",limit);
+        if(after!=null) query.param("after",after);
+        return query.query(AdmissionCase.class).list();
+    }
+
+    @Transactional
+    AdmissionCase read(String actor,UUID school,UUID id) {
+        authorize(actor,school,"admissions.read");
+        return find(school,id);
+    }
+
+    @Transactional
+    List<CaseHistory> history(String actor,UUID school,UUID id,int limit,long after) {
+        authorize(actor,school,"admissions.read");
+        find(school,id);
+        return db.sql("""
+            select revision,previous_stage,next_stage,occurred_at from admission_case_history
+            where school_id=:school and case_id=:case and revision>:after order by revision limit :limit
+            """).param("school",school).param("case",id).param("after",after).param("limit",limit)
+            .query(CaseHistory.class).list();
+    }
+
+    @Transactional
+    AdmissionCase create(String actor,UUID school,NewAdmissionCase body) {
+        authorize(actor,school,"admissions.intake");
+        String entry=db.sql("""
+            select stage_key from admission_stage
+            where school_id=:school and pipeline_id=:pipeline and entry_point
+            """).param("school",school).param("pipeline",body.pipelineId()).query(String.class).optional()
+            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        UUID id=UUID.randomUUID();
+        db.sql("""
+            insert into admission_case(school_id,id,pipeline_id,reference,applicant_name,stage_key)
+            values(:school,:id,:pipeline,:reference,:name,:stage)
+            """).param("school",school).param("id",id).param("pipeline",body.pipelineId()).param("reference",body.reference())
+            .param("name",body.applicantName().strip()).param("stage",entry).update();
+        record(actor,school,id,0,null,entry,"admissions.case.created");
+        return find(school,id);
+    }
+
+    @Transactional
+    AdmissionCase move(String actor,UUID school,UUID id,AdmissionMove body) {
+        authorize(actor,school,"admissions.transition");
+        var previous=find(school,id);
+        if (previous.revision()!=body.expectedRevision()) conflict();
+        String outcome=db.sql("""
+            select target.outcome from admission_transition e join admission_stage target
+                on target.school_id=e.school_id and target.pipeline_id=e.pipeline_id and target.stage_key=e.to_stage
+            where e.school_id=:school and e.pipeline_id=:pipeline and e.from_stage=:origin and e.to_stage=:target
+            """).param("school",school).param("pipeline",previous.pipelineId()).param("origin",previous.stageKey())
+            .param("target",body.targetStage()).query(String.class).optional()
+            .orElseThrow(()->new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Transition not permitted"));
+        if (!outcome.equals("OPEN")) schools.require(actor,school,"admissions.decide");
+        int updated=db.sql("""
+            update admission_case set stage_key=:target,revision=revision+1
+            where school_id=:school and id=:id and revision=:expected
+            """).param("school",school).param("id",id).param("target",body.targetStage())
+            .param("expected",body.expectedRevision()).update();
+        if (updated==0) conflict();
+        record(actor,school,id,previous.revision()+1,previous.stageKey(),body.targetStage(),
+            outcome.equals("OPEN")?"admissions.case.moved":"admissions.case.decided");
+        return find(school,id);
+    }
+
+    private void authorize(String actor,UUID school,String permission) {
+        schools.require(actor,school,"admissions.read");
+        if (!permission.equals("admissions.read")) schools.require(actor,school,permission);
+        schools.scope(school);
+    }
+
+    private AdmissionCase find(UUID school,UUID id) {
+        return db.sql(SELECT+" and a.id=:id").param("school",school).param("id",id).query(AdmissionCase.class).optional()
+            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    private void record(String actor,UUID school,UUID id,long revision,String from,String to,String action) {
+        db.sql("""
+            insert into admission_case_history(school_id,case_id,revision,actor_subject,previous_stage,next_stage)
+            values(:school,:case,:revision,:actor,:previous,:next)
+            """).param("school",school).param("case",id).param("revision",revision).param("actor",actor)
+            .param("previous",from).param("next",to).update();
+        db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id) values(:audit,:school,:actor,:action,:case)
+            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
+            .param("action",action).param("case",id).update();
+    }
+
+    private void conflict() {
+        throw new ResponseStatusException(HttpStatus.CONFLICT,"Admission case changed; reload before moving");
+    }
+}

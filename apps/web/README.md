@@ -11,6 +11,7 @@ Copy `.env.example` to `.env.local` and configure valid values. The Keycloak con
 - `/workspace/{schoolId}/academics` supports academic year and class setup, class rosters, and student placement. Rosters and placement also require student record access, and placements do not transfer students between classes.
 - Open a class roster to view attendance by date. Attendance requires access to academic and student records, along with attendance permissions. Marks are revision-checked per student and future dates cannot be marked in the school’s time zone.
 - Open a student from the directory to view their student number and display name. Users with update permission can edit only the display name; conflicting edits require a reload.
+- Staff assigned to classes can open **My classes** for the selected school. This gives class-scoped roster and attendance access only; marking requires a specific grant for that class and an enabled attendance module.
 - Browser code never sees the API access token in JavaScript. Web stores an encrypted HttpOnly short-lived session cookie, with no refresh token; a fresh authorization is required on expiry, and oversized cookies are rejected. The IdP can still have its own SSO session.
 - Run `npm test`, `npm run typecheck`, and `npm run build`. For fixture-driven browser tests, first run `npx playwright install chromium`, then `npm run test:e2e`. The fixture tests use local synthetic data only, and do not replace real Keycloak/PostgreSQL acceptance.
 

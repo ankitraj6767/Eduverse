@@ -1,0 +1,104 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound, redirect } from 'next/navigation';
+import { ApiError, attendanceRoster, classRoster, DIRECTORY_LIMIT, memberships } from '../../../../lib/api';
+import { assignedClasses } from '../../../../lib/assigned-class-api';
+import { attendanceDateSchema, attendanceStatusLabels } from '../../../../lib/attendance-contracts';
+import { sessionToken } from '../../../../lib/auth';
+import { cursorSchema, schoolIdSchema } from '../../../../lib/contracts';
+import { EduverseMark } from '../../../mark';
+import { AssignedMarkForm } from './mark-form';
+
+export const metadata: Metadata = { title: 'My classes', robots: { index: false, follow: false } };
+
+async function checked<T>(load: Promise<T>) {
+  try { return await load; }
+  catch (error) {
+    if (error instanceof ApiError && error.status === 401) redirect('/workspace');
+    if (error instanceof ApiError && (error.status === 403 || error.status === 404)) notFound();
+    throw error;
+  }
+}
+
+type Query = { year?: string; class?: string; date?: string; after?: string };
+
+export default async function MyClasses({ params, searchParams }: {
+  params: Promise<{ schoolId: string }>; searchParams: Promise<Query>;
+}) {
+  const id = schoolIdSchema.safeParse((await params).schoolId);
+  const query = await searchParams;
+  const cursor = cursorSchema.safeParse(query.after ?? '');
+  const classSelected = query.class !== undefined || query.year !== undefined;
+  if (!id.success || !cursor.success || (classSelected && (!schoolIdSchema.safeParse(query.class).success ||
+      !schoolIdSchema.safeParse(query.year).success)) || (!classSelected && (query.date !== undefined || query.after !== undefined))) notFound();
+  const token = await sessionToken();
+  if (!token) redirect('/workspace');
+  const school = (await checked(memberships(token))).find(({ id: schoolId }) => schoolId === id.data);
+  if (!school) notFound();
+
+  const assignments = await checked(assignedClasses(token, school.id));
+  const group = assignments.find((item) => item.yearId === query.year && item.classId === query.class);
+  if (classSelected && !group) notFound();
+  if (query.date !== undefined && !group?.attendanceAvailable) notFound();
+  const day = attendanceDateSchema.safeParse(query.date);
+  const date = group && day.success && day.data >= group.startsOn && day.data <= group.endsOn ? day.data : null;
+  const roster = group && query.date === undefined ? await checked(classRoster(token, school.id, group.yearId, group.classId, cursor.data)) : null;
+  const marks = group && date ? await checked(attendanceRoster(token, school.id, group.yearId, group.classId, date, cursor.data)) : null;
+  const next = (marks ?? roster)?.at(DIRECTORY_LIMIT - 1)?.studentNumber;
+  const more = (marks ?? roster ?? []).length > DIRECTORY_LIMIT;
+  const base = '/workspace/' + school.id + '/my-classes';
+  const classUrl = (year: string, classId: string, day?: string, after?: string) =>
+    base + '?' + new URLSearchParams({ year, class: classId, ...(day ? { date: day } : {}), ...(after ? { after } : {}) });
+
+  return <div className="page-shell">
+    <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
+      <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
+    <main id="content" tabIndex={-1} className="workspace-main">
+      <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link>
+        <span aria-hidden="true">/</span><Link href={'/workspace/' + school.id}>{school.displayName}</Link>
+        {group && <><span aria-hidden="true">/</span><Link href={base}>My classes</Link></>}
+      </nav>
+      <p className="eyebrow">{group ? group.yearLabel : school.displayName}</p>
+      <h1>{group ? group.label + ' · ' + group.section : 'My classes'}</h1>
+      {!group && <section className="panel" aria-labelledby="assigned-classes">
+        <h2 id="assigned-classes">Assigned classes</h2>
+        {assignments.length ? <ul className="academic-list">{assignments.map((item) => <li key={item.yearId + ':' + item.classId}>
+          <div><strong>{item.label} · {item.section}</strong><p className="hint">{item.yearLabel}</p></div>
+          <Link className="button secondary" aria-label={'View ' + item.label + ' section ' + item.section + ' for ' + item.yearLabel}
+            href={classUrl(item.yearId, item.classId)} prefetch={false}>View class</Link>
+        </li>)}</ul> : <p className="hint">No classes are assigned to your account in this school.</p>}
+      </section>}
+      {group?.attendanceAvailable && <form className="panel attendance-date" method="get" action={base} aria-label="Choose attendance date">
+        <input type="hidden" name="year" value={group.yearId} /><input type="hidden" name="class" value={group.classId} />
+        <div><label htmlFor="assigned-date">Attendance date</label><input id="assigned-date" name="date" type="date"
+          min={group.startsOn} max={group.endsOn} defaultValue={date ?? ''} required /></div>
+        <button className="button" type="submit">View attendance</button>
+        {query.date !== undefined && !date && <p className="alert" role="alert">Choose a valid date within this academic year.</p>}
+        {query.date !== undefined && <Link className="button secondary" href={classUrl(group.yearId, group.classId)}>Back to class roster</Link>}
+      </form>}
+      {group && roster && <section className="panel attendance-roster" aria-labelledby="assigned-roster">
+        <h2 id="assigned-roster">Class roster</h2>
+        {roster.length ? <div className="table-scroll academic-table" tabIndex={0} role="region" aria-label="Class roster table">
+          <table><thead><tr><th scope="col">Student number</th><th scope="col">Name</th></tr></thead><tbody>
+            {roster.slice(0, DIRECTORY_LIMIT).map((row) => <tr key={row.id}><td>{row.studentNumber}</td><td>{row.displayName}</td></tr>)}
+          </tbody></table></div> : <p className="hint">No students are listed on this page.</p>}
+      </section>}
+      {group && date && marks && <section className="panel attendance-roster" aria-labelledby="assigned-attendance">
+        <h2 id="assigned-attendance">Attendance for <time dateTime={date}>{date}</time></h2>
+        {!group.canMarkAttendance && <p className="hint">Your class assignment lets you view attendance, but not change it.</p>}
+        {marks.length ? <ul className="attendance-list">{marks.slice(0, DIRECTORY_LIMIT).map((row) => {
+          const mark = row.status === null ? undefined : { studentId: row.studentId, status: row.status, revision: row.revision };
+          return <li key={row.studentId}><div><strong>{row.displayName}</strong><p className="hint">Student number: {row.studentNumber}</p></div>
+            <div><p className="attendance-status">{mark ? attendanceStatusLabels[mark.status] : 'Not marked'}</p>
+              {group.canMarkAttendance && <AssignedMarkForm key={date + ':' + row.studentId} studentName={row.displayName + ' (' + row.studentNumber + ')'}
+                context={{ schoolId: school.id, yearId: group.yearId, classId: group.classId, date, studentId: row.studentId }} current={mark} />}
+            </div></li>;
+        })}</ul> : <p className="hint">No students are listed on this page.</p>}
+      </section>}
+      {group && (roster || marks) && (cursor.data || more) && <nav className="workspace-tools academic-pages" aria-label="Class pages">
+        {cursor.data && <Link className="button secondary" href={classUrl(group.yearId, group.classId, date ?? undefined)}>First page</Link>}
+        {more && next && <Link className="button secondary" href={classUrl(group.yearId, group.classId, date ?? undefined, next)}>Next page</Link>}
+      </nav>}
+    </main>
+  </div>;
+}

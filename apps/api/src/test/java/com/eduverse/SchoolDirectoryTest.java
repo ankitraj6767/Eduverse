@@ -748,6 +748,76 @@ class SchoolDirectoryTest {
         }
     }
 
+    @Test
+    void admissionCaseMovesFollowConfiguredPathAndRequireDecisionAuthority() throws Exception {
+        var admin=jwt().jwt(j->j.subject("academics-manager"));
+        var outsider=jwt().jwt(j->j.subject("writer"));
+        String prefix="/api/v1/schools/"+B, cases=prefix+"/admission-cases";
+        String definition="""
+            {"label":"Admissions progression QA","stages":[
+                {"key":"start","label":"Inquiry","entryPoint":true,"outcome":"OPEN"},
+                {"key":"assess","label":"Interview","entryPoint":false,"outcome":"OPEN"},
+                {"key":"yes","label":"Offer approved","entryPoint":false,"outcome":"ADMITTED"}],
+             "transitions":[{"fromStage":"start","toStage":"assess"},{"fromStage":"assess","toStage":"yes"}]}
+            """;
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var s=c.createStatement()) {
+            for (String capability : new String[]{"admissions.configure","admissions.read","admissions.intake","admissions.transition"}) {
+                s.execute("insert into role_permission values ('"+B+"','"+MANAGER+"','"+capability+"')");
+            }
+        }
+        try {
+            String pid=id(mvc.perform(post(prefix+"/admission-pipelines").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(definition)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String body="""
+                {"pipelineId":"%s","reference":"CASE-QA-001","applicantName":"Synthetic Applicant"}
+                """.formatted(pid);
+            String id=id(mvc.perform(post(cases).with(admin).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.stageKey").value("start"))
+                .andReturn().getResponse().getContentAsString());
+            mvc.perform(post(cases).with(admin).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict());
+            String item=cases+"/"+id;
+            String move=item+"/moves";
+            String transition="{\"targetStage\":\"%s\",\"expectedRevision\":%d}";
+            mvc.perform(post(move).with(admin).contentType(MediaType.APPLICATION_JSON).content(transition.formatted("yes",0)))
+                .andExpect(status().isUnprocessableEntity());
+            mvc.perform(post(move).with(admin).contentType(MediaType.APPLICATION_JSON).content(transition.formatted("assess",0)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1));
+            mvc.perform(post(move).with(admin).contentType(MediaType.APPLICATION_JSON).content(transition.formatted("yes",0)))
+                .andExpect(status().isConflict());
+            mvc.perform(post(move).with(admin).contentType(MediaType.APPLICATION_JSON).content(transition.formatted("yes",1)))
+                .andExpect(status().isForbidden());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var s=c.createStatement()) {
+                s.execute("insert into role_permission values ('"+B+"','"+MANAGER+"','admissions.decide')");
+            }
+            mvc.perform(post(move).with(admin).contentType(MediaType.APPLICATION_JSON).content(transition.formatted("yes",1)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("ADMITTED"))
+                .andExpect(jsonPath("$.revision").value(2));
+            mvc.perform(post(move).with(admin).contentType(MediaType.APPLICATION_JSON).content(transition.formatted("start",2)))
+                .andExpect(status().isUnprocessableEntity());
+            mvc.perform(get(item+"/history").with(admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(3))
+                .andExpect(jsonPath("$[2].previousStage").value("assess"))
+                .andExpect(jsonPath("$[2].nextStage").value("yes"));
+            mvc.perform(get(item).with(admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.applicantName").value("Synthetic Applicant"));
+            mvc.perform(get(item.replace(B.toString(),A.toString())).with(outsider)).andExpect(status().isForbidden());
+            assertThat(app.queryForObject("select count(*) from admission_case",Long.class)).isZero();
+            assertThat(app.queryForObject("select count(*) from admission_case_history",Long.class)).isZero();
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var s=c.createStatement()) {
+                s.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER
+                    +"' and permission like 'admissions.%'");
+            }
+        }
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }
