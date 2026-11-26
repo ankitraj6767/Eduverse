@@ -369,6 +369,18 @@ shown, with the school’s time zone label. No maps, live location, vehicle
 telemetry, arrival predictions, other stops or identifier displays. Leaving,
 losing access or locking the workspace clears stale results.
 
+### Recorded transport trip history
+
+**My recorded trips** and **Linked child’s recorded trips** are private
+read-only V52 views. Select a service date from the school’s verified
+`/my-transport/trip-window`; the app does not infer the date or time zone
+from the device. It rechecks the module and the own student or exact linked
+child before reading the selected day’s trip records. The current assigned
+stop is not a prerequisite: recorded history may still include a previous
+route. The view shows only scheduled local time and recorded trip and rider
+states, not live location, actual arrivals, GPS, or raw identifiers. Leaving
+or locking cancels reads; selecting another date starts a fresh read.
+
 ### Published school notices
 
 **School notices** is an optional private V50 view. It checks the school’s

@@ -147,24 +147,17 @@ extension MemberTransportDirectory on SchoolDirectory {
     );
   }
 
-  Future<ScheduledTransportStop?> transportAssignment(
+  Future<String?> _verifyTransportAudience(
     SchoolMembership school,
-    MemberTransportAccess access, {
+    _TransportScope scope,
     TransportChild? child,
     CancelToken? cancel,
-  }) async {
-    final scope = _transportScope(school);
-    if (access._scope != scope || (child != null && child._scope != scope)) {
-      throw _forbidden;
-    }
+  ) async {
     final current = await transportAccess(school, cancel: cancel);
     if (scope != current._scope || scope != _transportScope(school)) {
       throw _forbidden;
     }
-
     String? name;
-    final root = '/api/v1/schools/${school.id}/my-transport';
-    String path = '$root/assignment';
     if (child == null) {
       final student = await myStudent(school, cancel: cancel);
       if (student._scope != _studentHomeworkScope(school)) throw _forbidden;
@@ -181,12 +174,29 @@ extension MemberTransportDirectory on SchoolDirectory {
         throw _forbidden;
       }
       name = exact.displayName;
-      path = '$root/children/${child._student}/assignment';
     }
     if (scope != _transportScope(school)) throw _forbidden;
+    return name;
+  }
 
+  String _memberTransportPath(SchoolMembership school, TransportChild? child) {
+    final root = '/api/v1/schools/${school.id}/my-transport';
+    return child == null ? root : '$root/children/${child._student}';
+  }
+
+  Future<ScheduledTransportStop?> transportAssignment(
+    SchoolMembership school,
+    MemberTransportAccess access, {
+    TransportChild? child,
+    CancelToken? cancel,
+  }) async {
+    final scope = _transportScope(school);
+    if (access._scope != scope || (child != null && child._scope != scope)) {
+      throw _forbidden;
+    }
+    final name = await _verifyTransportAudience(school, scope, child, cancel);
     final stop = await _read<ScheduledTransportStop?>(
-      path,
+      '${_memberTransportPath(school, child)}/assignment',
       cancel: cancel,
       onNotFound: () => null,
       parse: (wire) => ScheduledTransportStop._parse(wire, name),

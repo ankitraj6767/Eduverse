@@ -9,7 +9,12 @@ class _TransportEntryView extends StatelessWidget {
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
-  final void Function(MemberTransportAccess, {required bool guardian}) open;
+  final void Function(
+    MemberTransportAccess, {
+    required bool guardian,
+    required bool history,
+  })
+  open;
 
   @override
   Widget build(BuildContext context) =>
@@ -19,26 +24,46 @@ class _TransportEntryView extends StatelessWidget {
         signOut: runtime.session.signOut,
         errorTitle: 'Transport access could not be verified',
         content: (access, _, _, _) => _List(
-          count: 3,
+          count: 5,
           item: (_, index) => switch (index) {
             0 => _Heading(
               'School transport',
-              '${school.displayName} · Assigned stop schedules',
+              '${school.displayName} · Schedules and recorded trips',
             ),
             1 => Card(
               child: ListTile(
                 title: const Text('My assigned stop'),
                 subtitle: const Text('Check your school transport schedule.'),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => open(access, guardian: false),
+                onTap: () => open(access, guardian: false, history: false),
               ),
             ),
-            _ => Card(
+            2 => Card(
               child: ListTile(
                 title: const Text('Linked child’s assigned stop'),
                 subtitle: const Text('Choose a child linked to your account.'),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => open(access, guardian: true),
+                onTap: () => open(access, guardian: true, history: false),
+              ),
+            ),
+            3 => Card(
+              child: ListTile(
+                title: const Text('My recorded trips'),
+                subtitle: const Text(
+                  'Check your records for one school service date.',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => open(access, guardian: false, history: true),
+              ),
+            ),
+            _ => Card(
+              child: ListTile(
+                title: const Text('Linked child’s recorded trips'),
+                subtitle: const Text(
+                  'Choose a linked child and school service date.',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => open(access, guardian: true, history: true),
               ),
             ),
           },
@@ -52,12 +77,14 @@ class _TransportChildrenView extends StatelessWidget {
     required this.runtime,
     required this.access,
     required this.select,
+    required this.history,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final MemberTransportAccess access;
   final ValueChanged<TransportChild> select;
+  final bool history;
 
   @override
   Widget build(BuildContext context) =>
@@ -101,7 +128,11 @@ class _TransportChildrenView extends StatelessWidget {
             return Card(
               child: ListTile(
                 title: Text(child.displayName),
-                subtitle: const Text('Check assigned stop schedule'),
+                subtitle: Text(
+                  history
+                      ? 'Choose a service date'
+                      : 'Check assigned stop schedule',
+                ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => select(child),
               ),

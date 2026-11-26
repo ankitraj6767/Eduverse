@@ -1,0 +1,513 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable, TextField;
+
+import 'my_children_test.dart'
+    show
+        activeMember,
+        child,
+        childrenPath,
+        fullPage,
+        membershipPath,
+        otherMember;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _root = '/api/v1/schools/$schoolId/my-transport';
+const _cap = '$_root/capabilities';
+const _windowPath = '$_root/trip-window';
+const _ownTrips = '$_root/trips';
+const _student = '/api/v1/schools/$schoolId/my-student';
+const _day = '2028-02-29';
+const _zone = 'Asia/Kolkata';
+const _window = {
+  'schoolToday': '2028-03-01',
+  'earliestDay': '2028-01-30',
+  'timezone': _zone,
+};
+const _trip = {
+  'serviceOn': _day,
+  'routeLabel': 'Earlier synthetic route',
+  'stopLabel': 'Earlier synthetic stop',
+  'direction': 'PICKUP',
+  'state': 'ENDED',
+  'attendance': 'BOARDED',
+  'scheduledTime': '07:20',
+  'timezone': _zone,
+};
+
+String _childTrips(int n) => '$_root/children/${child(n)['studentId']}/trips';
+
+(int, Object?) standard(RequestOptions r) => switch (r.path) {
+  membershipPath => (200, [activeMember]),
+  _cap => (200, {'enabled': true}),
+  _windowPath => (200, _window),
+  _student => (200, {'displayName': 'Synthetic Student'}),
+  childrenPath => (200, [child(1), child(2)]),
+  _ownTrips => (200, [_trip]),
+  _ when r.path == _childTrips(1) => (200, [_trip]),
+  _ => (404, null), // No current assignment. Prior service still exists.
+};
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(activeMember);
+  final chosen = DateTime.utc(2028, 2, 29);
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn() async {
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<void> tapList(
+    WidgetTester tester,
+    String label, {
+    bool settle = true,
+  }) async {
+    final target = find.text(label).hitTestable();
+    await tester.scrollUntilVisible(
+      target,
+      110,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(target);
+    if (settle) await tester.pumpAndSettle();
+  }
+
+  Future<void> open(
+    WidgetTester tester,
+    DirectoryAdapter adapter, {
+    bool linked = false,
+  }) async {
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    await tapList(tester, 'School transport');
+    await tapList(
+      tester,
+      linked ? 'Linked child’s recorded trips' : 'My recorded trips',
+    );
+  }
+
+  Future<void> fill(WidgetTester tester, String date) async {
+    await tester.enterText(find.byType(TextField), date);
+    await tester.pump();
+  }
+
+  test(
+    'window uses school-local calendar and only explicit exact day reads prior route without assignment',
+    () async {
+      final adapter = DirectoryAdapter(standard);
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.transportAccess(school);
+      final window = await directory.transportTripWindow(school, access);
+      expect(window.schoolToday, DateTime.utc(2028, 3, 1));
+      expect(window.earliestDay, DateTime.utc(2028, 1, 30));
+      expect(window.timezone, _zone);
+      expect(window.parseServiceDay('2028-01-29'), isNull);
+      expect(window.parseServiceDay('2028-01-30'), window.earliestDay);
+      expect(window.parseServiceDay('2028-03-02'), isNull);
+      expect(window.parseServiceDay('2028-2-29'), isNull);
+      expect(window.parseServiceDay('2028-02-30'), isNull);
+      expect(
+        await directory
+            .memberTransportTrips(school, access, window, chosen)
+            .then((r) => r.trips.single.routeLabel),
+        'Earlier synthetic route',
+      );
+      expect(adapter.requests.map((r) => r.path), [
+        _cap,
+        _windowPath,
+        _cap,
+        _student,
+        _ownTrips,
+      ]);
+      expect(
+        adapter.requests.every((r) => r.method == 'GET' && !r.followRedirects),
+        isTrue,
+      );
+      expect(adapter.requests.last.headers['Cache-Control'], 'no-store');
+      expect(adapter.requests.last.queryParameters, {'day': _day});
+    },
+  );
+
+  test(
+    'exact second-page guardian child is freshly reverified, with no unrelated requests',
+    () async {
+      var revoked = false;
+      final route = _childTrips(51);
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          childrenPath when r.queryParameters['after'] == null => (
+            200,
+            fullPage(),
+          ),
+          childrenPath => (200, revoked ? [child(52)] : [child(51)]),
+          _ when r.path == route => (200, [_trip]),
+          _ => standard(r),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.transportAccess(school);
+      final window = await directory.transportTripWindow(school, access);
+      final first = await directory.transportChildren(school, access);
+      final target = (await directory.transportChildren(
+        school,
+        access,
+        after: first.next,
+      )).children.single;
+      final result = await directory.memberTransportTrips(
+        school,
+        access,
+        window,
+        chosen,
+        child: target,
+      );
+      expect(result.verifiedChildName, 'Linked child 51');
+      expect(result.trips.single.attendance, RecordedRiderStatus.boarded);
+      revoked = true;
+      await expectLater(
+        directory.memberTransportTrips(
+          school,
+          access,
+          window,
+          chosen,
+          child: target,
+        ),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests.where((r) => r.path == route), hasLength(1));
+      expect(adapter.requests.last.path, childrenPath);
+      expect(
+        adapter.requests.last.queryParameters['after'],
+        child(50)['studentId'],
+      );
+      expect(
+        adapter.requests.where(
+          (r) => r.path == _student || r.path == _ownTrips,
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'foreign school/directory/epoch and impossible dates send no probe',
+    () async {
+      final adapter = DirectoryAdapter(standard);
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.transportAccess(school);
+      final window = await directory.transportTripWindow(school, access);
+      final count = adapter.requests.length;
+      final deny = failure(DirectoryFailureKind.forbidden);
+      await expectLater(
+        directory.memberTransportTrips(
+          SchoolMembership.fromJson(otherMember),
+          access,
+          window,
+          chosen,
+        ),
+        deny,
+      );
+      await expectLater(
+        SchoolDirectory(
+          dio,
+          session,
+        ).memberTransportTrips(school, access, window, chosen),
+        deny,
+      );
+      await expectLater(
+        directory.memberTransportTrips(
+          school,
+          access,
+          window,
+          chosen.add(const Duration(hours: 1)),
+        ),
+        failure(DirectoryFailureKind.invalidDate),
+      );
+      await expectLater(
+        directory.memberTransportTrips(
+          school,
+          access,
+          window,
+          DateTime.utc(2028, 3, 2),
+        ),
+        failure(DirectoryFailureKind.invalidDate),
+      );
+      session.suspendProtectedReads();
+      await expectLater(
+        directory.memberTransportTrips(school, access, window, chosen),
+        deny,
+      );
+      expect(adapter.requests.length, count);
+    },
+  );
+
+  test(
+    'invalid clock/date/zone/state/rider pairing and unbounded payload fail closed',
+    () async {
+      dio.httpClientAdapter = DirectoryAdapter(standard);
+      await signIn();
+      final access = await directory.transportAccess(school);
+      final window = await directory.transportTripWindow(school, access);
+      for (final wire in [
+        [
+          {..._trip, 'serviceOn': '2028-02-28'},
+        ],
+        [
+          {..._trip, 'timezone': 'UTC'},
+        ],
+        [
+          {..._trip, 'scheduledTime': '7:20'},
+        ],
+        [
+          {..._trip, 'state': 'READY'},
+        ],
+        [
+          {..._trip, 'direction': 'DROP_OFF'},
+        ],
+        [
+          {..._trip, 'attendance': 'DROPPED_OFF'},
+        ],
+        [
+          {..._trip, 'routeLabel': 'invalid\u0000'},
+        ],
+        List.filled(101, _trip),
+      ]) {
+        dio.httpClientAdapter = DirectoryAdapter(
+          (r) => r.path == _ownTrips ? (200, wire) : standard(r),
+        );
+        await expectLater(
+          directory.memberTransportTrips(school, access, window, chosen),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+      for (final body in [
+        {..._window, 'earliestDay': '2028-01-29'},
+        {..._window, 'schoolToday': '2028-01-28'},
+        {..._window, 'timezone': 'UTC+05:30'},
+      ]) {
+        dio.httpClientAdapter = DirectoryAdapter(
+          (r) => r.path == _windowPath ? (200, body) : standard(r),
+        );
+        await expectLater(
+          directory.transportTripWindow(school, access),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+    },
+  );
+
+  test(
+    'disabled module or lost own link prevents trips; server rejects former date without fallback',
+    () async {
+      var mode = 0;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _cap when mode == 1 => (403, null),
+          _student when mode == 2 => (404, null),
+          _ownTrips when mode == 3 => (400, null),
+          _ => standard(r),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.transportAccess(school);
+      final window = await directory.transportTripWindow(school, access);
+      final deny = failure(DirectoryFailureKind.forbidden);
+      mode = 1;
+      await expectLater(
+        directory.memberTransportTrips(school, access, window, chosen),
+        deny,
+      );
+      mode = 2;
+      await expectLater(
+        directory.memberTransportTrips(school, access, window, chosen),
+        deny,
+      );
+      expect(adapter.requests.where((r) => r.path == _ownTrips), isEmpty);
+      mode = 3;
+      await expectLater(
+        directory.memberTransportTrips(school, access, window, chosen),
+        failure(DirectoryFailureKind.invalidDate),
+      );
+      expect(adapter.requests.where((r) => r.path == _ownTrips), hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'no trip query before explicit valid day; exact guardian history is low leak',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _childTrips(1)
+            ? (
+                200,
+                [
+                  {
+                    ..._trip,
+                    'livePosition': 'Sensitive GPS',
+                    'id': 'Internal ID',
+                    'vehicle': 'Internal vehicle',
+                  },
+                ],
+              )
+            : standard(r),
+      );
+      await open(tester, adapter, linked: true);
+      expect(find.text('Choose a linked child'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path == _windowPath), isEmpty);
+      await tapList(tester, 'Linked child 1');
+      expect(find.text('Recorded transport trips'), findsOneWidget);
+      expect(
+        find.textContaining('School time zone: Asia/Kolkata'),
+        findsOneWidget,
+      );
+      expect(adapter.requests.where((r) => r.path.endsWith('/trips')), isEmpty);
+      await fill(tester, '2028-02-30');
+      await tapList(tester, 'Show recorded trips');
+      expect(find.textContaining('Enter a school date within'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path.endsWith('/trips')), isEmpty);
+      await fill(tester, _day);
+      await tapList(tester, 'Show recorded trips');
+      expect(find.text('Oak Grove · Linked child 1'), findsOneWidget);
+      expect(find.text('Pickup · Earlier synthetic route'), findsOneWidget);
+      expect(find.text('Scheduled time: 07:20'), findsOneWidget);
+      expect(find.text('Recorded trip state: Ended'), findsOneWidget);
+      expect(find.text('Recorded attendance: Boarded'), findsOneWidget);
+      expect(find.textContaining('not live updates'), findsOneWidget);
+      expect(find.text('Sensitive GPS'), findsNothing);
+      expect(find.text('Internal ID'), findsNothing);
+      expect(find.text('Internal vehicle'), findsNothing);
+      expect(
+        adapter.requests
+            .where((r) => r.path.endsWith('/trips'))
+            .map((r) => r.path),
+        [_childTrips(1)],
+      );
+    },
+  );
+
+  testWidgets(
+    'school moves the window: date error is not no trips, and reopens a fresh window',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _ownTrips ? (400, null) : standard(r),
+      );
+      await open(tester, adapter);
+      await fill(tester, _day);
+      await tapList(tester, 'Show recorded trips');
+      expect(find.text('Service date is no longer available'), findsOneWidget);
+      expect(
+        find.text('No trips were recorded for this service date.'),
+        findsNothing,
+      );
+      await tester.tap(find.text('Change service date'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsOneWidget);
+      expect(
+        adapter.requests.where((r) => r.path == _windowPath),
+        hasLength(2),
+      );
+    },
+  );
+
+  testWidgets(
+    'changing date cancels previous response and later empty day cannot show stale trip',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter(
+        (r) => r.path != _ownTrips
+            ? standard(r)
+            : r.queryParameters['day'] == _day
+            ? pending.future
+            : (200, []),
+      );
+      await open(tester, adapter);
+      await fill(tester, _day);
+      await tapList(tester, 'Show recorded trips', settle: false);
+      await tester.pump();
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      final old = adapter.requests.last;
+      expect(old.path, _ownTrips);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(old.cancelToken?.isCancelled, isTrue);
+      await fill(tester, '2028-03-01');
+      await tapList(tester, 'Show recorded trips');
+      pending.complete((200, [_trip]));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('No trips were recorded for this service date.'),
+        findsOneWidget,
+      );
+      expect(find.text('Pickup · Earlier synthetic route'), findsNothing);
+      expect(adapter.requests.last.queryParameters, {'day': '2028-03-01'});
+    },
+  );
+
+  testWidgets(
+    'app lock cancels history and clears service date without auto-query',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _ownTrips ? pending.future : standard(r),
+      );
+      await open(tester, adapter);
+      await fill(tester, _day);
+      await tapList(tester, 'Show recorded trips', settle: false);
+      await tester.pump();
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      final old = adapter.requests.last;
+      expect(old.path, _ownTrips);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(old.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, [_trip]));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Pickup · Earlier synthetic route'), findsNothing);
+      expect(find.byType(TextField), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _ownTrips), hasLength(1));
+    },
+  );
+}

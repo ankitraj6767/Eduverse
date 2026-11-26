@@ -26,6 +26,7 @@ part 'member_learning_view.dart';
 part 'member_library_loans_view.dart';
 part 'member_library_view.dart';
 part 'member_transport_view.dart';
+part 'member_transport_trips_view.dart';
 part 'my_children_view.dart';
 part 'paged_students.dart';
 part 'personal_exam_result_view.dart';
@@ -153,8 +154,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   ({LearningAccess access, bool guardian})? _learningAudience;
   LearningChild? _learningChild;
   PublishedLearningCourse? _learningCourse;
-  ({MemberTransportAccess access, bool guardian})? _transportAudience;
+  ({MemberTransportAccess access, bool guardian, bool history})?
+  _transportAudience;
   TransportChild? _transportChild;
+  final _tripHistory = GlobalKey<_MemberTransportTripsViewState>();
   ({MemberAnnouncementsAccess access, bool guardian})? _noticeAudience;
   AnnouncementChild? _noticeChild;
   final _memberLibrary = GlobalKey<_MemberLibraryViewState>();
@@ -228,6 +231,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _noticeChild = null;
       } else if (_noticeAudience != null) {
         _noticeAudience = null;
+      } else if (_tripHistory.currentState?._returnToDay() ?? false) {
+        return;
       } else if (_transportChild != null) {
         _transportChild = null;
       } else if (_transportAudience != null) {
@@ -487,8 +492,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       return _TransportEntryView(
         school: school,
         runtime: runtime,
-        open: (access, {required guardian}) => setState(
-          () => _transportAudience = (access: access, guardian: guardian),
+        open: (access, {required guardian, required history}) => setState(
+          () => _transportAudience = (
+            access: access,
+            guardian: guardian,
+            history: history,
+          ),
         ),
       );
     }
@@ -498,6 +507,16 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         runtime: runtime,
         access: audience.access,
         select: (child) => setState(() => _transportChild = child),
+        history: audience.history,
+      );
+    }
+    if (audience.history) {
+      return _MemberTransportTripsView(
+        key: _tripHistory,
+        school: school,
+        runtime: runtime,
+        access: audience.access,
+        child: child,
       );
     }
     return _TransportStopView(

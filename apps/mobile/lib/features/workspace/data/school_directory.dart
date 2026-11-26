@@ -25,6 +25,7 @@ part 'member_learning_progress.dart';
 part 'member_library.dart';
 part 'member_library_loans.dart';
 part 'member_transport.dart';
+part 'member_transport_trips.dart';
 part 'personal_exam_results.dart';
 part 'personal_exams.dart';
 part 'released_report_cards.dart';
