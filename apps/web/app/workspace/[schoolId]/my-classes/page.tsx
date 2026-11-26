@@ -68,6 +68,8 @@ export default async function MyClasses({ params, searchParams }: {
             href={classUrl(item.yearId, item.classId)} prefetch={false}>View class</Link>
         </li>)}</ul> : <p className="hint">No classes are assigned to your account in this school.</p>}
       </section>}
+      {group && <nav className="workspace-tools" aria-label="Assigned class tools"><Link className="button secondary"
+        href={'/workspace/' + school.id + '/timetable?' + new URLSearchParams({ year: group.yearId, class: group.classId })}>View timetable</Link></nav>}
       {group?.attendanceAvailable && <form className="panel attendance-date" method="get" action={base} aria-label="Choose attendance date">
         <input type="hidden" name="year" value={group.yearId} /><input type="hidden" name="class" value={group.classId} />
         <div><label htmlFor="assigned-date">Attendance date</label><input id="assigned-date" name="date" type="date"

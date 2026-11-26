@@ -1,0 +1,99 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { academicClasses, academicYears } from '../../../../lib/api';
+import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { assignedClasses } from '../../../../lib/assigned-class-api';
+import { ACADEMICS_MANAGE, ACADEMICS_READ, schoolIdSchema } from '../../../../lib/contracts';
+import { subjects, timetablePeriods, timetableTerms } from '../../../../lib/curriculum-api';
+import { WEEKDAYS } from '../../../../lib/curriculum-contracts';
+import { EduverseMark } from '../../../mark';
+import { PeriodForm } from './form';
+
+export const metadata: Metadata = { title: 'Weekly timetable', robots: { index: false, follow: false } };
+type Query = { year?: string; class?: string; term?: string };
+
+export default async function TimetablePage({ params, searchParams }: {
+  params: Promise<{ schoolId: string }>; searchParams: Promise<Query>;
+}) {
+  const { school, token } = await signedSchool((await params).schoolId);
+  const query = await searchParams;
+  if ([query.year, query.class, query.term].some((id) => id !== undefined && !schoolIdSchema.safeParse(id).success) ||
+      (query.class && !query.year) || (query.term && !query.class)) notFound();
+  const academicRead = school.permissions.includes(ACADEMICS_READ);
+  const canManage = academicRead && school.permissions.includes(ACADEMICS_MANAGE);
+  const years = academicRead ? await academicView(academicYears(token, school.id)) : [];
+  const year = years.find(({ id }) => id === query.year);
+  if (academicRead && query.year && !year) notFound();
+  const schoolClasses = year ? await academicView(academicClasses(token, school.id, year.id)) : [];
+  const classRecord = schoolClasses.find(({ id, yearId }) => id === query.class && yearId === query.year);
+  const assignments = academicRead ? [] : await academicView(assignedClasses(token, school.id));
+  if (!academicRead && !assignments.length) notFound();
+  const assigned = assignments.find(({ yearId, classId }) => yearId === query.year && classId === query.class);
+  if ((!academicRead && query.year && !assigned) || (query.class && !classRecord && !assigned)) notFound();
+  const group = year && classRecord ? { yearId: year.id, yearLabel: year.label, classId: classRecord.id, label: classRecord.label, section: classRecord.section } : assigned;
+  const terms = group ? await academicView(timetableTerms(token, school.id, group.yearId, group.classId)) : [];
+  const term = terms.find(({ id }) => id === query.term);
+  if (query.term && !term) notFound();
+  const [periods, yearSubjects] = group && term ? await academicView(Promise.all([
+    timetablePeriods(token, school.id, group.yearId, group.classId, term.id),
+    canManage ? subjects(token, school.id, group.yearId) : [],
+  ])) : [[], []];
+  const workspace = '/workspace/' + school.id;
+  const base = workspace + '/timetable';
+  const selection = (year: string, cls?: string, term?: string) => base + '?' + new URLSearchParams({
+    year, ...(cls ? { class: cls } : {}), ...(term ? { term } : {}),
+  });
+  return <div className="page-shell">
+    <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
+      <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
+    <main id="content" tabIndex={-1} className="workspace-main">
+      <nav className="breadcrumb" aria-label="Breadcrumb"><Link href="/workspace">School workspaces</Link>
+        <span aria-hidden="true">/</span><Link href={workspace}>{school.displayName}</Link>
+        {query.year && <><span aria-hidden="true">/</span><Link href={base}>Timetable</Link></>}
+        {academicRead && group && <><span aria-hidden="true">/</span><Link href={selection(group.yearId)}>{group.yearLabel}</Link></>}
+      </nav>
+      <p className="eyebrow">{group ? group.label + ' · Section ' + group.section : year?.label ?? school.displayName}</p><h1>Weekly timetable</h1>
+      <p className="lead">Periods recur each week within the selected term. All times are in the school’s local time.</p>
+      {!query.year && <section className="panel" aria-label={academicRead ? 'Academic years' : 'Assigned classes'}>
+        <h2>{academicRead ? 'Select an academic year' : 'Select an assigned class'}</h2>
+        {academicRead ? years.length ? <ul className="academic-list">{years.map((row) => <li key={row.id}>
+          <strong>{row.label}</strong><Link className="button secondary" href={selection(row.id)} aria-label={'Select year ' + row.label}>Select year</Link>
+        </li>)}</ul> : <p className="hint">No academic years are available.</p> :
+          <ul className="academic-list">{assignments.map((row) => <li key={row.classId}>
+            <div><strong>{row.label} · {row.section}</strong><p className="hint">{row.yearLabel}</p></div>
+            <Link className="button secondary" href={selection(row.yearId, row.classId)} aria-label={'Select class ' + row.label + ' section ' + row.section}>Select class</Link>
+          </li>)}</ul>}
+      </section>}
+      {year && !group && <section className="panel" aria-label="Classes"><h2>Select a class</h2>
+        {schoolClasses.length ? <ul className="academic-list">{schoolClasses.map((row) => <li key={row.id}>
+          <strong>{row.label} · {row.section}</strong>
+          <Link className="button secondary" href={selection(year.id, row.id)} aria-label={'Select class ' + row.label + ' section ' + row.section}>Select class</Link>
+        </li>)}</ul> : <p className="hint">No classes are available in this academic year.</p>}
+      </section>}
+      {group && <section className="panel" aria-label="Academic terms"><h2>Select a term</h2>
+        {terms.length ? <ul className="academic-list">{terms.map((item) => <li key={item.id}>
+          <div><strong>{item.label}</strong><p className="hint">{item.startsOn} to {item.endsOn}</p></div>
+          {term?.id === item.id ? <span>Selected term</span> : <Link className="button secondary" href={selection(group.yearId, group.classId, item.id)}
+            aria-label={'View timetable for ' + item.label}>View timetable</Link>}
+        </li>)}</ul> : <p className="hint">No academic terms are available for this class.</p>}
+      </section>}
+      {group && term && <div className="academic-layout attendance-roster">
+        <section className="panel" aria-labelledby="weekly-periods"><h2 id="weekly-periods">Periods for {term.label}</h2>
+          {!canManage && <p className="hint">Your account can view this timetable but cannot schedule periods.</p>}
+          {periods.length ? <div className="table-scroll academic-table" tabIndex={0} role="region" aria-label="Weekly timetable periods">
+            <table><thead><tr><th scope="col">Day</th><th scope="col">Local time</th><th scope="col">Subject</th><th scope="col">Room</th></tr></thead>
+              <tbody>{periods.map((row) => <tr key={row.id}><td>{WEEKDAYS[row.weekday - 1]}</td>
+                <td><time dateTime={row.startsAt}>{row.startsAt}</time> to <time dateTime={row.endsAt}>{row.endsAt}</time></td>
+                <td>{row.subjectCode} · {row.subjectLabel}</td><td>{row.room ?? 'Not set'}</td></tr>)}</tbody></table>
+          </div> : <p className="hint">No weekly periods have been scheduled.</p>}
+          {periods.length === 500 && <p className="hint">Showing the first 500 periods for this term.</p>}
+        </section>
+        {canManage && (yearSubjects.length ? <PeriodForm key={group.classId + ':' + term.id} subjects={yearSubjects}
+          context={{ schoolId: school.id, yearId: group.yearId, classId: group.classId, termId: term.id }} /> :
+          <section className="panel"><h2>No subjects to schedule</h2><p className="hint">Add a subject in <Link
+            href={workspace + '/curriculum?' + new URLSearchParams({ year: group.yearId })}>Curriculum</Link> first.</p></section>)}
+      </div>}
+    </main>
+  </div>;
+}

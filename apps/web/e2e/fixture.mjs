@@ -22,6 +22,12 @@ const instructorClasses = [
   label, section: 'A', attendanceAvailable, canMarkAttendance,
 }));
 const instructorCalls = [];
+const instructorTerm = {id: '49a2ba43-f560-472a-a6e3-87d6c9e1cb29', label: 'Assigned Term', startsOn: '2025-07-01', endsOn: '2025-09-30'};
+const instructorPeriod = {id: 'f8dc08d3-1d27-4225-8dac-0dbdddc981ab', subjectId: '1ffda674-a297-42ef-b19d-3493b046eb82',
+  subjectCode: 'FIX', subjectLabel: 'Fixture Teacher Subject', weekday: 3, startsAt: '11:00', endsAt: '12:00', room: null};
+const curriculumTerms = new Map();
+const curriculumSubjects = new Map();
+const calendarPeriods = [];
 const instructorMarks = new Map();
 const guardianSchool = 'e404c78e-20ad-4af8-9422-6f8ecddbf0b4';
 const childrenLinks = Array.from({ length: 25 }, (_, i) => ({
@@ -221,6 +227,52 @@ const requestHandler = async (request, response) => {
   }
   const assignedList = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-classes$/);
   if (assignedList) return json(200, assignedList[1] === instructorSchool ? instructorClasses : []);
+  const curriculumRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/(terms|subjects)$/);
+  if (curriculumRoute) {
+    const [, tenant, yearId, kind] = curriculumRoute;
+    if (tenant === instructorSchool) instructorCalls.push(path.pathname);
+    if (tenant !== school) return json(403, {});
+    const year = academicYears.get(yearId);
+    if (!year) return json(404, {});
+    const repo = kind === 'terms' ? curriculumTerms : curriculumSubjects;
+    const records = repo.get(yearId) || [];
+    if (request.method === 'GET') return json(200, records);
+    if (request.method !== 'POST') return json(405, {});
+    const { label, code, startsOn, endsOn } = JSON.parse(await read(request));
+    if (!label || (kind === 'terms' && (startsOn < year.startsOn || endsOn > year.endsOn || endsOn < startsOn))) return json(400, {});
+    if (records.some((record) => kind === 'terms' ? record.label === label : record.code === code.toUpperCase())) return json(409, {});
+    const record = kind === 'terms' ? {id: crypto.randomUUID(), label, startsOn, endsOn}
+      : {id: crypto.randomUUID(), label, code: code.toUpperCase()};
+    repo.set(yearId, [...records, record]);
+    return json(201, record);
+  }
+  const timetableRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/(timetable-terms|terms\/([0-9a-f-]+)\/timetable)$/);
+  if (timetableRoute) {
+    const [, tenant, yearId, cls, kind, termId] = timetableRoute;
+    if (tenant === instructorSchool) {
+      instructorCalls.push(path.pathname);
+      if (!instructorClasses.some((group) => group.yearId === yearId && group.classId === cls) || request.method !== 'GET') return json(403, {});
+      if (kind === 'timetable-terms') return json(200, [instructorTerm]);
+      if (termId !== instructorTerm.id) return json(404, {});
+      return json(200, [instructorPeriod]);
+    }
+    if (tenant !== school) return json(403, {});
+    if (classes.get(cls)?.yearId !== yearId) return json(404, {});
+    const termOptions = curriculumTerms.get(yearId) || [];
+    if (kind === 'timetable-terms') return json(200, termOptions);
+    if (!termOptions.some((term) => term.id === termId)) return json(404, {});
+    const periods = calendarPeriods.filter((period) => period.cls === cls && period.termId === termId);
+    if (request.method === 'GET') return json(200, periods);
+    if (request.method !== 'POST') return json(405, {});
+    const { subjectId, weekday, startsAt, endsAt, room, teacherSubject } = JSON.parse(await read(request));
+    const subject = (curriculumSubjects.get(yearId) || []).find((row) => row.id === subjectId);
+    if (!subject || teacherSubject) return json(404, {});
+    if (startsAt >= endsAt) return json(400, {});
+    if (periods.some((period) => period.weekday === weekday && period.startsAt < endsAt && period.endsAt > startsAt)) return json(409, {});
+    const added = {id: crypto.randomUUID(), cls, termId, subjectId, subjectCode: subject.code, subjectLabel: subject.label, weekday, startsAt, endsAt, room};
+    calendarPeriods.push(added);
+    return json(201, added);
+  }
   if (path.pathname.startsWith('/api/v1/schools/' + instructorSchool + '/')) {
     instructorCalls.push(path.pathname);
     const scoped = path.pathname.match(/^\/api\/v1\/schools\/[^/]+\/academic-years\/([^/]+)\/classes\/([^/]+)\/(students|attendance\/(\d{4}-\d{2}-\d{2})\/(roster|[^/]+))$/);
