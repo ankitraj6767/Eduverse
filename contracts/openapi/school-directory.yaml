@@ -284,6 +284,56 @@ paths:
               schema: {type: array, items: {$ref: '#/components/schemas/StudentSummary'}}
         '403': {description: Academic read or student read permission absent}
         '404': {description: Class not found in school/year scope}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/attendance/{date}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: date, required: true, schema: {type: string, format: date}}
+    get:
+      operationId: listClassAttendance
+      security: [{bearerAuth: []}]
+      description: Requires attendance.read. Returns marked students only, ordered by student ID.
+      parameters:
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Page of class attendance marks
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/AttendanceMark'}}
+        '400': {description: Date not within the academic year or invalid input}
+        '401': {description: Authentication required}
+        '403': {description: Attendance permission required}
+        '404': {description: Class not found in this academic year}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/attendance/{date}/{student}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: date, required: true, schema: {type: string, format: date}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: markClassAttendance
+      security: [{bearerAuth: []}]
+      description: Requires attendance.manage. Only rostered students can be marked. Future dates use the school time zone.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AttendanceInput'}
+      responses:
+        '200':
+          description: Saved mark and revision
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AttendanceMark'}
+        '400': {description: Invalid input or date outside the attendance window}
+        '401': {description: Authentication required}
+        '403': {description: Attendance permission required}
+        '404': {description: Class not found or student not on its roster}
+        '409': {description: Stale revision. Reload before saving again}
 components:
   requestBodies:
     RoleMembership:
@@ -298,6 +348,22 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    AttendanceStatus:
+      type: string
+      enum: [PRESENT, ABSENT, LATE, EXCUSED]
+    AttendanceMark:
+      type: object
+      required: [studentId, status, revision]
+      properties:
+        studentId: {type: string, format: uuid}
+        status: {$ref: '#/components/schemas/AttendanceStatus'}
+        revision: {type: integer, format: int64, minimum: 1}
+    AttendanceInput:
+      type: object
+      required: [status, expectedRevision]
+      properties:
+        status: {$ref: '#/components/schemas/AttendanceStatus'}
+        expectedRevision: {type: integer, format: int64, minimum: 0, description: 0 for first mark; otherwise use the last read revision}
     SchoolBrand:
       type: object
       required: [slug, displayName, brandColor, timezone, locale]

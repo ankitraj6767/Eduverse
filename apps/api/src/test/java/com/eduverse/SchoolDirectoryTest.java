@@ -282,6 +282,78 @@ class SchoolDirectoryTest {
         assertThat(app.queryForObject("select count(*) from student_placement",Long.class)).isZero();
     }
 
+    @Test
+    void attendanceRequiresPermissionRosterAndExpectedRevision() throws Exception {
+        var admin=jwt().jwt(j->j.subject("academics-manager"));
+        String classes="/api/v1/schools/"+B+"/academic-years";
+        String student=id(mvc.perform(post("/api/v1/schools/{school}/students",B).with(admin)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("""
+                {"studentNumber":"DEMO-ATTEND","displayName":"Attendance Test Student"}
+                """)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String year=id(mvc.perform(post(classes).with(admin).contentType(MediaType.APPLICATION_JSON).content("""
+                {"label":"Attendance pilot","startsOn":"2024-01-08","endsOn":"2099-11-29"}
+                """)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        classes+="/"+year;
+        String cohort=id(mvc.perform(post(classes+"/classes").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("""
+                {"label":"Attendance QA","section":"A"}
+                """)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String base=classes+"/classes/"+cohort+"/attendance/";
+        String roster=base+"2025-01-20";
+        String body="""
+            {"status":"PRESENT","expectedRevision":0}
+            """;
+        mvc.perform(get(roster).with(admin)).andExpect(status().isForbidden());
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var s=c.createStatement()) {
+            s.execute("""
+                insert into role_permission values ('%s','%s','attendance.read'),('%s','%s','attendance.manage')
+                """.formatted(B,MANAGER,B,MANAGER));
+        }
+        try {
+            mvc.perform(put(roster+"/"+student).with(admin).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isNotFound());
+            mvc.perform(put(classes+"/students/"+student+"/placement").with(admin)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"classId\":\""+cohort+"\"}"))
+                .andExpect(status().isOk());
+            mvc.perform(put(roster+"/"+student).with(admin).contentType(MediaType.APPLICATION_JSON).content("""
+                {"status":0,"expectedRevision":0}
+                """)).andExpect(status().isBadRequest());
+            mvc.perform(put(base+"2099-01-20/"+student).with(admin).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest());
+            mvc.perform(put(roster+"/"+student).with(admin).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1));
+            mvc.perform(put(roster+"/"+student).with(admin).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict());
+            mvc.perform(put(roster+"/"+student).with(admin).contentType(MediaType.APPLICATION_JSON).content("""
+                {"status":"EXCUSED","expectedRevision":1}
+                """)).andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2));
+            mvc.perform(get(roster).with(admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].studentId").value(student))
+                .andExpect(jsonPath("$[0].status").value("EXCUSED"));
+            mvc.perform(get(roster+"?after="+student).with(admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(get(roster.replace(B.toString(),A.toString())).with(admin))
+                .andExpect(status().isForbidden());
+            assertThat(app.queryForObject("select count(*) from class_attendance",Long.class)).isZero();
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var s=c.createStatement();
+                var rs=s.executeQuery("select count(*) from audit_event where action='academic.attendance.marked' and resource_id='"+student+"'")) {
+                rs.next();
+                assertThat(rs.getLong(1)).isEqualTo(2);
+            }
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var s=c.createStatement()) {
+                s.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission in ('attendance.read','attendance.manage')");
+            }
+        }
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }
