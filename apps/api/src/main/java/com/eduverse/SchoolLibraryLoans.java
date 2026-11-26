@@ -22,6 +22,16 @@ import org.springframework.web.server.ResponseStatusException;
 class SchoolLibraryLoans {
     private final SchoolLibraryLoanService loans;
     SchoolLibraryLoans(SchoolLibraryLoanService loans) { this.loans=loans; }
+    @GetMapping("/library/loan-capabilities")
+    ResponseEntity<LibraryLoanCapabilities> capabilities(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school) {
+        return privateBody(loans.capabilities(SchoolDirectory.subject(jwt),school));
+    }
+    @GetMapping("/library/lendable-copies")
+    ResponseEntity<List<LendableLibraryCopy>> lendable(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after,
+        @RequestParam(required=false) @Size(max=80) String search) {
+        return privateBody(loans.lendable(SchoolDirectory.subject(jwt),school,limit,after,search));
+    }
     @GetMapping("/library/loans")
     ResponseEntity<List<StaffLibraryLoan>> staff(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
         @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
@@ -65,6 +75,8 @@ record IssueLibraryLoan(@NotNull UUID operationId,@NotNull UUID studentId,@NotNu
 record StaffLibraryLoan(UUID id,UUID bookId,UUID copyId,UUID studentId,String title,String accessionCode,
                         String studentName,LocalDate issuedOn,LocalDate dueOn,LocalDate returnedOn) {}
 record MemberLibraryLoan(UUID cursor,String title,String author,LocalDate issuedOn,LocalDate dueOn,LocalDate returnedOn) {}
+record LibraryLoanCapabilities(boolean canIssue,boolean canRead,LocalDate schoolToday) {}
+record LendableLibraryCopy(UUID bookId,UUID copyId,String title,String accessionCode) {}
 record LibraryBorrower(UUID studentId,String studentName) {}
 record LibraryLoanResult(StaffLibraryLoan loan,boolean created) {}
 record ExistingLoanOperation(UUID id,UUID bookId,UUID copyId,UUID studentId,LocalDate dueOn) {}
@@ -88,6 +100,32 @@ class SchoolLibraryLoanService {
     SchoolLibraryLoanService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
     @Transactional
+    LibraryLoanCapabilities capabilities(String actor,UUID school) {
+        schools.scope(school);
+        SchoolModuleService.lock(db,school,"library",true);
+        boolean canIssue=schools.hasPermission(actor,school,MANAGE);
+        if(!canIssue&&!schools.hasPermission(actor,school,"library.loans.read"))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        return new LibraryLoanCapabilities(canIssue,true,today(school));
+    }
+
+    @Transactional
+    List<LendableLibraryCopy> lendable(String actor,UUID school,int limit,UUID after,String search) {
+        staffAccess(actor,school,true);
+        String normalized=searchTerm(search);
+        var query=page("""
+            select b.id as book_id,c.id as copy_id,b.title,c.accession_code
+            from library_copy c join library_book b on b.school_id=c.school_id and b.id=c.book_id
+            where c.school_id=:school and c.status='ACTIVE' and b.state='PUBLISHED'
+                and not exists(select 1 from library_loan l where l.school_id=c.school_id
+                    and l.book_id=c.book_id and l.copy_id=c.id and l.returned_at is null)
+            """+(normalized.isEmpty()?"":" and (starts_with(lower(b.title),lower(:term)) or starts_with(lower(c.accession_code),lower(:term)))"),
+            "c.id",school,limit,after);
+        if(!normalized.isEmpty()) query.param("term",normalized);
+        return query.query(LendableLibraryCopy.class).list();
+    }
+
+    @Transactional
     List<StaffLibraryLoan> staff(String actor,UUID school,int limit,UUID after) {
         staffAccess(actor,school,false);
         return page(STAFF,"l.id",school,limit,after).query(StaffLibraryLoan.class).list();
@@ -102,9 +140,7 @@ class SchoolLibraryLoanService {
     @Transactional
     List<LibraryBorrower> borrowers(String actor,UUID school,int limit,UUID after,String search) {
         staffAccess(actor,school,true);
-        String normalized=search==null?"":search.strip();
-        if(normalized.codePoints().anyMatch(ch->Character.isISOControl(ch)||Character.getType(ch)==Character.FORMAT))
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        String normalized=searchTerm(search);
         var sql=page("""
             select s.id as student_id,s.display_name as student_name from student s
             where s.school_id=:school and
@@ -214,6 +250,11 @@ class SchoolLibraryLoanService {
             .param("school",school).param("limit",limit);
         if(after!=null) query.param("after",after);
         return query;
+    }
+    private static String searchTerm(String search) {
+        if(search!=null&&search.codePoints().anyMatch(ch->Character.isISOControl(ch)||Character.getType(ch)==Character.FORMAT))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return search==null?"":search.strip();
     }
     private void staffAccess(String actor,UUID school,boolean write) {
         schools.scope(school);

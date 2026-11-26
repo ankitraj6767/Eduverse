@@ -2546,6 +2546,9 @@ class SchoolDirectoryTest {
         var self=jwt().jwt(j->j.subject("library-student-self"));
         var parent=jwt().jwt(j->j.subject("library-student-guardian"));
         mvc.perform(get(loans).with(staff)).andExpect(status().isForbidden());
+        String capabilities=school+"/library/loan-capabilities", lendable=school+"/library/lendable-copies";
+        mvc.perform(get(capabilities).with(staff)).andExpect(status().isForbidden());
+        mvc.perform(get(lendable).with(ordinary)).andExpect(status().isForbidden());
         try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
             System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
             var sql=c.createStatement()) {
@@ -2557,6 +2560,16 @@ class SchoolDirectoryTest {
         try {
             String timezone=app.queryForObject("select timezone from school where id=?",String.class,B);
             var day=java.time.LocalDate.now(java.time.ZoneId.of(timezone));
+            mvc.perform(get(capabilities).with(staff)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.canRead").value(true)).andExpect(jsonPath("$.canIssue").value(true))
+                .andExpect(jsonPath("$.schoolToday").value(day.toString()));
+            mvc.perform(get(lendable).with(staff)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$[?(@.copyId == '%s')].bookId".formatted(copy)).value(org.hamcrest.Matchers.hasItem(book)))
+                .andExpect(jsonPath("$[0].studentId").doesNotExist());
+            mvc.perform(get(lendable).with(staff).param("search","never-matching-copy")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
             String years=school+"/academic-years";
             String year=id(mvc.perform(post(years).with(staff).contentType(MediaType.APPLICATION_JSON)
                 .content("""
@@ -2600,6 +2613,8 @@ class SchoolDirectoryTest {
                 .content(request.replace(operation,UUID.randomUUID().toString()))).andExpect(status().isConflict());
             mvc.perform(get(catalog).with(ordinary)).andExpect(status().isOk()).andExpect(jsonPath("$[0].activeCopies").value(2))
                 .andExpect(jsonPath("$[0].availableCopies").value(1));
+            mvc.perform(get(lendable).with(staff)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.copyId == '%s')]".formatted(copy)).isEmpty());
             mvc.perform(put(form+"/retire").with(staff).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"expectedRevision\":0}")).andExpect(status().isConflict());
             mvc.perform(put(school+"/library/books/"+book+"/state").with(staff).contentType(MediaType.APPLICATION_JSON)
@@ -2616,6 +2631,8 @@ class SchoolDirectoryTest {
             mvc.perform(put(loans+"/"+loan+"/return").with(staff)).andExpect(status().isOk()).andExpect(jsonPath("$.returnedOn").value(day.toString()));
             mvc.perform(put(loans+"/"+loan+"/return").with(staff)).andExpect(status().isOk()).andExpect(jsonPath("$.returnedOn").value(day.toString()));
             mvc.perform(get(catalog).with(ordinary)).andExpect(status().isOk()).andExpect(jsonPath("$[0].availableCopies").value(2));
+            mvc.perform(get(lendable).with(staff)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.copyId == '%s')].bookId".formatted(copy)).value(org.hamcrest.Matchers.hasItem(book)));
             mvc.perform(get(child).with(parent)).andExpect(status().isOk()).andExpect(jsonPath("$[0].returnedOn").value(day.toString()));
             try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
                 System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));

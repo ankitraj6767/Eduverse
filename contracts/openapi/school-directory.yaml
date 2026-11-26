@@ -3318,6 +3318,39 @@ paths:
         '403': {description: Not authorized or library module disabled}
         '404': {description: Resource absent in permitted scope}
         '409': {description: Existing canonical identifier, stale revision, or terminal state}
+  /api/v1/schools/{school}/library/loan-capabilities:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readLibraryLoanCapabilities
+      description: Reads independent circulation permissions and the school-local date for authorized circulation staff.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Non-cacheable circulation capabilities and current date
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LibraryLoanCapabilities'}
+        '403': {description: No circulation permission or module disabled}
+  /api/v1/schools/{school}/library/lendable-copies:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listLendableLibraryCopies
+      description: Lists minimal exact-copy labels for lending officers. A candidate may be checked out before the next operation.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: search, description: Case-insensitive title or accession-code prefix, schema: {type: string, maxLength: 80}}
+      responses:
+        '200':
+          description: Non-cacheable candidates ordered by copyId
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/LendableLibraryCopy'}}
+        '400': {description: Invalid query or cursor}
+        '403': {description: No circulation manage permission or module disabled}
   /api/v1/schools/{school}/library/loans:
     parameters:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
@@ -4363,6 +4396,23 @@ components:
         issuedOn: {type: string, format: date}
         dueOn: {type: string, format: date}
         returnedOn: {type: [string, 'null'], format: date}
+    LibraryLoanCapabilities:
+      type: object
+      additionalProperties: false
+      required: [canIssue, canRead, schoolToday]
+      properties:
+        canIssue: {type: boolean}
+        canRead: {type: boolean}
+        schoolToday: {type: string, format: date}
+    LendableLibraryCopy:
+      type: object
+      additionalProperties: false
+      required: [bookId, copyId, title, accessionCode]
+      properties:
+        bookId: {type: string, format: uuid}
+        copyId: {type: string, format: uuid}
+        title: {type: string}
+        accessionCode: {type: string}
     LibraryBorrower:
       type: object
       required: [studentId, studentName]
