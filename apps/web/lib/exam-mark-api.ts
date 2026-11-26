@@ -1,0 +1,45 @@
+import 'server-only';
+
+import { z } from 'zod';
+import { ApiError, response } from './api';
+import {
+  MARK_PAGE, markRosterRowSchema, markSessionSchema, policySchema, staffMarkSchema, type MarkInput, type MarkTransition,
+} from './exam-mark-contracts';
+
+const school = (id: string) => '/api/v1/schools/' + z.uuid().parse(id);
+const exam = (schoolId: string, examId: string) => school(schoolId) + '/exam-sessions/' + z.uuid().parse(examId);
+const mark = (schoolId: string, examId: string, studentId: string) => exam(schoolId, examId) + '/students/' + z.uuid().parse(studentId) + '/mark';
+const page = (after?: string) => '?' + new URLSearchParams({ limit: String(MARK_PAGE + 1), ...(after ? { after: z.uuid().parse(after) } : {}) });
+
+export async function markSessions(token: string, schoolId: string, after?: string) {
+  return z.array(markSessionSchema).max(MARK_PAGE + 1)
+    .parse(await (await response(school(schoolId) + '/exam-mark-sessions' + page(after), token)).json());
+}
+export async function markRoster(token: string, schoolId: string, examId: string, after?: string) {
+  return z.array(markRosterRowSchema).max(MARK_PAGE + 1)
+    .parse(await (await response(exam(schoolId, examId) + '/mark-roster' + page(after), token)).json());
+}
+export async function currentExamMark(token: string, schoolId: string, examId: string, studentId: string) {
+  try { return staffMarkSchema.parse(await (await response(mark(schoolId, examId, studentId), token)).json()); }
+  catch (cause) { if (cause instanceof ApiError && cause.status === 404) return null; throw cause; }
+}
+export async function createMarkPolicy(token: string, schoolId: string, examId: string, maximumPoints: number) {
+  const answer = await response(exam(schoolId, examId) + '/mark-policy', token, { maximumPoints }, 'POST');
+  const result = policySchema.parse(await answer.json());
+  if (answer.status !== 201 || result.maximumPoints !== maximumPoints) throw new Error('Unexpected examination mark policy');
+  return result;
+}
+export async function saveExamMark(token: string, schoolId: string, examId: string, studentId: string, input: MarkInput) {
+  const result = staffMarkSchema.parse(await (await response(mark(schoolId, examId, studentId), token, input, 'PUT')).json());
+  if (result.revision !== input.expectedRevision + 1 || result.status !== input.status || result.points !== input.points ||
+      result.approvedVersion !== null) throw new Error('Unexpected saved examination mark');
+  return result;
+}
+export async function transitionExamMark(token: string, schoolId: string, examId: string, studentId: string, input: MarkTransition) {
+  const result = staffMarkSchema.parse(await (await response(mark(schoolId, examId, studentId) + '/state', token, input, 'PUT')).json());
+  if (result.revision !== input.expectedRevision + 1 ||
+      (input.action === 'APPROVE' && result.approvedVersion !== input.version) ||
+      (input.action === 'RELEASE' && result.releasedVersion !== input.version) ||
+      (input.action === 'WITHDRAW' && result.releasedVersion !== null)) throw new Error('Unexpected examination mark transition');
+  return result;
+}

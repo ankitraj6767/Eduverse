@@ -1,0 +1,106 @@
+'use client';
+
+import { useActionState, useState, useSyncExternalStore } from 'react';
+import {
+  MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, type MarkSession, type StaffMark,
+} from '../../../../lib/exam-mark-contracts';
+import { changeMark, defineMarkPolicy, recordMark, type MarkActionReply } from './actions';
+import styles from '../exams/exam.module.css';
+
+const subscribe = () => () => {};
+const client = () => true;
+const server = () => false;
+
+function Feedback({ state }: { state: MarkActionReply }) {
+  return <>{state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
+    {state.kind === 'conflict' && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload current marks</button>}
+  </>;
+}
+export function PermanentMarkPolicy({ schoolId, exam }: { schoolId: string; exam: MarkSession }) {
+  const ready = useSyncExternalStore(subscribe, client, server);
+  const [state, action, pending] = useActionState<MarkActionReply, FormData>(
+    (_previous, data) => defineMarkPolicy(schoolId, exam.id, data), { kind: 'idle' },
+  );
+  const blocked = !ready || pending || state.kind === 'conflict';
+  return <div className={styles.form}>
+    {exam.maximumPoints === null && <form className={styles.form} action={action} aria-label="Set permanent mark maximum" onReset={(event) => event.preventDefault()}>
+      <h3>Set the mark maximum</h3>
+      <p className="hint">Set one maximum for this exam. The maximum cannot be changed afterward.</p>
+      <label>Maximum points<input name="maximumPoints" type="number" inputMode="decimal" min={0.01} max={999999.99} step={0.01}
+        required disabled={blocked} /></label>
+      <label className="role-checkbox"><input type="checkbox" name="confirm" required disabled={blocked} />I confirm this maximum is permanent.</label>
+      <div className={styles.actions}><button className="button" type="submit" disabled={blocked}>{pending ? 'Saving…' : 'Set permanent maximum'}</button></div>
+    </form>}
+    <Feedback state={state} />
+  </div>;
+}
+
+type Transition = { action: 'APPROVE' | 'RELEASE' | 'WITHDRAW'; version: number; label: string; note: string };
+
+export function MarkEditor({ schoolId, exam, studentId, permissions, value }: {
+  schoolId: string; exam: MarkSession; studentId: string; permissions: string[]; value: StaffMark | null;
+}) {
+  const ready = useSyncExternalStore(subscribe, client, server);
+  const [status, selectStatus] = useState(value?.status ?? '');
+  const [transition, selectTransition] = useState<Transition['action'] | ''>('');
+  const [state, action, pending] = useActionState<MarkActionReply, FormData>(async (_previous, data) => {
+    const reply = await (data.get('intent') === 'record' ?
+      recordMark(schoolId, exam.id, studentId, data) : changeMark(schoolId, exam.id, studentId, data));
+    if (reply.kind === 'success') selectTransition('');
+    return reply;
+  }, { kind: 'idle' });
+  const maxed = value?.revision === Number.MAX_SAFE_INTEGER || value?.version === Number.MAX_SAFE_INTEGER;
+  const blocked = !ready || pending || state.kind === 'conflict' || maxed;
+  const mayRecord = exam.state !== 'CANCELLED' && permissions.includes(MARKS_ENTER);
+  const controls: Transition[] = [];
+  if (value) {
+    if (exam.state !== 'CANCELLED' && permissions.includes(MARKS_APPROVE) && value.approvedVersion === null) {
+      controls.push({ action: 'APPROVE', version: value.version, label: 'Approve current version',
+        note: 'I confirm that this version has been reviewed. Approval does not release it.' });
+    }
+    if (permissions.includes(MARKS_PUBLISH)) {
+      if (exam.state === 'PUBLISHED' && value.approvedVersion === value.version && value.releasedVersion !== value.version) {
+        controls.push({ action: 'RELEASE', version: value.version, label: 'Release approved version',
+          note: 'I confirm showing this version to the authorized student and linked guardians.' });
+      }
+      if (value.releasedVersion !== null) controls.push({ action: 'WITHDRAW', version: value.releasedVersion, label: 'Withdraw released version',
+        note: 'I confirm withdrawing the version currently visible in linked portals.' });
+    }
+  }
+  const chosen = controls.find(({ action }) => action === transition);
+  return <div className={styles.form}>
+    {mayRecord && <form key={'record-' + (value?.version ?? 0)} className={styles.form} action={action} aria-label="Record private exam mark"
+      onReset={(event) => event.preventDefault()}>
+      <h3>{value ? 'Record a corrected version' : 'Record the first mark'}</h3>
+      <p className="hint">Saving is private and does not replace or withdraw any already released version.</p>
+      <input type="hidden" name="intent" value="record" />
+      <input type="hidden" name="expectedRevision" value={value?.revision ?? 0} />
+      <label>Mark status<select name="status" required value={status} disabled={blocked}
+        onChange={(event) => selectStatus(event.target.value as '' | NonNullable<StaffMark['status']>)}>
+        <option value="">Select status</option><option value="SCORED">Scored</option><option value="ABSENT">Absent</option><option value="EXEMPT">Exempt</option>
+      </select></label>
+      {status === 'SCORED' && <label>Points<input type="number" min={0} max={exam.maximumPoints ?? undefined} step={0.01}
+        inputMode="decimal" name="points" required disabled={blocked} defaultValue={value?.points ?? undefined} /></label>}
+      <div className={styles.actions}><button type="submit" className="button" disabled={blocked || !status}>{pending ? 'Saving…' : 'Save private mark'}</button></div>
+    </form>}
+    {value && controls.length > 0 && <form key={'transition-' + value.revision} className={styles.form + ' ' + styles.state}
+      action={action} aria-label="Approve, release or withdraw exam mark" onReset={(event) => event.preventDefault()}>
+      <h3>Mark workflow</h3>
+      <input type="hidden" name="intent" value="transition" />
+      <input type="hidden" name="expectedRevision" value={value.revision} />
+      {chosen && <input type="hidden" name="version" value={chosen.version} />}
+      <label>Mark action<select name="action" value={chosen?.action ?? ''} required disabled={blocked}
+        onChange={(event) => selectTransition(event.target.value as Transition['action'] | '')}>
+        <option value="">Select action</option>{controls.map((row) => <option key={row.action} value={row.action}>
+          {row.label} (version {row.version})
+        </option>)}
+      </select></label>
+      {chosen && <label key={chosen.action} className="role-checkbox"><input type="checkbox" name="confirm" required disabled={blocked} />{chosen.note}</label>}
+      <div className={styles.actions}><button type="submit" className="button secondary" disabled={blocked || !chosen}>
+        {pending ? 'Saving…' : 'Apply mark action'}</button></div>
+    </form>}
+    {maxed && <p className="hint">This record reached its version or revision limit and cannot be changed.</p>}
+    {!mayRecord && controls.length === 0 && <p className="hint">No mark changes are available with your permissions and this exam’s state.</p>}
+    <Feedback state={state} />
+  </div>;
+}

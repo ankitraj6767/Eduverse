@@ -10,6 +10,7 @@ import { personalExamsAvailable } from '../../../lib/personal-exam-api';
 import { HOMEWORK_MANAGE, HOMEWORK_READ } from '../../../lib/homework-contracts';
 import { FEES_MANAGE, FEES_READ } from '../../../lib/fee-plan-contracts';
 import { ACADEMICS_MANAGE, ACADEMICS_READ, BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, cursorSchema, schoolIdSchema } from '../../../lib/contracts';
+import { MARK_GRANTS } from '../../../lib/exam-mark-contracts';
 import { EXAMS_MANAGE, EXAMS_READ } from '../../../lib/exam-contracts';
 import { EduverseMark } from '../../mark';
 import { NewStudent } from './new-student';
@@ -43,6 +44,7 @@ export default async function Directory({ params, searchParams }: {
   ]);
   const hasExamCalendar = (hasChildren || hasOwnStudent) && await personalExamsAvailable(token, school.id);
   const hasHomework = [HOMEWORK_READ, HOMEWORK_MANAGE].some((key) => school.permissions.includes(key));
+  const hasMarks = [EXAMS_MANAGE, ...MARK_GRANTS].some((key) => school.permissions.includes(key));
   const hasStaffExams = [EXAMS_READ, EXAMS_MANAGE].some((key) => school.permissions.includes(key));
   const currentRows = rows?.slice(0, DIRECTORY_LIMIT);
   const nextCursor = rows && rows.length > DIRECTORY_LIMIT ? rows[DIRECTORY_LIMIT - 1].studentNumber : null;
@@ -53,13 +55,14 @@ export default async function Directory({ params, searchParams }: {
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link><span aria-hidden="true">/</span><span>{school.displayName}</span></nav>
       <p className="eyebrow">{school.displayName}</p><h1>{(hasAssignedClasses || hasChildren || hasOwnStudent) && !currentRows ? 'School workspace' : 'Student directory'}</h1>
-      {(hasAssignedClasses || hasChildren || hasOwnStudent || hasHomework || hasStaffExams || [BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, ACADEMICS_READ, ACADEMICS_MANAGE, FEES_MANAGE, FEES_READ, 'schools.modules.manage'].some((permission) => school.permissions.includes(permission))) && <nav className="workspace-tools" aria-label="Workspace tools">
+      {(hasAssignedClasses || hasChildren || hasOwnStudent || hasHomework || hasStaffExams || hasMarks || [BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, ACADEMICS_READ, ACADEMICS_MANAGE, FEES_MANAGE, FEES_READ, 'schools.modules.manage'].some((permission) => school.permissions.includes(permission))) && <nav className="workspace-tools" aria-label="Workspace tools">
         {[FEES_READ, FEES_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/fees'}>Fee plans <span aria-hidden="true">→</span></Link>}
         {hasChildren && <Link className="button secondary" href={base + '/my-children'}>My children <span aria-hidden="true">→</span></Link>}
         {hasChildren && <Link className="button secondary" href={base + '/my-invoices'}>My invoices <span aria-hidden="true">→</span></Link>}
         {hasChildren && <Link className="button secondary" href={base + '/my-homework'}>My homework <span aria-hidden="true">→</span></Link>}
         {hasExamCalendar && <Link className="button secondary" href={base + '/my-exams'} prefetch={false}>Exam calendar <span aria-hidden="true">→</span></Link>}
         {hasOwnStudent && <Link className="button secondary" href={base + '/student'}>Student workspace <span aria-hidden="true">→</span></Link>}
+        {hasMarks && <Link className="button secondary" href={base + '/exam-marks'}>Exam marks <span aria-hidden="true">→</span></Link>}
         {hasStaffExams && <Link className="button secondary" href={base + '/exams'}>School exam calendar <span aria-hidden="true">→</span></Link>}
         {hasHomework && <Link className="button secondary" href={base + '/homework'}>Class homework <span aria-hidden="true">→</span></Link>}
         {hasAssignedClasses && <Link className="button secondary" href={base + '/my-classes'}>My classes <span aria-hidden="true">→</span></Link>}

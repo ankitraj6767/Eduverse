@@ -93,6 +93,17 @@ const familyAccessToken = 'synthetic-family-fixture-bearer';
 const fixtureCurrencies = [{code: 'INR', currencyMinorDigits: 2}, {code: 'JPY', currencyMinorDigits: 0}, {code: 'KWD', currencyMinorDigits: 3}];
 const examRead = 'exams.read';
 const examManage = 'exams.manage';
+const marksEnter = 'exams.marks.enter';
+const marksApprove = 'exams.marks.approve';
+const marksPublish = 'exams.marks.publish';
+const seededMarkExam = '067e1c3c-0c26-4f2f-ab6a-31512ba99ce4';
+const seededTeacherExam = '41ed0bf3-6956-405d-be79-138c5986262d';
+const seededOtherClassExam = '1295fb55-831f-4e85-81e0-a595e593ddbe';
+const fixtureMarkManagerExam = 'b1acc723-1f1d-4c4f-bda8-3082b2db5711';
+const fixtureMarkStudent = { studentId: 'a7861884-6d87-4300-a29e-0909701a3ee0', studentName: 'Fixture Marks Learner',
+  studentNumber: 'Fixture Sensitive Roster Field' };
+const savedMarks = new Map();
+
 const examReadSchool = 'f64bf769-1e02-4b0b-80e7-d99180f7720d';
 const examManageSchool = '391634b0-0598-4316-a43e-972ff3f4d12e';
 const disabledExamSchool = '2cffcb83-b838-423e-8a96-be0ead77340f';
@@ -108,6 +119,9 @@ const roleCatalog = [
   [submissionGrade, 'Academics', 'Score and release homework feedback'],
   [examRead, 'Examinations', 'View school examination sessions'],
   [examManage, 'Examinations', 'Manage and publish examination sessions'],
+  [marksEnter, 'Examinations', 'Enter marks for authorized classes'],
+  [marksApprove, 'Examinations', 'Approve a reviewed marks revision'],
+  [marksPublish, 'Examinations', 'Release or withdraw approved marks'],
   ['attendance.read', 'Attendance', 'View school-wide attendance'],
   ['attendance.manage', 'Attendance', 'Mark school-wide attendance'],
   ['fees.read', 'Fees', 'View school fees and invoices'],
@@ -154,6 +168,15 @@ const fixtureStaffExams = [
   tenant, id: crypto.randomUUID(), title, classLabel: 'Fixture Exam Class', section: 'A', yearId: seedYear,
   termId: fixtureExamTerm.id, classId: seedGrade, subjectId: fixtureExamSubject.id, subjectLabel: fixtureExamSubject.label,
   examOn: '2025-08-03', startsAt: '10:00', endsAt: '11:00', room: null, state: 'DRAFT', revision: 0,
+}));
+const fixtureMarkExams = [
+  [school, seededMarkExam, 'Fixture Staff Test Marking', null, true],
+  [instructorSchool, seededTeacherExam, 'Fixture Assigned Marking', 30.25, true],
+  [instructorSchool, seededOtherClassExam, 'Fixture Other Class', 10, false],
+  [examManageSchool, fixtureMarkManagerExam, 'Fixture Policy Only Marking', null, true],
+].map(([tenant, id, title, maximumPoints, withinScope]) => ({
+  tenant, withinScope, id, title, maximumPoints, examOn: '2025-08-01', classLabel: 'Fixture Mark Class',
+  section: 'A', state: 'PUBLISHED', subjectLabel: fixtureExamSubject.label,
 }));
 const placements = new Map([[seedYear + ':f4140406-c255-4030-832e-9e09760a5dbc', seedGrade]]);
 const attendanceMarks = new Map();
@@ -386,19 +409,70 @@ const requestHandler = async (request, response) => {
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-classes') return json(200, []);
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
     { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },
     { id: feesReader, slug: 'fixture-fees-read', displayName: 'Fixture Fees Reader School', permissions: ['fees.read'] },
     { id: guardianSchool, slug: 'cedar-guardians', displayName: 'Cedar Guardian School', permissions: [] },
-    { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [homeworkManage] },
+    { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [homeworkManage, marksEnter] },
     { id: homeworkReader, slug: 'fixture-homework-read', displayName: 'Fixture Homework Reader School', permissions: [homeworkRead, submissionRead] },
     { id: examReadSchool, slug: 'fixture-exam-read', displayName: 'Fixture Exam Reader School', permissions: [examRead] },
     { id: examManageSchool, slug: 'fixture-exam-manage', displayName: 'Fixture Exam Manager School', permissions: [examManage] },
     { id: disabledExamSchool, slug: 'fixture-exam-disabled', displayName: 'Fixture Exams Disabled School', permissions: ['academics.read', examManage] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', 'academics.read', management] },
   ]);
+  const markList = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/exam-mark-sessions$/);
+  if (markList) {
+    const [, tenant] = markList;
+    if (![school, instructorSchool, examManageSchool].includes(tenant)) return json(403, {});
+    const after = path.searchParams.get('after') || '';
+    const limit = Number(path.searchParams.get('limit') || '50');
+    const page = fixtureMarkExams.filter((row) => row.tenant === tenant && row.withinScope && row.id > after)
+      .sort((a,b) => a.id.localeCompare(b.id)).slice(0, limit);
+    return json(200, page.map(({ tenant: _tenant, withinScope: _scope, ...row }) => row));
+  }
+  const markRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/exam-sessions\/([0-9a-f-]+)\/(mark-roster|mark-policy|students\/([0-9a-f-]+)\/mark)(\/state)?$/);
+  if (markRoute) {
+    const [, tenant, exam, kind, student, stateRoute] = markRoute;
+    const spec = fixtureMarkExams.find((row) => row.tenant === tenant && row.id === exam && row.withinScope);
+    if (!spec) return json(404, {});
+    if (kind === 'mark-policy') {
+      if (![school, examManageSchool].includes(tenant) || request.method !== 'POST') return json(403, {});
+      if (spec.maximumPoints !== null || spec.state === 'CANCELLED') return json(409, {});
+      const { maximumPoints } = JSON.parse(await read(request));
+      if (typeof maximumPoints !== 'number' || maximumPoints < 0.01 || maximumPoints > 999999.99) return json(400, {});
+      spec.maximumPoints = maximumPoints;
+      return json(201, { maximumPoints });
+    }
+    if (![school, instructorSchool].includes(tenant)) return json(403, {});
+    if (kind === 'mark-roster' && request.method === 'GET')
+      return json(200, fixtureMarkStudent.studentId > (path.searchParams.get('after') || '') ? [fixtureMarkStudent] : []);
+    if (student !== fixtureMarkStudent.studentId) return json(404, {});
+    const current = savedMarks.get(exam);
+    if (request.method === 'GET' && !stateRoute) return current ? json(200, current) : json(404, {});
+    if (request.method !== 'PUT' || (stateRoute && tenant !== school)) return json(403, {});
+    const data = JSON.parse(await read(request));
+    if (data.expectedRevision !== (current?.revision ?? 0)) return json(409, {});
+    let changed;
+    if (stateRoute) {
+      if (!current) return json(404, {});
+      changed = { ...current, revision: current.revision + 1 };
+      if (data.action === 'APPROVE' && current.version === data.version && !current.approvedVersion) changed.approvedVersion = data.version;
+      else if (data.action === 'RELEASE' && current.version === data.version && current.approvedVersion === data.version &&
+        current.releasedVersion !== data.version && spec.state === 'PUBLISHED') changed.releasedVersion = data.version;
+      else if (data.action === 'WITHDRAW' && current.releasedVersion === data.version) changed.releasedVersion = null;
+      else return json(409, {});
+    } else {
+      if (spec.maximumPoints === null) return json(404, {});
+      if (!['SCORED','ABSENT','EXEMPT'].includes(data.status) || (data.status === 'SCORED') !== (data.points !== null) ||
+          (data.points !== null && (typeof data.points !== 'number' || data.points > spec.maximumPoints))) return json(400, {});
+      changed = { revision: (current?.revision ?? 0) + 1, version: (current?.version ?? 0) + 1, approvedVersion: null,
+        releasedVersion: current?.releasedVersion ?? null, status: data.status, points: data.points, maximumPoints: spec.maximumPoints };
+    }
+    savedMarks.set(exam, changed);
+    return json(200, changed);
+  }
   const staffExamRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/exam-sessions(?:\/([0-9a-f-]+)\/state)?$/);
   if (staffExamRoute) {
     const [, tenant, id] = staffExamRoute;

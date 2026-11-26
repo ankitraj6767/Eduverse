@@ -1,0 +1,89 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { EXAMS_MANAGE } from '../../../../lib/exam-contracts';
+import { currentExamMark, markRoster, markSessions } from '../../../../lib/exam-mark-api';
+import { examMarksUrl, MARK_GRANTS, MARK_PAGE, markQuery } from '../../../../lib/exam-mark-contracts';
+import { HomeworkFrame, HomeworkPager } from '../homework/frame';
+import styles from '../exams/exam.module.css';
+import { MarkEditor, PermanentMarkPolicy } from './forms';
+
+export const metadata: Metadata = { title: 'Exam marks', robots: { index: false, follow: false } };
+const statusLabel = { SCORED: 'Scored', ABSENT: 'Absent', EXEMPT: 'Exempt' };
+const stateLabel = { DRAFT: 'Draft exam', PUBLISHED: 'Published exam', CANCELLED: 'Cancelled exam' };
+
+export default async function ExamMarksPage({ params, searchParams }: {
+  params: Promise<{ schoolId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const { school, token } = await signedSchool((await params).schoolId);
+  const manager = school.permissions.includes(EXAMS_MANAGE);
+  const markGrants = MARK_GRANTS.filter((grant) => school.permissions.includes(grant));
+  if (!manager && !markGrants.length) notFound();
+  const result = markQuery.safeParse(await searchParams);
+  if (!result.success) notFound();
+  const query = result.data;
+  const records = await academicView(markSessions(token, school.id, query.sessionAfter));
+  const currentSessions = records.slice(0, MARK_PAGE);
+  const session = currentSessions.find(({ id }) => id === query.exam);
+  if (query.exam && !session) notFound();
+  const rosterAvailable = session && session.maximumPoints !== null && markGrants.length > 0;
+  const roster = rosterAvailable ? await academicView(markRoster(token, school.id, session.id, query.after)) : [];
+  const currentRoster = roster.slice(0, MARK_PAGE);
+  const student = currentRoster.find(({ studentId }) => studentId === query.student);
+  if ((query.after && !rosterAvailable) || (query.student && !student)) notFound();
+  const mark = session && student ? await academicView(currentExamMark(token, school.id, session.id, student.studentId)) : null;
+  const lastSession = currentSessions.at(-1);
+  const lastStudent = currentRoster.at(-1);
+  const base = examMarksUrl(school.id);
+  const rosterQuery = { exam: session?.id, sessionAfter: query.sessionAfter };
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption={school.displayName} title="Exam marks">
+    <p className="lead">Private school records. Recording a mark, approving it, and releasing it are separate actions.</p>
+    {!session && <section className={'panel ' + styles.panel}>
+      <h2>Select an exam</h2>
+      {currentSessions.length ? <ul className="academic-list">{currentSessions.map((row) => <li key={row.id}>
+        <div><strong>{row.title}</strong><p className="hint">{row.classLabel} · Section {row.section} · {row.subjectLabel} · <time dateTime={row.examOn}>{row.examOn}</time></p></div>
+        <Link className="button secondary" aria-label={'Open marks for ' + row.title}
+          href={examMarksUrl(school.id, { exam: row.id, sessionAfter: query.sessionAfter })} prefetch={false}>Open marks</Link>
+      </li>)}</ul> : <p className="hint">No exam sessions are available in your authorized scope on this page.</p>}
+      <HomeworkPager first={query.sessionAfter && base} next={records.length > MARK_PAGE && lastSession ?
+        examMarksUrl(school.id, { sessionAfter: lastSession.id }) : undefined} />
+    </section>}
+    {session && <div className={styles.layout}>
+      <p><Link className="button secondary" href={examMarksUrl(school.id, { sessionAfter: query.sessionAfter })}>Choose another exam</Link></p>
+      <section className={'panel ' + styles.panel}>
+        <p className="eyebrow">{stateLabel[session.state]}</p><h2>{session.title}</h2>
+        <p>{session.classLabel} · Section {session.section} · {session.subjectLabel} · <time dateTime={session.examOn}>{session.examOn}</time></p>
+        <p>{session.maximumPoints === null ? 'No mark maximum is set.' : 'Permanent maximum: ' + session.maximumPoints + ' points.'}</p>
+        {manager && session.state !== 'CANCELLED' && <PermanentMarkPolicy key={session.id} schoolId={school.id} exam={session} />}
+        {!rosterAvailable && <p className="hint">{!markGrants.length ? 'Your account can manage exam policies but cannot read student marks.' :
+          'A school exam manager must set the permanent maximum before marks can be recorded.'}</p>}
+      </section>
+      {rosterAvailable && <section className={'panel ' + styles.panel}>
+        <h2>Students in this exam’s class</h2>
+        {currentRoster.length ? <ul className="academic-list">{currentRoster.map((row) => <li key={row.studentId}>
+          <strong>{row.studentName}</strong>
+          {row.studentId === student?.studentId ? <span>Selected</span> : <Link className="button secondary"
+            aria-label={'Review mark for ' + row.studentName} href={examMarksUrl(school.id, { ...rosterQuery, after: query.after, student: row.studentId })}
+            prefetch={false}>View mark</Link>}
+        </li>)}</ul> : <p className="hint">No students are available for this exam on this page.</p>}
+        <HomeworkPager first={query.after && examMarksUrl(school.id, rosterQuery)} next={roster.length > MARK_PAGE && lastStudent ?
+          examMarksUrl(school.id, { ...rosterQuery, after: lastStudent.studentId }) : undefined} />
+      </section>}
+      {student && <section className={'panel ' + styles.panel} aria-labelledby="selected-exam-mark">
+        <h2 id="selected-exam-mark">{student.studentName}’s mark</h2>
+        {mark ? <>
+          <p><strong>Current version {mark.version}:</strong> {statusLabel[mark.status]}
+            {mark.points !== null && <> · {mark.points} / {mark.maximumPoints} points</>}</p>
+          <p>{mark.approvedVersion === mark.version ? 'The current version is approved.' : 'The current version is not approved.'}</p>
+          <p>{mark.releasedVersion === null ? 'No version is released.' : mark.releasedVersion === mark.version ?
+            'The current version is released.' : 'Version ' + mark.releasedVersion + ' remains released. The current version is private.'}</p>
+          {mark.releasedVersion !== null && session.state !== 'PUBLISHED' &&
+            <p className="hint">Released marks are not visible in linked portals while this exam is unpublished or cancelled.</p>}
+        </> : <p>No mark recorded for this student.</p>}
+        <MarkEditor key={session.id + ':' + student.studentId} schoolId={school.id} exam={session}
+          studentId={student.studentId} permissions={markGrants} value={mark} />
+      </section>}
+    </div>}
+  </HomeworkFrame>;
+}
