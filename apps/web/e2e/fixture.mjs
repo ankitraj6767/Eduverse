@@ -1,0 +1,93 @@
+// TEST ONLY: ephemeral synthetic OIDC and school-API fixtures. Never deploy this process.
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+
+const port = 8024;
+const issuer = 'http://127.0.0.1:' + port;
+const origin = 'http://127.0.0.1:3024';
+const callback = origin + '/auth/callback';
+const school = '4b015a56-bceb-48ae-bdcd-536e529ee9e6';
+const foreign = '18fb5383-c059-4782-b33f-052a73d8f850';
+const accessToken = 'synthetic-fixture-bearer';
+const codes = new Map();
+const { publicKey, privateKey } = await generateKeyPair('RS256');
+const jwk = { ...await exportJWK(publicKey), kid: 'fixture-key', alg: 'RS256', use: 'sig' };
+const students = new Map([['CASE-1', { id: 'f4140406-c255-4030-832e-9e09760a5dbc', studentNumber: 'CASE-1', displayName: 'Synthetic Learner' }]]);
+const read = async (request) => {
+  const chunks = [];
+  for await (const c of request) chunks.push(c);
+  return Buffer.concat(chunks).toString();
+};
+const requestHandler = async (request, response) => {
+  const path = new URL(request.url, issuer);
+  function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
+  function go(url) { response.writeHead(303, { Location: url }); response.end(); }
+  if (path.pathname === '/health') return json(200, { ready: true });
+  if (path.pathname === '/.well-known/openid-configuration') return json(200, {
+    issuer, authorization_endpoint: issuer + '/authorize', token_endpoint: issuer + '/token',
+    jwks_uri: issuer + '/jwks', end_session_endpoint: issuer + '/end-session',
+    response_types_supported: ['code'], subject_types_supported: ['public'],
+    grant_types_supported: ['authorization_code'], id_token_signing_alg_values_supported: ['RS256'],
+    token_endpoint_auth_methods_supported: ['client_secret_basic'], code_challenge_methods_supported: ['S256'],
+  });
+  if (path.pathname === '/jwks') return json(200, { keys: [jwk] });
+  if (path.pathname === '/authorize') {
+    const q = path.searchParams;
+    if (q.get('redirect_uri') !== callback || q.get('code_challenge_method') !== 'S256' ||
+      !q.get('state') || !q.get('nonce') || !q.get('code_challenge')) return json(400, { error: 'invalid_request' });
+    const code = crypto.randomUUID();
+    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge') });
+    return go(callback + '?' + new URLSearchParams({ code, state: q.get('state') }));
+  }
+  if (path.pathname === '/token') {
+    const rawBasic = request.headers.authorization;
+    const [client, secret] = rawBasic?.startsWith('Basic ') ?
+      Buffer.from(rawBasic.slice(6), 'base64').toString().split(':') : [];
+    if (decodeURIComponent(client) !== 'fixture' || decodeURIComponent(secret) !== 'non-secret-test-value') {
+      return json(401, { error: 'invalid_client' });
+    }
+    const body = new URLSearchParams(await read(request));
+    const code = body.get('code');
+    const details = codes.get(code);
+    codes.delete(code);
+    if (!details || body.get('redirect_uri') !== callback || createHash('sha256').update(body.get('code_verifier') || '').digest('base64url') !== details.challenge) {
+      return json(400, { error: 'invalid_grant' });
+    }
+    const idToken = await new SignJWT({ nonce: details.nonce })
+      .setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).setAudience('fixture').setIssuer(issuer)
+      .setSubject('synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    return json(200, { access_token: accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
+  }
+  if (path.pathname === '/end-session') return go(origin + '/workspace');
+  if (path.pathname === '/api/v1/public/schools/orchard') {
+    return json(200, { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN' });
+  }
+  if (path.pathname === '/api/v1/public/schools/summit') {
+    return json(200, { slug: 'summit', displayName: 'Summit Academy', brandColor: '#EFE8AA', timezone: 'America/New_York', locale: 'en-US' });
+  }
+  if (path.pathname.startsWith('/api/v1/public/schools/')) return json(404, {});
+  if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
+  if (path.pathname === '/api/v1/me/schools') return json(200, [
+    { id: school, slug: 'orchard', displayName: 'Orchard Learning School', permissions: ['students.read','students.create'] },
+    { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
+  ]);
+  if (path.pathname === '/api/v1/schools/' + foreign + '/students') return json(403, {});
+  if (path.pathname === '/api/v1/schools/' + school + '/students') {
+    if (request.method === 'POST') {
+      const body = JSON.parse(await read(request));
+      if (students.has(body.studentNumber)) return json(409, {});
+      const row = { id: crypto.randomUUID(), studentNumber: body.studentNumber, displayName: body.displayName };
+      students.set(body.studentNumber, row);
+      return json(201, row);
+    }
+    return json(200, [...students.values()]);
+  }
+  return json(404, {});
+};
+createServer((request, response) => {
+  requestHandler(request, response).catch(() => {
+    if (!response.headersSent) response.writeHead(500);
+    response.end();
+  });
+}).listen(port, '127.0.0.1');

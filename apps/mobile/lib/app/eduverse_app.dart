@@ -1,0 +1,46 @@
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+import '../design_system/edu_theme.dart';
+import '../features/schools/presentation/school_screens.dart';
+
+class EduverseApp extends StatefulWidget {
+  const EduverseApp({super.key, this.initialLocation});
+
+  final String? initialLocation;
+
+  @override
+  State<EduverseApp> createState() => _EduverseAppState();
+}
+
+class _EduverseAppState extends State<EduverseApp> {
+  late final _router = GoRouter(
+    initialLocation: widget.initialLocation,
+    routes: [
+      GoRoute(path: '/', builder: (_, _) => const FindSchoolScreen()),
+      GoRoute(
+        path: '/schools/:slug',
+        builder: (_, state) =>
+            SchoolScreen(rawSlug: state.pathParameters['slug']!),
+      ),
+    ],
+    errorBuilder: (_, _) => const SchoolStatusScreen(
+      title: 'Page unavailable',
+      message: 'Return to school search to open an available school.',
+    ),
+  );
+
+  @override
+  void dispose() {
+    _router.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp.router(
+    title: 'Eduverse',
+    routerConfig: _router,
+    theme: EduTheme.build(Brightness.light),
+    darkTheme: EduTheme.build(Brightness.dark),
+  );
+}

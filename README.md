@@ -30,3 +30,7 @@ curl http://localhost:8080/api/v1/public/schools/cedar-school
 ```
 
 Never use real student data in this setup. See [testing](docs/TESTING.md), [architecture](docs/ARCHITECTURE.md), [security](docs/SECURITY.md), and [deployment gates](docs/DEPLOYMENT.md).
+
+### Web and mobile
+
+See [web workspace setup](apps/web/README.md) and [Flutter setup](apps/mobile/README.md). The web client has a public school page and a staff student directory behind Keycloak sign-in. The first mobile slice looks up public schools and applies live tenant branding. Protected mobile operations are not yet implemented.

@@ -1,0 +1,54 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound, redirect } from 'next/navigation';
+import { ApiError, DIRECTORY_LIMIT, memberships, students } from '../../../lib/api';
+import { sessionToken } from '../../../lib/auth';
+import { cursorSchema, schoolIdSchema } from '../../../lib/contracts';
+import { EduverseMark } from '../../mark';
+import { NewStudent } from './new-student';
+
+export const metadata: Metadata = { title: 'Student directory', robots: { index: false, follow: false } };
+
+export default async function Directory({ params, searchParams }: {
+  params: Promise<{ schoolId: string }>;
+  searchParams: Promise<{ after?: string }>;
+}) {
+  const schoolId = schoolIdSchema.safeParse((await params).schoolId);
+  const cursor = cursorSchema.safeParse((await searchParams).after ?? '');
+  if (!schoolId.success || !cursor.success) notFound();
+  const token = await sessionToken();
+  if (!token) redirect('/workspace');
+  let school: Awaited<ReturnType<typeof memberships>>[number] | undefined;
+  let rows: Awaited<ReturnType<typeof students>> | null = null;
+  try {
+    school = (await memberships(token)).find((item) => item.id === schoolId.data);
+    if (!school) notFound();
+    if (school.permissions.includes('students.read')) rows = await students(token, school.id, cursor.data);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) redirect('/workspace');
+    if (!(error instanceof ApiError && error.status === 403 && school)) throw error;
+  }
+  if (!school) notFound();
+  const currentRows = rows?.slice(0, DIRECTORY_LIMIT);
+  const nextCursor = rows && rows.length > DIRECTORY_LIMIT ? rows[DIRECTORY_LIMIT - 1].studentNumber : null;
+  const base = '/workspace/' + school.id;
+  return <div className="page-shell">
+    <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
+      <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
+    <main id="content" className="workspace-main">
+      <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link><span aria-hidden="true">/</span><span>{school.displayName}</span></nav>
+      <p className="eyebrow">{school.displayName}</p><h1>Student directory</h1>
+      {school.permissions.includes('students.create') && <NewStudent schoolId={school.id} />}
+      {!currentRows ? <section className="panel"><h2>Directory access isn’t enabled for your account</h2><p>Contact your school administrator if you need access.</p></section>
+        : <section className="panel directory-panel" aria-label="Students">
+          {currentRows.length ? <div className="table-scroll" role="region" aria-label="Student records table" tabIndex={0}><table><thead><tr><th scope="col">Student number</th><th scope="col">Name</th></tr></thead>
+            <tbody>{currentRows.map((student) => <tr key={student.id}><td>{student.studentNumber}</td><td>{student.displayName}</td></tr>)}</tbody></table></div>
+            : <div className="empty"><h2>No student records on this page</h2><p>{cursor.data ? 'Return to the first page to see more results.' : 'Student records will appear here after they are added.'}</p></div>}
+          {(cursor.data || nextCursor) && <nav className="pagination" aria-label="Directory pages">
+            {cursor.data && <Link className="button secondary" href={base}>First page</Link>}
+            {nextCursor && <Link className="button secondary" href={base + '?' + new URLSearchParams({ after: nextCursor })}>Next page <span aria-hidden="true">→</span></Link>}
+          </nav>}
+        </section>}
+    </main>
+  </div>;
+}

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+  <title id="title">Eduverse app icon</title>
+  <path fill="#244638" d="M0 0h1024v1024H0z"/>
+  <path fill="#335a49" d="M0 665C213 617 390 688 511 770s267 123 513 28v226H0z"/>
+  <path d="M512 430c-72-77-173-100-278-62v322c106-37 207-14 278 48 71-62 172-85 278-48V368c-105-38-206-15-278 62z" fill="none" stroke="#ecf1dd" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M512 446v276" stroke="#ecf1dd" stroke-width="24" stroke-linecap="round"/>
+  <path d="M707 250h82m-41-41v82" stroke="#e5c779" stroke-width="20" stroke-linecap="round"/>
+</svg>

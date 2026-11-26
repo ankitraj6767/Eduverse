@@ -1,0 +1,78 @@
+@import "tailwindcss";
+:root{font-family:Inter,ui-sans-serif,system-ui,Arial,sans-serif;color:#202924;background:#f8f7f2;--brand:#385347;--line:#d8ddd6;--muted:#515e57;--paper:#fffef9}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh}
+a{color:inherit}
+button,input{font:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid #275f9c;outline-offset:4px}
+.skip{position:absolute;left:1rem;top:.5rem;background:#fff;color:#162820;padding:.65rem 1rem;z-index:2;transform:translateY(-180%)}
+.skip:focus{transform:translateY(0)}
+.page-shell{max-width:1260px;margin:auto;padding:0 clamp(1rem,4vw,3.4rem)}
+.masthead,.footer{display:flex;align-items:center;justify-content:space-between;gap:1rem}
+.masthead{min-height:6rem;border-bottom:1px solid var(--line)}
+.wordmark{display:inline-flex;align-items:center;gap:.7rem;font-weight:750;font-size:1.25rem;text-decoration:none;line-height:1.15;overflow-wrap:anywhere}
+.mark{color:var(--brand);flex:none}
+.monogram{display:grid;place-items:center;min-width:2.4rem;height:2.4rem;padding:.1rem .4rem;border-radius:.6rem;background:var(--brand);color:white;font-size:.82rem}
+.text-link{font-size:.93rem;font-weight:650;text-underline-offset:.23em;min-height:2.75rem;align-content:center}
+.text-link span{margin-left:.2rem}
+.home-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;gap:clamp(1.7rem,5vw,5rem);padding-block:clamp(2.6rem,7vw,6.3rem)}
+.hero-copy{min-width:0}
+.eyebrow{font-size:.72rem;line-height:1.5;text-transform:uppercase;letter-spacing:.15em;color:var(--brand);font-weight:800;margin:0 0 1.1rem}
+h1,h2{font-family:Georgia,Cambria,serif;font-weight:500;letter-spacing:-.045em;overflow-wrap:anywhere;margin:0}
+h1{font-size:clamp(2.85rem,6vw,6.25rem);line-height:.99}
+h2{font-size:clamp(1.45rem,3vw,2.1rem);line-height:1.15}
+.lead{font-size:clamp(1rem,1.6vw,1.2rem);line-height:1.65;color:var(--muted);max-width:36rem;margin:1.4rem 0 1.75rem}
+.button{appearance:none;display:inline-flex;gap:.7rem;align-items:center;justify-content:center;min-height:2.9rem;border-radius:.5rem;border:1px solid transparent;background:var(--brand);color:white;padding:.7rem 1rem;text-decoration:none;font-weight:700;font-size:.88rem;text-align:center}
+.button:hover{filter:brightness(.9)}
+.button.secondary{border-color:var(--line);background:var(--paper);color:#26352c}
+.art-panel{position:relative;isolation:isolate;overflow:hidden;color:var(--brand);background:#e6ece0;min-height:19rem;aspect-ratio:1.24;border:1px solid var(--line);border-radius:1rem}
+.school-art{background:color-mix(in srgb,var(--school-color) 12%,white);border-top:4px solid var(--school-color)}
+.orbit-art{width:100%;height:100%;position:absolute;inset:0}
+.art-tile{fill:#f8f7f2}
+.art-label{position:absolute;left:1rem;right:1rem;bottom:1.1rem;font-size:.65rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase;overflow-wrap:anywhere}
+.lookup{border-top:1px solid var(--line);margin-top:2.2rem;padding-top:1.3rem}
+.lookup h2{font-size:1.4rem;margin-bottom:.75rem}
+label{display:block;font-size:.84rem;font-weight:700;margin-bottom:.4rem}
+.input-row{display:flex;align-items:stretch;gap:.55rem;flex-wrap:wrap}
+input{min-height:2.78rem;border:1px solid #9fa9a1;border-radius:.45rem;background:var(--paper);color:#202924;padding:.6rem .75rem;min-width:9rem;max-width:100%}
+.input-row input{flex:1}
+.footer{border-top:1px solid var(--line);padding-block:1.4rem;font-size:.83rem;color:var(--muted);flex-wrap:wrap}
+.footermark{font-size:.85rem}
+.footermark .mark{width:1.55rem;height:1.55rem}
+.school-information{display:grid;grid-template-columns:1fr 2fr;gap:1.3rem;padding-block:2rem;border-top:1px solid var(--line);margin-bottom:1rem}
+.school-information dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1rem;margin:0}
+.school-information dl div{padding:1.1rem;border-radius:.55rem;background:var(--paper);border:1px solid var(--line)}
+.school-information dt{font-size:.8rem;color:var(--muted);margin-bottom:.4rem}
+.school-information dd{font-weight:650;margin:0;overflow-wrap:anywhere}
+.workspace-main{padding-block:clamp(2.4rem,6vw,5rem)}
+.workspace-main h1,.center-panel h1{font-size:clamp(2.65rem,5vw,4rem);margin-bottom:1.55rem}
+.panel{background:var(--paper);border:1px solid var(--line);border-radius:.8rem;padding:clamp(1.1rem,3vw,2rem)}
+.sign-in{max-width:39rem}
+.card-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:1rem;padding:0;list-style:none}
+.school-card{display:grid;gap:.8rem;padding:1.4rem;border-radius:.8rem;border:1px solid var(--line);background:var(--paper);height:100%;text-decoration:none}
+.school-card:hover{border-color:var(--brand)}
+.school-card .eyebrow{margin:0}
+.school-card strong{font-size:1.2rem;overflow-wrap:anywhere}
+.school-card>span:last-child{font-size:.87rem;text-decoration:underline;text-underline-offset:.2em}
+.breadcrumb{display:flex;gap:.55rem;flex-wrap:wrap;margin-bottom:1.4rem;font-size:.88rem;color:var(--muted)}
+.directory-panel{padding:0;overflow:hidden}
+.table-scroll{overflow-x:auto}
+.table-scroll:focus-visible{outline-offset:-3px}
+table{border-collapse:collapse;width:100%;text-align:left}
+td,th{padding:.86rem 1.15rem;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+th{font-size:.82rem;background:#eef1e9}
+.pagination{display:flex;gap:.7rem;padding:1rem;flex-wrap:wrap}
+.empty{padding:1.3rem}
+.alert{background:#fceee9;border-left:3px solid #952e19;padding:.7rem .8rem;color:#6b2517}
+.center-panel{max-width:43rem;margin:clamp(3rem,10vw,8rem) auto;padding-inline:1.2rem}
+@media(max-width:730px){.home-grid{grid-template-columns:1fr;gap:1.5rem}.art-panel{min-height:15rem;aspect-ratio:1.7}.masthead{min-height:5rem}.masthead .text-link{font-size:.8rem;max-width:45%}.school-wordmark{font-size:1rem}.school-information{grid-template-columns:1fr}}
+.create-student{margin-bottom:1rem}
+.create-student summary{font-weight:760;cursor:pointer;min-height:1.75rem;align-content:center}
+.student-form{margin-top:1.15rem;display:grid;gap:1rem;max-width:36rem}
+.student-form input{display:block;width:100%}
+.student-form .button{justify-self:start}
+.student-form .button:disabled{opacity:.65;cursor:progress}
+.hint{font-size:.82rem;color:var(--muted);margin:.42rem 0 0}
+.success{background:#e8f3e7;color:#214e29;padding:.7rem .8rem}
+@media(max-width:730px){.art-panel{width:100%;min-width:0;height:auto;aspect-ratio:auto;min-height:0;block-size:clamp(13rem,53vw,22rem)}}

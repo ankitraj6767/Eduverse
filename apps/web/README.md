@@ -1,0 +1,12 @@
+# Eduverse web
+
+Next.js public school pages and school workspace. Install dependencies with Node 24 and `npm ci`. Run `npm run dev`, or `npm run build && npm start`.
+
+Copy `.env.example` to `.env.local` and configure valid values. The Keycloak confidential client uses standard authorization-code flow, PKCE S256, and client secret Basic authentication. Register only the exact web origin's `/auth/callback` and `/workspace` as callback and post-logout URLs. Configure its access token audience for the Spring API. The API is the authorization authority. Never enable loopback HTTP in a deployed environment or place any of these settings under `NEXT_PUBLIC_`.
+
+- `/schools/{slug}` reads public branding from the API, validates the contract and gives missing/unpublished schools a 404. This is not the full CMS.
+- `/workspace` lists the signed-in account's memberships. The school directory supports reading and creating student records only when the API grants each permission.
+- Browser code never sees the API access token in JavaScript. Web stores an encrypted HttpOnly short-lived session cookie, with no refresh token; a fresh authorization is required on expiry, and oversized cookies are rejected. The IdP can still have its own SSO session.
+- Run `npm test`, `npm run typecheck`, and `npm run build`. For fixture-driven browser tests, first run `npx playwright install chromium`, then `npm run test:e2e`. The fixture tests use local synthetic data only, and do not replace real Keycloak/PostgreSQL acceptance.
+
+`npm run test:live` verifies the browser journey against local, real Keycloak and the school's PostgreSQL-backed API. Use only a disposable database seeded with the synthetic Cedar/Willow setup and give the synthetic registrar password via `EDUVERSE_SMOKE_PASSWORD`. This test creates a synthetic student record.

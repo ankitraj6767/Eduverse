@@ -1,0 +1,30 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { brandSchema, readableAccent, slugSchema } from '../lib/contracts.ts';
+import { seal, sessionKey, sessionSchema, unseal } from '../lib/session-crypto.ts';
+
+test('public tenant slug and brand exclude injection, PII, and arbitrary CSS', () => {
+  assert.equal(slugSchema.safeParse('../other-school').success, false);
+  assert.equal(slugSchema.safeParse('sample-school').success, true);
+  const parsed = brandSchema.parse({ slug: 'sample', displayName: 'Sample', brandColor: '#385347', timezone: 'Asia/Kolkata', locale: 'en-IN', records: ['ignore'] });
+  assert.equal('records' in parsed, false);
+  assert.equal(brandSchema.safeParse({ ...parsed, brandColor: 'url(https://unsafe.example)' }).success, false);
+});
+test('readable accent preserves a dark brand and rejects low contrast or invalid values', () => {
+  assert.equal(readableAccent('#122024'), '#122024');
+  assert.equal(readableAccent('#ffff00'), '#385347');
+  assert.equal(readableAccent('#zzzzzz'), '#385347');
+});
+test('encrypted session is purpose-bound, tamper-resistant and expiry-bound', async () => {
+  const key = sessionKey(Buffer.alloc(32, 71).toString('base64url'));
+  assert.throws(() => sessionKey('weak'));
+  const input = { accessToken: 'credential-value' };
+  const session = await seal(input, 'session', 300, key);
+  assert.equal(session.includes(input.accessToken), false);
+  assert.deepEqual(await unseal(session, 'session', key, sessionSchema), input);
+  assert.equal(await unseal(session, 'flow', key, sessionSchema), null);
+  const split = session.split('.');
+  split[3] = (split[3][0] === 'A' ? 'B' : 'A') + split[3].slice(1);
+  assert.equal(await unseal(split.join('.'), 'session', key, sessionSchema), null);
+  assert.equal(await unseal(await seal(input, 'session', -60, key), 'session', key, sessionSchema), null);
+});
