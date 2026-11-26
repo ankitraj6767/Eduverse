@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { schoolMemberSchema, schoolMemberSubject } from '../lib/member-contracts.ts';
+import { attendanceDateSchema, attendanceInputSchema, attendanceRosterRowSchema, canAccessAttendance } from '../lib/attendance-contracts.ts';
 import { newAcademicYearSchema, newAcademicClassSchema, roleAssignmentSchema, canEditRole, createRoleSchema, reviseRoleSchema, brandConfigurationSchema, brandSchema, readableAccent, reviseBrandSchema, slugSchema } from '../lib/contracts.ts';
 import { seal, sessionKey, sessionSchema, unseal } from '../lib/session-crypto.ts';
 
@@ -72,4 +74,29 @@ test('academic inputs validate real dates, date order and section names', () => 
   }
   assert.equal(newAcademicYearSchema.safeParse({ ...input, endsOn: '2028-02-28' }).success, false);
   assert.equal(newAcademicClassSchema.safeParse({ label: 'Grade 5', section: '  ' }).success, false);
+});
+
+test('attendance needs academic and student access and validates statuses/revisions', () => {
+  assert.equal(canAccessAttendance(['attendance.read', 'students.read', 'academics.read']), true);
+  assert.equal(canAccessAttendance(['attendance.manage', 'students.read', 'academics.read']), false);
+  assert.equal(canAccessAttendance(['attendance.read', 'academics.read']), false);
+  assert.equal(attendanceDateSchema.safeParse('2026-02-29').success, false);
+  assert.equal(attendanceInputSchema.parse({ status: 'EXCUSED', expectedRevision: '0' }).expectedRevision, 0);
+  assert.equal(attendanceInputSchema.safeParse({ status: 'UNKNOWN', expectedRevision: '0' }).success, false);
+  assert.equal(attendanceInputSchema.safeParse({ status: 'LATE', expectedRevision: '-1' }).success, false);
+});
+
+test('attendance roster distinguishes an unmarked student from a saved revision', () => {
+  const row = { studentId: 'f4140406-c255-4030-832e-9e09760a5dbc', studentNumber: 'CASE-1', displayName: 'Synthetic Learner' };
+  assert.equal(attendanceRosterRowSchema.safeParse({ ...row, status: null, revision: null }).success, true);
+  assert.equal(attendanceRosterRowSchema.safeParse({ ...row, status: 'PRESENT', revision: 1 }).success, true);
+  assert.equal(attendanceRosterRowSchema.safeParse({ ...row, status: 'PRESENT', revision: null }).success, false);
+  assert.equal(attendanceRosterRowSchema.safeParse({ ...row, status: null, revision: 1 }).success, false);
+});
+
+test('member list carries only exact subjects and validates the page cursor', () => {
+  assert.deepEqual(schoolMemberSchema.parse({ subject: 'eXaCt-ID', name: 'Omit', email: 'omit@example.test' }), { subject: 'eXaCt-ID' });
+  assert.equal(schoolMemberSubject.safeParse(' ').success, false);
+  assert.equal(schoolMemberSubject.safeParse('!').success, true);
+  assert.equal(schoolMemberSubject.safeParse('Y'.repeat(256)).success, false);
 });

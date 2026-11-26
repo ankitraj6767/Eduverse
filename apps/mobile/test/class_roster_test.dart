@@ -243,12 +243,18 @@ void main() {
     );
     await openClasses(tester, adapter);
     await tester.tap(find.text('Grade One'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Class roster'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
     expect(adapter.requests.any((r) => r.path == firstRosterPath), isTrue);
     await tester.tap(find.byTooltip('Back'));
     await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Grade One East'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Class roster'));
     await tester.pumpAndSettle();
     expect(find.text('No students are placed in this class.'), findsOneWidget);
     pending.complete((200, [studentAt(1)]));
@@ -275,6 +281,8 @@ void main() {
       );
       await openClasses(tester, adapter);
       await tester.tap(find.text('Grade One'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Class roster'));
       await tester.pumpAndSettle();
       expect(find.text('Synthetic student 001'), findsOneWidget);
       final more = find.text('Load more students');

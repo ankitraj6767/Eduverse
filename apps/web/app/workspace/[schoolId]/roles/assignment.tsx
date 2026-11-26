@@ -3,7 +3,9 @@
 import { useActionState, useState } from 'react';
 import { assignSchoolRole, type AssignmentState } from './actions';
 
-export function RoleAssignment({ schoolId, roleId, roleLabel }: { schoolId: string; roleId: string; roleLabel: string }) {
+export function RoleAssignment({ schoolId, roleId, roleLabel, subjects }: {
+  schoolId: string; roleId: string; roleLabel: string; subjects: string[];
+}) {
   const [subject, setSubject] = useState('');
   const [operation, setOperation] = useState('');
   const [state, action, pending] = useActionState<AssignmentState, FormData>(async (_previous, form) => {
@@ -15,13 +17,17 @@ export function RoleAssignment({ schoolId, roleId, roleLabel }: { schoolId: stri
     return result;
   }, { kind: 'idle' });
 
-  return <form className="panel role-form role-assignment" action={action} aria-labelledby="role-access-label">
+  return <form className="panel role-form role-assignment" action={action} onReset={(event) => event.preventDefault()} aria-labelledby="role-access-label">
     <h2 id="role-access-label">Change role access</h2>
-    <p className="hint">For <strong>{roleLabel}</strong>, use the account’s exact identity subject (the ID from your sign-in provider). This form can’t look up, invite, or create members.</p>
+    <p className="hint">For <strong>{roleLabel}</strong>, choose an active member. Match the identity subject with the account’s exact ID from your sign-in provider.</p>
     <fieldset disabled={pending} className="role-fields" aria-label="Role access fields">
       <div>
         <label htmlFor="role-subject">Member identity subject</label>
-        <input id="role-subject" name="subject" value={subject} onChange={(e) => setSubject(e.target.value)} required maxLength={255} autoComplete="off" spellCheck={false} />
+        <select id="role-subject" name="subject" value={subject} onChange={(e) => setSubject(e.target.value)} required>
+          <option value="" disabled>Choose an active member</option>
+          {subjects.map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
+        {subject && <p className="hint member-selected">Selected ID: <code>{subject}</code></p>}
       </div>
       <fieldset className="role-options">
         <legend>Access change</legend>

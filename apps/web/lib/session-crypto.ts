@@ -1,7 +1,7 @@
 import { EncryptJWT, jwtDecrypt } from 'jose';
 import { z } from 'zod';
 
-export const flowSchema = z.object({ verifier: z.string().min(43).max(128), state: z.string().min(20), nonce: z.string().min(20) });
+export const flowSchema = z.object({ verifier: z.string().min(43).max(128), state: z.string().min(20), nonce: z.string().min(20), join: z.boolean().optional() });
 export const sessionSchema = z.object({ accessToken: z.string().min(1) });
 
 export function sessionKey(secret: string | undefined) {

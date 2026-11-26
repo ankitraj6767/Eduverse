@@ -1,5 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
+import { MEMBER_PAGE_SIZE, schoolMemberSchema } from './member-contracts';
+import { attendanceMarkSchema, attendanceRosterRowSchema, type attendanceInputSchema } from './attendance-contracts';
 import { academicClassSchema, academicYearSchema, brandConfigurationSchema, brandSchema, membershipSchema, roleSchema, studentPlacementSchema, studentSchema } from './contracts';
 
 export class ApiError extends Error {
@@ -8,7 +10,7 @@ export class ApiError extends Error {
   }
 }
 
-async function response(path: string, accessToken?: string, body?: unknown, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET') {
+export async function response(path: string, accessToken?: string, body?: unknown, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET') {
   const base = new URL(process.env.EDUVERSE_API_ORIGIN ?? 'http://localhost:8080');
   if (!['https:', 'http:'].includes(base.protocol)) throw new Error('Invalid API origin');
   const res = await fetch(new URL(path, base.origin), {
@@ -96,4 +98,23 @@ export async function classRoster(token: string, schoolId: string, yearId: strin
     academicClassesPath(schoolId, yearId) + '/' + classId + '/students?' +
     new URLSearchParams({ after: cursor, limit: String(DIRECTORY_LIMIT + 1) }), token,
   ));
+}
+
+const attendancePath = (schoolId: string, yearId: string, classId: string, date: string) =>
+  academicClassesPath(schoolId, yearId) + '/' + classId + '/attendance/' + date;
+export async function attendanceRoster(token: string, schoolId: string, yearId: string, classId: string, date: string, cursor: string) {
+  return z.array(attendanceRosterRowSchema).max(DIRECTORY_LIMIT + 1).parse(await request(
+    attendancePath(schoolId, yearId, classId, date) + '/roster?' +
+    new URLSearchParams({ after: cursor, limit: String(DIRECTORY_LIMIT + 1) }), token,
+  ));
+}
+
+export async function markAttendance(token: string, schoolId: string, yearId: string, classId: string, date: string, studentId: string,
+  input: z.output<typeof attendanceInputSchema>) {
+  return attendanceMarkSchema.parse(await request(attendancePath(schoolId, yearId, classId, date) + '/' + studentId, token, input, 'PUT'));
+}
+
+export async function activeSchoolMembers(token: string, schoolId: string, after?: string) {
+  const query = new URLSearchParams({ limit: String(MEMBER_PAGE_SIZE + 1), ...(after ? { after } : {}) });
+  return z.array(schoolMemberSchema).max(MEMBER_PAGE_SIZE + 1).parse(await request('/api/v1/schools/' + schoolId + '/members?' + query, token));
 }

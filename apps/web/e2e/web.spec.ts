@@ -150,38 +150,57 @@ test('role catalog restricts management, supports revision-safe edits and handle
   await second.getByRole('link', { name: 'School roles', exact: true }).click();
   await expect(second.getByRole('link', { name: 'Edit Trusted Directory Assistant' })).toBeVisible();
 });
-test('role access grants and revokes an existing member idempotently and handles missing members', async ({ page, request }) => {
+test('active member picker paginates and scopes subjects before granting or revoking roles', async ({ page, request }) => {
   const base = '/workspace/4b015a56-bceb-48ae-bdcd-536e529ee9e6/roles';
+  const foreign = '/workspace/18fb5383-c059-4782-b33f-052a73d8f850/roles';
   const roleId = '22a2bc75-3b94-4427-bde4-cc46b70cfd58';
   const stats = 'http://127.0.0.1:8024/health/role-assignments';
   await page.goto('/workspace');
   await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
   await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
 
+  const requestsBefore = (await (await request.get(stats)).json()).memberRequests.length;
+  expect((await page.goto(foreign + '?edit=' + roleId + '&memberAfter=candidate-01'))?.status()).toBe(404);
   expect((await page.goto(base + '?edit=9759de50-def7-4033-96e7-a07655b789f9'))?.status()).toBe(404);
   await expect(page.getByRole('form', { name: 'Change role access' })).toHaveCount(0);
+  expect((await (await request.get(stats)).json()).memberRequests).toHaveLength(requestsBefore);
+
   await page.goto(base + '?edit=' + roleId);
   const form = page.getByRole('form', { name: 'Change role access' });
   const subject = form.getByLabel('Member identity subject');
   await expect(form).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await expect(subject.locator('option')).toHaveCount(25);
+  await expect(subject.getByRole('option', { name: 'synthetic-member', exact: true })).toHaveCount(0);
+  await expect(subject.getByRole('option', { name: 'maple-only-member' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Next member page' }).click();
+  await expect(page).toHaveURL(/memberAfter=candidate-24/);
+  await expect(subject.locator('option')).toHaveCount(3);
+  await expect(subject.getByRole('option', { name: 'candidate-24', exact: true })).toHaveCount(0);
 
-  await subject.fill('missing-member');
+  await subject.selectOption('synthetic-stale-member');
+  await expect(form.getByText('synthetic-stale-member', { exact: true }).last()).toBeVisible();
   await form.getByRole('radio', { name: 'Grant this role' }).check();
   await form.getByRole('button', { name: 'Update role access' }).click();
   await expect(form.getByRole('alert')).toContainText('existing school membership was not found');
-  await expect(subject).toHaveValue('missing-member');
+  await expect(subject).toHaveValue('synthetic-stale-member');
   for (const operation of ['Grant', 'Grant', 'Revoke', 'Revoke']) {
-    await subject.fill('synthetic-member');
+    await subject.selectOption('synthetic-member');
     await form.getByRole('radio', { name: operation + ' this role' }).check();
     await form.getByRole('button', { name: 'Update role access' }).click();
     await expect(form.getByRole('status')).toHaveText(operation === 'Grant' ? 'The member now has this role.' : 'The member no longer has this role.');
     await expect(subject).toHaveValue('');
+    await expect(page).toHaveURL(/memberAfter=candidate-24/);
     const snapshot = await (await request.get(stats)).json();
     expect(snapshot.active).toEqual(operation === 'Grant' ? [roleId + ':synthetic-member'] : []);
   }
-  expect((await (await request.get(stats)).json()).requests).toEqual(['PUT', 'PUT', 'DELETE', 'DELETE']);
+  const snapshot = await (await request.get(stats)).json();
+  expect(snapshot.requests).toEqual(['PUT', 'PUT', 'DELETE', 'DELETE']);
+  expect(snapshot.memberRequests).toContainEqual({ tenant: '4b015a56-bceb-48ae-bdcd-536e529ee9e6', after: 'candidate-24', limit: 25 });
+  await page.getByRole('link', { name: 'First member page' }).click();
+  await expect(subject.locator('option')).toHaveCount(25);
+  await expect(page).not.toHaveURL(/memberAfter=/);
 });
 test('academic setup respects permissions and prevents placement conflicts', async ({ page }) => {
   const orchard = '/workspace/4b015a56-bceb-48ae-bdcd-536e529ee9e6';
@@ -234,4 +253,60 @@ test('academic setup respects permissions and prevents placement conflicts', asy
   await placement.getByRole('button', { name: 'Confirm placement' }).click();
   await expect(placement.getByRole('alert')).toContainText('already placed in a different class');
   await expect(page.getByRole('cell', { name: 'Synthetic Learner' })).toHaveCount(0);
+});
+test('class attendance is date-bound and keeps concurrent marks revision-safe', async ({ page, context }) => {
+  const base = '/workspace/4b015a56-bceb-48ae-bdcd-536e529ee9e6';
+  const classParams = 'year=dc8631a2-0982-43d0-aa14-5c945dbfb16b&class=77ffbbe7-bd89-4554-802e-ea34ea4715fa';
+  const noAccess = '/workspace/343b14d5-3481-46e7-9c0c-3b00ec53d29c/attendance?' + classParams;
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+  expect((await page.goto(noAccess))?.status()).toBe(404);
+
+  await page.goto(base + '/academics?' + classParams);
+  await page.getByRole('link', { name: 'Class attendance' }).click();
+  await expect(page.getByRole('heading', { name: 'Class attendance' })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await page.goto(base + '/attendance?' + classParams + '&date=2025-05-31');
+  await expect(page.getByRole('form', { name: 'Choose attendance date' }).getByRole('alert')).toContainText('within this academic year');
+
+  await page.getByLabel('Attendance date', { exact: true }).fill('2025-07-02');
+  await page.getByRole('button', { name: 'View attendance' }).click();
+  await expect(page.getByText('Not marked', { exact: true })).toHaveCount(24);
+  await expect(page.getByText('Fixture Roster Member 24', { exact: true })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Next roster page' }).click();
+  await expect(page).toHaveURL(/after=PAGE-23/);
+  await expect(page.getByText('Fixture Roster Member 24', { exact: true })).toBeVisible();
+  await expect(page.getByText('Synthetic Learner', { exact: true })).toHaveCount(0);
+  await page.getByRole('link', { name: 'First roster page' }).click();
+  const editor = page.getByRole('form', { name: /Mark attendance for Synthetic Learner/ });
+  await expect(editor).toBeVisible();
+  const second = await context.newPage();
+  await second.goto(page.url());
+  const stale = second.getByRole('form', { name: /Mark attendance for Synthetic Learner/ });
+  await expect(stale.getByRole('combobox')).toHaveValue('');
+
+  await editor.getByRole('combobox').selectOption('PRESENT');
+  await editor.getByRole('button', { name: 'Save mark' }).click();
+  await expect(editor.getByRole('status')).toHaveText('Attendance saved.');
+  await page.reload();
+  await expect(editor.getByRole('combobox')).toHaveValue('PRESENT');
+  await stale.getByRole('combobox').selectOption('ABSENT');
+  await stale.getByRole('button', { name: 'Save mark' }).click();
+  await expect(stale.getByRole('alert')).toContainText('Another editor changed this mark');
+  await expect(stale.getByRole('combobox')).toHaveValue('ABSENT');
+  await expect(stale.getByRole('button', { name: 'Save mark' })).toBeDisabled();
+  await stale.getByRole('button', { name: 'Reload marks' }).click();
+  await expect(stale.getByRole('combobox')).toHaveValue('PRESENT');
+  await stale.getByRole('combobox').selectOption('LATE');
+  await stale.getByRole('button', { name: 'Save mark' }).click();
+  await expect(stale.getByRole('status')).toHaveText('Attendance saved.');
+  await page.reload();
+  await expect(editor.getByRole('combobox')).toHaveValue('LATE');
+
+  await page.goto(base + '/attendance?' + classParams + '&date=2026-12-01');
+  await editor.getByRole('combobox').selectOption('EXCUSED');
+  await editor.getByRole('button', { name: 'Save mark' }).click();
+  await expect(editor.getByRole('alert')).toContainText('cannot be for a future day');
 });

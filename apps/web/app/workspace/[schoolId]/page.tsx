@@ -41,6 +41,7 @@ export default async function Directory({ params, searchParams }: {
       {[BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, ACADEMICS_READ, ACADEMICS_MANAGE].some((permission) => school.permissions.includes(permission)) && <nav className="workspace-tools" aria-label="Workspace tools">
         {[ACADEMICS_READ, ACADEMICS_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/academics'}>Academic setup <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(BRAND_PERMISSION) && <Link className="button secondary" href={base + '/branding'}>Branding settings <span aria-hidden="true">→</span></Link>}
+        {school.permissions.includes(ROLE_MANAGE_PERMISSION) && <Link className="button secondary" href={base + '/invitations'}>School invitations <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(ROLE_MANAGE_PERMISSION) && <Link className="button secondary" href={base + '/roles'}>School roles <span aria-hidden="true">→</span></Link>}
       </nav>}
       {school.permissions.includes('students.create') && <NewStudent schoolId={school.id} />}

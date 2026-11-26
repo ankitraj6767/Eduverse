@@ -120,3 +120,17 @@ th{font-size:.82rem;background:#eef1e9}
 .academic-form button:disabled{opacity:.6;cursor:progress}
 @media(max-width:760px){.academic-layout{grid-template-columns:1fr}}
 @media(max-width:380px){.academic-list li{align-items:flex-start;flex-direction:column}}
+.attendance-date{display:flex;align-items:center;flex-wrap:wrap;gap:.75rem 1rem}
+.attendance-date .alert{flex-basis:100%}
+.attendance-roster{margin-top:1rem}
+.attendance-list{padding:0;margin:1rem 0 0;list-style:none}
+.attendance-list>li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:.65rem;border-top:1px solid var(--line);padding:1rem 0;overflow-wrap:anywhere}
+.attendance-status{font-size:.85rem;font-weight:700;margin:0 0 .35rem}
+.attendance-controls{display:flex;align-items:center;flex-wrap:wrap;gap:.65rem}
+.attendance-controls select{min-height:2.8rem;border:1px solid #9fa9a1;background:var(--paper);border-radius:.45rem;color:#202924;padding:.5rem .7rem}
+.attendance-controls button:disabled{opacity:.6;cursor:not-allowed}
+.attendance-editor .alert,.attendance-editor .success{margin-top:.6rem}
+@media(max-width:600px){.attendance-list>li{grid-template-columns:1fr}}
+
+.role-assignment select{width:100%;min-width:0;max-width:100%;min-height:2.78rem;border:1px solid #9fa9a1;border-radius:.45rem;background:var(--paper);color:#202924;padding:.5rem .7rem;text-overflow:ellipsis}
+.member-selected{overflow-wrap:anywhere}

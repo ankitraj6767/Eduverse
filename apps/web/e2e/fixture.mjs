@@ -22,16 +22,27 @@ const roleRecords = new Map(seedRoles.map((role) => [role.id, role]));
 const assignments = new Set();
 const assignmentRequests = [];
 const activeMember = 'synthetic-member';
+const memberSubjects = Array.from({ length: 24 }, (_, i) => 'candidate-' + String(i + 1).padStart(2, '0'));
+memberSubjects.push(activeMember, 'synthetic-stale-member');
+const memberRequests = [];
 const seedYear = 'dc8631a2-0982-43d0-aa14-5c945dbfb16b';
 const seedGrade = '77ffbbe7-bd89-4554-802e-ea34ea4715fa';
-const academicYears = new Map([[seedYear, { id: seedYear, label: '2025–26', startsOn: '2025-06-01', endsOn: '2026-05-31' }]]);
+const academicYears = new Map([[seedYear, { id: seedYear, label: '2025–26', startsOn: '2025-06-01', endsOn: '2026-12-31' }]]);
 const classes = new Map([[seedGrade, { id: seedGrade, yearId: seedYear, label: 'Grade 1', section: 'A' }]]);
-const placements = new Map();
+const placements = new Map([[seedYear + ':f4140406-c255-4030-832e-9e09760a5dbc', seedGrade]]);
+const attendanceMarks = new Map();
 const accessToken = 'synthetic-fixture-bearer';
 const codes = new Map();
 const { publicKey, privateKey } = await generateKeyPair('RS256');
 const jwk = { ...await exportJWK(publicKey), kid: 'fixture-key', alg: 'RS256', use: 'sig' };
 const students = new Map([['CASE-1', { id: 'f4140406-c255-4030-832e-9e09760a5dbc', studentNumber: 'CASE-1', displayName: 'Synthetic Learner' }]]);
+for (let index = 1; index <= 24; index++) {
+  const studentNumber = 'PAGE-' + String(index).padStart(2, '0');
+  const id = crypto.randomUUID();
+  students.set(studentNumber, { id, studentNumber, displayName: 'Fixture Roster Member ' + String(index).padStart(2, '0') });
+  placements.set(seedYear + ':' + id, seedGrade);
+}
+
 const read = async (request) => {
   const chunks = [];
   for await (const c of request) chunks.push(c);
@@ -42,7 +53,7 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
-  if (path.pathname === '/health/role-assignments') return json(200, { active: [...assignments], requests: assignmentRequests });
+  if (path.pathname === '/health/role-assignments') return json(200, { active: [...assignments], requests: assignmentRequests, memberRequests });
   if (path.pathname === '/.well-known/openid-configuration') return json(200, {
     issuer, authorization_endpoint: issuer + '/authorize', token_endpoint: issuer + '/token',
     jwks_uri: issuer + '/jwks', end_session_endpoint: issuer + '/end-session',
@@ -89,10 +100,43 @@ const requestHandler = async (request, response) => {
   if (path.pathname.startsWith('/api/v1/public/schools/')) return json(404, {});
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['students.read','students.create','schools.brand.configure', 'academics.read', 'academics.manage', management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['students.read','students.create','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', 'academics.read', management] },
   ]);
+  const attendance = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/attendance\/(\d{4}-\d{2}-\d{2})(?:\/(roster|[0-9a-f-]+))?$/);
+  if (attendance) {
+    const [, tenant, yearId, classId, date, studentId] = attendance;
+    if (tenant !== school) return json(403, {});
+    const year = academicYears.get(yearId);
+    if (!year || classes.get(classId)?.yearId !== yearId) return json(404, {});
+    if (date < year.startsOn || date > year.endsOn) return json(400, {});
+    const key = classId + ':' + date;
+    const bucket = attendanceMarks.get(key) || new Map();
+    if (request.method === 'GET' && studentId === 'roster') {
+      const cursor = path.searchParams.get('after') || '';
+      return json(200, [...students.values()]
+        .filter((row) => row.studentNumber > cursor && placements.get(yearId + ':' + row.id) === classId)
+        .sort((a, b) => a.studentNumber < b.studentNumber ? -1 : 1)
+        .slice(0, Number(path.searchParams.get('limit')))
+        .map(({ id, studentNumber, displayName }) => {
+          const mark = bucket.get(id);
+          return { studentId: id, studentNumber, displayName, status: mark?.status ?? null, revision: mark?.revision ?? null };
+        }));
+    }
+    // Deliberately do not simulate the legacy marks page: browser attendance must use the joined roster.
+    if (request.method !== 'PUT' || !studentId || studentId === 'roster') return json(405, {});
+    if (date > '2026-11-26') return json(400, {});
+    if (placements.get(yearId + ':' + studentId) !== classId) return json(404, {});
+    const { expectedRevision, status } = JSON.parse(await read(request));
+    if (!['PRESENT', 'ABSENT', 'LATE', 'EXCUSED'].includes(status)) return json(400, {});
+    const old = bucket.get(studentId);
+    if ((old?.revision || 0) !== expectedRevision) return json(409, {});
+    const saved = { studentId, status, revision: expectedRevision + 1 };
+    bucket.set(studentId, saved);
+    attendanceMarks.set(key, bucket);
+    return json(200, saved);
+  }
   const academic = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years(?:\/([0-9a-f-]+)(?:\/classes(?:\/([0-9a-f-]+)\/students)?|\/students\/([0-9a-f-]+)\/placement))?$/);
   if (academic) {
     const [, tenant, yearId, classId, studentId] = academic;
@@ -132,6 +176,17 @@ const requestHandler = async (request, response) => {
     const record = { id: crypto.randomUUID(), yearId, label, section };
     classes.set(record.id, record);
     return json(201, record);
+  }
+  const schoolMembers = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/members$/);
+  if (schoolMembers) {
+    const [, tenant] = schoolMembers;
+    if (tenant !== school && tenant !== limited) return json(403, {});
+    if (request.method !== 'GET') return json(405, {});
+    const after = path.searchParams.get('after') || '';
+    const limit = Number(path.searchParams.get('limit') || '50');
+    memberRequests.push({ tenant, after, limit });
+    if (tenant === limited) return json(200, [{ subject: 'maple-only-member' }]);
+    return json(200, memberSubjects.filter((subject) => subject > after).slice(0, limit).map((subject) => ({ subject })));
   }
   const memberPath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/roles\/([0-9a-f-]+)\/members$/);
   if (memberPath) {
@@ -193,7 +248,10 @@ const requestHandler = async (request, response) => {
       students.set(body.studentNumber, row);
       return json(201, row);
     }
-    return json(200, [...students.values()]);
+    return json(200, [...students.values()]
+      .filter((row) => row.studentNumber > (path.searchParams.get('after') || ''))
+      .sort((a, b) => a.studentNumber < b.studentNumber ? -1 : 1)
+      .slice(0, Number(path.searchParams.get('limit') || 50)));
   }
   return json(404, {});
 };

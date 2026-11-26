@@ -1,0 +1,327 @@
+part of 'workspace_screen.dart';
+
+enum _ClassTool { roster, attendance }
+
+class _ClassTools extends StatelessWidget {
+  const _ClassTools({
+    required this.school,
+    required this.course,
+    required this.open,
+  });
+  final SchoolMembership school;
+  final AcademicClass course;
+  final ValueChanged<_ClassTool> open;
+
+  @override
+  Widget build(BuildContext context) => _List(
+    count: 3,
+    item: (_, i) => switch (i) {
+      0 => _Heading(course.label, 'Section: ${course.section}'),
+      1 => _option(
+        Icons.people_outline,
+        'Class roster',
+        'Browse students in this class.',
+        school.canReadRosters,
+        _ClassTool.roster,
+      ),
+      _ => _option(
+        Icons.fact_check_outlined,
+        'Class attendance',
+        'Check recorded marks for a date.',
+        school.canReadClassAttendance,
+        _ClassTool.attendance,
+      ),
+    },
+  );
+
+  Widget _option(
+    IconData icon,
+    String name,
+    String detail,
+    bool allowed,
+    _ClassTool tool,
+  ) => Card(
+    child: ListTile(
+      enabled: allowed,
+      leading: Icon(allowed ? icon : Icons.lock_outline),
+      title: Text(name),
+      subtitle: Text(allowed ? detail : 'Access not assigned to your account.'),
+      trailing: allowed ? const Icon(Icons.chevron_right) : null,
+      onTap: allowed ? () => open(tool) : null,
+    ),
+  );
+}
+
+class _ClassAttendanceView extends StatefulWidget {
+  const _ClassAttendanceView({
+    required this.school,
+    required this.year,
+    required this.course,
+    required this.runtime,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final AcademicYear year;
+  final AcademicClass course;
+  final WorkspaceRuntime runtime;
+
+  @override
+  State<_ClassAttendanceView> createState() => _ClassAttendanceViewState();
+}
+
+class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
+  final _entries = <AttendanceEntry>[];
+  final _ids = <String>{};
+  final _numbers = <String>{};
+  DateTime? _date;
+  String? _cursor;
+  Object? _error;
+  CancelToken? _request;
+
+  @override
+  void dispose() {
+    _request?.cancel();
+    _clear();
+    super.dispose();
+  }
+
+  void _clear() {
+    _entries.clear();
+    _ids.clear();
+    _numbers.clear();
+    _cursor = null;
+  }
+
+  DateTime _localDate(DateTime value) =>
+      DateTime(value.year, value.month, value.day);
+
+  Future<void> _chooseDate() async {
+    final first = _localDate(widget.year.startsOn);
+    final last = _localDate(widget.year.endsOn);
+    final now = _localDate(DateTime.now());
+    final initial = now.isBefore(first)
+        ? first
+        : now.isAfter(last)
+        ? last
+        : now;
+    final selected = await showDatePicker(
+      context: context,
+      initialDate: _date ?? initial,
+      firstDate: first,
+      lastDate: last,
+      helpText: 'Choose attendance date',
+    );
+    if (!mounted || selected == null || selected == _date) return;
+    _request?.cancel();
+    setState(() {
+      _request = null;
+      _date = selected;
+      _error = null;
+      _clear();
+    });
+    await _load();
+  }
+
+  Future<void> _load() async {
+    final date = _date;
+    if (_request != null || date == null) return;
+    final request = CancelToken();
+    final generation = widget.runtime.session.generation;
+    bool isCurrent() =>
+        mounted &&
+        !request.isCancelled &&
+        identical(request, _request) &&
+        generation == widget.runtime.session.generation;
+    setState(() {
+      _request = request;
+      _error = null;
+    });
+    try {
+      final page = await widget.runtime.directory.classAttendance(
+        widget.school,
+        widget.year,
+        widget.course,
+        date,
+        after: _cursor,
+        cancel: request,
+      );
+      if (!isCurrent()) return;
+      if (page.entries.any(
+        (entry) =>
+            _ids.contains(entry.studentId) ||
+            _numbers.contains(entry.studentNumber),
+      )) {
+        throw const DirectoryFailure(DirectoryFailureKind.invalidResponse);
+      }
+      setState(() {
+        _entries.addAll(page.entries);
+        _ids.addAll(page.entries.map((entry) => entry.studentId));
+        _numbers.addAll(page.entries.map((entry) => entry.studentNumber));
+        _cursor = page.next;
+        _request = null;
+      });
+    } catch (error) {
+      if (!isCurrent()) return;
+      setState(() {
+        if (error is DirectoryFailure &&
+            (error.kind == DirectoryFailureKind.signInRequired ||
+                error.kind == DirectoryFailureKind.forbidden ||
+                error.kind == DirectoryFailureKind.invalidDate)) {
+          _clear();
+        }
+        _error = error;
+        _request = null;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final date = _date;
+    final error = _error;
+    final labels = MaterialLocalizations.of(context);
+    final counts = <AttendanceStatus?, int>{
+      for (final status in AttendanceStatus.values) status: 0,
+      null: 0,
+    };
+    for (final entry in _entries) {
+      counts[entry.status] = counts[entry.status]! + 1;
+    }
+    return _List(
+      count: 3 + _entries.length,
+      item: (_, i) {
+        if (i == 0) {
+          return _Heading(
+            widget.course.label,
+            'Section: ${widget.course.section} · Class attendance',
+          );
+        }
+        if (i == 1) {
+          return Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton.icon(
+              onPressed: _chooseDate,
+              icon: const Icon(Icons.calendar_today_outlined),
+              label: Text(
+                date == null
+                    ? 'Choose date'
+                    : 'Change date: ${labels.formatMediumDate(date)}',
+              ),
+            ),
+          );
+        }
+        if (i == 2) {
+          return _summary(date, error, counts);
+        }
+        final entry = _entries[i - 3];
+        return Card(
+          child: ListTile(
+            leading: const Icon(Icons.person_outline),
+            title: Text(entry.displayName),
+            subtitle: Text(
+              'Attendance: ${entry.status?.label ?? 'Not marked'}',
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _summary(
+    DateTime? date,
+    Object? error,
+    Map<AttendanceStatus?, int> counts,
+  ) {
+    if (date == null) return const Text('Choose a date in the academic year.');
+    if (_entries.isEmpty) {
+      if (_request != null) return const _Busy();
+      if (error != null) return _attendanceError(error);
+      return Semantics(
+        liveRegion: true,
+        child: const Text('No students are placed in this class.'),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+          liveRegion: true,
+          child: Text(
+            _cursor == null
+                ? 'Students in this roster: ${_entries.length}'
+                : 'Students loaded: ${_entries.length}. More students may be available.',
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final status in AttendanceStatus.values)
+              Chip(label: Text('${status.label}: ${counts[status]}')),
+            Chip(label: Text('Not marked: ${counts[null]}')),
+          ],
+        ),
+        if (_request != null)
+          const _Busy()
+        else if (error != null)
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Semantics(
+                liveRegion: true,
+                child: const Text('More students could not be loaded.'),
+              ),
+              OutlinedButton(
+                onPressed: _load,
+                child: const Text('Retry next page'),
+              ),
+            ],
+          )
+        else if (_cursor != null)
+          OutlinedButton(
+            onPressed: _load,
+            child: const Text('Load more students'),
+          ),
+        const SizedBox(height: 8),
+      ],
+    );
+  }
+
+  Widget _attendanceError(Object error) {
+    final kind = error is DirectoryFailure
+        ? error.kind
+        : DirectoryFailureKind.unavailable;
+    final session = widget.runtime.session;
+    final (message, action, label) = switch (kind) {
+      DirectoryFailureKind.invalidDate => (
+        'This date is not available for this academic year.',
+        _chooseDate,
+        'Choose another date',
+      ),
+      DirectoryFailureKind.forbidden => (
+        'Attendance access is no longer available.',
+        null,
+        null,
+      ),
+      DirectoryFailureKind.signInRequired => (
+        'Your session is no longer accepted.',
+        session.signOut,
+        'Sign out',
+      ),
+      _ => ('Class attendance could not be loaded.', _load, 'Try again'),
+    };
+    return Semantics(
+      liveRegion: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(message),
+          if (action != null)
+            OutlinedButton(onPressed: action, child: Text(label!)),
+        ],
+      ),
+    );
+  }
+}

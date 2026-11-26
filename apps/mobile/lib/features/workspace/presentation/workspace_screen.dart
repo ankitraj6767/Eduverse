@@ -8,6 +8,7 @@ import '../data/school_directory.dart';
 import '../data/workspace_providers.dart';
 
 part 'academic_browse.dart';
+part 'class_attendance_view.dart';
 part 'paged_students.dart';
 
 enum _WorkspaceArea { students, academics }
@@ -80,6 +81,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   _WorkspaceArea? _area;
   AcademicYear? _year;
   AcademicClass? _course;
+  _ClassTool? _classTool;
   CancelToken? _request;
   late Future<List<SchoolMembership>> _memberships;
 
@@ -106,7 +108,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     final school = _school;
     final session = widget.runtime.session;
     void back() => setState(() {
-      if (_course != null) {
+      if (_classTool != null) {
+        _classTool = null;
+      } else if (_course != null) {
         _course = null;
       } else if (_year != null) {
         _year = null;
@@ -206,21 +210,35 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     final course = _course;
     final runtime = widget.runtime;
     if (course != null && year != null) {
-      return _PagedStudents(
-        key: ValueKey(('roster', school.id, year.id, course.id)),
-        title: course.label,
-        subtitle: 'Section: ${course.section} · ${year.label} · Class roster',
-        empty: 'No students are placed in this class.',
-        unavailableTitle: 'Class roster unavailable',
-        signOut: runtime.session.signOut,
-        load: (after, cancel) => runtime.directory.classRoster(
-          school,
-          year,
-          course,
-          after: after,
-          cancel: cancel,
+      return switch (_classTool) {
+        _ClassTool.roster => _PagedStudents(
+          key: ValueKey(('roster', school.id, year.id, course.id)),
+          title: course.label,
+          subtitle: 'Section: ${course.section} · ${year.label} · Class roster',
+          empty: 'No students are placed in this class.',
+          unavailableTitle: 'Class roster unavailable',
+          signOut: runtime.session.signOut,
+          load: (after, cancel) => runtime.directory.classRoster(
+            school,
+            year,
+            course,
+            after: after,
+            cancel: cancel,
+          ),
         ),
-      );
+        _ClassTool.attendance => _ClassAttendanceView(
+          key: ValueKey(('attendance', school.id, year.id, course.id)),
+          school: school,
+          year: year,
+          course: course,
+          runtime: runtime,
+        ),
+        null => _ClassTools(
+          school: school,
+          course: course,
+          open: (tool) => setState(() => _classTool = tool),
+        ),
+      };
     }
     if (year != null) {
       return _AcademicBrowse<AcademicClass>(
@@ -241,7 +259,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 Text('Section: ${course.section}'),
                 Text(
                   school.canReadRosters
-                      ? 'View class roster'
+                      ? 'Open class tools'
                       : 'Class roster access not assigned.',
                 ),
               ],

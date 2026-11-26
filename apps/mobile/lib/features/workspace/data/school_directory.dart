@@ -3,11 +3,14 @@ import 'package:dio/dio.dart';
 import '../../schools/domain/school_brand.dart';
 import '../auth/workspace_session.dart';
 
+part 'class_attendance.dart';
+
 enum DirectoryFailureKind {
   signInRequired,
   forbidden,
   unavailable,
   invalidResponse,
+  invalidDate,
 }
 
 class DirectoryFailure implements Exception {
@@ -16,6 +19,7 @@ class DirectoryFailure implements Exception {
 }
 
 const _invalid = DirectoryFailure(DirectoryFailureKind.invalidResponse);
+const _invalidDate = DirectoryFailure(DirectoryFailureKind.invalidDate);
 const _signedOut = DirectoryFailure(DirectoryFailureKind.signInRequired);
 const _forbidden = DirectoryFailure(DirectoryFailureKind.forbidden);
 const _unavailable = DirectoryFailure(DirectoryFailureKind.unavailable);
@@ -51,6 +55,8 @@ class SchoolMembership {
   bool get canReadStudents => permissions.contains('students.read');
   bool get canReadAcademics => permissions.contains('academics.read');
   bool get canReadRosters => canReadAcademics && canReadStudents;
+  bool get canReadClassAttendance =>
+      canReadRosters && permissions.contains('attendance.read');
 
   factory SchoolMembership.fromJson(Map<String, Object?> json) {
     final rawSlug = _field(json, 'slug', 63);
@@ -165,6 +171,15 @@ class AcademicClass {
   }
 }
 
+bool _matchesClass(
+  SchoolMembership school,
+  AcademicYear year,
+  AcademicClass course,
+) =>
+    year._schoolId == school.id &&
+    course._schoolId == school.id &&
+    course._yearId == year.id;
+
 class SchoolDirectory {
   const SchoolDirectory(this._dio, this._session);
   final Dio _dio;
@@ -203,10 +218,7 @@ class SchoolDirectory {
     String? after,
     CancelToken? cancel,
   }) async {
-    if (!school.canReadRosters ||
-        year._schoolId != school.id ||
-        course._schoolId != school.id ||
-        course._yearId != year.id) {
+    if (!school.canReadRosters || !_matchesClass(school, year, course)) {
       throw _forbidden;
     }
     return _studentPage(
@@ -282,6 +294,7 @@ class SchoolDirectory {
     String path, {
     Map<String, Object>? query,
     CancelToken? cancel,
+    DirectoryFailure? badRequest,
     required T Function(Map<String, Object?>) parse,
   }) async {
     AccessLease? rejected;
@@ -328,6 +341,7 @@ class SchoolDirectory {
           rejected = lease;
           continue;
         }
+        if (status == 400 && badRequest != null) throw badRequest;
         if (status == 401) throw _signedOut;
         if (status == 403 || status == 404) throw _forbidden;
         throw _unavailable;

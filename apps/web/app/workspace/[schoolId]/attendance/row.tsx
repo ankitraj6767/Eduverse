@@ -1,0 +1,35 @@
+'use client';
+
+import { useActionState, useState } from 'react';
+import { attendanceStatusLabels, type AttendanceMark } from '../../../../lib/attendance-contracts';
+import { saveMark, type AttendanceContext, type MarkState } from './actions';
+
+export function MarkEditor({ context, studentName, current }: {
+  context: AttendanceContext; studentName: string; current?: AttendanceMark;
+}) {
+  const [status, setStatus] = useState<string>(current?.status ?? '');
+  const [revision, setRevision] = useState(current?.revision ?? 0);
+  const [state, action, pending] = useActionState<MarkState, FormData>(async (_previous, form) => {
+    const result = await saveMark(context, form);
+    if (result.saved) {
+      setStatus(result.saved.status);
+      setRevision(result.saved.revision);
+    }
+    return result;
+  }, { kind: 'idle' });
+
+  return <form className="attendance-editor" action={action} onReset={(event) => event.preventDefault()} aria-label={'Mark attendance for ' + studentName}>
+    <input type="hidden" name="expectedRevision" value={revision} />
+    <div className="attendance-controls">
+      <label className="sr-only" htmlFor={'attendance-' + context.studentId}>Attendance status for {studentName}</label>
+      <select id={'attendance-' + context.studentId} name="status" value={status} onChange={(e) => setStatus(e.target.value)}
+        required disabled={pending || state.kind === 'conflict'}>
+        <option value="" disabled>Choose status</option>
+        {Object.entries(attendanceStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select>
+      <button type="submit" className="button" disabled={pending || state.kind === 'conflict'}>{pending ? 'Saving…' : 'Save mark'}</button>
+      {state.kind === 'conflict' && <button type="button" className="button secondary" onClick={() => window.location.reload()}>Reload marks</button>}
+    </div>
+    {state.message && <p className={state.kind === 'success' ? 'success' : 'alert'} role={state.kind === 'success' ? 'status' : 'alert'}>{state.message}</p>}
+  </form>;
+}

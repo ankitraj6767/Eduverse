@@ -1,0 +1,16 @@
+'use client';
+
+import { useActionState } from 'react';
+import { joinSchool } from './actions';
+
+export function JoinForm() {
+  const [state, action, pending] = useActionState(joinSchool, { message: '' });
+  return <form action={action} className="academic-form" aria-label="Use a school invitation">
+    <fieldset disabled={pending} className="academic-fields" aria-label="Invitation details">
+      <div><label htmlFor="invite-school">School ID</label><input id="invite-school" name="school" required maxLength={36} autoComplete="off" spellCheck={false} /></div>
+      <div><label htmlFor="invite-token">Invitation code</label><input id="invite-token" name="token" type="password" required maxLength={43} autoComplete="off" spellCheck={false} /></div>
+    </fieldset>
+    <button className="button" type="submit" disabled={pending}>{pending ? 'Checking…' : 'Join school'}</button>
+    {state.message && <p className="alert" role="alert">{state.message}</p>}
+  </form>;
+}

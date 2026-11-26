@@ -1,0 +1,96 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound, redirect } from 'next/navigation';
+import { academicClasses, academicYears, ApiError, attendanceRoster, DIRECTORY_LIMIT, memberships } from '../../../../lib/api';
+import { ATTENDANCE_MANAGE, attendanceDateSchema, attendanceStatusLabels, canAccessAttendance } from '../../../../lib/attendance-contracts';
+import { sessionToken } from '../../../../lib/auth';
+import { cursorSchema, schoolIdSchema } from '../../../../lib/contracts';
+import { EduverseMark } from '../../../mark';
+import { MarkEditor } from './row';
+
+export const metadata: Metadata = { title: 'Class attendance', robots: { index: false, follow: false } };
+
+async function checked<T>(request: Promise<T>) {
+  try {
+    return await request;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) redirect('/workspace');
+    if (error instanceof ApiError && (error.status === 403 || error.status === 404)) notFound();
+    throw error;
+  }
+}
+
+export default async function ClassAttendance({ params, searchParams }: {
+  params: Promise<{ schoolId: string }>;
+  searchParams: Promise<{ year?: string; class?: string; date?: string; after?: string }>;
+}) {
+  const id = schoolIdSchema.safeParse((await params).schoolId);
+  const query = await searchParams;
+  const yearId = schoolIdSchema.safeParse(query.year);
+  const classId = schoolIdSchema.safeParse(query.class);
+  const cursor = cursorSchema.safeParse(query.after ?? '');
+  if (!id.success || !yearId.success || !classId.success || !cursor.success) notFound();
+  const token = await sessionToken();
+  if (!token) redirect('/workspace');
+  const school = (await checked(memberships(token))).find((item) => item.id === id.data);
+  if (!school || !canAccessAttendance(school.permissions)) notFound();
+
+  const [years, classes] = await Promise.all([
+    checked(academicYears(token, school.id)), checked(academicClasses(token, school.id, yearId.data)),
+  ]);
+  const year = years.find((item) => item.id === yearId.data);
+  const classRecord = classes.find((item) => item.id === classId.data && item.yearId === yearId.data);
+  if (!year || !classRecord) notFound();
+  const parsed = attendanceDateSchema.safeParse(query.date);
+  const inYear = parsed.success && parsed.data >= year.startsOn && parsed.data <= year.endsOn;
+  const date = inYear ? parsed.data : null;
+  const roster = date ? await checked(attendanceRoster(token, school.id, year.id, classRecord.id, date, cursor.data)) : [];
+  const pageRows = roster.slice(0, DIRECTORY_LIMIT);
+  const canMark = school.permissions.includes(ATTENDANCE_MANAGE);
+  const classQuery = { year: year.id, class: classRecord.id };
+  const workspace = '/workspace/' + school.id;
+  const classPath = workspace + '/academics?' + new URLSearchParams(classQuery);
+  const attendancePath = workspace + '/attendance';
+  const pageUrl = (date: string, after?: string) => attendancePath + '?' + new URLSearchParams({ ...classQuery, date, ...(after ? { after } : {}) });
+
+  return <div className="page-shell">
+    <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
+      <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
+    <main id="content" className="workspace-main">
+      <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link>
+        <span aria-hidden="true">/</span><Link href={workspace}>{school.displayName}</Link>
+        <span aria-hidden="true">/</span><Link href={classPath}>{classRecord.label} · {classRecord.section}</Link>
+      </nav>
+      <p className="eyebrow">{year.label} · {classRecord.label} · Section {classRecord.section}</p>
+      <h1>Class attendance</h1>
+      <form className="panel attendance-date" action={attendancePath} method="get" aria-label="Choose attendance date">
+        <input type="hidden" name="year" value={year.id} /><input type="hidden" name="class" value={classRecord.id} />
+        <div><label htmlFor="attendance-date">Attendance date</label>
+          <input id="attendance-date" name="date" type="date" min={year.startsOn} max={year.endsOn} defaultValue={date ?? ''} required />
+          <p className="hint">Academic year: {year.startsOn} to {year.endsOn}. Future dates cannot be marked in the school’s time zone.</p>
+        </div>
+        <button className="button" type="submit">View attendance</button>
+        {query.date !== undefined && !date && <p className="alert" role="alert">Choose a valid date within this academic year.</p>}
+      </form>
+
+      {date && <section className="panel attendance-roster" aria-labelledby="attendance-heading">
+        <h2 id="attendance-heading">Attendance for <time dateTime={date}>{date}</time></h2>
+        {!school.permissions.includes(ATTENDANCE_MANAGE) && <p className="hint">Your account can view attendance but cannot edit it.</p>}
+        {pageRows.length ? <ul className="attendance-list">{pageRows.map((row) => {
+          const mark = row.status === null ? undefined : { studentId: row.studentId, status: row.status, revision: row.revision };
+          return <li key={row.studentId}>
+            <div><strong>{row.displayName}</strong><p className="hint">Student number: {row.studentNumber}</p></div>
+            <div><p className="attendance-status">{mark ? attendanceStatusLabels[mark.status] : 'Not marked'}</p>
+              {canMark && <MarkEditor key={date + ':' + row.studentId} studentName={row.displayName + ' (' + row.studentNumber + ')'}
+                context={{ schoolId: school.id, yearId: year.id, classId: classRecord.id, date, studentId: row.studentId }} current={mark} />}
+            </div>
+          </li>;
+        })}</ul> : <p className="hint">No students are listed on this roster page.</p>}
+        {(cursor.data || roster.length > DIRECTORY_LIMIT) && <nav className="workspace-tools academic-pages" aria-label="Attendance roster pages">
+          {cursor.data && <Link className="button secondary" href={pageUrl(date)}>First roster page</Link>}
+          {roster.length > DIRECTORY_LIMIT && <Link className="button secondary" href={pageUrl(date, pageRows.at(-1)!.studentNumber)}>Next roster page</Link>}
+        </nav>}
+      </section>}
+    </main>
+  </div>;
+}

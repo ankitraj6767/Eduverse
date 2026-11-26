@@ -27,7 +27,10 @@ The origin is environment configuration, not something supplied by a school. The
 The Android/iOS **debug** app can sign in using the device browser, select a
 server-authorized school, and open the read-only tools assigned to the account:
 student directory (`students.read`) and academic years/classes (`academics.read`).
-Choose **Academic years and classes**, then a year and section. A class roster opens only when the membership has both `academics.read` and `students.read`.
+Choose **Academic years and classes**, then a year and section. Class rosters need
+`academics.read` and `students.read`. The class attendance tool additionally
+requires `attendance.read` and shows recorded and not-yet-marked students for
+a selected date.
 It sends only access tokens to the configured HTTPS API for those requests. The API must
 enforce tenant and permission checks; the app's controls are not authorization.
 Only the refresh token is persisted, in the Android protected store or
@@ -66,3 +69,16 @@ device checks of sign-in, tenant isolation, session restore and logout.
   requests. Roster pages are scoped to the selected school, year and class.
   Changing any selection or signing out cancels the outstanding request and
   drops in-memory student data. No editing or placements are enabled.
+
+### Attendance API
+
+- `GET /api/v1/schools/{schoolId}/academic-years/{yearId}/classes/{classId}/attendance/{date}/roster?limit=50&after={studentNumber}`
+  returns a page with student names and nullable marks. The server must enforce
+  both `attendance.read` and `students.read`; the app also needs
+  `academics.read` to navigate to the class. The app does not call a raw UUID
+  marks endpoint or load a separate roster to infer student names.
+- Date selection uses the academic year's calendar dates. The server remains
+  authoritative on the window. Not marked is distinct from Absent. Counts cover
+  only loaded pages when more students may be available.
+- Changing the date or leaving the class discards pending responses and clears
+  private rows. No marking, editing, or offline attendance data is supported.

@@ -3,8 +3,8 @@ import { expect, test } from '@playwright/test';
 const cedar = 'ab100000-0000-4000-8000-000000000001';
 const willow = 'ab100000-0000-4000-8000-000000000002';
 
-test('a synthetic registrar signs in through Keycloak and creates a tenant-scoped student', async ({ page, context }) => {
-  test.setTimeout(60_000);
+test('a synthetic registrar signs in through Keycloak and creates a tenant-scoped student', async ({ page, context, browser }) => {
+  test.setTimeout(90_000);
   const password = process.env.EDUVERSE_SMOKE_PASSWORD;
   if (!password) throw new Error('Missing EDUVERSE_SMOKE_PASSWORD for the synthetic local registrar');
   await page.goto('/schools/cedar-school');
@@ -49,5 +49,52 @@ test('a synthetic registrar signs in through Keycloak and creates a tenant-scope
     await expect(page.getByRole('status').filter({hasText: 'Student placed in this class'})).toBeVisible();
     await page.reload();
     await expect(page.getByRole('cell', {name: number})).toBeVisible();
+    await page.getByRole('link', {name: 'Class attendance'}).click();
+    await page.getByLabel('Attendance date', {exact: true}).fill('2025-02-12');
+    await page.getByRole('button', {name: 'View attendance'}).click();
+    await expect(page.getByText('Not marked', {exact: true})).toBeVisible();
+    await page.getByLabel('Attendance status for Synthetic Smoke Learner (' + number + ')').selectOption('PRESENT');
+    await page.getByRole('button', {name: 'Save mark'}).click();
+    await expect(page.getByRole('status').filter({hasText: 'Attendance saved'})).toBeVisible();
+    await page.reload();
+    await expect(page.locator('.attendance-status').filter({hasText: /^Present$/})).toBeVisible();
+  }
+  const invitePassword = process.env.EDUVERSE_SMOKE_INVITE_PASSWORD;
+  if (invitePassword) {
+    const deniedInvite = await page.goto('/workspace/' + willow + '/invitations');
+    expect(deniedInvite?.status()).toBe(404);
+    await page.goto('/workspace/' + cedar + '/invitations');
+    await page.getByLabel('Verified email address').fill('new-member@example.test');
+    await page.getByRole('button', {name: 'Create invitation'}).click();
+    await expect(page.getByRole('status').filter({hasText: 'Invitation created'})).toBeVisible();
+    const token = await page.getByLabel('Invitation code').inputValue();
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const inviteId = await page.getByRole('region', {name: 'Invitation details'}).getByLabel('Invitation ID', {exact: true}).inputValue();
+    const memberContext = await browser.newContext({baseURL: 'http://localhost:3000'});
+    try {
+      const member = await memberContext.newPage();
+      await member.goto('/join-school');
+      await member.getByRole('button', {name: 'Sign in to use an invitation'}).click();
+      await member.locator('#username').fill('synthetic-new-member');
+      await member.locator('#password').fill(invitePassword);
+      await member.locator('#kc-login').click();
+      await expect(member.getByRole('heading', {name: 'Join a school'})).toBeVisible();
+      await member.getByLabel('School ID').fill(cedar);
+      await member.getByLabel('Invitation code').fill(token);
+      await member.getByRole('button', {name: 'Join school'}).click();
+      await expect(member.getByRole('link', {name: /Cedar School/})).toBeVisible();
+      await expect(member.getByRole('link', {name: /Willow School/})).toHaveCount(0);
+      expect((await member.goto('/workspace/' + cedar + '/invitations'))?.status()).toBe(404);
+      await member.goto('/join-school');
+      await member.getByLabel('School ID').fill(cedar);
+      await member.getByLabel('Invitation code').fill(token);
+      await member.getByRole('button', {name: 'Join school'}).click();
+      await expect(member.getByRole('alert').filter({hasText: 'invitation can’t be used'})).toBeVisible();
+    } finally {
+      await memberContext.close();
+    }
+    await page.getByRole('form', {name: 'Revoke an invitation'}).getByLabel('Invitation ID').fill(inviteId);
+    await page.getByRole('button', {name: 'Revoke invitation'}).click();
+    await expect(page.getByRole('alert').filter({hasText: 'no longer pending'})).toBeVisible();
   }
 });

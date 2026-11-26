@@ -1,8 +1,9 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
-import { ApiError, memberships, roles } from '../../../../lib/api';
+import { activeSchoolMembers, ApiError, memberships, roles } from '../../../../lib/api';
 import { sessionToken } from '../../../../lib/auth';
+import { MEMBER_PAGE_SIZE, schoolMemberSubject } from '../../../../lib/member-contracts';
 import { canEditRole, ROLE_MANAGE_PERMISSION, rolePermissionLabel, schoolIdSchema } from '../../../../lib/contracts';
 import { EduverseMark } from '../../../mark';
 import { RoleForm } from './form';
@@ -11,11 +12,12 @@ import { RoleAssignment } from './assignment';
 export const metadata: Metadata = { title: 'School roles', robots: { index: false, follow: false } };
 
 export default async function SchoolRoles({ params, searchParams }: {
-  params: Promise<{ schoolId: string }>; searchParams: Promise<{ edit?: string }>;
+  params: Promise<{ schoolId: string }>; searchParams: Promise<{ edit?: string; memberAfter?: string }>;
 }) {
   const id = schoolIdSchema.safeParse((await params).schoolId);
-  const edit = (await searchParams).edit;
-  if (!id.success || (edit !== undefined && !schoolIdSchema.safeParse(edit).success)) notFound();
+  const { edit, memberAfter } = await searchParams;
+  if (!id.success || (edit !== undefined && !schoolIdSchema.safeParse(edit).success) ||
+      (memberAfter !== undefined && (!edit || !schoolMemberSubject.safeParse(memberAfter).success))) notFound();
   const token = await sessionToken();
   if (!token) redirect('/workspace');
   const { school, entries } = await (async () => {
@@ -32,6 +34,13 @@ export default async function SchoolRoles({ params, searchParams }: {
   const role = entries.find((item) => item.id === edit);
   if (edit && (!role || !canEditRole(school.permissions, role.permissions))) notFound();
   const rolesPath = '/workspace/' + school.id + '/roles';
+  const members = role ? await activeSchoolMembers(token, school.id, memberAfter).catch((error: unknown) => {
+    if (error instanceof ApiError && error.status === 401) redirect('/workspace');
+    if (error instanceof ApiError && (error.status === 403 || error.status === 404)) notFound();
+    return null;
+  }) : null;
+  const memberPath = (roleId: string, after?: string) =>
+    rolesPath + '?' + new URLSearchParams({ edit: roleId, ...(after ? { memberAfter: after } : {}) });
 
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
@@ -60,7 +69,16 @@ export default async function SchoolRoles({ params, searchParams }: {
           {entries.length === 200 && <p className="hint">Showing the first 200 roles.</p>}
         </section>}
         <RoleForm key={role?.id ?? 'new-role'} schoolId={school.id} effective={school.permissions} role={role} />
-        {role && <RoleAssignment key={'assignment-' + role.id} schoolId={school.id} roleId={role.id} roleLabel={role.label} />}
+        {role && (members?.length ? <RoleAssignment key={JSON.stringify([role.id, memberAfter])} schoolId={school.id}
+          roleId={role.id} roleLabel={role.label} subjects={members.slice(0, MEMBER_PAGE_SIZE).map(({ subject }) => subject)} />
+          : <section className="panel role-assignment"><h2>Change role access</h2><p className="hint">
+            {members === null ? 'The list of active members could not be loaded. Reload this page to try again.' : 'No active members are listed on this page.'}
+          </p></section>)}
+        {role && (memberAfter || (members && members.length > MEMBER_PAGE_SIZE)) && <nav className="workspace-tools academic-pages" aria-label="School member pages">
+          {memberAfter && <Link className="button secondary" href={memberPath(role.id)} prefetch={false}>First member page</Link>}
+          {members && members.length > MEMBER_PAGE_SIZE && <Link className="button secondary"
+            href={memberPath(role.id, members[MEMBER_PAGE_SIZE - 1].subject)} prefetch={false}>Next member page</Link>}
+        </nav>}
       </div>
     </main>
   </div>;

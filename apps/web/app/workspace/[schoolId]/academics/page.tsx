@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { academicClasses, academicYears, ApiError, classRoster, DIRECTORY_LIMIT, memberships, students } from '../../../../lib/api';
 import { sessionToken } from '../../../../lib/auth';
+import { canAccessAttendance } from '../../../../lib/attendance-contracts';
 import { ACADEMICS_MANAGE, ACADEMICS_READ, cursorSchema, schoolIdSchema } from '../../../../lib/contracts';
 import { EduverseMark } from '../../../mark';
 import { AcademicForm } from './form';
@@ -75,6 +76,9 @@ export default async function AcademicSetup({ params, searchParams }: {
       </nav>
       <p className="eyebrow">{year ? year.label : school.displayName}</p>
       <h1>{selectedClass ? selectedClass.label + ' · ' + selectedClass.section : year ? 'Classes' : 'Academic setup'}</h1>
+      {classQuery && canAccessAttendance(school.permissions) && <nav className="workspace-tools" aria-label="Class tools">
+        <Link className="button secondary" href={'/workspace/' + school.id + '/attendance?' + new URLSearchParams(classQuery)}>Class attendance <span aria-hidden="true">→</span></Link>
+      </nav>}
       {!year && <div className="academic-layout">
         <section className="panel" aria-labelledby="years-heading">
           <h2 id="years-heading">Academic years</h2>
