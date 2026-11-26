@@ -103,6 +103,7 @@ const fixtureMarkManagerExam = 'b1acc723-1f1d-4c4f-bda8-3082b2db5711';
 const fixtureMarkStudent = { studentId: 'a7861884-6d87-4300-a29e-0909701a3ee0', studentName: 'Fixture Marks Learner',
   studentNumber: 'Fixture Sensitive Roster Field' };
 const savedMarks = new Map();
+const fixtureScales = new Map();
 
 const examReadSchool = 'f64bf769-1e02-4b0b-80e7-d99180f7720d';
 const examManageSchool = '391634b0-0598-4316-a43e-972ff3f4d12e';
@@ -445,6 +446,39 @@ const requestHandler = async (request, response) => {
     { id: disabledExamSchool, slug: 'fixture-exam-disabled', displayName: 'Fixture Exams Disabled School', permissions: ['academics.read', examManage] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', 'academics.read', management] },
   ]);
+  const gradingScaleRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/exam-grading-scales(?:\/([0-9a-f-]+))?$/);
+  if (gradingScaleRoute) {
+    const [, tenant, id] = gradingScaleRoute;
+    if (![school, examManageSchool].includes(tenant)) return json(403, {});
+    const schoolScales = [...fixtureScales.values()].filter((row) => row.tenant === tenant);
+    const present = ({ tenant: _tenant, ...record }) => record;
+    if (request.method === 'GET' && id) {
+      const record = schoolScales.find((row) => row.id === id);
+      return record ? json(200, present(record)) : json(404, {});
+    }
+    if (request.method === 'GET' && !id) {
+      const after = path.searchParams.get('after') || '';
+      const limit = Number(path.searchParams.get('limit') || '50');
+      return json(200, schoolScales.filter((row) => row.id > after &&
+        !schoolScales.some((candidate) => candidate.key === row.key && candidate.version > row.version))
+        .sort((a,b) => a.id.localeCompare(b.id)).slice(0, limit).map(({tenant: _tenant, bands: _bands, ...summary}) => summary));
+    }
+    if (request.method !== 'POST' || id) return json(405, {});
+    const { key, label, expectedVersion, bands } = JSON.parse(await read(request));
+    const previous = Math.max(0, ...schoolScales.filter((row) => row.key === key).map((row) => row.version));
+    if (previous !== expectedVersion) return json(409, {});
+    if (typeof key !== 'string' || !/^[a-z][a-z0-9-]{0,39}$/.test(key) || !label?.trim() ||
+        !Array.isArray(bands) || !bands.length || bands.length > 20 || !bands.some((band) => band.minimumPercent === 0) ||
+        new Set(bands.map(({minimumPercent}) => minimumPercent)).size !== bands.length ||
+        new Set(bands.map(({gradeLabel}) => gradeLabel.toUpperCase())).size !== bands.length ||
+        bands.some(({minimumPercent, gradeLabel}) => typeof minimumPercent !== 'number' ||
+          minimumPercent < 0 || minimumPercent > 100 || Number(minimumPercent.toFixed(2)) !== minimumPercent || !gradeLabel?.trim()))
+      return json(400, {});
+    const record = { tenant, id: crypto.randomUUID(), key, label, version: previous + 1,
+      bands: bands.sort((a,b) => b.minimumPercent - a.minimumPercent) };
+    fixtureScales.set(record.id, record);
+    return json(201, present(record));
+  }
   const markList = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/exam-mark-sessions$/);
   if (markList) {
     const [, tenant] = markList;

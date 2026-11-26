@@ -63,6 +63,7 @@ export default async function Directory({ params, searchParams }: {
         {hasExamCalendar && <Link className="button secondary" href={base + '/my-exams'} prefetch={false}>Exam calendar <span aria-hidden="true">→</span></Link>}
         {hasOwnStudent && <Link className="button secondary" href={base + '/student'}>Student workspace <span aria-hidden="true">→</span></Link>}
         {hasMarks && <Link className="button secondary" href={base + '/exam-marks'}>Exam marks <span aria-hidden="true">→</span></Link>}
+        {school.permissions.includes(EXAMS_MANAGE) && <Link className="button secondary" href={base + '/grading-scales'}>Exam grading scales <span aria-hidden="true">→</span></Link>}
         {hasStaffExams && <Link className="button secondary" href={base + '/exams'}>School exam calendar <span aria-hidden="true">→</span></Link>}
         {hasHomework && <Link className="button secondary" href={base + '/homework'}>Class homework <span aria-hidden="true">→</span></Link>}
         {hasAssignedClasses && <Link className="button secondary" href={base + '/my-classes'}>My classes <span aria-hidden="true">→</span></Link>}
