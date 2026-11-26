@@ -5,6 +5,7 @@ import { memberLibraryAvailable, memberLibraryCatalog } from '../../../../lib/me
 import { memberLibrarySelection, memberLibraryUrl, MEMBER_LIBRARY_PAGE } from '../../../../lib/member-library-contracts';
 import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
+import { LibraryLoanHistoryEntry } from './loans/entry';
 import styles from './library.module.css';
 
 export const metadata: Metadata = { title: 'School library catalog', robots: { index: false, follow: false } };
@@ -25,6 +26,7 @@ export default async function MemberLibrary({ params, searchParams }: {
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption={school.displayName} title="School library catalog">
     <RevalidatePrivatePage />
     <p className="lead">Find titles published by your school library. This catalog does not show whether a copy can be borrowed right now.</p>
+    <LibraryLoanHistoryEntry schoolId={school.id} token={token} />
     <section className="panel" aria-labelledby="library-search">
       <h2 id="library-search">Find a book</h2>
       <form className={styles.search} action={root} method="get" role="search" aria-label="Search school catalog">

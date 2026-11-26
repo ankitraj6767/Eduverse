@@ -6,6 +6,8 @@ import { ApiError, DIRECTORY_LIMIT, memberships, students } from '../../../lib/a
 import { sessionToken } from '../../../lib/auth';
 import { memberLibraryAvailable } from '../../../lib/member-library-api';
 import { LIBRARY_MANAGE, LIBRARY_READ } from '../../../lib/staff-library-contracts';
+import { libraryLoanCapabilities } from '../../../lib/library-circulation-api';
+import { LIBRARY_LOANS_MANAGE, LIBRARY_LOANS_READ } from '../../../lib/library-circulation-contracts';
 import { ownStudent } from '../../../lib/student-homework-api';
 import { assignedClasses } from '../../../lib/assigned-class-api';
 import { linkedChildren } from '../../../lib/guardian-api';
@@ -55,6 +57,8 @@ export default async function Directory({ params, searchParams }: {
   const hasStaffExams = [EXAMS_READ, EXAMS_MANAGE].some((key) => school.permissions.includes(key));
   const hasStaffLibrary = [LIBRARY_READ, LIBRARY_MANAGE].some((grant) => school.permissions.includes(grant));
   const hasLibraryCatalog = await memberLibraryAvailable(token, school.id).catch(() => false);
+  const hasCirculation = [LIBRARY_LOANS_READ, LIBRARY_LOANS_MANAGE].some((grant) => school.permissions.includes(grant)) &&
+    await libraryLoanCapabilities(token, school.id).then((caps) => caps.canRead).catch(() => false);
   const hasCalendarEvents = [CALENDAR_READ, CALENDAR_MANAGE].some((key) => school.permissions.includes(key));
   const hasReportTemplates = [REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT].some((key) => school.permissions.includes(key));
   const hasReportDrafts = school.permissions.includes(REPORT_CARD_DRAFT);
@@ -81,6 +85,7 @@ export default async function Directory({ params, searchParams }: {
         {hasOwnStudent && <Link className="button secondary" href={base + '/student'}>Student workspace <span aria-hidden="true">→</span></Link>}
         {hasMarks && <Link className="button secondary" href={base + '/exam-marks'}>Exam marks <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(EXAMS_MANAGE) && <Link className="button secondary" href={base + '/grading-scales'}>Exam grading scales <span aria-hidden="true">→</span></Link>}
+        {hasCirculation && <Link className="button secondary" href={base + '/library-circulation'} prefetch={false}>Library circulation <span aria-hidden="true">→</span></Link>}
         {hasStaffLibrary && hasLibraryCatalog && <Link className="button secondary" href={base + '/library'} prefetch={false}>Staff library <span aria-hidden="true">→</span></Link>}
         {hasCalendarEvents && <Link className="button secondary" href={base + '/calendar-events'} prefetch={false}>School calendar events <span aria-hidden="true">→</span></Link>}
         {hasStaffExams && <Link className="button secondary" href={base + '/exams'}>School exam calendar <span aria-hidden="true">→</span></Link>}

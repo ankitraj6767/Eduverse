@@ -54,6 +54,18 @@ const curriculumTerms = new Map();
 const curriculumSubjects = new Map();
 const calendarPeriods = [];
 const instructorMarks = new Map();
+const circulationManager = '3b7c88ca-befe-4393-81e8-352f27aa03a2';
+const circulationReader = 'b9d751a8-4961-4c8c-987e-9b6992396f72';
+const circulationFixtureBook = 'fdb34d3c-8fbd-4959-874a-ca9d36121e36';
+const circulationFixtureCopy = '0372ff59-fe84-48ef-af0f-4a1b2f343b66';
+const circulationFixtureStudent = 'ec0ef26e-79d0-4cd6-ab2c-f9259542ec26';
+const circulationFixtureLoan = '1769300a-e8b3-4d78-b28a-c152b057fe32';
+const circulationFixtureDate = '2026-11-26';
+const circulationCopy = {bookId:circulationFixtureBook,copyId:circulationFixtureCopy,title:'Fictional physical edition',accessionCode:'BOOK.COPY-A'};
+const circulationBorrower = {studentId:circulationFixtureStudent,studentName:'Fictional Borrower'};
+const circulationOperations = new Map();
+const circulationFixtureLog = [];
+const circulationRecords = new Map();
 const libraryManageSchool = '836fe27e-a88d-4222-9ecf-fa8e8f5a450d';
 const libraryReadSchool = '19d46c90-bb7c-44d2-b15d-af6353df77e1';
 const libraryDisabledSchool = 'bcf4eb4e-923c-41d5-a8ce-aab3a09e4dbe';
@@ -349,6 +361,15 @@ const studentAssignments = [
     instructions: 'Write a short answer.', subjectLabel: 'Reading', classLabel: 'Grade 1', section: 'A', dueOn: '2000-01-01' },
 ];
 const studentAnswers = new Map();
+let memberLoanMode = null;
+const memberLoanCalls = [];
+const memberLoanRows = Array.from({ length: 25 }, (_, i) => ({
+  cursor: '78f319f7-0dc6-4608-adab-09' + String(i + 1).padStart(10, '0'),
+  title: 'Guardian loan volume ' + String(i + 1).padStart(2, '0'),
+  author: i === 0 ? '<em>Displayed literally</em>' : null,
+  issuedOn: '2026-10-31', dueOn: '2026-11-06', returnedOn: i === 0 ? '2026-11-01' : null,
+  accessionCode: 'fixture-staff-loan-sensitive-code', staffNote: 'fixture-staff-loan-sensitive-note',
+}));
 let memberLibraryEnabled = null;
 const memberLibraryCalls = [];
 const memberLibraryRows = Array.from({ length: 25 }, (_, i) => ({
@@ -451,6 +472,7 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
+  if (path.pathname === '/health/staff-circulation') return json(200, circulationFixtureLog);
   if (path.pathname === '/health/school-audit') return json(200, schoolAuditCalls);
   if (path.pathname === '/health/student-homework-feedback') {
     if (request.method === 'POST') {
@@ -486,6 +508,15 @@ const requestHandler = async (request, response) => {
     if (typeof changes.approval === 'boolean') batchFixtureRequiresApproval = changes.approval;
     return json(200, { ok: true });
   }
+  if (path.pathname === '/health/member-library-loans') {
+    if (request.method === 'GET') return json(200, memberLoanCalls);
+    if (request.method !== 'POST') return json(405, {});
+    const body = JSON.parse(await read(request));
+    if (![null, 'normal', 'backend-revoked'].includes(body.mode)) return json(400, {});
+    memberLoanMode = body.mode;
+    if (body.reset) memberLoanCalls.length = 0;
+    return json(200, { mode: memberLoanMode });
+  }
   if (path.pathname === '/health/member-library') {
     if (request.method === 'GET') return json(200, memberLibraryCalls);
     if (request.method !== 'POST') return json(405, {});
@@ -493,6 +524,20 @@ const requestHandler = async (request, response) => {
     if (updates.reset) memberLibraryCalls.length = 0;
     if (updates.enabled === null || typeof updates.enabled === 'boolean') memberLibraryEnabled = updates.enabled;
     return json(200, { enabled: memberLibraryEnabled });
+  }
+  const memberLoan = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-library\/loans(?:\/children\/([0-9a-f-]+))?$/);
+  if (memberLoan && memberLoanMode !== null) {
+    const [, tenant, child] = memberLoan;
+    if (request.method !== 'GET') return json(405, {});
+    const after = path.searchParams.get('after') || '';
+    const limit = Number(path.searchParams.get('limit') || '50');
+    memberLoanCalls.push({ child: child ?? null, after, limit });
+    const bearer = request.headers.authorization;
+    if (tenant !== school || memberLibraryEnabled !== true || memberLoanMode === 'backend-revoked') return json(404, {});
+    if (child ? bearer !== 'Bearer ' + familyAccessToken || child !== fixtureStudentId || !familyReportLinked :
+      bearer !== 'Bearer ' + studentToken || !studentFixtureAccountActive) return json(404, {});
+    const rows = child ? memberLoanRows : [{ ...memberLoanRows[0], title: 'Own synthetic loan' }];
+    return json(200, rows.filter((row) => row.cursor > after).slice(0, limit));
   }
   const memberLibrary = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-library(?:\/(capability))?$/);
   if (memberLibrary && memberLibraryEnabled !== null) {
@@ -946,6 +991,8 @@ const requestHandler = async (request, response) => {
     { id: offlineRecorderSchool, slug: 'fixture-fees-recorder', displayName: 'Fixture Fee Recorder School', permissions: ['fees.read','fees.payments.record'] },
     { id: offlineReverserSchool, slug: 'fixture-fees-reverser', displayName: 'Fixture Fee Reverser School', permissions: ['fees.read','fees.payments.reverse'] },
     { id: schoolAuditOnly, slug: 'fixture-audit', displayName: 'Fixture Audit School', permissions: ['audit.events.read'] },
+    { id: circulationManager, slug: 'fixture-circulation-manager', displayName: 'Fixture Circulation Manager', permissions: ['library.loans.manage'] },
+    { id: circulationReader, slug: 'fixture-circulation-reader', displayName: 'Fixture Circulation Reader', permissions: ['library.loans.read'] },
     { id: libraryManageSchool, slug: 'fixture-library-manage', displayName: 'Fixture Library Manager School', permissions: ['library.manage'] },
     { id: libraryReadSchool, slug: 'fixture-library-read', displayName: 'Fixture Library Reader School', permissions: ['library.read'] },
     { id: libraryDisabledSchool, slug: 'fixture-library-disabled', displayName: 'Fixture Disabled Library School', permissions: ['library.manage'] },
@@ -960,6 +1007,60 @@ const requestHandler = async (request, response) => {
     { id: reportApproverSchool, slug: 'fixture-report-approver', displayName: 'Fixture Report Approver School', permissions: [reportApproverPermission] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: [calendarRead, 'students.read', 'academics.read', management] },
   ]);
+  const circulationPath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/library\/(loan-capabilities|lendable-copies|borrowers|loans)(?:\/([0-9a-f-]+)(\/return)?)?$/);
+  const circulationIssuePath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/library\/books\/([0-9a-f-]+)\/copies\/([0-9a-f-]+)\/loans$/);
+  if (circulationPath || circulationIssuePath) {
+    const tenant = (circulationPath ?? circulationIssuePath)[1];
+    if (![circulationManager,circulationReader].includes(tenant)) return json(403,{});
+    const canIssue = tenant === circulationManager;
+    const rows = (canIssue ? [...circulationRecords.values()] : []).sort((a,b)=>a.id.localeCompare(b.id));
+    const after = path.searchParams.get('after') || '';
+    const term = path.searchParams.get('search')?.toLowerCase() || '';
+    const limit = Number(path.searchParams.get('limit') || '50');
+    const projection = (row) => ({...row, contact:'never-expose-synthetic-contact'});
+    if (circulationIssuePath) {
+      const [, ,bookId,copyId] = circulationIssuePath;
+      if (request.method !== 'POST' || !canIssue) return json(403,{});
+      const input = JSON.parse(await read(request));
+      circulationFixtureLog.push({event:'issue',operationId:input.operationId});
+      const found = circulationOperations.get(input.operationId);
+      if (found) {
+        if (found.studentId !== input.studentId || found.dueOn !== input.dueOn || found.bookId !== bookId || found.copyId !== copyId) return json(409,{});
+        return json(200,projection(circulationRecords.get(found.id)));
+      }
+      if (bookId !== circulationFixtureBook || copyId !== circulationFixtureCopy || input.studentId !== circulationFixtureStudent) return json(404,{});
+      if (rows.some((row)=>row.copyId===copyId&&!row.returnedOn)) return json(409,{});
+      const loan={...circulationCopy,...circulationBorrower,id:circulationFixtureLoan,issuedOn:circulationFixtureDate,dueOn:input.dueOn,returnedOn:null};
+      circulationRecords.set(loan.id,loan);
+      circulationOperations.set(input.operationId,loan);
+      return json(503,{}); // synthetic lost response after recording, forcing exact idempotent replay
+    }
+    const [,,resource,loanId,markReturn] = circulationPath;
+    if (resource==='loan-capabilities' && request.method==='GET') return json(200,{canRead:true,canIssue,schoolToday:circulationFixtureDate});
+    if (resource==='lendable-copies' && request.method==='GET' && canIssue) {
+      circulationFixtureLog.push({event:'copies',search:term});
+      const open = rows.some((row)=>row.copyId===circulationFixtureCopy&&!row.returnedOn);
+      return json(200,!open && circulationCopy.copyId>after && [circulationCopy.title,circulationCopy.accessionCode]
+        .some((item)=>item.toLowerCase().startsWith(term))?[circulationCopy]:[]);
+    }
+    if (resource==='borrowers' && request.method==='GET' && canIssue) {
+      circulationFixtureLog.push({event:'borrowers',search:term});
+      return json(200,circulationBorrower.studentId>after && circulationBorrower.studentName.toLowerCase().startsWith(term)
+        ?[{...circulationBorrower,contact:'never-expose-synthetic-contact'}]:[]);
+    }
+    if (resource==='loans' && !loanId && request.method==='GET') return json(200,rows.filter((row)=>row.id>after).slice(0,limit).map(projection));
+    if (resource==='loans' && loanId) {
+      const row = canIssue ? circulationRecords.get(loanId) : undefined;
+      if (!row) return json(404,{});
+      if (!markReturn && request.method==='GET') return json(200,projection(row));
+      if (markReturn && request.method==='PUT' && canIssue) {
+        circulationFixtureLog.push({event:'return',loanId});
+        if (!row.returnedOn) row.returnedOn=circulationFixtureDate;
+        return json(200,projection(row));
+      }
+    }
+    return json(403,{});
+  }
   const libraryStaffCapability = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-library\/capability$/);
   if (libraryStaffCapability) {
     if (request.method !== 'GET' || !libraryStaffTenants.includes(libraryStaffCapability[1])) return json(403, {});

@@ -1,0 +1,8 @@
+.actions, .loan dl { display: flex; flex-wrap: wrap; gap: 0.7rem 1.5rem; }
+.loans { list-style: none; padding: 0; margin: 1rem 0; }
+.loan { border-block-start: 1px solid var(--line, #dce4ea); overflow-wrap: anywhere; padding-block: 1rem; }
+.loan h3 { margin: 0 0 0.4rem; }
+.loan p { margin: 0.4rem 0; }
+.loan dl { margin: 0.5rem 0 0; }
+.loan dt { font-weight: 650; }
+.loan dd { margin: 0.25rem 0 0; }
