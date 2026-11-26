@@ -114,62 +114,10 @@ ready() {
 ready Keycloak 'http://localhost:8081/realms/eduverse/.well-known/openid-configuration' '' 180
 
 if ! identities=$(export KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD EDUVERSE_SMOKE_PASSWORD EDUVERSE_SMOKE_INVITE_PASSWORD \
-  EDUVERSE_SMOKE_OPERATOR_PASSWORD EDUVERSE_SMOKE_OWNER_PASSWORD
-  timeout -k 5s 1m python3 - <<'PY' 2>"$tmp/keycloak-setup.log"
-import json
-import os
-import urllib.parse
-import urllib.request
-import uuid
-
-root = "http://127.0.0.1:8081"
-realms = "/admin/realms/eduverse"
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request, fp, code, msg, headers, new_url):
-        return None
-
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-
-def request(path, data=None, token=None):
-    headers = {}
-    if isinstance(data, (dict, list)):
-        data = json.dumps(data).encode()
-        headers["Content-Type"] = "application/json"
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    with opener.open(urllib.request.Request(root + path, data=data, headers=headers), timeout=8) as result:
-        raw = result.read()
-        return json.loads(raw) if raw else None
-
-form = urllib.parse.urlencode({
-    "client_id": "admin-cli",
-    "grant_type": "password",
-    "username": "local-bootstrap",
-    "password": os.environ["KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD"],
-}).encode()
-token = request("/realms/master/protocol/openid-connect/token", form)["access_token"]
-
-def create(username, email, password_key):
-    request(realms + "/users", {
-        "username": username, "enabled": True, "email": email, "emailVerified": True,
-        "firstName": "Synthetic", "lastName": "Acceptance",
-        "credentials": [{"type": "password", "value": os.environ[password_key], "temporary": False}],
-    }, token)
-    lookup = urllib.parse.urlencode({"username": username, "exact": "true"})
-    users = request(realms + "/users?" + lookup, token=token)
-    return str(uuid.UUID(users[0]["id"]))
-
-registrar = create("synthetic-registrar", "registrar@example.test", "EDUVERSE_SMOKE_PASSWORD")
-create("synthetic-new-member", "new-member@example.test", "EDUVERSE_SMOKE_INVITE_PASSWORD")
-operator = create("synthetic-platform-operator", "platform@example.test", "EDUVERSE_SMOKE_OPERATOR_PASSWORD")
-create("synthetic-school-owner", "school-owner@example.test", "EDUVERSE_SMOKE_OWNER_PASSWORD")
-role = request(realms + "/roles/eduverse-platform-admin", token=token)
-request(realms + "/users/" + operator + "/role-mappings/realm", [role], token)
-print(registrar, operator)
-PY
-); then die 'could not create the disposable Keycloak accounts and operator role.'; fi
-read -r registrar operator <<< "$identities"
+  EDUVERSE_SMOKE_OPERATOR_PASSWORD EDUVERSE_SMOKE_OWNER_PASSWORD TMPDIR="$tmp"
+  timeout -k 5s 2m python3 scripts/lib/live-keycloak-fixtures.py "$tmp/jwt-fixtures.json" 2>"$tmp/keycloak-setup.log"
+); then die 'could not provision disposable Keycloak accounts or the JWT fixture.'; fi
+read -r registrar operator willow_registrar <<< "$identities"
 
 printf 'Migrating PostgreSQL and loading synthetic school fixtures.\n'
 check_ports 8080
@@ -189,9 +137,10 @@ pids+=("$api_pid")
 ready API 'http://localhost:8080/actuator/health' "$api_pid"
 seed() {
   timeout -k 5s 45s "${compose[@]}" exec -T postgres \
-    sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -X --host 127.0.0.1 --username edu_migrate --dbname eduverse -v ON_ERROR_STOP=1 -v "registrar_subject=$1"' sh "$registrar"
+    sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -X -qAt --host 127.0.0.1 --username edu_migrate --dbname eduverse -v ON_ERROR_STOP=1 -v "registrar_subject=$1" -v "willow_subject=$2"' sh "$registrar" "$willow_registrar"
 }
-{ seed < infra/postgres/demo-school.sql && seed < infra/postgres/demo-academic-access.sql; } \
+{ seed < infra/postgres/demo-school.sql && seed < infra/postgres/demo-academic-access.sql &&
+  seed < infra/postgres/live-auth-matrix.sql; } \
   >"$tmp/seed.log" 2>&1 || die 'could not load synthetic fixtures into the isolated database.'
 ready 'Public school fixture' 'http://localhost:8080/api/v1/public/schools/cedar-school' "$api_pid"
 
@@ -217,6 +166,7 @@ test_status=0
   unset "${!PLAYWRIGHT_@}" NODE_OPTIONS NODE_DEBUG PWDEBUG DEBUG
   export EDUVERSE_SMOKE_ACADEMICS=1 EDUVERSE_SMOKE_PASSWORD EDUVERSE_SMOKE_INVITE_PASSWORD \
     EDUVERSE_SMOKE_OPERATOR_PASSWORD EDUVERSE_SMOKE_OWNER_PASSWORD TMPDIR=$tmp
+  export EDUVERSE_SMOKE_JWT_FIXTURE=$tmp/jwt-fixtures.json
   exec timeout -k 5s 8m npm run --silent test:live -- --reporter=json --trace=off --timeout=90000 --output="$tmp/playwright"
 ) >"$tmp/playwright.json" 2>"$tmp/playwright.log" &
 test_pid=$!
@@ -238,7 +188,11 @@ except (OSError, TypeError, ValueError, KeyError):
     sys.exit(2)
 print(f"Live Playwright: {passed} passed, {failed} failed, {skipped} skipped, {flaky} flaky.")
 # Do not report green if an optional fixture unexpectedly skipped its coverage.
-sys.exit(0 if passed >= 3 and not (failed or skipped or flaky) else 1)
+sys.exit(0 if passed >= 4 and not (failed or skipped or flaky) else 1)
 PY
 ((report_status != 2)) || die 'no complete Playwright report; check Chromium installation and the browser timeout.'
+if ! auth_state=$(seed < infra/postgres/live-auth-matrix-audit.sql 2>"$tmp/auth-audit.log"); then
+  die 'could not verify the isolation audit.'
+fi
+[[ $auth_state = unchanged ]] || die 'denied requests changed a protected fixture or appended an unexpected audit event.'
 ((report_status == 0 && test_status == 0)) || die 'browser acceptance did not pass completely.'
