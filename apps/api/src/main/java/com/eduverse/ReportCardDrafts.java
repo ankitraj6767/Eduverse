@@ -25,6 +25,13 @@ class ReportCardDrafts {
     private final ReportCardDraftService reports;
     ReportCardDrafts(ReportCardDraftService reports) { this.reports=reports; }
 
+    @GetMapping("/context")
+    ResponseEntity<ReportCardScope> context(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @PathVariable UUID year,@PathVariable UUID term,@PathVariable UUID student) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(reports.context(SchoolDirectory.subject(jwt),school,year,term,student));
+    }
+
     @GetMapping
     ResponseEntity<ReportCardDraft> read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
             @PathVariable UUID year,@PathVariable UUID term,@PathVariable UUID student,
@@ -48,6 +55,7 @@ record ReportCardScope(UUID classId,String classLabel,String section,String stud
 record DraftExamMark(UUID examId,long markVersion,String examTitle,String subjectLabel,String status,
                      BigDecimal points,BigDecimal maximumPoints,String gradeLabel) {}
 record DraftAttendance(String status,int recordedDays) {}
+record CardInputs(List<DraftExamMark> exams,List<DraftAttendance> attendance) {}
 record CardContent(String studentName,String classLabel,String section,String termLabel,String templateLabel,
                    List<ReportTemplateSection> sections,List<DraftExamMark> exams,List<DraftAttendance> attendance,
                    String teacherRemarks,String principalRemarks) {}
@@ -67,14 +75,19 @@ class ReportCardDraftService {
     }
 
     @Transactional
+    ReportCardScope context(String actor,UUID school,UUID year,UUID term,UUID student) {
+        return scope(actor,school,year,term,student,DRAFT);
+    }
+
+    @Transactional
     ReportCardDraft read(String actor,UUID school,UUID year,UUID term,UUID student,Long version) {
-        scope(actor,school,year,term,student);
+        scope(actor,school,year,term,student,DRAFT);
         return version(school,card(school,year,term,student,false),version);
     }
 
     @Transactional
     ReportCardDraft draft(String actor,UUID school,UUID year,UUID term,UUID student,NewReportCardDraft input) {
-        var target=scope(actor,school,year,term,student);
+        var target=scope(actor,school,year,term,student,DRAFT);
         var template=templates.get(actor,school,input.templateId());
         var kinds=template.sections().stream().map(ReportTemplateSection::kind).toList();
         String teacher=remark(input.teacherRemarks(),kinds.contains("TEACHER_REMARKS"));
@@ -84,12 +97,8 @@ class ReportCardDraftService {
         boolean examsRequested=kinds.contains("EXAM_RESULTS"), attendanceRequested=kinds.contains("ATTENDANCE_SUMMARY");
         if(attendanceRequested) requireModule(school,"attendance");
         if(examsRequested) requireModule(school,"exams");
-        List<DraftExamMark> exams=examsRequested?examMarks(school,year,term,student,target.classId()):List.of();
-        if(exams.size()>100) throw new ResponseStatusException(HttpStatus.CONFLICT,"Report-card exam count exceeds this template's supported limit");
-        List<DraftAttendance> attendance=attendanceRequested?attendance(school,year,student,target):List.of();
-        var content=new CardContent(target.studentName(),target.classLabel(),target.section(),target.termLabel(),
-            template.label(),template.sections(),exams,attendance,teacher,principal);
-
+        var inputs=capture(school,year,term,student,target,examsRequested,attendanceRequested);
+        if(inputs.exams().size()>100) throw new ResponseStatusException(HttpStatus.CONFLICT,"Report-card exam count exceeds this template's supported limit");
         ReportCardIdentity identity;
         if(input.expectedRevision()==0) {
             UUID id=UUID.randomUUID();
@@ -102,7 +111,14 @@ class ReportCardDraftService {
         } else {
             identity=card(school,year,term,student,true);
             if(identity.revision()!=input.expectedRevision()) throw conflict();
+            String previousPrincipal=version(school,identity,null).content().principalRemarks();
+            if(previousPrincipal!=null&&!schools.hasPermission(actor,school,"reports.cards.approve")) {
+                if(!kinds.contains("PRINCIPAL_REMARKS")) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+                principal=previousPrincipal;
+            }
         }
+        var content=new CardContent(target.studentName(),target.classLabel(),target.section(),target.termLabel(),
+            template.label(),template.sections(),inputs.exams(),inputs.attendance(),teacher,principal);
         long version=identity.revision()+1;
         db.sql("""
             insert into school_report_card_revision(school_id,card_id,version,template_id,snapshot)
@@ -119,9 +135,11 @@ class ReportCardDraftService {
         return new ReportCardDraft(identity.id(),template.id(),version,version,content);
     }
 
-    private ReportCardScope scope(String actor,UUID school,UUID year,UUID term,UUID student) {
+    ReportCardScope scope(String actor,UUID school,UUID year,UUID term,UUID student,String permission) {
         schools.scope(school);
-        schools.require(actor,school,DRAFT);
+        if(permission!=null) schools.require(actor,school,permission);
+        else if(!schools.hasPermission(actor,school,DRAFT)&&!schools.hasPermission(actor,school,"reports.cards.approve")
+            &&!schools.hasPermission(actor,school,"reports.cards.publish")) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         var placement=key("""
             select p.class_id,c.label as class_label,c.section,s.display_name as student_name,
                 t.label as term_label,t.starts_on,t.ends_on
@@ -148,34 +166,36 @@ class ReportCardDraftService {
         if(!active) throw new ResponseStatusException(HttpStatus.CONFLICT);
     }
 
-    private List<DraftExamMark> examMarks(UUID school,UUID year,UUID term,UUID student,UUID cls) {
-        return key("""
-            select e.id as exam_id,v.version as mark_version,e.title as exam_title,u.label as subject_label,v.mark_status as status,
-                v.points,p.maximum_points,(
-                    select b.grade_label from exam_grading_band b where b.school_id=m.school_id and b.scale_id=p.grading_scale_id
-                      and v.mark_status='SCORED' and v.points*100>=p.maximum_points*b.minimum_percent
-                    order by b.minimum_percent desc limit 1) as grade_label
-            from exam_mark m join exam_session e on e.school_id=m.school_id and e.id=m.exam_id
-            join academic_subject u on u.school_id=e.school_id and u.year_id=e.year_id and u.id=e.subject_id
-            join exam_mark_policy p on p.school_id=m.school_id and p.exam_id=m.exam_id
-            join exam_mark_version v on v.school_id=m.school_id and v.exam_id=m.exam_id and v.student_id=m.student_id and v.version=m.released_version
-            where m.school_id=:school and m.year_id=:year and e.term_id=:term and m.student_id=:student and m.class_id=:class
-                and e.state='PUBLISHED'
-            order by e.exam_on,e.starts_minute,e.id limit 101
-            """,school,year,term,student).param("class",cls).query(DraftExamMark.class).list();
+    private CardInputs capture(UUID school,UUID year,UUID term,UUID student,ReportCardScope scope,boolean exams,boolean attendance) {
+        var input=key("""
+            with released as (
+                select e.id as "examId",v.version as "markVersion",e.title as "examTitle",u.label as "subjectLabel",
+                    v.mark_status as status,v.points,p.maximum_points as "maximumPoints",(
+                        select b.grade_label from exam_grading_band b where b.school_id=m.school_id and b.scale_id=p.grading_scale_id
+                            and v.mark_status='SCORED' and v.points*100>=p.maximum_points*b.minimum_percent
+                        order by b.minimum_percent desc limit 1) as "gradeLabel"
+                from exam_mark m join exam_session e on e.school_id=m.school_id and e.id=m.exam_id
+                join academic_subject u on u.school_id=e.school_id and u.year_id=e.year_id and u.id=e.subject_id
+                join exam_mark_policy p on p.school_id=m.school_id and p.exam_id=m.exam_id
+                join exam_mark_version v on v.school_id=m.school_id and v.exam_id=m.exam_id and v.student_id=m.student_id and v.version=m.released_version
+                where :exams and m.school_id=:school and m.year_id=:year and e.term_id=:term and m.student_id=:student and m.class_id=:class
+                    and e.state='PUBLISHED'
+                order by e.exam_on,e.starts_minute,e.id limit 101
+            ), counted as (
+                select status,count(*) as "recordedDays" from class_attendance
+                where :attendance and school_id=:school and year_id=:year and class_id=:class and student_id=:student
+                    and session_date between :start and :end
+                group by status order by status
+            )
+            select jsonb_build_object('exams',coalesce((select jsonb_agg(to_jsonb(released)) from released),'[]'::jsonb),
+                'attendance',coalesce((select jsonb_agg(to_jsonb(counted)) from counted),'[]'::jsonb))::text
+            """,school,year,term,student).param("class",scope.classId()).param("start",scope.startsOn()).param("end",scope.endsOn())
+            .param("exams",exams).param("attendance",attendance).query(String.class).single();
+        try { return json.readValue(input,CardInputs.class); }
+        catch(JsonProcessingException problem) { throw new IllegalStateException(problem); }
     }
 
-    private List<DraftAttendance> attendance(UUID school,UUID year,UUID student,ReportCardScope scope) {
-        return db.sql("""
-            select status,count(*) as recorded_days from class_attendance
-            where school_id=:school and year_id=:year and class_id=:class and student_id=:student
-                and session_date between :start and :end
-            group by status order by status
-            """).param("school",school).param("year",year).param("class",scope.classId()).param("student",student)
-            .param("start",scope.startsOn()).param("end",scope.endsOn()).query(DraftAttendance.class).list();
-    }
-
-    private ReportCardIdentity card(UUID school,UUID year,UUID term,UUID student,boolean lock) {
+    ReportCardIdentity card(UUID school,UUID year,UUID term,UUID student,boolean lock) {
         return key("""
             select id,revision from school_report_card where school_id=:school
                 and year_id=:year and term_id=:term and student_id=:student
@@ -183,7 +203,7 @@ class ReportCardDraftService {
             .orElseThrow(ReportCardDraftService::notFound);
     }
 
-    private ReportCardDraft version(UUID school,ReportCardIdentity card,Long requested) {
+    ReportCardDraft version(UUID school,ReportCardIdentity card,Long requested) {
         var row=db.sql("""
             select template_id,version,snapshot::text as content from school_report_card_revision
             where school_id=:school and card_id=:card and version=:version

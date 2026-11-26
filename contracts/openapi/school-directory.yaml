@@ -2113,7 +2113,7 @@ paths:
       - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
     put:
       operationId: changeExamStudentMarkState
-      description: Requires the separate approval or publication grant and exact revision and version. Withdraw explicitly identifies the currently released version.
+      description: Requires the separate approval or publication grant and exact revision and version. Withdraw explicitly identifies a previously delivered version, including a historical one, and it cannot be re-released.
       security: [{bearerAuth: []}]
       requestBody:
         required: true
@@ -2338,6 +2338,94 @@ paths:
         '403': {description: Drafting capability or separate principal remark permission missing}
         '404': {description: Student, term or template is absent or outside scope}
         '409': {description: Draft revision changed, required module disabled or exam count exceeds limit}
+  /api/v1/schools/{school}/academic-years/{year}/terms/{term}/students/{student}/report-card/context:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: term, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getReportDraftContext
+      description: Reports only the exact assigned-class or school-level academic context after the draft permission is verified.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact private response with Cache-Control no-store
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReportDraftContext'}
+        '403': {description: Required staff capability is missing}
+        '404': {description: No visible record within the authorized scope}
+  /api/v1/schools/{school}/academic-years/{year}/terms/{term}/students/{student}/report-card/review:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: term, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readReportCardReview
+      description: Staff-only exact draft and report publication state for authorized reviewers.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact private response with Cache-Control no-store
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReviewedReportCard'}
+        '403': {description: Required staff capability is missing}
+        '404': {description: No visible record within the authorized scope}
+    put:
+      operationId: changeReportCardReview
+      description: Version-checked approval, release, or withdrawal. Approval and publication require distinct grants. A stale source cannot be approved or released.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReviewReportCard'}
+      responses:
+        '200':
+          description: Exact private response with Cache-Control no-store
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReviewedReportCard'}
+        '400': {description: Invalid action or version}
+        '403': {description: Required staff capability is missing}
+        '404': {description: No visible record within the authorized scope}
+        '409': {description: Stale review or exam source, missing approval, or invalid transition}
+  /api/v1/schools/{school}/academic-years/{year}/terms/{term}/my-report-card:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: term, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readOwnReleasedReportCard
+      description: Returns the exact published report for the verified own student link. No draft or revoked score is exposed.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact private response with Cache-Control no-store
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FamilyReportCard'}
+        '404': {description: No visible record within the authorized scope}
+  /api/v1/schools/{school}/academic-years/{year}/terms/{term}/my-report-card/children/{child}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: term, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: child, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readLinkedChildReportCard
+      description: Returns the exact published report for the actively linked child. No draft, cross-child data, or revoked score is exposed.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact private response with Cache-Control no-store
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FamilyReportCard'}
+        '404': {description: No visible record within the authorized scope}
 components:
   requestBodies:
     RoleMembership:
@@ -2788,6 +2876,70 @@ components:
       properties:
         templateId: {type: string, format: uuid}
         expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
+        teacherRemarks: {type: [string, 'null'], maxLength: 1600}
+        principalRemarks: {type: [string, 'null'], maxLength: 1600}
+    ReportDraftContext:
+      type: object
+      required: [classId, classLabel, section, studentName, termLabel, startsOn, endsOn]
+      properties:
+        classId: {type: string, format: uuid}
+        classLabel: {type: string}
+        section: {type: string}
+        studentName: {type: string}
+        termLabel: {type: string}
+        startsOn: {type: string, format: date}
+        endsOn: {type: string, format: date}
+    ReviewReportCard:
+      type: object
+      required: [action, expectedReviewRevision, version]
+      properties:
+        action: {type: string, enum: [APPROVE, RELEASE, WITHDRAW]}
+        expectedReviewRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
+        version: {type: integer, minimum: 1, maximum: 9007199254740991}
+    ReviewedReportCard:
+      type: object
+      required: [review, current]
+      properties:
+        review:
+          type: object
+          required: [reviewRevision]
+          properties:
+            reviewRevision: {type: integer, minimum: 0, maximum: 9007199254740991}
+            approvedVersion: {type: [integer, 'null'], minimum: 1, maximum: 9007199254740991}
+            releasedVersion: {type: [integer, 'null'], minimum: 1, maximum: 9007199254740991}
+        current: {$ref: '#/components/schemas/ReportCardDraft'}
+    FamilyReportCard:
+      type: object
+      required: [version, studentName, classLabel, section, termLabel, templateLabel, sections, exams, attendance]
+      properties:
+        version: {type: integer, minimum: 1, maximum: 9007199254740991}
+        studentName: {type: string}
+        classLabel: {type: string}
+        section: {type: string}
+        termLabel: {type: string}
+        templateLabel: {type: string}
+        sections: {type: array, items: {$ref: '#/components/schemas/ReportTemplateSection'}}
+        exams:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [examTitle, subjectLabel, status, maximumPoints]
+            properties:
+              examTitle: {type: string}
+              subjectLabel: {type: string}
+              status: {type: string, enum: [SCORED, ABSENT, EXEMPT]}
+              maximumPoints: {type: number}
+              points: {type: [number, 'null']}
+              gradeLabel: {type: [string, 'null']}
+        attendance:
+          type: array
+          items:
+            type: object
+            required: [status, recordedDays]
+            properties:
+              status: {type: string, enum: [PRESENT, ABSENT, LATE, EXCUSED]}
+              recordedDays: {type: integer, minimum: 1}
         teacherRemarks: {type: [string, 'null'], maxLength: 1600}
         principalRemarks: {type: [string, 'null'], maxLength: 1600}
     ReportCardDraft:

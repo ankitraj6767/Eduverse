@@ -1563,7 +1563,8 @@ class SchoolDirectoryTest {
                 insert into role_permission values ('%1$s','c8641045-84e4-4e3e-84ce-ba45bfff5341','exams.marks.enter');
                 insert into role_permission values ('%1$s','%2$s','exams.read'),('%1$s','%2$s','exams.manage'),('%1$s','%2$s','schools.modules.manage'),
                     ('%1$s','%2$s','exams.marks.approve'),('%1$s','%2$s','exams.marks.publish'),
-                    ('%1$s','%2$s','reports.cards.template'),('%1$s','%2$s','reports.cards.draft');
+                    ('%1$s','%2$s','reports.cards.template'),('%1$s','%2$s','reports.cards.draft'),
+                    ('%1$s','%2$s','reports.cards.approve'),('%1$s','%2$s','reports.cards.publish');
                 """.formatted(B,MANAGER));
         }
         try {
@@ -1635,7 +1636,7 @@ class SchoolDirectoryTest {
                 System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
                 var sql=c.createStatement()) {
                 sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER
-                    +"' and permission in ('exams.read','exams.manage','schools.modules.manage','exams.marks.approve','exams.marks.publish','reports.cards.template','reports.cards.draft')");
+                    +"' and permission in ('exams.read','exams.manage','schools.modules.manage','exams.marks.approve','exams.marks.publish','reports.cards.template','reports.cards.draft','reports.cards.approve','reports.cards.publish')");
             }
         }
     }
@@ -1751,6 +1752,10 @@ class SchoolDirectoryTest {
             """.formatted(template);
         mvc.perform(put(report).with(entry).contentType(MediaType.APPLICATION_JSON).content(draft))
             .andExpect(status().isForbidden());
+        mvc.perform(get(report+"/context").with(entry)).andExpect(status().isForbidden());
+        mvc.perform(get(report+"/context").with(admin)).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.classId").value(cls))
+            .andExpect(jsonPath("$.termLabel").value("Term exams")).andExpect(jsonPath("$.studentNumber").doesNotExist());
         mvc.perform(put(report).with(admin).contentType(MediaType.APPLICATION_JSON).content(draft))
             .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
             .andExpect(jsonPath("$.version").value(1)).andExpect(jsonPath("$.content.exams.length()").value(1))
@@ -1760,16 +1765,56 @@ class SchoolDirectoryTest {
             .andExpect(jsonPath("$.content.teacherRemarks").value("Synthetic remark"));
         mvc.perform(get(report).with(family)).andExpect(status().isForbidden());
         mvc.perform(get(report).with(own)).andExpect(status().isForbidden());
+        String ownReport=school+"/academic-years/"+year+"/terms/"+term+"/my-report-card";
+        String childReport=ownReport+"/children/"+student;
+        String review=report+"/review";
+        mvc.perform(get(childReport).with(family)).andExpect(status().isNotFound());
+        mvc.perform(get(review).with(admin)).andExpect(status().isOk()).andExpect(jsonPath("$.review.reviewRevision").value(0));
+        String approval="{\"action\":\"APPROVE\",\"expectedReviewRevision\":0,\"version\":1}";
+        mvc.perform(put(review).with(entry).contentType(MediaType.APPLICATION_JSON).content(approval))
+            .andExpect(status().isForbidden());
+        mvc.perform(put(review).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(approval.replace("APPROVE","RELEASE"))).andExpect(status().isConflict());
+        mvc.perform(put(review).with(admin).contentType(MediaType.APPLICATION_JSON).content(approval))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.review.approvedVersion").value(1));
+        mvc.perform(get(childReport).with(family)).andExpect(status().isNotFound());
+        mvc.perform(put(review).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"action\":\"RELEASE\",\"expectedReviewRevision\":1,\"version\":1}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.review.releasedVersion").value(1));
+        mvc.perform(get(childReport).with(family)).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.version").value(1))
+            .andExpect(jsonPath("$.exams[0].points").value(77.50)).andExpect(jsonPath("$.exams[0].examId").doesNotExist())
+            .andExpect(jsonPath("$.studentId").doesNotExist());
+        mvc.perform(get(ownReport).with(own)).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1));
+        mvc.perform(get(ownReport).with(family)).andExpect(status().isNotFound());
+        mvc.perform(get(childReport.replace(student,UUID.randomUUID().toString())).with(family)).andExpect(status().isNotFound());
         mvc.perform(put(mark).with(entry).contentType(MediaType.APPLICATION_JSON)
             .content("{\"status\":\"ABSENT\",\"expectedRevision\":3}")).andExpect(status().isOk())
             .andExpect(jsonPath("$.version").value(2)).andExpect(jsonPath("$.releasedVersion").value(1))
             .andExpect(jsonPath("$.approvedVersion").isEmpty()).andExpect(jsonPath("$.gradeLabel").isEmpty());
         mvc.perform(get(familyResult).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1));
+        mvc.perform(get(childReport).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.exams[0].points").value(77.50));
         mvc.perform(put(mark+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
             .content(release)).andExpect(status().isConflict());
         mvc.perform(put(mark+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
-            .content("{\"action\":\"WITHDRAW\",\"expectedRevision\":4,\"version\":1}")).andExpect(status().isOk());
+            .content("{\"action\":\"APPROVE\",\"expectedRevision\":4,\"version\":2}")).andExpect(status().isOk());
+        mvc.perform(put(mark+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"action\":\"RELEASE\",\"expectedRevision\":5,\"version\":2}")).andExpect(status().isOk());
+        mvc.perform(get(familyResult).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ABSENT"));
+        mvc.perform(get(childReport).with(family)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.exams[0].points").value(77.50));
+        mvc.perform(put(mark+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"action\":\"WITHDRAW\",\"expectedRevision\":6,\"version\":1}")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.releasedVersion").value(2));
+        mvc.perform(get(childReport).with(family)).andExpect(status().isNotFound());
+        mvc.perform(put(mark+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"action\":\"WITHDRAW\",\"expectedRevision\":7,\"version\":2}")).andExpect(status().isOk());
         mvc.perform(get(familyResult).with(family)).andExpect(status().isNotFound());
+        mvc.perform(put(mark+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"action\":\"RELEASE\",\"expectedRevision\":8,\"version\":2}")).andExpect(status().isConflict());
+        mvc.perform(put(review).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"action\":\"WITHDRAW\",\"expectedReviewRevision\":2,\"version\":1}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.review.releasedVersion").isEmpty());
         mvc.perform(put(report).with(admin).contentType(MediaType.APPLICATION_JSON)
             .content(draft.replace("expectedRevision\":0","expectedRevision\":1")))
             .andExpect(status().isOk()).andExpect(jsonPath("$.version").value(2))

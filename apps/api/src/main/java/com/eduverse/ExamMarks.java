@@ -217,11 +217,20 @@ class ExamMarkService {
             case "RELEASE" -> {
                 if(!session.state().equals("PUBLISHED")||current.version()!=input.version()
                     ||!input.version().equals(current.approvedVersion())||input.version().equals(current.releasedVersion())) throw conflict();
+                int created=mark("""
+                    insert into exam_mark_delivery(school_id,exam_id,student_id,mark_version)
+                    values(:school,:exam,:student,:version) on conflict do nothing
+                    """,school,exam,student).param("version",input.version()).update();
+                if(created==0) throw new ResponseStatusException(HttpStatus.CONFLICT,"Record a new revision before releasing a withdrawn mark");
                 set="released_version=approved_version";
             }
             case "WITHDRAW" -> {
-                if(!input.version().equals(current.releasedVersion())) throw conflict();
-                set="released_version=null";
+                int revoked=mark("""
+                    update exam_mark_delivery set withdrawn_at=now() where school_id=:school and exam_id=:exam
+                        and student_id=:student and mark_version=:version and withdrawn_at is null
+                    """,school,exam,student).param("version",input.version()).update();
+                if(revoked!=1) throw conflict();
+                set=input.version().equals(current.releasedVersion())?"released_version=null":"released_version=released_version";
             }
             default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
