@@ -86,30 +86,57 @@ class SchoolTransportService {
 
     @Transactional
     TransportRouteCapabilities capabilities(String actor,UUID school) {
-        boolean manage=access(actor,school,false);
+        boolean manage=broadAccess(actor,school,false);
+        if(!manage&&!schools.hasPermission(actor,school,READ)) {
+            requireScoped(actor,school);
+            if(!db.sql("""
+                select exists(select 1 from transport_supervisor_grant g
+                    join transport_route r on r.school_id=g.school_id and r.id=g.route_id and r.state='PUBLISHED'
+                    where g.school_id=:school and g.subject=:actor and g.revoked_at is null)
+                """).param("school",school).param("actor",actor).query(Boolean.class).single())
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
         String timezone=db.sql("select timezone from school where id=:school and active")
             .param("school",school).query(String.class).optional().orElseThrow(SchoolTransportService::notFound);
         return new TransportRouteCapabilities(true,manage,timezone);
     }
     @Transactional
     List<TransportRoute> list(String actor,UUID school,int limit,UUID after) {
-        boolean manage=access(actor,school,false);
-        var q=db.sql(ROUTES+(manage?"":" and state='PUBLISHED'")+(after==null?"":" and id>:after")+
+        boolean manage=broadAccess(actor,school,false);
+        boolean scoped=!manage&&!schools.hasPermission(actor,school,READ);
+        if(scoped) requireScoped(actor,school);
+        String grants=scoped?"""
+             and exists(select 1 from transport_supervisor_grant g
+                where g.school_id=transport_route.school_id and g.route_id=transport_route.id
+                  and g.subject=:actor and g.revoked_at is null)
+            """:"";
+        var q=db.sql(ROUTES+(manage?"":" and state='PUBLISHED'")+grants+(after==null?"":" and id>:after")+
             " order by id limit :limit").param("school",school).param("limit",limit);
+        if(scoped) q.param("actor",actor);
         if(after!=null) q.param("after",after);
         return q.query(TransportRoute.class).list();
     }
     @Transactional
     TransportRouteDetail detail(String actor,UUID school,UUID route) {
-        boolean manage=access(actor,school,false);
-        var row=find(school,route,manage,false);
+        boolean manage=broadAccess(actor,school,false);
+        TransportRoute row;
+        if(!manage&&!schools.hasPermission(actor,school,READ)) {
+            requireScoped(actor,school);
+            row=db.sql("""
+                select r.id,r.code,r.label,r.state,r.revision
+                from transport_route r join transport_supervisor_grant g on g.school_id=r.school_id and g.route_id=r.id
+                where r.school_id=:school and r.id=:route and r.state='PUBLISHED'
+                  and g.subject=:actor and g.revoked_at is null for share of r,g
+                """).param("school",school).param("route",route).param("actor",actor).query(TransportRoute.class).optional()
+                .orElseThrow(SchoolTransportService::notFound);
+        } else row=find(school,route,manage,false);
         var stops=db.sql("select "+STOP_VIEW+" from transport_stop where school_id=:school and route_id=:route order by position")
             .param("school",school).param("route",route).query(TransportStop.class).list();
         return new TransportRouteDetail(row,stops);
     }
     @Transactional
     TransportRoute create(String actor,UUID school,NewTransportRoute input) {
-        access(actor,school,true);
+        broadAccess(actor,school,true);
         if(!input.code().strip().matches("^[A-Za-z0-9][A-Za-z0-9_-]{0,29}$")) throw invalid();
         UUID route=UUID.randomUUID();
         if(db.sql("""
@@ -157,7 +184,7 @@ class SchoolTransportService {
     }
     @Transactional
     TransportRoute transition(String actor,UUID school,UUID route,TransportPublication input) {
-        access(actor,school,true);
+        broadAccess(actor,school,true);
         var current=find(school,route,true,true);
         schools.require(actor,school,MANAGE);
         if(current.revision()!=input.expectedRevision()) throw conflict();
@@ -176,7 +203,7 @@ class SchoolTransportService {
         return find(school,route,true,false);
     }
     private void draft(String actor,UUID school,UUID route,long revision) {
-        access(actor,school,true);
+        broadAccess(actor,school,true);
         var row=find(school,route,true,true);
         schools.require(actor,school,MANAGE);
         if(!row.state().equals("DRAFT")||row.revision()!=revision) throw conflict();
@@ -186,12 +213,15 @@ class SchoolTransportService {
             .param("school",school).param("route",route).query(TransportRoute.class).optional()
             .orElseThrow(SchoolTransportService::notFound);
     }
-    private boolean access(String actor,UUID school,boolean write) {
+    private boolean broadAccess(String actor,UUID school,boolean write) {
         schools.scope(school);
         SchoolModuleService.lock(db,school,"transport",true);
         boolean manage=schools.hasPermission(actor,school,MANAGE);
-        if(!manage&&(write||!schools.hasPermission(actor,school,READ))) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(!manage&&write) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         return manage;
+    }
+    private void requireScoped(String actor,UUID school) {
+        schools.require(actor,school,TransportSupervisorService.SCOPED);
     }
     private static String label(String input) {
         String value=input.strip();

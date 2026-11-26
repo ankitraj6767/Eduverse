@@ -2607,6 +2607,7 @@ class SchoolDirectoryTest {
             mvc.perform(post(stops).with(manager).contentType(MediaType.APPLICATION_JSON).content(stop.replace(":0}",":3}")))
                 .andExpect(status().isConflict());
             verifyTransportScope(school,route,exact,manager,reader);
+            verifyTransportSupervisorScope(school,route,manager);
             mvc.perform(put(publication).with(manager).contentType(MediaType.APPLICATION_JSON)
                 .content(release.replace("PUBLISHED","ARCHIVED").replace(":0}",":3}"))).andExpect(status().isOk());
             mvc.perform(get(path).with(reader)).andExpect(status().isNotFound());
@@ -2616,6 +2617,61 @@ class SchoolDirectoryTest {
                 var sql=c.createStatement()) {
                 sql.execute("delete from school_module_setting where school_id='"+B+"' and module_key='transport'");
                 sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission in ('transport.routes.manage','transport.assignments.manage')");
+            }
+        }
+    }
+
+    private void verifyTransportSupervisorScope(String transport,String route,
+             org.springframework.test.web.servlet.request.RequestPostProcessor manager) throws Exception {
+        UUID role=UUID.randomUUID(), other=UUID.randomUUID(), otherStop=UUID.randomUUID();
+        var supervisor=jwt().jwt(j->j.subject("synthetic-transport-supervisor"));
+        String routes=transport+"/routes", exact=routes+"/"+route, grants=exact+"/supervisors";
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("""
+                insert into school_membership(school_id,subject) values ('%1$s','synthetic-transport-supervisor'),('%1$s','transport-ineligible-member');
+                insert into school_role(school_id,id,label) values ('%1$s','%2$s','Transport Supervisor');
+                insert into role_permission values ('%1$s','%2$s','transport.routes.assigned'),('%1$s','%3$s','transport.supervisors.manage');
+                insert into membership_role values ('%1$s','synthetic-transport-supervisor','%2$s');
+                insert into transport_route(school_id,id,code,label,state) values ('%1$s','%4$s','SYN-OTHER','Synthetic unrelated route','PUBLISHED');
+                insert into transport_stop(school_id,route_id,id,position,label,pickup)
+                values ('%1$s','%4$s','%5$s',1,'Synthetic unrelated stop','06:30');
+                """.formatted(B,role,MANAGER,other,otherStop));
+        }
+        try {
+            mvc.perform(get(transport+"/route-capabilities").with(supervisor)).andExpect(status().isForbidden());
+            mvc.perform(get(routes).with(supervisor)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(get(exact).with(supervisor)).andExpect(status().isNotFound());
+            String request="""
+                {"subject":"synthetic-transport-supervisor"}
+                """;
+            mvc.perform(post(grants).with(supervisor).contentType(MediaType.APPLICATION_JSON).content(request)).andExpect(status().isForbidden());
+            mvc.perform(post(grants).with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content(request.replace("synthetic-transport-supervisor","transport-ineligible-member"))).andExpect(status().isNotFound());
+            String grant=id(mvc.perform(post(grants).with(manager).contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.active").value(true)).andReturn().getResponse().getContentAsString());
+            mvc.perform(get(transport+"/route-capabilities").with(supervisor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.canRead").value(true)).andExpect(jsonPath("$.canManage").value(false));
+            mvc.perform(get(routes).with(supervisor)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(route));
+            mvc.perform(get(exact).with(supervisor)).andExpect(status().isOk()).andExpect(jsonPath("$.stops[0].pickup").value("08:05"));
+            mvc.perform(get(routes+"/"+other).with(supervisor)).andExpect(status().isNotFound());
+            mvc.perform(get(exact.replace(B.toString(),A.toString())).with(supervisor)).andExpect(status().isForbidden());
+            mvc.perform(get("/api/v1/schools/"+B+"/students").with(supervisor)).andExpect(status().isForbidden());
+            mvc.perform(get(transport+"/assignment-route-options").with(supervisor)).andExpect(status().isForbidden());
+            mvc.perform(get(grants).with(supervisor)).andExpect(status().isForbidden());
+            mvc.perform(post(exact+"/stops").with(supervisor).contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"label":"Denied stop","pickup":"08:00","expectedRevision":3}
+                    """)).andExpect(status().isForbidden());
+            mvc.perform(put(grants+"/"+grant+"/revoke").with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.active").value(false));
+            mvc.perform(put(grants+"/"+grant+"/revoke").with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.active").value(false));
+            mvc.perform(get(exact).with(supervisor)).andExpect(status().isNotFound());
+            mvc.perform(get(transport+"/route-capabilities").with(supervisor)).andExpect(status().isForbidden());
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission='transport.supervisors.manage'");
             }
         }
     }
