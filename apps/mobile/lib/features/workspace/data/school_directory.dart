@@ -23,6 +23,7 @@ part 'member_learning.dart';
 part 'member_learning_progress.dart';
 part 'member_library.dart';
 part 'member_library_loans.dart';
+part 'member_transport.dart';
 part 'personal_exam_results.dart';
 part 'personal_exams.dart';
 part 'released_report_cards.dart';
@@ -259,6 +260,7 @@ class SchoolDirectory {
   final Object _assignmentAuthority = Object();
   final Object _memberLibraryAuthority = Object();
   final Object _learningAuthority = Object();
+  final Object _transportAuthority = Object();
   final Object _attendanceCorrectionAuthority = Object();
   final Object _schoolCalendarAuthority = Object();
   final Object _familyAttendanceAuthority = Object();

@@ -358,6 +358,17 @@ and never retries a write automatically. Archived or unavailable courses
 do not leave cached lessons or progress visible. Leaving scope or
 locking the workspace clears selections and cancels reads.
 
+### Assigned school transport stop
+
+**School transport** checks whether the selected school enables this private
+V49 feature. A verified student can check their own stop; a guardian must
+explicitly choose an exact linked child. Refresh rechecks the module and
+account link. The API decides whether that current assignment is visible.
+Only the route and stop labels and scheduled local pickup/drop-off times are
+shown, with the school’s time zone label. No maps, live location, vehicle
+telemetry, arrival predictions, other stops or identifier displays. Leaving,
+losing access or locking the workspace clears stale results.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

@@ -18,6 +18,7 @@ class _SchoolTools extends StatelessWidget {
     required this.linkedAttendance,
     required this.library,
     required this.learning,
+    required this.transport,
   });
   final SchoolMembership school;
   final VoidCallback students;
@@ -35,6 +36,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback linkedAttendance;
   final VoidCallback library;
   final VoidCallback learning;
+  final VoidCallback transport;
 
   @override
   Widget build(BuildContext context) {
@@ -154,6 +156,13 @@ class _SchoolTools extends StatelessWidget {
             'Read published courses for a verified student or linked child.',
         allowed: true,
         open: learning,
+      ),
+      _tool(
+        icon: Icons.directions_bus_outlined,
+        label: 'School transport',
+        description: 'See the school schedule for your assigned stop.',
+        allowed: true,
+        open: transport,
       ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);
