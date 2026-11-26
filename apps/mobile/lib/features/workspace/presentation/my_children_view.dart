@@ -6,6 +6,7 @@ class _MyChildrenView extends StatefulWidget {
     required this.runtime,
     required this.openFees,
     required this.openHomework,
+    required this.openExams,
     super.key,
   });
 
@@ -13,6 +14,7 @@ class _MyChildrenView extends StatefulWidget {
   final WorkspaceRuntime runtime;
   final ValueChanged<FamilyAccess> openFees;
   final ValueChanged<FamilyAccess> openHomework;
+  final ValueChanged<FamilyAccess> openExams;
 
   @override
   State<_MyChildrenView> createState() => _MyChildrenViewState();
@@ -110,7 +112,7 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
     }
     final next = _next;
     final family = _familyAccess;
-    final childOffset = family == null ? 2 : 4;
+    final childOffset = family == null ? 2 : 5;
     return KeyedSubtree(
       key: ValueKey(_page),
       child: _List(
@@ -150,6 +152,16 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
                 onPressed: () => widget.openHomework(family),
                 icon: const Icon(Icons.assignment_outlined),
                 label: const Text('View family homework'),
+              ),
+            );
+          }
+          if (index == 4 && family != null) {
+            return Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: OutlinedButton.icon(
+                onPressed: () => widget.openExams(family),
+                icon: const Icon(Icons.event_note_outlined),
+                label: const Text('View examinations'),
               ),
             );
           }

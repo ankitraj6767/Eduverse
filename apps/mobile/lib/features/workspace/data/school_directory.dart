@@ -13,6 +13,7 @@ part 'class_attendance.dart';
 part 'family_homework.dart';
 part 'family_invoices.dart';
 part 'fee_plans.dart';
+part 'guardian_exam_results.dart';
 part 'linked_children.dart';
 part 'personal_exam_results.dart';
 part 'personal_exams.dart';

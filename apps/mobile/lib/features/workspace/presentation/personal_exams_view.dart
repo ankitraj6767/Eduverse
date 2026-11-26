@@ -5,19 +5,27 @@ class _PersonalExamsView extends StatelessWidget {
     required this.school,
     required this.runtime,
     required this.openResult,
+    required this.openGuardianResult,
+    this.asGuardian,
     super.key,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final ValueChanged<ExamResultSelection> openResult;
+  final ValueChanged<GuardianExamSelection> openGuardianResult;
+  final FamilyAccess? asGuardian;
 
   @override
   Widget build(
     BuildContext context,
   ) => _WorkspacePager<PersonalExamsPage, PersonalExamCursor>(
-    load: (after, cancel) =>
-        runtime.directory.myExams(school, after: after, cancel: cancel),
+    load: (after, cancel) => runtime.directory.myExams(
+      school,
+      after: after,
+      asGuardian: asGuardian,
+      cancel: cancel,
+    ),
     signOut: runtime.session.signOut,
     errorTitle: 'Examinations could not be loaded',
     content: (data, page, first, next) => _List(
@@ -59,6 +67,7 @@ class _PersonalExamsView extends StatelessWidget {
         ).formatFullDate(exam.examOn);
         final room = exam.room;
         final selection = exam.resultSelection;
+        final linked = exam.guardianResultSelection;
         return Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -82,6 +91,11 @@ class _PersonalExamsView extends StatelessWidget {
                   OutlinedButton(
                     onPressed: () => openResult(selection),
                     child: const Text('View result'),
+                  ),
+                if (linked != null)
+                  OutlinedButton(
+                    onPressed: () => openGuardianResult(linked),
+                    child: const Text('View linked result'),
                   ),
               ],
             ),

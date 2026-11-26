@@ -41,37 +41,49 @@ class _PersonalExamResultView extends StatelessWidget {
             label: 'Refresh result',
           );
         }
-        final result = data.result;
-        if (result == null) {
-          return Semantics(
-            liveRegion: true,
-            child: const Text(
-              'No released result is available for this examination.',
-            ),
-          );
-        }
-        final points = result.points;
-        return Semantics(
-          liveRegion: true,
-          child: Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                spacing: 8,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Status: ${result.status.label}'),
-                  if (points != null)
-                    Text('Points: $points out of ${result.maximumPoints}')
-                  else
-                    Text('Maximum points: ${result.maximumPoints}'),
-                  Text('Released version: ${result.version}'),
-                ],
-              ),
-            ),
-          ),
-        );
+        return _ReleasedExamDetails(data.result);
       },
     ),
   );
+}
+
+class _ReleasedExamDetails extends StatelessWidget {
+  const _ReleasedExamDetails(this.result);
+  final ReleasedExamResult? result;
+
+  @override
+  Widget build(BuildContext context) {
+    final result = this.result;
+    if (result == null) {
+      return Semantics(
+        liveRegion: true,
+        child: const Text(
+          'No released result is available for this examination.',
+        ),
+      );
+    }
+    final points = result.points;
+    final grade = result.gradeLabel;
+    return Semantics(
+      liveRegion: true,
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            spacing: 8,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Status: ${result.status.label}'),
+              if (points != null)
+                Text('Points: $points out of ${result.maximumPoints}')
+              else
+                Text('Maximum points: ${result.maximumPoints}'),
+              if (grade != null) Text('Grade: $grade'),
+              Text('Released version: ${result.version}'),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

@@ -240,8 +240,14 @@ before fetching this exact examination's V32 `/my-exams/{examId}/result`.
 A missing released record is distinct from access denial. Scored points and
 their maximum are parsed from exact decimals, without floating-point
 rounding; absent and exempt are separate statuses, not zero scores.
-Guardians have no result action in this mobile view. Nothing can be graded,
-changed, or downloaded; leaving, refreshing or locking clears prior results.
+Guardians use **View linked result**. Linked children only appear after opening
+that choice; before reading a selected child's result, the client rechecks
+that exact active link and that the chosen exam is still in the published
+schedule. Accounts with both roles can open guardian examinations from
+**My children** while their school tools retain the student route. Results may
+show a school-provided grade label for scored marks when available. Nothing
+can be graded, changed, or downloaded; leaving, refreshing or locking clears
+prior results.
 
 ### Native workspace capture privacy
 

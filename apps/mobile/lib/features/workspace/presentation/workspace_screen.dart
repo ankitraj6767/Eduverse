@@ -15,6 +15,7 @@ part 'class_attendance_view.dart';
 part 'family_homework_view.dart';
 part 'family_invoices_view.dart';
 part 'fee_plans_view.dart';
+part 'guardian_exam_results_view.dart';
 part 'my_children_view.dart';
 part 'paged_students.dart';
 part 'personal_exam_result_view.dart';
@@ -110,6 +111,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   AdmissionCaseLink? _admission;
   FeePlanLink? _feePlan;
   ExamResultSelection? _examResult;
+  GuardianExamSelection? _guardianExam;
+  GuardianExamChildSelection? _guardianExamChild;
+  FamilyAccess? _familyExams;
   StudentPlacementLink? _studentPlacement;
   FamilyAccess? _familyFees;
   FamilyAccess? _familyHomework;
@@ -180,6 +184,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _showInvite = false;
         // A sent request may have succeeded even when the form was left.
         _load();
+      } else if (_guardianExamChild != null) {
+        _guardianExamChild = null;
+      } else if (_guardianExam != null) {
+        _guardianExam = null;
+      } else if (_familyExams != null) {
+        _familyExams = null;
       } else if (_examResult != null) {
         _examResult = null;
       } else if (_studentWork != null) {
@@ -327,7 +337,30 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     );
   }
 
-  Widget _personalExaminations(SchoolMembership school) {
+  Widget _personalExaminations(
+    SchoolMembership school, {
+    FamilyAccess? asGuardian,
+  }) {
+    final exam = _guardianExam;
+    final child = _guardianExamChild;
+    if (exam != null && child != null) {
+      return _GuardianExamResultView(
+        key: ObjectKey(child),
+        school: school,
+        runtime: widget.runtime,
+        exam: exam,
+        child: child,
+      );
+    }
+    if (exam != null) {
+      return _GuardianExamChildrenView(
+        key: ObjectKey(exam),
+        school: school,
+        runtime: widget.runtime,
+        exam: exam,
+        select: (child) => setState(() => _guardianExamChild = child),
+      );
+    }
     final selection = _examResult;
     if (selection != null) {
       return _PersonalExamResultView(
@@ -341,7 +374,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       key: ValueKey(('my-exams', school.id)),
       school: school,
       runtime: widget.runtime,
+      asGuardian: asGuardian,
       openResult: (exam) => setState(() => _examResult = exam),
+      openGuardianResult: (exam) => setState(() => _guardianExam = exam),
     );
   }
 
@@ -368,6 +403,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   }
 
   Widget _familyPage(SchoolMembership school) {
+    final exams = _familyExams;
+    if (exams != null) return _personalExaminations(school, asGuardian: exams);
     final homework = _familyHomework;
     if (homework != null) {
       return _FamilyHomeworkView(
@@ -386,6 +423,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         runtime: widget.runtime,
         openFees: (family) => setState(() => _familyFees = family),
         openHomework: (family) => setState(() => _familyHomework = family),
+        openExams: (family) => setState(() => _familyExams = family),
       );
     }
     if (invoice == null) {

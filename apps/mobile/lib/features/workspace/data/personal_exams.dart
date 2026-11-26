@@ -21,6 +21,7 @@ class PersonalExam {
     this.endsAt,
     this.room,
     this.resultSelection,
+    this.guardianResultSelection,
   );
 
   final String _examId;
@@ -33,10 +34,13 @@ class PersonalExam {
   final String endsAt;
   final String? room;
   final ExamResultSelection? resultSelection;
+  final GuardianExamSelection? guardianResultSelection;
 
   static PersonalExam _parse(
     Map<String, Object?> data,
-    _PersonalExamScope? resultScope,
+    _PersonalExamScope scope,
+    _ExamAudience audience,
+    PersonalExamCursor? after,
   ) {
     final start = _clock(data, 'startsAt');
     final end = _clock(data, 'endsAt');
@@ -60,9 +64,12 @@ class PersonalExam {
       start,
       end,
       room as String?,
-      resultScope == null
-          ? null
-          : ExamResultSelection._(resultScope, id, title),
+      audience == _ExamAudience.student
+          ? ExamResultSelection._(scope, id, title)
+          : null,
+      audience == _ExamAudience.guardian
+          ? GuardianExamSelection._(scope, id, title, after)
+          : null,
     );
   }
 }
@@ -92,39 +99,67 @@ extension PersonalExamsDirectory on SchoolDirectory {
   Future<PersonalExamsPage> myExams(
     SchoolMembership school, {
     PersonalExamCursor? after,
+    FamilyAccess? asGuardian,
     CancelToken? cancel,
   }) async {
     final scope = _personalExamScope(school);
     if (after != null && after._scope != scope) throw _forbidden;
-    final student = await _readMyStudent(
-      school,
-      cancel: cancel,
-      allowUnlinked: true,
-    );
-    if (scope != _personalExamScope(school)) throw _forbidden;
     final _ExamAudience audience;
-    if (student != null) {
-      if (student._scope != _studentHomeworkScope(school)) throw _forbidden;
-      audience = _ExamAudience.student;
-    } else {
-      final family = (await myChildren(school, cancel: cancel)).familyAccess;
-      if (family == null || family._scope != _familyScope(school)) {
-        throw _forbidden;
-      }
+    if (asGuardian != null) {
+      if (asGuardian._scope != _familyScope(school)) throw _forbidden;
+      await _requireExamGuardian(school, cancel: cancel);
       audience = _ExamAudience.guardian;
+    } else {
+      final student = await _readMyStudent(
+        school,
+        cancel: cancel,
+        allowUnlinked: true,
+      );
+      if (scope != _personalExamScope(school)) throw _forbidden;
+      if (student != null) {
+        if (student._scope != _studentHomeworkScope(school)) throw _forbidden;
+        audience = _ExamAudience.student;
+      } else {
+        await _requireExamGuardian(school, cancel: cancel);
+        audience = _ExamAudience.guardian;
+      }
     }
+    return _readPersonalExamPage(
+      school,
+      scope,
+      audience,
+      after: after,
+      cancel: cancel,
+    );
+  }
+
+  Future<void> _requireExamGuardian(
+    SchoolMembership school, {
+    CancelToken? cancel,
+  }) async {
+    final family = (await myChildren(school, cancel: cancel)).familyAccess;
+    if (family == null || family._scope != _familyScope(school)) {
+      throw _forbidden;
+    }
+  }
+
+  Future<PersonalExamsPage> _readPersonalExamPage(
+    SchoolMembership school,
+    _PersonalExamScope scope,
+    _ExamAudience audience, {
+    PersonalExamCursor? after,
+    CancelToken? cancel,
+  }) async {
     if (scope != _personalExamScope(school) ||
-        (after != null && after._audience != audience)) {
+        (after != null &&
+            (after._scope != scope || after._audience != audience))) {
       throw _forbidden;
     }
     final rows = await _get(
       '/api/v1/schools/${school.id}/my-exams',
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._lastId},
       cancel: cancel,
-      parse: (data) => PersonalExam._parse(
-        data,
-        audience == _ExamAudience.student ? scope : null,
-      ),
+      parse: (data) => PersonalExam._parse(data, scope, audience, after),
     );
     if (rows.length > SchoolDirectory.pageSize) throw _invalid;
     var previous = after?._lastId;

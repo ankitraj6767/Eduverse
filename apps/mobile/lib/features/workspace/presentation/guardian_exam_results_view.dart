@@ -1,0 +1,110 @@
+part of 'workspace_screen.dart';
+
+class _GuardianExamChildrenView extends StatelessWidget {
+  const _GuardianExamChildrenView({
+    required this.school,
+    required this.runtime,
+    required this.exam,
+    required this.select,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final GuardianExamSelection exam;
+  final ValueChanged<GuardianExamChildSelection> select;
+
+  @override
+  Widget build(BuildContext context) =>
+      _WorkspacePager<GuardianExamChildrenPage, GuardianExamChildCursor>(
+        load: (after, cancel) => runtime.directory.guardianExamChildren(
+          school,
+          exam,
+          after: after,
+          cancel: cancel,
+        ),
+        signOut: runtime.session.signOut,
+        errorTitle: 'Linked children could not be verified',
+        content: (data, page, first, next) => _List(
+          count: data.children.length + 3,
+          item: (_, index) {
+            if (index == 0) {
+              return _Heading(
+                'Choose a linked child',
+                '${exam.title} · ${school.displayName}',
+              );
+            }
+            if (index == 1) {
+              return _WorkspacePageStart(
+                page: page,
+                first: first,
+                label: 'Refresh linked children',
+              );
+            }
+            if (index < data.children.length + 2) {
+              final child = data.children[index - 2];
+              return Card(
+                child: ListTile(
+                  title: Text(child.displayName),
+                  subtitle: const Text('View released result'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => select(child),
+                ),
+              );
+            }
+            return _WorkspacePageEnd(
+              page: page,
+              empty: data.children.isEmpty
+                  ? (page == 1
+                        ? 'No active children are linked to your account.'
+                        : 'No more linked children were found.')
+                  : null,
+              onNext: data.next == null ? null : () => next(data.next!),
+            );
+          },
+        ),
+      );
+}
+
+class _GuardianExamResultView extends StatelessWidget {
+  const _GuardianExamResultView({
+    required this.school,
+    required this.runtime,
+    required this.exam,
+    required this.child,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final GuardianExamSelection exam;
+  final GuardianExamChildSelection child;
+
+  @override
+  Widget build(BuildContext context) =>
+      _WorkspacePager<GuardianExamResult, Never>(
+        load: (_, cancel) => runtime.directory.guardianExamResult(
+          school,
+          exam,
+          child,
+          cancel: cancel,
+        ),
+        signOut: runtime.session.signOut,
+        errorTitle: 'Linked result could not be verified',
+        content: (data, page, first, _) => _List(
+          count: 3,
+          item: (_, index) => switch (index) {
+            0 => _Heading(
+              data.examTitle,
+              '${data.childName} · ${school.displayName}',
+            ),
+            1 => _WorkspacePageStart(
+              page: page,
+              first: first,
+              label: 'Refresh result',
+            ),
+            _ => _ReleasedExamDetails(data.result),
+          },
+        ),
+      );
+}

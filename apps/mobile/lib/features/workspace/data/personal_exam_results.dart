@@ -22,12 +22,14 @@ class ReleasedExamResult {
     this.status,
     this._points,
     this._maximum,
+    this.gradeLabel,
   );
 
   final int version;
   final ExamResultStatus status;
   final int? _points;
   final int _maximum;
+  final String? gradeLabel;
 
   String? get points => _points == null ? null : _showPoints(_points);
   String get maximumPoints => _showPoints(_maximum);
@@ -100,10 +102,21 @@ ReleasedExamResult _parseReleasedExamResult(Object? wire) {
   if (status == ExamResultStatus.scored) {
     final points = _exactHundredths(fields['points']);
     if (points > maximum) throw _invalid;
-    return ReleasedExamResult._(version, status, points, maximum);
+    final grade = data['gradeLabel'];
+    if (grade != null &&
+        (grade is! String || grade.trim().isEmpty || grade.length > 24)) {
+      throw _invalid;
+    }
+    return ReleasedExamResult._(
+      version,
+      status,
+      points,
+      maximum,
+      grade as String?,
+    );
   }
-  if (data['points'] != null) throw _invalid;
-  return ReleasedExamResult._(version, status, null, maximum);
+  if (data['points'] != null || data['gradeLabel'] != null) throw _invalid;
+  return ReleasedExamResult._(version, status, null, maximum, null);
 }
 
 extension PersonalExamResultsDirectory on SchoolDirectory {

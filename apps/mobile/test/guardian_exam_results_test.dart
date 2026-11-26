@@ -1,0 +1,418 @@
+import 'dart:async';
+import 'dart:ui' show Size;
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable;
+
+import 'my_children_test.dart'
+    show activeMember, otherMember, child, childrenPath;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _memberships = '/api/v1/me/schools';
+const _proof = '/api/v1/schools/$schoolId/my-student';
+const _exams = '/api/v1/schools/$schoolId/my-exams';
+const _examId = '137f23e1-d23e-4cb7-bd9e-81ec88d24451';
+const _examOtherId = '137f23e1-d23e-4cb7-bd9e-81ec88d24452';
+final _result = '$_exams/$_examId/children/${child(1)['studentId']}/result';
+const _ownResult = '$_exams/$_examId/result';
+const _exam = {
+  'id': _examId,
+  'title': 'Synthetic geometry exam',
+  'classLabel': 'Seventh class',
+  'section': 'C',
+  'subjectLabel': 'Geometry',
+  'examOn': '2028-02-29',
+  'startsAt': '09:15',
+  'endsAt': '10:45',
+  'room': null,
+};
+
+const _mark = {
+  'version': 2,
+  'status': 'SCORED',
+  'points': 78.08,
+  'maximumPoints': 80.5,
+  'gradeLabel': 'A+',
+};
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(activeMember);
+  final other = SchoolMembership.fromJson(otherMember);
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn() async {
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<void> tapInList(
+    WidgetTester tester,
+    String title, [
+    double step = 120,
+  ]) async {
+    final button = find.text(title).hitTestable();
+    await tester.scrollUntilVisible(
+      button,
+      step,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> mount(WidgetTester tester, DirectoryAdapter adapter) async {
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+  }
+
+  (int, Object?) standard(RequestOptions r) => switch (r.path) {
+    _memberships => (200, [activeMember]),
+    _proof => (404, null),
+    childrenPath => (200, [child(1), child(2)]),
+    _exams => (200, [_exam]),
+    _ when r.path == _result => (200, _mark),
+    _ => (404, null),
+  };
+
+  test(
+    'revalidates exact selected child and exam before the only result GET',
+    () async {
+      var renamed = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          childrenPath when renamed => (
+            200,
+            [
+              {...child(1), 'displayName': 'Current linked name'},
+              child(2),
+            ],
+          ),
+          _ => standard(r),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final exam = (await directory.myExams(school)).exams.single;
+      expect(exam.resultSelection, isNull);
+      final selected = exam.guardianResultSelection!;
+      final children = (await directory.guardianExamChildren(
+        school,
+        selected,
+      )).children;
+      expect(children.map((c) => c.displayName), [
+        'Linked child 1',
+        'Linked child 2',
+      ]);
+      renamed = true;
+      final released = await directory.guardianExamResult(
+        school,
+        selected,
+        children.first,
+      );
+      expect(released.childName, 'Current linked name');
+      expect(released.result!.points, '78.08');
+      expect(released.result!.maximumPoints, '80.50');
+      expect(released.result!.gradeLabel, 'A+');
+      expect(adapter.requests.map((r) => r.path), [
+        _proof,
+        childrenPath,
+        _exams,
+        childrenPath,
+        childrenPath,
+        _exams,
+        _result,
+      ]);
+      for (final request in adapter.requests) {
+        expect(request.method, 'GET');
+        expect(request.headers['Authorization'], 'Bearer access-initial');
+        expect(request.headers['Cache-Control'], 'no-store');
+        expect(request.followRedirects, isFalse);
+        expect(request.data, isNull);
+      }
+    },
+  );
+
+  test(
+    'matches child pages and schedule pages by opaque cursor before exact read',
+    () async {
+      final laterExam = {
+        ..._exam,
+        'id': _examOtherId,
+        'title': 'Later page exam',
+      };
+      final earlier = List.generate(
+        50,
+        (i) => {
+          ..._exam,
+          'id': '00000000-d23e-4cb7-bd9e-${i.toString().padLeft(12, '0')}',
+        },
+      );
+      final manyChildren = List.generate(50, (i) => child(i + 1));
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _proof => (404, null),
+          childrenPath =>
+            r.queryParameters['after'] == null
+                ? (200, manyChildren)
+                : (200, [child(51)]),
+          _exams =>
+            r.queryParameters['after'] == null
+                ? (200, earlier)
+                : (200, [laterExam]),
+          _ when r.path.endsWith('/result') => (404, null),
+          _ => (403, null),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final schedule = await directory.myExams(school);
+      final second = await directory.myExams(school, after: schedule.next);
+      final exam = second.exams.single.guardianResultSelection!;
+      final linked = await directory.guardianExamChildren(school, exam);
+      final next = await directory.guardianExamChildren(
+        school,
+        exam,
+        after: linked.next,
+      );
+      final selectedChild = next.children.single;
+      final result = await directory.guardianExamResult(
+        school,
+        exam,
+        selectedChild,
+      );
+      expect(result.result, isNull);
+      final recently = adapter.requests.reversed
+          .take(3)
+          .toList()
+          .reversed
+          .toList();
+      expect(recently.map((r) => r.path), [
+        childrenPath,
+        _exams,
+        '$_exams/$_examOtherId/children/${child(51)['studentId']}/result',
+      ]);
+      expect(recently.first.queryParameters['after'], child(50)['studentId']);
+      expect(recently[1].queryParameters['after'], earlier.last['id']);
+      expect(recently.last.queryParameters, isEmpty);
+    },
+  );
+
+  test(
+    'revoked exact child, removed exam, wrong school and epoch block the GET',
+    () async {
+      var unlinked = false;
+      var withdrawn = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          childrenPath when unlinked => (200, [child(2)]),
+          _exams when withdrawn => (200, []),
+          _exams => (
+            200,
+            [
+              _exam,
+              {..._exam, 'id': _examOtherId},
+            ],
+          ),
+          _ => standard(r),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final schedule = await directory.myExams(school);
+      final exam = schedule.exams.first.guardianResultSelection!;
+      final otherExam = schedule.exams.last.guardianResultSelection!;
+      final children = await directory.guardianExamChildren(school, exam);
+      final linked = children.children.first;
+      final forbidden = failure(DirectoryFailureKind.forbidden);
+      await expectLater(
+        directory.guardianExamResult(school, otherExam, linked),
+        forbidden,
+      );
+      await expectLater(
+        directory.guardianExamResult(other, exam, linked),
+        forbidden,
+      );
+      await expectLater(
+        SchoolDirectory(dio, session).guardianExamResult(school, exam, linked),
+        forbidden,
+      );
+      unlinked = true;
+      await expectLater(
+        directory.guardianExamResult(school, exam, linked),
+        forbidden,
+      );
+      expect(adapter.requests.last.path, childrenPath);
+      unlinked = false;
+      withdrawn = true;
+      await expectLater(
+        directory.guardianExamResult(school, exam, linked),
+        forbidden,
+      );
+      expect(adapter.requests.last.path, _exams);
+      session.suspendProtectedReads();
+      final before = adapter.requests.length;
+      await expectLater(
+        directory.guardianExamResult(school, exam, linked),
+        forbidden,
+      );
+      await expectLater(
+        directory.guardianExamChildren(school, exam),
+        forbidden,
+      );
+      expect(adapter.requests.length, before);
+      expect(
+        adapter.requests.where((r) => r.path.endsWith('/result')),
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets(
+    'schedule has no child names or marks; explicit result checks show only one child',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 670);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      var withheld = false;
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _result && withheld ? (404, null) : standard(r),
+      );
+      await mount(tester, adapter);
+      await tapInList(tester, 'Examinations');
+      expect(find.text('Linked child 1'), findsNothing);
+      expect(find.text('Points: 78.08 out of 80.50'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _result), isEmpty);
+      await tapInList(tester, 'View linked result');
+      expect(find.text('Choose a linked child'), findsOneWidget);
+      expect(find.text('Linked child 1'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path == _result), isEmpty);
+      await tapInList(tester, 'Linked child 1');
+      final grade = find.text('Grade: A+').hitTestable();
+      await tester.scrollUntilVisible(grade, 120);
+      expect(find.text('Points: 78.08 out of 80.50'), findsOneWidget);
+      expect(find.text('Linked child 2'), findsNothing);
+      expect(find.text(_examId), findsNothing);
+      expect(find.text(child(1)['studentId']!), findsNothing);
+      withheld = true;
+      await tapInList(tester, 'Refresh result', -120);
+      expect(
+        find.text('No released result is available for this examination.'),
+        findsOneWidget,
+      );
+      expect(find.text('Grade: A+'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'guardian link revocation removes the old result without another result call',
+    (tester) async {
+      var revoked = false;
+      final adapter = DirectoryAdapter(
+        (r) =>
+            r.path == childrenPath && revoked ? (200, [child(2)]) : standard(r),
+      );
+      await mount(tester, adapter);
+      await tapInList(tester, 'Examinations');
+      await tapInList(tester, 'View linked result');
+      await tapInList(tester, 'Linked child 1');
+      expect(find.text('Grade: A+'), findsOneWidget);
+      revoked = true;
+      await tapInList(tester, 'Refresh result');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Grade: A+'), findsNothing);
+      expect(find.textContaining('Linked child 1'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _result), hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'dual roles can choose their guardian path without showing own result controls',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _proof
+            ? (200, {'displayName': 'Synthetic dual account'})
+            : standard(r),
+      );
+      await mount(tester, adapter);
+      await tapInList(tester, 'Examinations');
+      expect(find.text('View result'), findsOneWidget);
+      expect(find.text('View linked result'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == childrenPath), isEmpty);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      await tapInList(tester, 'My children');
+      await tapInList(tester, 'View examinations');
+      expect(find.text('View result'), findsNothing);
+      await tapInList(tester, 'View linked result');
+      await tapInList(tester, 'Linked child 1');
+      expect(find.text('Grade: A+'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path == _ownResult), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'backgrounding cancels linked result and discards late response',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _result ? pending.future : standard(r),
+      );
+      await mount(tester, adapter);
+      await tapInList(tester, 'Examinations');
+      await tapInList(tester, 'View linked result');
+      final selection = find.text('Linked child 1').hitTestable();
+      await tester.scrollUntilVisible(selection, 130);
+      await tester.tap(selection);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      final request = adapter.requests.last;
+      expect(request.path, _result);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(request.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, _mark));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Grade: A+'), findsNothing);
+      expect(find.textContaining('Linked child 1'), findsNothing);
+    },
+  );
+}
