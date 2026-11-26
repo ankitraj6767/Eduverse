@@ -30,8 +30,8 @@ String _field(Map<String, Object?> json, String key, int max) {
   return value;
 }
 
-String _id(Map<String, Object?> json) {
-  final id = _field(json, 'id', 36);
+String _id(Map<String, Object?> json, [String key = 'id']) {
+  final id = _field(json, key, 36);
   if (!_uuid.hasMatch(id)) throw _invalid;
   return id;
 }
@@ -49,6 +49,7 @@ class SchoolMembership {
   final Set<String> permissions;
 
   bool get canReadStudents => permissions.contains('students.read');
+  bool get canReadAcademics => permissions.contains('academics.read');
 
   factory SchoolMembership.fromJson(Map<String, Object?> json) {
     final rawSlug = _field(json, 'slug', 63);
@@ -92,6 +93,65 @@ class StudentPage {
   const StudentPage(this.students, this.next);
   final List<StudentSummary> students;
   final String? next;
+}
+
+final _calendarDate = RegExp(r'^([0-9]{4})-([0-9]{2})-([0-9]{2})$');
+
+DateTime _date(Map<String, Object?> json, String key) {
+  final parts = _calendarDate.firstMatch(_field(json, key, 10));
+  if (parts == null) throw _invalid;
+  final y = int.parse(parts[1]!);
+  final m = int.parse(parts[2]!);
+  final d = int.parse(parts[3]!);
+  final date = DateTime.utc(y, m, d);
+  if (y < 1900 || date.year != y || date.month != m || date.day != d) {
+    throw _invalid;
+  }
+  return date;
+}
+
+class AcademicYear {
+  const AcademicYear._(
+    this._schoolId,
+    this.id,
+    this.label,
+    this.startsOn,
+    this.endsOn,
+  );
+  final String _schoolId;
+  final String id;
+  final String label;
+  final DateTime startsOn;
+  final DateTime endsOn;
+
+  static AcademicYear _parse(String schoolId, Map<String, Object?> json) {
+    final start = _date(json, 'startsOn');
+    final end = _date(json, 'endsOn');
+    if (end.isBefore(start)) throw _invalid;
+    return AcademicYear._(
+      schoolId,
+      _id(json),
+      _field(json, 'label', 100),
+      start,
+      end,
+    );
+  }
+}
+
+class AcademicClass {
+  const AcademicClass._(this.id, this.label, this.section);
+  final String id;
+  final String label;
+  final String section;
+
+  static AcademicClass _parse(String yearId, Map<String, Object?> json) {
+    if (_id(json, 'yearId') != yearId) throw _invalid;
+    return AcademicClass._(
+      _id(json),
+      _field(json, 'label', 100),
+      _field(json, 'section', 80),
+    );
+  }
 }
 
 class SchoolDirectory {
@@ -138,6 +198,43 @@ class SchoolDirectory {
     );
   }
 
+  Future<List<AcademicYear>> academicYears(
+    SchoolMembership school, {
+    CancelToken? cancel,
+  }) async {
+    if (!school.canReadAcademics) throw _forbidden;
+    final result = await _get(
+      '/api/v1/schools/${school.id}/academic-years',
+      cancel: cancel,
+      parse: (item) => AcademicYear._parse(school.id, item),
+    );
+    if (result.length > 200 ||
+        result.map((item) => item.id).toSet().length != result.length) {
+      throw _invalid;
+    }
+    return result;
+  }
+
+  Future<List<AcademicClass>> academicClasses(
+    SchoolMembership school,
+    AcademicYear year, {
+    CancelToken? cancel,
+  }) async {
+    if (!school.canReadAcademics || year._schoolId != school.id) {
+      throw _forbidden;
+    }
+    final result = await _get(
+      '/api/v1/schools/${school.id}/academic-years/${year.id}/classes',
+      cancel: cancel,
+      parse: (item) => AcademicClass._parse(year.id, item),
+    );
+    if (result.length > 400 ||
+        result.map((item) => item.id).toSet().length != result.length) {
+      throw _invalid;
+    }
+    return result;
+  }
+
   Future<List<T>> _get<T>(
     String path, {
     Map<String, Object>? query,
@@ -172,6 +269,7 @@ class SchoolDirectory {
           ),
         );
         if (!_session.isCurrent(lease)) throw _signedOut;
+        if (cancel?.isCancelled ?? false) throw _unavailable;
         final data = response.data;
         if (data is! List) throw _invalid;
         return List<T>.unmodifiable(

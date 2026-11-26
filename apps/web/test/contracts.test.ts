@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { roleAssignmentSchema, canEditRole, createRoleSchema, reviseRoleSchema, brandConfigurationSchema, brandSchema, readableAccent, reviseBrandSchema, slugSchema } from '../lib/contracts.ts';
+import { newAcademicYearSchema, newAcademicClassSchema, roleAssignmentSchema, canEditRole, createRoleSchema, reviseRoleSchema, brandConfigurationSchema, brandSchema, readableAccent, reviseBrandSchema, slugSchema } from '../lib/contracts.ts';
 import { seal, sessionKey, sessionSchema, unseal } from '../lib/session-crypto.ts';
 
 test('public tenant slug and brand exclude injection, PII, and arbitrary CSS', () => {
@@ -62,4 +62,14 @@ test('role assignments preserve exact identity subjects and restrict operations'
     assert.equal(roleAssignmentSchema.safeParse({ subject, operation: 'grant' }).success, false);
   }
   assert.equal(roleAssignmentSchema.safeParse({ subject: 'Exact-Subject', operation: 'provision' }).success, false);
+});
+
+test('academic inputs validate real dates, date order and section names', () => {
+  const input = { label: 'School year', startsOn: '2028-02-29', endsOn: '2028-12-31' };
+  assert.equal(newAcademicYearSchema.safeParse(input).success, true);
+  for (const startsOn of ['2027-02-29', '2028-13-01', '1900-02-29', '1899-12-31']) {
+    assert.equal(newAcademicYearSchema.safeParse({ ...input, startsOn }).success, false);
+  }
+  assert.equal(newAcademicYearSchema.safeParse({ ...input, endsOn: '2028-02-28' }).success, false);
+  assert.equal(newAcademicClassSchema.safeParse({ label: 'Grade 5', section: '  ' }).success, false);
 });

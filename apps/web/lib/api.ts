@@ -1,6 +1,6 @@
 import 'server-only';
 import { z } from 'zod';
-import { brandConfigurationSchema, brandSchema, membershipSchema, roleSchema, studentSchema } from './contracts';
+import { academicClassSchema, academicYearSchema, brandConfigurationSchema, brandSchema, membershipSchema, roleSchema, studentPlacementSchema, studentSchema } from './contracts';
 
 export class ApiError extends Error {
   constructor(readonly status: number) {
@@ -69,4 +69,31 @@ export async function changeRoleAssignment(token: string, schoolId: string, role
   const path = schoolRolesPath(schoolId) + '/' + roleId + '/members';
   const result = await response(path, token, { subject: input.subject }, input.operation === 'grant' ? 'PUT' : 'DELETE');
   if (result.status !== 204) throw new ApiError(result.status);
+}
+
+const academicPath = (schoolId: string) => '/api/v1/schools/' + schoolId + '/academic-years';
+const academicClassesPath = (schoolId: string, yearId: string) => academicPath(schoolId) + '/' + yearId + '/classes';
+export async function academicYears(token: string, schoolId: string) {
+  return z.array(academicYearSchema).max(200).parse(await request(academicPath(schoolId), token));
+}
+export async function academicClasses(token: string, schoolId: string, yearId: string) {
+  return z.array(academicClassSchema).max(400).parse(await request(academicClassesPath(schoolId, yearId), token));
+}
+export async function createAcademicYear(token: string, schoolId: string, body: z.output<typeof import('./contracts').newAcademicYearSchema>) {
+  return academicYearSchema.parse(await request(academicPath(schoolId), token, body, 'POST'));
+}
+export async function createAcademicClass(token: string, schoolId: string, yearId: string, body: z.output<typeof import('./contracts').newAcademicClassSchema>) {
+  return academicClassSchema.parse(await request(academicClassesPath(schoolId, yearId), token, body, 'POST'));
+}
+export async function placeStudent(token: string, schoolId: string, yearId: string, studentId: string, classId: string) {
+  return studentPlacementSchema.parse(await request(
+    academicPath(schoolId) + '/' + yearId + '/students/' + studentId + '/placement',
+    token, { classId }, 'PUT',
+  ));
+}
+export async function classRoster(token: string, schoolId: string, yearId: string, classId: string, cursor: string) {
+  return z.array(studentSchema).max(DIRECTORY_LIMIT + 1).parse(await request(
+    academicClassesPath(schoolId, yearId) + '/' + classId + '/students?' +
+    new URLSearchParams({ after: cursor, limit: String(DIRECTORY_LIMIT + 1) }), token,
+  ));
 }

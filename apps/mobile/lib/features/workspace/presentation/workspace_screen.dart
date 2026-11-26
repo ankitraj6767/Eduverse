@@ -7,6 +7,10 @@ import '../auth/workspace_session.dart';
 import '../data/school_directory.dart';
 import '../data/workspace_providers.dart';
 
+part 'academic_browse.dart';
+
+enum _WorkspaceArea { students, academics }
+
 class WorkspaceScreen extends ConsumerWidget {
   const WorkspaceScreen({super.key});
 
@@ -72,6 +76,8 @@ class _SchoolPicker extends StatefulWidget {
 
 class _SchoolPickerState extends State<_SchoolPicker> {
   SchoolMembership? _school;
+  _WorkspaceArea? _area;
+  AcademicYear? _year;
   CancelToken? _request;
   late Future<List<SchoolMembership>> _memberships;
 
@@ -102,8 +108,14 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       onBack: school == null
           ? null
           : () => setState(() {
-              _school = null;
-              _load();
+              if (_year != null) {
+                _year = null;
+              } else if (_area != null) {
+                _area = null;
+              } else {
+                _school = null;
+                _load();
+              }
             }),
       child: school == null
           ? FutureBuilder(
@@ -141,9 +153,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                         leading: const Icon(Icons.apartment_outlined),
                         title: Text(candidate.displayName),
                         subtitle: Text(
-                          candidate.canReadStudents
-                              ? 'Student directory available'
-                              : 'Directory restricted',
+                          candidate.canReadStudents ||
+                                  candidate.canReadAcademics
+                              ? 'Open available school tools'
+                              : 'No school tools assigned',
                         ),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: () => setState(() => _school = candidate),
@@ -153,11 +166,65 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 );
               },
             )
-          : _StudentList(
-              key: ValueKey(school.id),
-              school: school,
-              runtime: widget.runtime,
+          : switch (_area) {
+              _WorkspaceArea.students => _StudentList(
+                key: ValueKey(('students', school.id)),
+                school: school,
+                runtime: widget.runtime,
+              ),
+              _WorkspaceArea.academics => _academicPage(school),
+              null => _SchoolTools(
+                school: school,
+                students: () => setState(() => _area = _WorkspaceArea.students),
+                academics: () =>
+                    setState(() => _area = _WorkspaceArea.academics),
+              ),
+            },
+    );
+  }
+
+  Widget _academicPage(SchoolMembership school) {
+    final year = _year;
+    final runtime = widget.runtime;
+    if (year != null) {
+      return _AcademicBrowse<AcademicClass>(
+        key: ValueKey(('classes', school.id, year.id)),
+        title: year.label,
+        subtitle: 'Classes and sections',
+        empty: 'No classes or sections are listed for this academic year.',
+        load: (cancel) =>
+            runtime.directory.academicClasses(school, year, cancel: cancel),
+        signOut: runtime.session.signOut,
+        row: (_, course) => Card(
+          child: ListTile(
+            leading: const Icon(Icons.class_outlined),
+            title: Text(course.label),
+            subtitle: Text('Section: ${course.section}'),
+          ),
+        ),
+      );
+    }
+    return _AcademicBrowse<AcademicYear>(
+      key: ValueKey(('years', school.id)),
+      title: 'Academic years',
+      subtitle: school.displayName,
+      empty: 'No academic years are listed for this school.',
+      load: (cancel) => runtime.directory.academicYears(school, cancel: cancel),
+      signOut: runtime.session.signOut,
+      row: (context, candidate) {
+        final dates = MaterialLocalizations.of(context);
+        return Card(
+          child: ListTile(
+            leading: const Icon(Icons.calendar_today_outlined),
+            title: Text(candidate.label),
+            subtitle: Text(
+              'From ${dates.formatMediumDate(candidate.startsOn)} to ${dates.formatMediumDate(candidate.endsOn)}',
             ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => setState(() => _year = candidate),
+          ),
+        );
+      },
     );
   }
 }
@@ -354,7 +421,10 @@ class _Heading extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(title, style: Theme.of(context).textTheme.headlineSmall),
+        Semantics(
+          header: true,
+          child: Text(title, style: Theme.of(context).textTheme.headlineSmall),
+        ),
         const SizedBox(height: 6),
         Text(message, style: Theme.of(context).textTheme.bodyLarge),
       ],

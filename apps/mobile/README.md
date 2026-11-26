@@ -25,8 +25,10 @@ The origin is environment configuration, not something supplied by a school. The
 ## Private workspace (development only)
 
 The Android/iOS **debug** app can sign in using the device browser, select a
-server-authorized school, and read its paginated student directory. It sends only
-access tokens to the configured HTTPS API for those requests. The API must
+server-authorized school, and open the read-only tools assigned to the account:
+student directory (`students.read`) and academic years/classes (`academics.read`).
+Choose **Academic years and classes**, then an academic year to see its sections.
+It sends only access tokens to the configured HTTPS API for those requests. The API must
 enforce tenant and permission checks; the app's controls are not authorization.
 Only the refresh token is persisted, in the Android protected store or
 device-only iOS Keychain. Sign-out blocks the workspace immediately, clears
@@ -53,3 +55,12 @@ enable private sign-in. Before graduation, set up and verify an exact
 Links) and iOS Universal Links (Associated Domains), its exact Keycloak redirect
 and post-logout URLs in a separate production public client, and use real
 device checks of sign-in, tenant isolation, session restore and logout.
+
+### Academic browse API
+
+- `GET /api/v1/schools/{schoolId}/academic-years` lists up to 200 years.
+- `GET /api/v1/schools/{schoolId}/academic-years/{yearId}/classes` lists up to 400 classes for that year.
+- Year and school IDs come from server-authorized selections; class rows must
+  report the selected year. The client rejects invalid date ranges and stale
+  requests, and clears private views on sign-out. No editing, placements, or
+  class rosters are enabled by this mobile slice.

@@ -22,6 +22,11 @@ const roleRecords = new Map(seedRoles.map((role) => [role.id, role]));
 const assignments = new Set();
 const assignmentRequests = [];
 const activeMember = 'synthetic-member';
+const seedYear = 'dc8631a2-0982-43d0-aa14-5c945dbfb16b';
+const seedGrade = '77ffbbe7-bd89-4554-802e-ea34ea4715fa';
+const academicYears = new Map([[seedYear, { id: seedYear, label: '2025–26', startsOn: '2025-06-01', endsOn: '2026-05-31' }]]);
+const classes = new Map([[seedGrade, { id: seedGrade, yearId: seedYear, label: 'Grade 1', section: 'A' }]]);
+const placements = new Map();
 const accessToken = 'synthetic-fixture-bearer';
 const codes = new Map();
 const { publicKey, privateKey } = await generateKeyPair('RS256');
@@ -86,8 +91,48 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/api/v1/me/schools') return json(200, [
     { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['students.read','students.create','schools.brand.configure', 'academics.read', 'academics.manage', management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
-    { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', management] },
+    { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', 'academics.read', management] },
   ]);
+  const academic = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years(?:\/([0-9a-f-]+)(?:\/classes(?:\/([0-9a-f-]+)\/students)?|\/students\/([0-9a-f-]+)\/placement))?$/);
+  if (academic) {
+    const [, tenant, yearId, classId, studentId] = academic;
+    if (tenant !== school && tenant !== limited) return json(403, {});
+    if (tenant === limited) return request.method === 'GET' && !yearId ? json(200, []) : json(403, {});
+    if (!yearId) {
+      if (request.method === 'GET') return json(200, [...academicYears.values()].sort((a, b) => b.startsOn.localeCompare(a.startsOn)));
+      if (request.method !== 'POST') return json(405, {});
+      const { label, startsOn, endsOn } = JSON.parse(await read(request));
+      if (!label || endsOn < startsOn) return json(400, {});
+      if ([...academicYears.values()].some((year) => year.label === label)) return json(409, {});
+      const record = { id: crypto.randomUUID(), label, startsOn, endsOn };
+      academicYears.set(record.id, record);
+      return json(201, record);
+    }
+    if (!academicYears.has(yearId)) return json(404, {});
+    if (studentId) {
+      if (request.method !== 'PUT') return json(405, {});
+      const { classId: target } = JSON.parse(await read(request));
+      if (classes.get(target)?.yearId !== yearId || ![...students.values()].some(({ id }) => id === studentId)) return json(404, {});
+      const key = yearId + ':' + studentId;
+      if (placements.has(key) && placements.get(key) !== target) return json(409, {});
+      placements.set(key, target);
+      return json(200, { studentId, yearId, classId: target });
+    }
+    if (classId) {
+      if (request.method !== 'GET') return json(405, {});
+      if (classes.get(classId)?.yearId !== yearId) return json(404, {});
+      return json(200, [...students.values()]
+        .filter((student) => placements.get(yearId + ':' + student.id) === classId && student.studentNumber > path.searchParams.get('after'))
+        .sort((a, b) => a.studentNumber.localeCompare(b.studentNumber)).slice(0, Number(path.searchParams.get('limit'))));
+    }
+    if (request.method === 'GET') return json(200, [...classes.values()].filter((record) => record.yearId === yearId));
+    if (request.method !== 'POST') return json(405, {});
+    const { label, section } = JSON.parse(await read(request));
+    if ([...classes.values()].some((record) => record.yearId === yearId && record.section === section && record.label === label)) return json(409, {});
+    const record = { id: crypto.randomUUID(), yearId, label, section };
+    classes.set(record.id, record);
+    return json(201, record);
+  }
   const memberPath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/roles\/([0-9a-f-]+)\/members$/);
   if (memberPath) {
     const [, tenant, roleId] = memberPath;

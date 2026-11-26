@@ -1,3 +1,7 @@
 # Known limitations
 
-This is a foundation milestone, not a commercial school management system or a deployment. The student directory does not yet model admissions, academic enrollment, guardians or classes. Role assignment and initial school provisioning still require the local provisioning process. Branding revisions can be managed with the dedicated permission. School permissions currently apply at school scope. File storage, email, payments, push notifications, secure offline sync, reporting and operational integrations are not yet enabled.
+Eduverse is under development and is not deployed. The current implementation supports published school branding, protected role management for existing members, a student directory, initial class placement and audited attendance writes through the API.
+
+School membership provisioning, classroom-specific staff permissions, guardians and admissions are not yet available. Transfers, academic rollover, file storage, email, payments, push notifications, secure offline sync, reporting and operational integrations are not enabled. Mobile sign-in is debug-only pending verified HTTPS callbacks, device integration tests and release signing.
+
+Use synthetic data only. Do not import real school records or publish production services while release gates remain open.

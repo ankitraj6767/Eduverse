@@ -201,7 +201,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Stone Slide'));
       await tester.pumpAndSettle();
-      expect(find.text('Student directory restricted'), findsOneWidget);
+      expect(
+        find.text('Access not assigned to your account.'),
+        findsNWidgets(2),
+      );
       expect(
         adapter.requests.any((r) => r.path.endsWith('/students')),
         isFalse,
@@ -209,6 +212,8 @@ void main() {
       await tester.tap(find.byTooltip('Back'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Oak Grove'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Student directory'));
       await tester.pumpAndSettle();
       expect(find.text('Example Student'), findsOneWidget);
       await tester.tap(find.byTooltip('Sign out'));

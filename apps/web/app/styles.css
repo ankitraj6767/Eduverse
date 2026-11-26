@@ -109,3 +109,14 @@ th{font-size:.82rem;background:#eef1e9}
 @media(max-width:760px){.role-layout{grid-template-columns:1fr}}
 .role-assignment{margin-top:1rem}
 .role-fields input[type="radio"]{height:1.1rem;min-height:0;width:1.1rem;min-width:0;accent-color:var(--brand)}
+.academic-layout{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:1rem;align-items:start}
+.academic-list{list-style:none;padding:0;margin:1rem 0 0}
+.academic-list li{display:flex;justify-content:space-between;align-items:center;gap:.65rem;border-top:1px solid var(--line);padding:.82rem 0;overflow-wrap:anywhere}
+.academic-list .button{flex:none}
+.academic-fields{display:grid;gap:.8rem;margin:1rem 0;padding:0;border:0;min-width:0}
+.academic-fields input,.academic-fields select{width:100%;min-width:0}
+.academic-fields select{min-height:2.78rem;border:1px solid #9fa9a1;background:var(--paper);border-radius:.45rem;color:#202924;padding:.5rem .7rem}
+.academic-form .success,.academic-form .alert,.academic-table,.academic-pages{margin-top:1rem}
+.academic-form button:disabled{opacity:.6;cursor:progress}
+@media(max-width:760px){.academic-layout{grid-template-columns:1fr}}
+@media(max-width:380px){.academic-list li{align-items:flex-start;flex-direction:column}}

@@ -1,0 +1,142 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound, redirect } from 'next/navigation';
+import { academicClasses, academicYears, ApiError, classRoster, DIRECTORY_LIMIT, memberships, students } from '../../../../lib/api';
+import { sessionToken } from '../../../../lib/auth';
+import { ACADEMICS_MANAGE, ACADEMICS_READ, cursorSchema, schoolIdSchema } from '../../../../lib/contracts';
+import { EduverseMark } from '../../../mark';
+import { AcademicForm } from './form';
+
+export const metadata: Metadata = { title: 'Academic setup', robots: { index: false, follow: false } };
+
+async function authorized<T>(request: Promise<T>) {
+  try {
+    return await request;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) redirect('/workspace');
+    if (error instanceof ApiError && (error.status === 403 || error.status === 404)) notFound();
+    throw error;
+  }
+}
+
+const dateFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' });
+function academicDate(value: string) {
+  return <time dateTime={value}>{dateFormat.format(new Date(value + 'T00:00:00Z'))}</time>;
+}
+
+export default async function AcademicSetup({ params, searchParams }: {
+  params: Promise<{ schoolId: string }>;
+  searchParams: Promise<{ year?: string; class?: string; after?: string; studentAfter?: string }>;
+}) {
+  const id = schoolIdSchema.safeParse((await params).schoolId);
+  const query = await searchParams;
+  const after = cursorSchema.safeParse(query.after ?? '');
+  const studentAfter = cursorSchema.safeParse(query.studentAfter ?? '');
+  if (!id.success || (query.year !== undefined && !schoolIdSchema.safeParse(query.year).success) ||
+      (query.class !== undefined && (!query.year || !schoolIdSchema.safeParse(query.class).success)) ||
+      !after.success || !studentAfter.success || ((query.after || query.studentAfter) && !query.class)) notFound();
+
+  const token = await sessionToken();
+  if (!token) redirect('/workspace');
+  const school = (await authorized(memberships(token))).find((item) => item.id === id.data);
+  if (!school) notFound();
+  const canRead = school.permissions.includes(ACADEMICS_READ);
+  const canManage = school.permissions.includes(ACADEMICS_MANAGE);
+  const canSeeStudents = school.permissions.includes('students.read');
+  if ((!canRead && !canManage) || (!canRead && query.year)) notFound();
+
+  const years = canRead ? await authorized(academicYears(token, school.id)) : [];
+  const year = years.find(({ id: yearId }) => yearId === query.year);
+  if (query.year && !year) notFound();
+  const classList = year ? await authorized(academicClasses(token, school.id, year.id)) : [];
+  const selectedClass = classList.find(({ id: classId }) => classId === query.class);
+  if (query.class && !selectedClass) notFound();
+
+  const [roster, candidates] = year && selectedClass && canSeeStudents
+    ? await Promise.all([
+      authorized(classRoster(token, school.id, year.id, selectedClass.id, after.data)),
+      canManage ? authorized(students(token, school.id, studentAfter.data)) : [],
+    ])
+    : [[], []];
+
+  const base = '/workspace/' + school.id + '/academics';
+  const url = (values: Record<string, string>) => base + '?' + new URLSearchParams(values);
+  const yearQuery = year ? { year: year.id } : null;
+  const classQuery = year && selectedClass ? { year: year.id, class: selectedClass.id } : null;
+
+  return <div className="page-shell">
+    <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
+      <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
+    <main id="content" className="workspace-main">
+      <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link>
+        <span aria-hidden="true">/</span><Link href={'/workspace/' + school.id}>{school.displayName}</Link>
+        {year && <><span aria-hidden="true">/</span><Link href={base}>Academic setup</Link></>}
+        {selectedClass && year && <><span aria-hidden="true">/</span><Link href={url({ year: year.id })}>{year.label}</Link></>}
+      </nav>
+      <p className="eyebrow">{year ? year.label : school.displayName}</p>
+      <h1>{selectedClass ? selectedClass.label + ' · ' + selectedClass.section : year ? 'Classes' : 'Academic setup'}</h1>
+      {!year && <div className="academic-layout">
+        <section className="panel" aria-labelledby="years-heading">
+          <h2 id="years-heading">Academic years</h2>
+          {!canRead ? <p className="hint">Your account can add years but does not have permission to view the academic records.</p> :
+            years.length ? <ul className="academic-list">{years.map((row) => <li key={row.id}>
+              <div><strong>{row.label}</strong><p className="hint">{academicDate(row.startsOn)} to {academicDate(row.endsOn)}</p></div>
+              <Link className="button secondary" aria-label={'View classes for ' + row.label} href={url({ year: row.id })}>View classes</Link>
+            </li>)}</ul> : <p className="hint">No academic years have been added yet.</p>}
+          {years.length === 200 && <p className="hint">Showing the most recent 200 years.</p>}
+        </section>
+        {canManage && <AcademicForm schoolId={school.id} change={{ kind: 'year' }}>
+          <div><label htmlFor="year-name">Year name</label><input id="year-name" name="label" placeholder="2026–27" required maxLength={100} /></div>
+          <div><label htmlFor="year-start">Start date</label><input id="year-start" name="startsOn" type="date" required min="1900-01-01" max="9999-12-31" /></div>
+          <div><label htmlFor="year-end">End date</label><input id="year-end" name="endsOn" type="date" required min="1900-01-01" max="9999-12-31" /></div>
+        </AcademicForm>}
+      </div>}
+      {year && yearQuery && !selectedClass && <div className="academic-layout">
+        <section className="panel" aria-labelledby="classes-heading">
+          <h2 id="classes-heading">Class and section list</h2>
+          {classList.length ? <ul className="academic-list">{classList.map((row) => <li key={row.id}>
+            <div><strong>{row.label}</strong><p className="hint">Section {row.section}</p></div>
+            {canSeeStudents && <Link className="button secondary" aria-label={'View roster for ' + row.label + ' section ' + row.section}
+              href={url({ ...yearQuery, class: row.id })}>View roster</Link>}
+          </li>)}</ul> : <p className="hint">No classes have been added for this year yet.</p>}
+          {!canSeeStudents && <p className="hint">Viewing rosters requires access to student records.</p>}
+          {classList.length === 400 && <p className="hint">Showing the first 400 classes.</p>}
+        </section>
+        {canManage && <AcademicForm key={year.id} schoolId={school.id} change={{ kind: 'class', yearId: year.id }}>
+          <div><label htmlFor="class-name">Class name</label><input id="class-name" name="label" placeholder="Grade 5" required maxLength={100} /></div>
+          <div><label htmlFor="class-section">Section</label><input id="class-section" name="section" placeholder="A" required maxLength={80} /></div>
+        </AcademicForm>}
+      </div>}
+      {year && selectedClass && classQuery && <div className="academic-layout">
+        <section className="panel" aria-labelledby="roster-heading">
+          <h2 id="roster-heading">Class roster</h2>
+          {!canSeeStudents ? <p className="hint">Your account does not have access to student records.</p> : <>
+            {roster.length ? <div className="table-scroll academic-table" role="region" tabIndex={0} aria-label="Class roster table">
+              <table><thead><tr><th scope="col">Student number</th><th scope="col">Name</th></tr></thead><tbody>
+                {roster.slice(0, DIRECTORY_LIMIT).map((row) => <tr key={row.id}><td>{row.studentNumber}</td><td>{row.displayName}</td></tr>)}
+              </tbody></table>
+            </div> : <p className="hint">No students are listed on this page.</p>}
+            {(after.data || roster.length > DIRECTORY_LIMIT) && <nav className="workspace-tools academic-pages" aria-label="Class roster pages">
+              {after.data && <Link className="button secondary" href={url(classQuery)}>First roster page</Link>}
+              {roster.length > DIRECTORY_LIMIT && <Link className="button secondary" href={url({ ...classQuery, after: roster[DIRECTORY_LIMIT - 1].studentNumber })}>Next roster page</Link>}
+            </nav>}
+          </>}
+        </section>
+        {canManage && canSeeStudents && <div>
+          {candidates.length ? <AcademicForm key={selectedClass.id + ':' + studentAfter.data} schoolId={school.id}
+            change={{ kind: 'placement', yearId: year.id, classId: selectedClass.id }}>
+            <div><label htmlFor="placement-student">Student</label><select id="placement-student" name="studentId" required defaultValue="">
+              <option disabled value="">Choose a student</option>
+              {candidates.slice(0, DIRECTORY_LIMIT).map((row) => <option key={row.id} value={row.id}>{row.studentNumber} · {row.displayName}</option>)}
+            </select><p className="hint">A student can have one class placement per academic year. This form doesn’t transfer them from another class.</p></div>
+          </AcademicForm> : <section className="panel"><h2>No students to place on this page</h2>
+            <p className="hint">Open the <Link href={'/workspace/' + school.id}>student directory</Link> to see available records.</p></section>}
+          {(studentAfter.data || candidates.length > DIRECTORY_LIMIT) && <nav className="workspace-tools academic-pages" aria-label="Placement candidate pages">
+            {studentAfter.data && <Link className="button secondary" href={url(classQuery)}>First student options</Link>}
+            {candidates.length > DIRECTORY_LIMIT && <Link className="button secondary" href={url({ ...classQuery, studentAfter: candidates[DIRECTORY_LIMIT - 1].studentNumber })}>Next student options</Link>}
+          </nav>}
+        </div>}
+      </div>}
+    </main>
+  </div>;
+}

@@ -80,3 +80,15 @@ export const roleAssignmentSchema = z.object({
   subject: z.string().min(1).max(255).refine((value) => value.trim() === value && !/[\x00-\x1F\x7F]/.test(value)),
   operation: z.enum(['grant', 'revoke']),
 });
+
+export const ACADEMICS_READ = 'academics.read';
+export const ACADEMICS_MANAGE = 'academics.manage';
+const academicDate = z.iso.date().refine((date) => date >= '1900-01-01' && date <= '9999-12-31');
+const academicLabel = z.string().trim().min(1).max(100);
+
+const academicYearFields = z.object({ label: academicLabel, startsOn: academicDate, endsOn: academicDate });
+export const newAcademicYearSchema = academicYearFields.refine(({ startsOn, endsOn }) => endsOn >= startsOn);
+export const academicYearSchema = academicYearFields.extend({ id: z.uuid() });
+export const newAcademicClassSchema = z.object({ label: academicLabel, section: z.string().trim().min(1).max(80) });
+export const academicClassSchema = newAcademicClassSchema.extend({ id: z.uuid(), yearId: z.uuid() });
+export const studentPlacementSchema = z.object({ studentId: z.uuid(), yearId: z.uuid(), classId: z.uuid() });

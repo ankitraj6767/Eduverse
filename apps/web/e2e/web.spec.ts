@@ -183,3 +183,55 @@ test('role access grants and revokes an existing member idempotently and handles
   }
   expect((await (await request.get(stats)).json()).requests).toEqual(['PUT', 'PUT', 'DELETE', 'DELETE']);
 });
+test('academic setup respects permissions and prevents placement conflicts', async ({ page }) => {
+  const orchard = '/workspace/4b015a56-bceb-48ae-bdcd-536e529ee9e6';
+  const summit = '/workspace/18fb5383-c059-4782-b33f-052a73d8f850';
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+
+  await page.goto(summit);
+  await expect(page.getByRole('link', { name: 'Academic setup' })).toHaveCount(0);
+  expect((await page.goto(summit + '/academics'))?.status()).toBe(404);
+  await page.goto('/workspace/343b14d5-3481-46e7-9c0c-3b00ec53d29c/academics');
+  await expect(page.getByRole('heading', { name: 'Academic years' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Create year' })).toHaveCount(0);
+
+  await page.goto(orchard);
+  await page.getByRole('link', { name: 'Academic setup' }).click();
+  await expect(page.getByRole('link', { name: 'View classes for 2025–26' })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  const yearForm = page.getByRole('form', { name: 'New academic year' });
+  const fillYear = async (label: string, start: string, end: string) => {
+    await yearForm.getByLabel('Year name').fill(label);
+    await yearForm.getByLabel('Start date').fill(start);
+    await yearForm.getByLabel('End date').fill(end);
+    await yearForm.getByRole('button', { name: 'Create year' }).click();
+  };
+  await fillYear('2026–27', '2026-09-01', '2026-08-31');
+  await expect(yearForm.getByRole('alert')).toContainText('end cannot be before the start');
+  await fillYear('2026–27', '2026-06-01', '2027-05-31');
+  await expect(yearForm.getByRole('status')).toHaveText('Academic year created.');
+  await page.getByRole('link', { name: 'View classes for 2026–27' }).click();
+  const classForm = page.getByRole('form', { name: 'New class' });
+  for (const section of ['A', 'B']) {
+    await classForm.getByLabel('Class name').fill('Grade 2');
+    await classForm.getByLabel('Section').fill(section);
+    await classForm.getByRole('button', { name: 'Create class' }).click();
+    await expect(page.getByRole('link', { name: 'View roster for Grade 2 section ' + section })).toBeVisible();
+  }
+  await page.getByRole('link', { name: 'View roster for Grade 2 section A' }).click();
+  const placement = page.getByRole('form', { name: 'Place a student' });
+  const person = 'CASE-1 · Synthetic Learner';
+  await placement.getByLabel('Student', { exact: true }).selectOption({ label: person });
+  await placement.getByRole('button', { name: 'Confirm placement' }).click();
+  await expect(placement.getByRole('status')).toHaveText('Student placed in this class.');
+  await expect(page.getByRole('cell', { name: 'Synthetic Learner' })).toBeVisible();
+  await page.getByRole('link', { name: '2026–27' }).click();
+  await page.getByRole('link', { name: 'View roster for Grade 2 section B' }).click();
+  await placement.getByLabel('Student', { exact: true }).selectOption({ label: person });
+  await placement.getByRole('button', { name: 'Confirm placement' }).click();
+  await expect(placement.getByRole('alert')).toContainText('already placed in a different class');
+  await expect(page.getByRole('cell', { name: 'Synthetic Learner' })).toHaveCount(0);
+});
