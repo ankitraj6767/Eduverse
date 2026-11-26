@@ -1152,6 +1152,90 @@ class SchoolDirectoryTest {
         }
     }
 
+    @Test
+    void feePlansUseIntegerAmountsAndRequireTenantFinancePermissions() throws Exception {
+        var finance=jwt().jwt(j->j.subject("academics-manager"));
+        var other=jwt().jwt(j->j.subject("writer"));
+        String school="/api/v1/schools/"+B;
+        String year=id(mvc.perform(post(school+"/academic-years").with(finance).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"label\":\"Fees QA\",\"startsOn\":\"2026-06-01\",\"endsOn\":\"2027-04-01\"}"))
+            .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String plans=school+"/fee-plans";
+        String body="""
+            {"yearId":"%s","label":"Year tuition","currency":"INR","lines":[
+                {"label":"Term tuition","amountMinor":300000,"dueOn":"2026-08-01"},
+                {"label":"Lab materials","amountMinor":50000,"dueOn":"2026-09-15"}]}
+            """.formatted(year);
+        mvc.perform(post(plans).with(finance).contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isForbidden());
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) { sql.execute("insert into role_permission values ('"+B+"','"+MANAGER+"','fees.manage')"); }
+        try {
+            mvc.perform(get(plans+"/currencies").with(finance)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.code == 'INR')].currencyMinorDigits").value(org.hamcrest.Matchers.contains(2)))
+                .andExpect(jsonPath("$[?(@.code == 'XXX')]").isEmpty());
+            mvc.perform(post(plans).with(finance).contentType(MediaType.APPLICATION_JSON)
+                .content(body.replace("2026-08-01","2026-05-01"))).andExpect(status().isBadRequest());
+            mvc.perform(post(plans).with(finance).contentType(MediaType.APPLICATION_JSON)
+                .content(body.replace("INR","XXX"))).andExpect(status().isBadRequest());
+            mvc.perform(post(plans).with(finance).contentType(MediaType.APPLICATION_JSON)
+                .content(body.replace("300000","300000.5"))).andExpect(status().isBadRequest());
+            String created=mvc.perform(post(plans).with(finance).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.plan.published").value(false))
+                .andExpect(jsonPath("$.totalMinor").value(350000)).andReturn().getResponse().getContentAsString();
+            String id=new com.fasterxml.jackson.databind.ObjectMapper().readTree(created).get("plan").get("id").asText();
+            String entry=plans+"/"+id;
+            mvc.perform(get(entry).with(other)).andExpect(status().isForbidden());
+            mvc.perform(put(entry+"/publication").with(finance).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"published\":true,\"expectedRevision\":0}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.plan.revision").value(1));
+            mvc.perform(put(entry+"/publication").with(finance).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"published\":false,\"expectedRevision\":0}")).andExpect(status().isConflict());
+            mvc.perform(get(entry).with(finance)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.plan.published").value(true)).andExpect(jsonPath("$.lines.length()").value(2));
+            String student=id(mvc.perform(post(school+"/students").with(finance).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"studentNumber\":\"FEE-QA-1\",\"displayName\":\"Synthetic Billing Student\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String draft=entry+"/draft-invoices/"+student;
+            String request="{\"expectedPlanRevision\":1}";
+            mvc.perform(put(draft).with(finance).contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isForbidden());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) { sql.execute("insert into role_permission values ('"+B+"','"+MANAGER
+                    +"','fees.read'), ('"+B+"','"+MANAGER+"','fees.issue')"); }
+            mvc.perform(put(draft).with(finance).contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isUnprocessableEntity());
+            String currentYear=school+"/academic-years/"+year;
+            String classId=id(mvc.perform(post(currentYear+"/classes").with(finance).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"label\":\"Invoice QA\",\"section\":\"A\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            mvc.perform(put(currentYear+"/students/"+student+"/placement").with(finance).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"classId\":\""+classId+"\"}")).andExpect(status().isOk());
+            mvc.perform(put(draft).with(finance).contentType(MediaType.APPLICATION_JSON).content("{\"expectedPlanRevision\":0}"))
+                .andExpect(status().isConflict());
+            var response=mvc.perform(put(draft).with(finance).contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.invoice.state").value("DRAFT"))
+                .andExpect(jsonPath("$.invoice.currencyMinorDigits").value(2))
+                .andExpect(jsonPath("$.totalMinor").value(350000)).andReturn().getResponse().getContentAsString();
+            String invoice=new com.fasterxml.jackson.databind.ObjectMapper().readTree(response).get("invoice").get("id").asText();
+            mvc.perform(put(draft).with(finance).contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.invoice.id").value(invoice));
+            mvc.perform(get(school+"/fee-invoices/"+invoice).with(other)).andExpect(status().isForbidden());
+            mvc.perform(get(school+"/fee-invoices").with(finance)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1));
+            assertThat(app.queryForObject("select count(*) from fee_invoice",Long.class)).isZero();
+            assertThat(app.queryForObject("select count(*) from fee_plan",Long.class)).isZero();
+            assertThat(app.queryForObject("select count(*) from fee_plan_line",Long.class)).isZero();
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) { sql.execute("delete from role_permission where school_id='"+B
+                    +"' and role_id='"+MANAGER+"' and permission in ('fees.manage','fees.read','fees.issue')"); }
+        }
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }

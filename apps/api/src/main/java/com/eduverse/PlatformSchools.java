@@ -73,7 +73,7 @@ class PlatformProvisioningService {
         "students.read","students.create","students.update","students.guardians.manage","schools.brand.configure",
         "schools.roles.manage","schools.modules.manage","academics.read","academics.manage","academics.class-staff.manage",
         "attendance.read","attendance.manage","admissions.read","admissions.configure","admissions.intake","admissions.transition",
-        "admissions.decide","admissions.enroll","admissions.documents.manage");
+        "admissions.decide","admissions.enroll","admissions.documents.manage","fees.read","fees.manage","fees.issue");
     private final JdbcClient db;
     private final SchoolService schools;
     private final SchoolInvitationService invitations;

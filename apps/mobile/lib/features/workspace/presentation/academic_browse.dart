@@ -8,6 +8,7 @@ class _SchoolTools extends StatelessWidget {
     required this.assigned,
     required this.children,
     required this.admissions,
+    required this.fees,
   });
   final SchoolMembership school;
   final VoidCallback students;
@@ -15,49 +16,60 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback assigned;
   final VoidCallback children;
   final VoidCallback admissions;
+  final VoidCallback fees;
 
   @override
-  Widget build(BuildContext context) => _List(
-    count: school.canReadAdmissions ? 6 : 5,
-    item: (_, i) => switch (i) {
-      0 => _Heading(school.displayName, 'School tools · Read only'),
-      1 => _tool(
+  Widget build(BuildContext context) {
+    final tools = [
+      _Heading(school.displayName, 'School tools · Read only'),
+      _tool(
         icon: Icons.people_outline,
         label: 'Student directory',
         description: 'Browse active student records.',
         allowed: school.canReadStudents,
         open: students,
       ),
-      2 => _tool(
+      _tool(
         icon: Icons.calendar_month_outlined,
         label: 'Academic years and classes',
         description: 'Browse academic years, classes and sections.',
         allowed: school.canReadAcademics,
         open: academics,
       ),
-      3 => _tool(
+      _tool(
         icon: Icons.badge_outlined,
         label: 'My classes',
         description: 'Open classes assigned to your account.',
         allowed: true,
         open: assigned,
       ),
-      4 => _tool(
+      _tool(
         icon: Icons.family_restroom_outlined,
         label: 'My children',
         description: 'See children linked to your account at this school.',
         allowed: true,
         open: children,
       ),
-      _ => _tool(
-        icon: Icons.assignment_outlined,
-        label: 'Admissions cases',
-        description: 'View applicant cases and stage history.',
-        allowed: true,
-        open: admissions,
-      ),
-    },
-  );
+      if (school.canReadAdmissions)
+        _tool(
+          icon: Icons.assignment_outlined,
+          label: 'Admissions cases',
+          description: 'View applicant cases and stage history.',
+          allowed: true,
+          open: admissions,
+        ),
+      if (school.canReadFees)
+        _tool(
+          icon: Icons.receipt_long_outlined,
+          label: 'Fee plans',
+          description:
+              'View draft and published plans and their dues schedules.',
+          allowed: true,
+          open: fees,
+        ),
+    ];
+    return _List(count: tools.length, item: (_, index) => tools[index]);
+  }
 
   Widget _tool({
     required IconData icon,

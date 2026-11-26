@@ -1,0 +1,185 @@
+package com.eduverse;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import java.time.LocalDate;
+import java.util.Currency;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api/v1/schools/{school}/fee-plans")
+class FeePlans {
+    private final FeePlanService plans;
+    FeePlans(FeePlanService plans) { this.plans=plans; }
+
+    @GetMapping
+    List<FeePlanSummary> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
+        return plans.list(SchoolDirectory.subject(jwt),school,limit,after);
+    }
+    @GetMapping("/currencies")
+    List<FeeCurrency> currencies(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school) {
+        return plans.currencies(SchoolDirectory.subject(jwt),school);
+    }
+    @GetMapping("/{id}")
+    FeePlanView read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id) {
+        return plans.read(SchoolDirectory.subject(jwt),school,id);
+    }
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    FeePlanView create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@Valid @RequestBody NewFeePlan body) {
+        try { return plans.create(SchoolDirectory.subject(jwt),school,body); }
+        catch(DuplicateKeyException ignored) { throw new ResponseStatusException(HttpStatus.CONFLICT); }
+    }
+    @PutMapping("/{id}/publication")
+    FeePlanView publish(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id,
+            @Valid @RequestBody FeePublication body) {
+        return plans.publish(SchoolDirectory.subject(jwt),school,id,body);
+    }
+}
+
+record FeePlanSummary(UUID id,UUID yearId,UUID classId,String label,String currency,boolean published,long revision) {
+    @JsonProperty("currencyMinorDigits") public int currencyMinorDigits() { return Currency.getInstance(currency).getDefaultFractionDigits(); }
+}
+record FeeCurrency(String code,int currencyMinorDigits) {}
+record FeePlanView(FeePlanSummary plan,List<FeeLine> lines,long totalMinor) {}
+record FeeLine(@NotBlank @Size(max=100) String label,@NotNull @Min(1) @Max(10000000000L) Long amountMinor,
+               @NotNull LocalDate dueOn) {}
+record NewFeePlan(@NotNull UUID yearId,UUID classId,@NotBlank @Size(max=100) String label,
+                  @NotBlank @Pattern(regexp="^[A-Z]{3}$") String currency,
+                  @NotNull @Size(min=1,max=20) List<@NotNull @Valid FeeLine> lines) {}
+record FeePublication(@NotNull Boolean published,@NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+
+@Service
+class FeePlanService {
+    private static final String SELECT="""
+        select id,year_id,class_id,label,currency,published,revision from fee_plan where school_id=:school
+        """;
+    private final JdbcClient db;
+    private final SchoolService schools;
+    FeePlanService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
+
+    @Transactional
+    List<FeeCurrency> currencies(String actor,UUID school) {
+        readable(actor,school);
+        return Currency.getAvailableCurrencies().stream()
+            .filter(c->c.getDefaultFractionDigits()>=0 && c.getDefaultFractionDigits()<=3)
+            .sorted(java.util.Comparator.comparing(Currency::getCurrencyCode))
+            .map(c->new FeeCurrency(c.getCurrencyCode(),c.getDefaultFractionDigits())).toList();
+    }
+
+    @Transactional
+    List<FeePlanSummary> list(String actor,UUID school,int limit,UUID after) {
+        readable(actor,school);
+        var query=db.sql(SELECT+(after==null?"":" and id>:after")+" order by id limit :limit")
+            .param("school",school).param("limit",limit);
+        if(after!=null) query.param("after",after);
+        return query.query(FeePlanSummary.class).list();
+    }
+
+    @Transactional
+    FeePlanView read(String actor,UUID school,UUID id) {
+        readable(actor,school);
+        return detail(school,id);
+    }
+
+    @Transactional
+    FeePlanView create(String actor,UUID school,NewFeePlan body) {
+        scopes(actor,school);
+        verifyCurrency(body.currency());
+        var year=db.sql("""
+            select id,label,starts_on,ends_on from academic_year where school_id=:school and id=:year
+            """).param("school",school).param("year",body.yearId()).query(AcademicYear.class).optional()
+            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if(body.classId()!=null) {
+            boolean exists=db.sql("""
+                select exists(select 1 from academic_class where school_id=:school and year_id=:year and id=:class)
+                """).param("school",school).param("year",body.yearId()).param("class",body.classId()).query(Boolean.class).single();
+            if(!exists) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        if(body.lines().stream().anyMatch(line->line.dueOn().isBefore(year.startsOn()) || line.dueOn().isAfter(year.endsOn())))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        UUID id=UUID.randomUUID();
+        db.sql("""
+            insert into fee_plan(school_id,id,year_id,class_id,label,currency)
+            values(:school,:id,:year,:class,:label,:currency)
+            """).param("school",school).param("id",id).param("year",body.yearId()).param("class",body.classId())
+            .param("label",body.label().strip()).param("currency",body.currency()).update();
+        for(int i=0;i<body.lines().size();i++) {
+            var line=body.lines().get(i);
+            db.sql("""
+                insert into fee_plan_line(school_id,plan_id,position,label,amount_minor,due_on)
+                values(:school,:id,:position,:label,:amount,:due)
+                """).param("school",school).param("id",id).param("position",i+1)
+                .param("label",line.label().strip()).param("amount",line.amountMinor()).param("due",line.dueOn()).update();
+        }
+        audit(actor,school,id,"fees.plan.created");
+        return detail(school,id);
+    }
+
+    @Transactional
+    FeePlanView publish(String actor,UUID school,UUID id,FeePublication body) {
+        scopes(actor,school);
+        int count=db.sql("""
+            update fee_plan set published=:published,revision=revision+1
+            where school_id=:school and id=:id and revision=:expected
+            """).param("school",school).param("id",id).param("published",body.published())
+            .param("expected",body.expectedRevision()).update();
+        var view=detail(school,id);
+        if(count==0) throw new ResponseStatusException(HttpStatus.CONFLICT);
+        audit(actor,school,id,body.published()?"fees.plan.published":"fees.plan.closed");
+        return view;
+    }
+
+    private FeePlanView detail(UUID school,UUID id) {
+        var summary=db.sql(SELECT+" and id=:id").param("school",school).param("id",id).query(FeePlanSummary.class)
+            .optional().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        var lines=db.sql("""
+            select label,amount_minor,due_on from fee_plan_line
+            where school_id=:school and plan_id=:id order by position
+            """).param("school",school).param("id",id).query(FeeLine.class).list();
+        return new FeePlanView(summary,lines,lines.stream().mapToLong(FeeLine::amountMinor).sum());
+    }
+
+    private void scopes(String actor,UUID school) {
+        schools.require(actor,school,"fees.manage");
+        schools.scope(school);
+    }
+
+    private void readable(String actor,UUID school) {
+        if(!schools.hasPermission(actor,school,"fees.read")&&!schools.hasPermission(actor,school,"fees.manage"))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        schools.scope(school);
+    }
+
+    private void verifyCurrency(String code) {
+        try {
+            int digits=Currency.getInstance(code).getDefaultFractionDigits();
+            if(digits<0 || digits>3) throw new IllegalArgumentException();
+        } catch(IllegalArgumentException invalid) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST); }
+    }
+
+    private void audit(String actor,UUID school,UUID id,String action) {
+        db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id)
+            values(:audit,:school,:actor,:action,:id)
+            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
+            .param("action",action).param("id",id).update();
+    }
+}

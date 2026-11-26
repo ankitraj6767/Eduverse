@@ -13,7 +13,7 @@ class _AdmissionCasesView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) =>
-      _AdmissionsPager<AdmissionCasesPage, AdmissionCaseCursor>(
+      _WorkspacePager<AdmissionCasesPage, AdmissionCaseCursor>(
         load: (after, cancel) => runtime.directory.admissionCases(
           school,
           after: after,
@@ -31,7 +31,7 @@ class _AdmissionCasesView extends StatelessWidget {
               );
             }
             if (index == 1) {
-              return _AdmissionsPageStart(
+              return _WorkspacePageStart(
                 page: page,
                 first: first,
                 label: 'Refresh cases',
@@ -60,7 +60,7 @@ class _AdmissionCasesView extends StatelessWidget {
                 ),
               );
             }
-            return _AdmissionsPageEnd(
+            return _WorkspacePageEnd(
               page: page,
               empty: data.cases.isEmpty
                   ? 'No admissions cases were found on this page.'
@@ -123,7 +123,7 @@ class _AdmissionDetailView extends StatelessWidget {
   @override
   Widget build(
     BuildContext context,
-  ) => _AdmissionsPager<_AdmissionDetailPage, AdmissionHistoryCursor>(
+  ) => _WorkspacePager<_AdmissionDetailPage, AdmissionHistoryCursor>(
     load: _load,
     signOut: runtime.session.signOut,
     errorTitle: 'Admission case could not be loaded',
@@ -164,7 +164,7 @@ class _AdmissionDetailView extends StatelessWidget {
                   'Stage history',
                   'Times shown in this device’s time zone.',
                 ),
-                _AdmissionsPageStart(
+                _WorkspacePageStart(
                   page: page,
                   first: first,
                   label: 'Refresh case',
@@ -191,7 +191,7 @@ class _AdmissionDetailView extends StatelessWidget {
               ),
             );
           }
-          return _AdmissionsPageEnd(
+          return _WorkspacePageEnd(
             page: page,
             empty: history.records.isEmpty
                 ? 'No stage changes were found on this page.'
@@ -201,134 +201,5 @@ class _AdmissionDetailView extends StatelessWidget {
         },
       );
     },
-  );
-}
-
-class _AdmissionsPager<P extends Object, C> extends StatefulWidget {
-  const _AdmissionsPager({
-    required this.load,
-    required this.content,
-    required this.signOut,
-    required this.errorTitle,
-  });
-  final Future<P> Function(C? after, CancelToken cancel) load;
-  final Widget Function(
-    P data,
-    int page,
-    VoidCallback first,
-    ValueChanged<C> next,
-  )
-  content;
-  final VoidCallback signOut;
-  final String errorTitle;
-
-  @override
-  State<_AdmissionsPager<P, C>> createState() => _AdmissionsPagerState<P, C>();
-}
-
-class _AdmissionsPagerState<P extends Object, C>
-    extends State<_AdmissionsPager<P, C>> {
-  CancelToken? _request;
-  late Future<(P?, Object?)> _result;
-  C? _after;
-  int _page = 1;
-
-  @override
-  void initState() {
-    super.initState();
-    _start(null, 1);
-  }
-
-  void _start(C? after, int page) {
-    _request?.cancel();
-    final cancel = _request = CancelToken();
-    _after = after;
-    _page = page;
-    // Observe errors immediately; a fast rejection can otherwise arrive before
-    // the next frame re-attaches FutureBuilder to this request.
-    _result = Future<P>.sync(() => widget.load(after, cancel))
-        .then<(P?, Object?)>(
-          (data) => (data, null),
-          onError: (Object error, StackTrace _) => (null, error),
-        );
-  }
-
-  @override
-  void dispose() {
-    _request?.cancel();
-    _after = null;
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => FutureBuilder(
-    future: _result,
-    builder: (_, snapshot) {
-      if (snapshot.connectionState != ConnectionState.done) {
-        return const _Busy();
-      }
-      final (data, error) = snapshot.requireData;
-      if (error != null) {
-        return Semantics(
-          liveRegion: true,
-          child: _ErrorNotice(
-            error,
-            retry: () => setState(() => _start(_after, _page)),
-            signOut: widget.signOut,
-            unavailableTitle: widget.errorTitle,
-          ),
-        );
-      }
-      return KeyedSubtree(
-        key: ValueKey(_page),
-        child: widget.content(
-          data!,
-          _page,
-          () => setState(() => _start(null, 1)),
-          (after) => setState(() => _start(after, _page + 1)),
-        ),
-      );
-    },
-  );
-}
-
-class _AdmissionsPageStart extends StatelessWidget {
-  const _AdmissionsPageStart({
-    required this.page,
-    required this.first,
-    required this.label,
-  });
-  final int page;
-  final VoidCallback first;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) => Align(
-    alignment: AlignmentDirectional.centerStart,
-    child: OutlinedButton(
-      onPressed: first,
-      child: Text(page == 1 ? label : 'Return to first page'),
-    ),
-  );
-}
-
-class _AdmissionsPageEnd extends StatelessWidget {
-  const _AdmissionsPageEnd({
-    required this.page,
-    required this.empty,
-    required this.onNext,
-  });
-  final int page;
-  final String? empty;
-  final VoidCallback? onNext;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Semantics(liveRegion: true, child: Text(empty ?? 'Page $page')),
-      if (onNext != null)
-        FilledButton(onPressed: onNext, child: const Text('Next page')),
-    ],
   );
 }

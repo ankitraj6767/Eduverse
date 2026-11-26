@@ -1347,6 +1347,158 @@ paths:
               schema: {type: array, items: {$ref: '#/components/schemas/AdmissionAnswer'}}
         '403': {description: Admissions read permission required}
         '404': {description: No application answers for this case}
+  /api/v1/schools/{school}/fee-plans:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listSchoolFeePlans
+      description: Requires fees.read or fees.manage.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Page of school fee plans, ordered by ID
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/FeePlanSummary'}}
+        '403': {description: School fee plan access required}
+    post:
+      operationId: createSchoolFeePlan
+      security: [{bearerAuth: []}]
+      description: Requires fees.manage. Creates an unpublished plan; no bills or charges are issued.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FeePlanInput'}
+      responses:
+        '201':
+          description: New plan and totals expressed in integer minor units
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FeePlanView'}
+        '400': {description: Invalid amounts, currency, or academic-year dates}
+        '403': {description: Fee plan management permission required}
+        '404': {description: Academic year or class not found in this school}
+        '409': {description: The plan label already exists in this school year}
+  /api/v1/schools/{school}/fee-plans/{id}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readSchoolFeePlan
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Fee plan, installments and total in minor currency units
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FeePlanView'}
+        '403': {description: School fee plan access required}
+        '404': {description: Fee plan not found}
+  /api/v1/schools/{school}/fee-plans/{id}/publication:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: changeFeePlanPublication
+      description: Requires fees.manage. Controls whether this immutable schedule is usable by staff; does not issue charges.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [published, expectedRevision], properties: {published: {type: boolean}, expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}}}
+      responses:
+        '200':
+          description: Updated plan publication
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FeePlanView'}
+        '400': {description: Invalid input}
+        '403': {description: Fee plan management permission required}
+        '404': {description: Fee plan not found}
+        '409': {description: Stale plan revision}
+  /api/v1/schools/{school}/fee-invoices:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listFeeInvoiceDrafts
+      description: Requires fees.read. Returns draft metadata only.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Fee invoice drafts ordered by ID
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/FeeDraftSummary'}}
+        '403': {description: Fees read permission required}
+  /api/v1/schools/{school}/fee-invoices/{id}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readFeeInvoiceDraft
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Draft and immutable installment snapshot
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FeeDraft'}
+        '403': {description: Fees read permission required}
+        '404': {description: Draft not found in this school}
+  /api/v1/schools/{school}/fee-plans/{plan}/draft-invoices/{student}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: plan, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: generateFeeInvoiceDraft
+      description: Requires fees.read and fees.issue. Draft is created once for a student placed in the applicable year and class. No amount is charged or sent.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [expectedPlanRevision], properties: {expectedPlanRevision: {type: integer, minimum: 0, maximum: 9007199254740991}}}
+      responses:
+        '200':
+          description: A newly generated or previously existing draft
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FeeDraft'}
+        '400': {description: Invalid input}
+        '403': {description: Fees read and invoice draft permission required}
+        '404': {description: Fee plan not found in this school}
+        '409': {description: The supplied fee plan revision is stale}
+        '422': {description: Fee plan is not published or student has no applicable placement}
+  /api/v1/schools/{school}/fee-plans/currencies:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listSupportedFeeCurrencies
+      description: Requires fees.read or fees.manage. Uses the same currency precision metadata as the fee plan validator.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Supported currency codes ordered alphabetically
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [code, currencyMinorDigits]
+                  properties:
+                    code: {type: string, pattern: '^[A-Z]{3}$'}
+                    currencyMinorDigits: {type: integer, minimum: 0, maximum: 3}
+        '403': {description: School fee plan access required}
 components:
   requestBodies:
     RoleMembership:
@@ -1361,6 +1513,60 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    FeeDraftSummary:
+      type: object
+      required: [id, planId, studentId, reference, currency, currencyMinorDigits, state, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        planId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid}
+        reference: {type: string, maxLength: 40}
+        currency: {type: string, pattern: '^[A-Z]{3}$'}
+        currencyMinorDigits: {type: integer, minimum: 0, maximum: 3}
+        state: {type: string, const: DRAFT}
+        createdAt: {type: string, format: date-time}
+    FeeDraft:
+      type: object
+      required: [invoice, lines, totalMinor]
+      properties:
+        invoice: {$ref: '#/components/schemas/FeeDraftSummary'}
+        lines: {type: array, items: {$ref: '#/components/schemas/FeePlanLine'}}
+        totalMinor: {type: integer, minimum: 1, maximum: 200000000000}
+    FeePlanLine:
+      type: object
+      required: [label, amountMinor, dueOn]
+      properties:
+        label: {type: string, minLength: 1, maxLength: 100}
+        amountMinor: {type: integer, minimum: 1, maximum: 10000000000}
+        dueOn: {type: string, format: date}
+    FeePlanSummary:
+      type: object
+      required: [id, yearId, classId, label, currency, currencyMinorDigits, published, revision]
+      properties:
+        id: {type: string, format: uuid}
+        yearId: {type: string, format: uuid}
+        classId: {type: [string, 'null'], format: uuid}
+        label: {type: string, maxLength: 100}
+        currency: {type: string, pattern: '^[A-Z]{3}$'}
+        currencyMinorDigits: {type: integer, minimum: 0, maximum: 3}
+        published: {type: boolean}
+        revision: {type: integer, minimum: 0, maximum: 9007199254740991}
+    FeePlanInput:
+      type: object
+      required: [yearId, label, currency, lines]
+      properties:
+        yearId: {type: string, format: uuid}
+        classId: {type: [string, 'null'], format: uuid}
+        label: {type: string, minLength: 1, maxLength: 100}
+        currency: {type: string, pattern: '^[A-Z]{3}$'}
+        lines: {type: array, minItems: 1, maxItems: 20, items: {$ref: '#/components/schemas/FeePlanLine'}}
+    FeePlanView:
+      type: object
+      required: [plan, lines, totalMinor]
+      properties:
+        plan: {$ref: '#/components/schemas/FeePlanSummary'}
+        lines: {type: array, items: {$ref: '#/components/schemas/FeePlanLine'}}
+        totalMinor: {type: integer, minimum: 1, maximum: 200000000000}
     AdmissionAnswer:
       type: object
       required: [label, selected]

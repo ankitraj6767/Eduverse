@@ -12,11 +12,20 @@ part 'admissions_view.dart';
 part 'assigned_classes_view.dart';
 part 'assigned_timetable_view.dart';
 part 'class_attendance_view.dart';
+part 'fee_plans_view.dart';
 part 'my_children_view.dart';
 part 'paged_students.dart';
 part 'school_invite_form.dart';
+part 'workspace_pager.dart';
 
-enum _WorkspaceArea { students, academics, assigned, children, admissions }
+enum _WorkspaceArea {
+  students,
+  academics,
+  assigned,
+  children,
+  admissions,
+  fees,
+}
 
 class WorkspaceScreen extends ConsumerWidget {
   const WorkspaceScreen({super.key});
@@ -90,6 +99,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   bool _showTimetable = false;
   AssignedTimetableTerm? _timetableTerm;
   AdmissionCaseLink? _admission;
+  FeePlanLink? _feePlan;
   _ClassTool? _classTool;
   bool _showInvite = false;
   bool _inviteAccepted = false;
@@ -156,6 +166,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _load();
       } else if (_admission != null) {
         _admission = null;
+      } else if (_feePlan != null) {
+        _feePlan = null;
       } else if (_timetableTerm != null) {
         _timetableTerm = null;
       } else if (_showTimetable) {
@@ -276,6 +288,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   runtime: widget.runtime,
                 ),
                 _WorkspaceArea.admissions => _admissionsPage(school),
+                _WorkspaceArea.fees => _feesPage(school),
                 null => _SchoolTools(
                   school: school,
                   students: () =>
@@ -288,6 +301,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.children),
                   admissions: () =>
                       setState(() => _area = _WorkspaceArea.admissions),
+                  fees: () => setState(() => _area = _WorkspaceArea.fees),
                 ),
               },
       ),
@@ -305,6 +319,24 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       );
     }
     return _AdmissionDetailView(
+      key: ObjectKey(selected),
+      school: school,
+      runtime: widget.runtime,
+      selection: selected,
+    );
+  }
+
+  Widget _feesPage(SchoolMembership school) {
+    final selected = _feePlan;
+    if (selected == null) {
+      return _FeePlansView(
+        key: ValueKey(('fee-plans', school.id)),
+        school: school,
+        runtime: widget.runtime,
+        select: (item) => setState(() => _feePlan = item),
+      );
+    }
+    return _FeePlanDetailView(
       key: ObjectKey(selected),
       school: school,
       runtime: widget.runtime,

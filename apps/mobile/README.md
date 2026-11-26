@@ -146,6 +146,19 @@ session and privacy epoch. Leaving or backgrounding the workspace cancels
 requests and removes private rows. No case creation, editing, public
 application, or enrollment actions are available in this screen.
 
+### School fee plans
+
+The private school workspace shows **Fee plans** only for effective `fees.read`
+or `fees.manage`. The screen reads the school-scoped V22
+`GET /api/v1/schools/{schoolId}/fee-plans` (50 at a time) and
+`GET /api/v1/schools/{schoolId}/fee-plans/{planId}`. It labels draft/unpublished
+and published plans, shows planned dues dates as school calendar dates, and
+formats totals and dues exactly from integer minor units with the server's
+`currencyMinorDigits`. A planned amount is not a student balance or a bill.
+This screen does not query students, invoices or payments, and cannot publish
+plans, issue charges, or collect money. School changes, leaving the screen,
+and locking the workspace cancel its outstanding reads.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

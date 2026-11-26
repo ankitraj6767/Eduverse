@@ -2,11 +2,13 @@ import 'package:dio/dio.dart';
 
 import '../../schools/domain/school_brand.dart';
 import '../auth/workspace_session.dart';
+import 'fee_currency.dart';
 
 part 'admissions_cases.dart';
 part 'assigned_classes.dart';
 part 'assigned_timetable.dart';
 part 'class_attendance.dart';
+part 'fee_plans.dart';
 part 'linked_children.dart';
 part 'school_invitation.dart';
 
@@ -58,6 +60,8 @@ class SchoolMembership {
   final Set<String> permissions;
 
   bool get canReadAdmissions => permissions.contains('admissions.read');
+  bool get canReadFees =>
+      permissions.contains('fees.read') || permissions.contains('fees.manage');
   bool get canReadStudents => permissions.contains('students.read');
   bool get canReadAcademics => permissions.contains('academics.read');
   bool get canReadRosters => canReadAcademics && canReadStudents;
@@ -190,6 +194,7 @@ class SchoolDirectory {
   SchoolDirectory(this._dio, this._session);
   final Object _assignmentAuthority = Object();
   final Object _admissionsAuthority = Object();
+  final Object _feeAuthority = Object();
   final Object _childrenAuthority = Object();
   final Dio _dio;
   final WorkspaceSession _session;

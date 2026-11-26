@@ -1,4 +1,7 @@
 spring:
+  jackson:
+    deserialization:
+      accept-float-as-int: false
   datasource:
     url: ${EDU_DB_URL}
     username: ${EDU_DB_USER}
