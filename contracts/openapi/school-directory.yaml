@@ -1044,6 +1044,72 @@ paths:
         '403': {description: Academic management authority required}
         '404': {description: School year not found}
         '409': {description: Duplicate term label or subject code within the year}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/timetable-terms:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: cls, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listTimetableTerms
+      description: Requires academic read permission or active assignment to this class.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Up to 100 terms available for this exact class
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/AcademicTerm'}}
+        '401': {description: Authentication required}
+        '403': {description: Class timetable access required}
+        '404': {description: Class not found in this year}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/terms/{term}/timetable:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: cls, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: term, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listClassTimetable
+      description: Requires academic read permission or active assignment to this class.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Recurring weekly periods in local school time, ordered by weekday and time
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/TimetablePeriod'}}
+        '401': {description: Authentication required}
+        '403': {description: Class timetable access required}
+        '404': {description: Class or term not found in this year}
+    post:
+      operationId: createTimetablePeriod
+      description: Requires academics.manage. Optional teacher must be actively assigned to the class. Clash checks cover the class, teacher and normalized room across overlapping terms.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subjectId, weekday, startsAt, endsAt]
+              properties:
+                subjectId: {type: string, format: uuid}
+                weekday: {type: integer, minimum: 1, maximum: 7, description: ISO weekday; Monday is 1}
+                startsAt: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+                endsAt: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+                room: {type: [string, 'null'], maxLength: 100}
+                teacherSubject: {type: [string, 'null'], maxLength: 255}
+      responses:
+        '201':
+          description: Audited class period
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TimetablePeriod'}
+        '400': {description: Invalid times or input}
+        '401': {description: Authentication required}
+        '403': {description: Academic management permission required}
+        '404': {description: Class, term, subject or active teacher assignment not found}
+        '409': {description: Class, teacher or room has a conflicting period}
 components:
   requestBodies:
     RoleMembership:
@@ -1058,6 +1124,18 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    TimetablePeriod:
+      type: object
+      required: [id, subjectId, subjectCode, subjectLabel, weekday, startsAt, endsAt, room]
+      properties:
+        id: {type: string, format: uuid}
+        subjectId: {type: string, format: uuid}
+        subjectCode: {type: string, maxLength: 24}
+        subjectLabel: {type: string, maxLength: 100}
+        weekday: {type: integer, minimum: 1, maximum: 7}
+        startsAt: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+        endsAt: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+        room: {type: [string, 'null'], maxLength: 100}
     AcademicTerm:
       type: object
       required: [id, label, startsOn, endsOn]

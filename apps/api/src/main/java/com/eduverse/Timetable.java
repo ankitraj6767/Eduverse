@@ -1,0 +1,171 @@
+package com.eduverse;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import java.time.LocalTime;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api/v1/schools/{school}/academic-years/{year}/classes/{cls}")
+class Timetable {
+    private final TimetableService service;
+    Timetable(TimetableService service) { this.service=service; }
+
+    @GetMapping("/timetable-terms")
+    List<AcademicTerm> terms(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+            @PathVariable UUID cls) {
+        return service.terms(SchoolDirectory.subject(jwt),school,year,cls);
+    }
+
+    @GetMapping("/terms/{term}/timetable")
+    List<TimetablePeriod> periods(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+            @PathVariable UUID cls,@PathVariable UUID term) {
+        return service.periods(SchoolDirectory.subject(jwt),school,year,cls,term);
+    }
+
+    @PostMapping("/terms/{term}/timetable")
+    @ResponseStatus(HttpStatus.CREATED)
+    TimetablePeriod schedule(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+            @PathVariable UUID cls,@PathVariable UUID term,@Valid @RequestBody SchedulePeriod input) {
+        return service.schedule(SchoolDirectory.subject(jwt),school,year,cls,term,input);
+    }
+}
+
+record TimetablePeriod(UUID id,UUID subjectId,String subjectCode,String subjectLabel,int weekday,
+                       String startsAt,String endsAt,String room) {}
+record SchedulePeriod(@NotNull UUID subjectId,@NotNull @Min(1) @Max(7) Integer weekday,
+                      @NotBlank @Pattern(regexp="^([01][0-9]|2[0-3]):[0-5][0-9]$") String startsAt,
+                      @NotBlank @Pattern(regexp="^([01][0-9]|2[0-3]):[0-5][0-9]$") String endsAt,
+                      @Size(max=100) String room,@Size(max=255) String teacherSubject) {}
+
+@Service
+class TimetableService {
+    private final JdbcClient db;
+    private final SchoolService schools;
+    private final ClassStaffService staff;
+
+    TimetableService(JdbcClient db,SchoolService schools,ClassStaffService staff) {
+        this.db=db; this.schools=schools; this.staff=staff;
+    }
+
+    @Transactional
+    List<AcademicTerm> terms(String actor,UUID school,UUID year,UUID cls) {
+        allowRead(actor,school,year,cls);
+        boolean exists=db.sql("""
+            select exists(select 1 from academic_class where school_id=:school and year_id=:year and id=:class)
+            """).param("school",school).param("year",year).param("class",cls).query(Boolean.class).single();
+        if (!exists) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return db.sql("""
+            select id,label,starts_on,ends_on from academic_term where school_id=:school and year_id=:year
+            order by starts_on,id limit 100
+            """).param("school",school).param("year",year).query(AcademicTerm.class).list();
+    }
+
+    @Transactional
+    List<TimetablePeriod> periods(String actor,UUID school,UUID year,UUID cls,UUID term) {
+        allowRead(actor,school,year,cls);
+        validateScope(school,year,cls,term);
+        return scoped("""
+            select p.id,p.subject_id,s.code,s.label,p.weekday,p.starts_minute,p.ends_minute,p.room
+            from class_timetable_period p
+            join academic_subject s on s.school_id=p.school_id and s.year_id=p.year_id and s.id=p.subject_id
+            where p.school_id=:school and p.year_id=:year and p.class_id=:class and p.term_id=:term
+            order by p.weekday,p.starts_minute,p.id limit 500
+            """,school,year,cls,term).query((r,n)->new TimetablePeriod(r.getObject("id",UUID.class),
+            r.getObject("subject_id",UUID.class),r.getString("code"),r.getString("label"),r.getInt("weekday"),
+            clock(r.getInt("starts_minute")),clock(r.getInt("ends_minute")),r.getString("room"))).list();
+    }
+
+    @Transactional
+    TimetablePeriod schedule(String actor,UUID school,UUID year,UUID cls,UUID term,SchedulePeriod input) {
+        schools.require(actor,school,"academics.manage");
+        schools.scope(school);
+        var window=validateScope(school,year,cls,term);
+        int start=minutes(input.startsAt()), end=minutes(input.endsAt()), weekday=input.weekday();
+        if (end<=start) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        var subject=db.sql("""
+            select id,code,label from academic_subject where school_id=:school and year_id=:year and id=:subject
+            """).param("school",school).param("year",year).param("subject",input.subjectId())
+            .query(AcademicSubject.class).optional().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        String teacher=input.teacherSubject()==null || input.teacherSubject().isBlank()?null:input.teacherSubject();
+        String room=input.room()==null || input.room().isBlank()?null:input.room().strip();
+        String roomKey=room==null?null:room.toLowerCase(Locale.ROOT);
+        if (roomKey!=null && roomKey.length()>100) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        if (teacher!=null) {
+            ClassStaffService.scopedLock(db,school,year,cls,teacher,true);
+            if (!staff.assigned(teacher,school,year,cls,false)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        periodLock(school,weekday,"class:"+cls);
+        if (teacher!=null) periodLock(school,weekday,"teacher:"+teacher);
+        if (roomKey!=null) periodLock(school,weekday,"room:"+roomKey);
+        boolean conflict=db.sql("""
+            select exists(select 1 from class_timetable_period p
+                join academic_term t on t.school_id=p.school_id and t.year_id=p.year_id and t.id=p.term_id
+                where p.school_id=:school and p.weekday=:weekday
+                    and p.starts_minute<:ends and p.ends_minute>:starts
+                    and t.starts_on<=:term_ends and t.ends_on>=:term_starts
+                    and (p.class_id=:class or p.teacher_subject=:teacher or p.room_key=:room))
+            """).param("school",school).param("weekday",weekday).param("starts",start).param("ends",end)
+            .param("term_starts",window.startsOn()).param("term_ends",window.endsOn()).param("class",cls)
+            .param("teacher",teacher).param("room",roomKey).query(Boolean.class).single();
+        if (conflict) throw new ResponseStatusException(HttpStatus.CONFLICT,"Timetable clash");
+        UUID id=UUID.randomUUID();
+        scoped("""
+            insert into class_timetable_period(school_id,year_id,class_id,term_id,id,subject_id,
+                teacher_subject,room,room_key,weekday,starts_minute,ends_minute)
+            values(:school,:year,:class,:term,:id,:subject,:teacher,:room,:room_key,:weekday,:starts,:ends)
+            """,school,year,cls,term).param("id",id).param("subject",subject.id()).param("teacher",teacher)
+            .param("room",room).param("room_key",roomKey).param("weekday",weekday).param("starts",start).param("ends",end).update();
+        db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
+            values(:audit,:school,:actor,'academic.timetable.period-created',:id,:class)
+            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
+            .param("id",id).param("class",cls).update();
+        return new TimetablePeriod(id,subject.id(),subject.code(),subject.label(),weekday,input.startsAt(),input.endsAt(),room);
+    }
+
+    private void allowRead(String actor,UUID school,UUID year,UUID cls) {
+        schools.scope(school);
+        if (!schools.hasPermission(actor,school,"academics.read")) {
+            if (!staff.assigned(actor,school,year,cls,false)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            ClassStaffService.scopedLock(db,school,year,cls,actor,true);
+            if (!staff.assigned(actor,school,year,cls,false)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+    }
+
+    private AcademicTerm validateScope(UUID school,UUID year,UUID cls,UUID term) {
+        return scoped("""
+            select t.id,t.label,t.starts_on,t.ends_on from academic_term t
+            join academic_class c on c.school_id=t.school_id and c.year_id=t.year_id
+            where t.school_id=:school and t.year_id=:year and t.id=:term and c.id=:class
+            """,school,year,cls,term).query(AcademicTerm.class).optional()
+            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    private JdbcClient.StatementSpec scoped(String sql,UUID school,UUID year,UUID cls,UUID term) {
+        return db.sql(sql).param("school",school).param("year",year).param("class",cls).param("term",term);
+    }
+
+    private void periodLock(UUID school,int weekday,String resource) {
+        db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as timetable_lock")
+            .param("key","eduverse:timetable:"+school+":"+weekday+":"+resource).query(Integer.class).single();
+    }
+
+    private static int minutes(String value) { return LocalTime.parse(value).toSecondOfDay()/60; }
+    private static String clock(int minute) { return String.format(Locale.ROOT,"%02d:%02d",minute/60,minute%60); }
+}

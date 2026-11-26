@@ -944,6 +944,76 @@ class SchoolDirectoryTest {
         assertThat(app.queryForObject("select count(*) from academic_subject",Long.class)).isZero();
     }
 
+    @Test
+    void timetableRejectsClassTeacherAndRoomClashesButAcceptsAdjacentPeriods() throws Exception {
+        var admin=jwt().jwt(j->j.subject("academics-manager"));
+        var teacher=jwt().jwt(j->j.subject("timetable-teacher"));
+        String school="/api/v1/schools/"+B, years=school+"/academic-years";
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var s=c.createStatement()) {
+            s.execute("""
+                insert into school_membership(school_id,subject) values ('%s','timetable-teacher');
+                insert into role_permission values ('%s','%s','academics.class-staff.manage'),('%s','%s','attendance.read');
+                """.formatted(B,B,MANAGER,B,MANAGER));
+        }
+        try {
+            String year=id(mvc.perform(post(years).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"label\":\"Timetable pilot\",\"startsOn\":\"2026-06-01\",\"endsOn\":\"2027-03-30\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String yearPath=years+"/"+year;
+            String term=id(mvc.perform(post(yearPath+"/terms").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"label\":\"Term test\",\"startsOn\":\"2026-06-04\",\"endsOn\":\"2026-10-14\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String subject=id(mvc.perform(post(yearPath+"/subjects").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"SCI-01\",\"label\":\"Science\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            var classes=new java.util.ArrayList<String>();
+            for(String section : new String[]{"A","B","C"}) {
+                String cls=id(mvc.perform(post(yearPath+"/classes").with(admin).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"label\":\"Grade Test\",\"section\":\""+section+"\"}"))
+                    .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+                classes.add(yearPath+"/classes/"+cls);
+                if(!section.equals("C")) mvc.perform(put(classes.getLast()+"/staff").with(admin).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"subject\":\"timetable-teacher\",\"canMarkAttendance\":false}")).andExpect(status().isNoContent());
+            }
+            String suffix="/terms/"+term+"/timetable", first=classes.get(0)+suffix, second=classes.get(1)+suffix;
+            String period="""
+                {"subjectId":"%s","weekday":1,"startsAt":"09:00","endsAt":"09:50",
+                 "room":"Lab 1","teacherSubject":"timetable-teacher"}
+                """.formatted(subject);
+            mvc.perform(post(first).with(admin).contentType(MediaType.APPLICATION_JSON).content(period))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.subjectLabel").value("Science"));
+            mvc.perform(post(first).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(period.replace("Lab 1","Lab 3").replace(",\"teacherSubject\":\"timetable-teacher\"","")))
+                .andExpect(status().isConflict());
+            mvc.perform(post(second).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(period.replace("Lab 1","Lab 3"))).andExpect(status().isConflict());
+            mvc.perform(post(second).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(period.replace("Lab 1","lab 1").replace(",\"teacherSubject\":\"timetable-teacher\"","")))
+                .andExpect(status().isConflict());
+            mvc.perform(post(second).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(period.replace("09:50","10:30").replace("09:00","09:50"))).andExpect(status().isCreated());
+            mvc.perform(get(classes.get(0)+"/timetable-terms").with(teacher))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(term));
+            mvc.perform(get(classes.get(2)+"/timetable-terms").with(teacher)).andExpect(status().isForbidden());
+            mvc.perform(get(first).with(teacher)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].startsAt").value("09:00"))
+                .andExpect(jsonPath("$[0].teacherSubject").doesNotExist());
+            mvc.perform(get(classes.get(2)+suffix).with(teacher)).andExpect(status().isForbidden());
+            mvc.perform(post(first).with(teacher).contentType(MediaType.APPLICATION_JSON).content(period))
+                .andExpect(status().isForbidden());
+            assertThat(app.queryForObject("select count(*) from class_timetable_period",Long.class)).isZero();
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var s=c.createStatement()) {
+                s.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER
+                    +"' and permission in ('academics.class-staff.manage','attendance.read')");
+            }
+        }
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }
