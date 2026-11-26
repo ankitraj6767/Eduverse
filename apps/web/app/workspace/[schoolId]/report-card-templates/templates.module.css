@@ -1,0 +1,13 @@
+.layout { display:grid; gap:1.25rem; min-width:0; }
+.panel { min-width:0; overflow-wrap:anywhere; }
+.form,.sections { display:grid; gap:.8rem; min-width:0; }
+.sections { list-style:none; padding:0; margin:0; }
+.part { padding:.85rem; border:1px solid var(--line); border-radius:.75rem; display:grid; gap:.5rem; min-width:0; }
+.buttons { display:flex; flex-wrap:wrap; gap:.5rem; }
+.form label:not(:has(input[type=checkbox])) { display:grid; gap:.3rem; min-width:0; }
+.form h3,.part p { margin:0; }
+.form input:not([type=checkbox]) { color:inherit; font:inherit; min-width:0; width:100%; border:1px solid var(--line); border-radius:.6rem; padding:.65rem; background:var(--paper,white); }
+.form .hint { margin:0; }
+@media(min-width:960px) {
+  .columns { grid-template-columns:minmax(0,1fr) minmax(0,1.12fr); align-items:start; }
+}

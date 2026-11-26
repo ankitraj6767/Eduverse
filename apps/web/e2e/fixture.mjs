@@ -182,6 +182,15 @@ const fixtureMarkExams = [
 const placements = new Map([[seedYear + ':f4140406-c255-4030-832e-9e09760a5dbc', seedGrade]]);
 const attendanceMarks = new Map();
 const accessToken = 'synthetic-fixture-bearer';
+const reportTemplateConfigure = 'reports.cards.template';
+const reportTemplateDraft = 'reports.cards.draft';
+const reportTemplateReaderSchool = 'aedaaa5e-cb2c-47e0-9c6c-c343b3f74d79';
+const fixtureReportTemplates = new Map([
+  [school, [{ id: '3a2bb9ea-cce1-49d2-aa2e-050935ee0b37', key: 'midyear', label: 'Fixture midyear', version: 1,
+    sections: [{ kind: 'EXAM_RESULTS', heading: 'Original exam summary' }] }]],
+  [reportTemplateReaderSchool, [{ id: '0a048d1f-e61c-4119-b10d-dc7f45701116', key: 'draft-only', label: 'Fixture draft-only template', version: 1,
+    sections: [{ kind: 'TEACHER_REMARKS', heading: 'Teacher notes' }] }]],
+]);
 const platformToken = 'synthetic-platform-fixture-bearer';
 const studentToken = 'synthetic-student-fixture-bearer';
 const studentAssignments = [
@@ -433,7 +442,7 @@ const requestHandler = async (request, response) => {
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-classes') return json(200, []);
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [reportTemplateConfigure, 'fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
     { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },
@@ -444,6 +453,7 @@ const requestHandler = async (request, response) => {
     { id: examReadSchool, slug: 'fixture-exam-read', displayName: 'Fixture Exam Reader School', permissions: [examRead] },
     { id: examManageSchool, slug: 'fixture-exam-manage', displayName: 'Fixture Exam Manager School', permissions: [examManage] },
     { id: disabledExamSchool, slug: 'fixture-exam-disabled', displayName: 'Fixture Exams Disabled School', permissions: ['academics.read', examManage] },
+    { id: reportTemplateReaderSchool, slug: 'fixture-report-template-reader', displayName: 'Fixture Report Template Reader School', permissions: [reportTemplateDraft] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', 'academics.read', management] },
   ]);
   const gradingScaleRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/exam-grading-scales(?:\/([0-9a-f-]+))?$/);
@@ -945,6 +955,32 @@ const requestHandler = async (request, response) => {
     const record = { id: crypto.randomUUID(), yearId, label, section };
     classes.set(record.id, record);
     return json(201, record);
+  }
+  const reportRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/report-card-templates(?:\/([0-9a-f-]+))?$/);
+  if (reportRoute) {
+    const [, tenant, id] = reportRoute;
+    const rows = fixtureReportTemplates.get(tenant);
+    if (!rows) return json(403, {});
+    if (request.method === 'GET' && id) {
+      const record = rows.find((item) => item.id === id);
+      return record ? json(200, record) : json(404, {});
+    }
+    if (request.method === 'GET' && !id) {
+      const latest = rows.filter((item) => !rows.some((other) => other.key === item.key && other.version > item.version));
+      const after = path.searchParams.get('after') || '';
+      const limit = Number(path.searchParams.get('limit') || '50');
+      return json(200, latest.filter(({ id: key }) => key > after).sort((a, b) => a.id.localeCompare(b.id))
+        .slice(0, limit).map(({ sections, ...entry }) => entry));
+    }
+    if (request.method !== 'POST' || id) return json(405, {});
+    if (tenant !== school) return json(403, {});
+    const { key, label, expectedVersion, sections } = JSON.parse(await read(request));
+    if (!key || !label || !Array.isArray(sections)) return json(400, {});
+    const current = Math.max(0, ...rows.filter((row) => row.key === key).map((row) => row.version));
+    if (current !== expectedVersion) return json(409, {});
+    const version = { id: crypto.randomUUID(), key, label, version: current + 1, sections };
+    rows.push(version);
+    return json(201, version);
   }
   const schoolMembers = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/members$/);
   if (schoolMembers) {
