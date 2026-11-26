@@ -2161,6 +2161,42 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ReleasedExamMark'}
         '404': {description: No matching visible record}
+  /api/v1/schools/{school}/exam-mark-sessions:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listScopedExamMarkSessions
+      description: Examination managers see school sessions. Other mark operators see only their explicitly assigned classes.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Authorized sessions, with null maximum points until the immutable policy is defined
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/ExamMarkSchedule'}}
+        '403': {description: Mark workflow not authorized or module disabled}
+  /api/v1/schools/{school}/exam-sessions/{exam}/mark-roster:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: exam, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listExamMarkRoster
+      description: Requires a mark-workflow capability and exact class or school examination scope. Does not return student record numbers or marks.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Minimal roster for the exact examination class
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/ExamMarkRosterEntry'}}
+        '403': {description: No mark-workflow capability or module disabled}
+        '404': {description: Session is absent or outside the authorized scope}
 components:
   requestBodies:
     RoleMembership:
@@ -2553,6 +2589,24 @@ components:
             subjectId: {type: string, format: uuid}
             state: {type: string, enum: [DRAFT, PUBLISHED, CANCELLED]}
             revision: {type: integer, minimum: 0, maximum: 9007199254740991}
+    ExamMarkSchedule:
+      type: object
+      required: [id, title, examOn, classLabel, section, subjectLabel, state, maximumPoints]
+      properties:
+        id: {type: string, format: uuid}
+        title: {type: string, maxLength: 140}
+        examOn: {type: string, format: date}
+        classLabel: {type: string}
+        section: {type: string}
+        subjectLabel: {type: string}
+        state: {type: string, enum: [DRAFT, PUBLISHED, CANCELLED]}
+        maximumPoints: {type: [number, 'null'], minimum: 0.01, maximum: 999999.99, multipleOf: 0.01}
+    ExamMarkRosterEntry:
+      type: object
+      required: [studentId, studentName]
+      properties:
+        studentId: {type: string, format: uuid}
+        studentName: {type: string, maxLength: 160}
     ExamMarkPolicy:
       type: object
       required: [maximumPoints]

@@ -3,6 +3,8 @@ package com.eduverse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -20,6 +22,20 @@ import org.springframework.web.server.ResponseStatusException;
 class ExamMarks {
     private final ExamMarkService marks;
     ExamMarks(ExamMarkService marks) { this.marks=marks; }
+
+    @GetMapping("/exam-mark-sessions")
+    ResponseEntity<List<ExamMarkSchedule>> schedules(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(marks.schedules(SchoolDirectory.subject(jwt),school,limit,after));
+    }
+
+    @GetMapping("/exam-sessions/{exam}/mark-roster")
+    ResponseEntity<List<ExamMarkRosterEntry>> roster(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID exam,
+            @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(marks.roster(SchoolDirectory.subject(jwt),school,exam,limit,after));
+    }
 
     @PostMapping("/exam-sessions/{exam}/mark-policy")
     @ResponseStatus(HttpStatus.CREATED)
@@ -67,6 +83,10 @@ record ExamMarkView(long revision,long version,Long approvedVersion,Long release
                     String status,BigDecimal points,BigDecimal maximumPoints) {}
 record ReleasedExamMark(long version,String status,BigDecimal points,BigDecimal maximumPoints) {}
 record ExamMarkSession(UUID yearId,UUID classId,String state) {}
+record ExamMarkSchedule(UUID id,String title,LocalDate examOn,String classLabel,String section,
+                        String subjectLabel,String state,BigDecimal maximumPoints) {}
+record ExamMarkRosterEntry(UUID studentId,String studentName) {}
+
 
 @Service
 class ExamMarkService {
@@ -80,6 +100,43 @@ class ExamMarkService {
 
     ExamMarkService(JdbcClient db,SchoolService schools,ClassStaffService staff) {
         this.db=db; this.schools=schools; this.staff=staff;
+    }
+
+    @Transactional
+    List<ExamMarkSchedule> schedules(String actor,UUID school,int limit,UUID after) {
+        schools.scope(school);
+        SchoolModuleService.lock(db,school,"exams",true);
+        boolean manager=schools.hasPermission(actor,school,MANAGE);
+        if(!manager) checkPermission(actor,school,null);
+        var sql="""
+            select e.id,e.title,e.exam_on,c.label as class_label,c.section,subject.label as subject_label,
+                e.state,policy.maximum_points
+            from exam_session e
+            join academic_class c on c.school_id=e.school_id and c.year_id=e.year_id and c.id=e.class_id
+            join academic_subject subject on subject.school_id=e.school_id and subject.year_id=e.year_id and subject.id=e.subject_id
+            left join exam_mark_policy policy on policy.school_id=e.school_id and policy.exam_id=e.id
+            where e.school_id=:school
+                and (:manager or exists (select 1 from class_staff a where a.school_id=e.school_id and a.year_id=e.year_id
+                    and a.class_id=e.class_id and a.subject=:actor))
+            """;
+        var query=db.sql(sql+(after==null?"":" and e.id>:after")+" order by e.id limit :limit")
+            .param("school",school).param("actor",actor).param("manager",manager).param("limit",limit);
+        if(after!=null) query.param("after",after);
+        return query.query(ExamMarkSchedule.class).list();
+    }
+
+    @Transactional
+    List<ExamMarkRosterEntry> roster(String actor,UUID school,UUID exam,int limit,UUID after) {
+        var session=authorize(actor,school,exam,null);
+        var sql="""
+            select s.id as student_id,s.display_name as student_name from student_placement p
+            join student s on s.school_id=p.school_id and s.id=p.student_id
+            where p.school_id=:school and p.year_id=:year and p.class_id=:class
+            """;
+        var query=db.sql(sql+(after==null?"":" and s.id>:after")+" order by s.id limit :limit")
+            .param("school",school).param("year",session.yearId()).param("class",session.classId()).param("limit",limit);
+        if(after!=null) query.param("after",after);
+        return query.query(ExamMarkRosterEntry.class).list();
     }
 
     @Transactional

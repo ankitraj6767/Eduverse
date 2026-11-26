@@ -1647,6 +1647,11 @@ class SchoolDirectoryTest {
         String mark=prefix+"/students/"+student+"/mark";
         String familyResult=school+"/my-exams/"+exam+"/children/"+student+"/result";
         String scored="{\"status\":\"SCORED\",\"points\":77.50,\"expectedRevision\":0}";
+        String exams=school+"/exam-mark-sessions", roster=prefix+"/mark-roster";
+        mvc.perform(get(exams).with(entry)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(get(roster).with(entry)).andExpect(status().isNotFound());
+        mvc.perform(get(exams).with(family)).andExpect(status().isForbidden());
+        mvc.perform(get(roster).with(family)).andExpect(status().isForbidden());
         mvc.perform(put(mark).with(entry).contentType(MediaType.APPLICATION_JSON).content(scored))
             .andExpect(status().isNotFound());
         try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
@@ -1655,12 +1660,22 @@ class SchoolDirectoryTest {
             assign.setObject(1,B); assign.setObject(2,UUID.fromString(year)); assign.setObject(3,UUID.fromString(cls));
             assign.executeUpdate();
         }
+        mvc.perform(get(exams).with(entry)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(exam))
+            .andExpect(jsonPath("$[0].maximumPoints").isEmpty()).andExpect(header().string("Cache-Control","no-store"));
+        mvc.perform(get(exams).with(entry).param("after",exam)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(get(roster).with(entry)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].studentId").value(student)).andExpect(jsonPath("$[0].studentName").value("Synthetic Exam Learner"))
+            .andExpect(jsonPath("$[0].studentNumber").doesNotExist());
+        mvc.perform(get(roster).with(entry).param("after",student)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(get(roster.replace(exam,otherExam)).with(entry)).andExpect(status().isNotFound());
         mvc.perform(post(prefix+"/mark-policy").with(entry).contentType(MediaType.APPLICATION_JSON)
             .content("{\"maximumPoints\":100}")).andExpect(status().isForbidden());
         mvc.perform(post(prefix+"/mark-policy").with(admin).contentType(MediaType.APPLICATION_JSON)
             .content("{\"maximumPoints\":100}")).andExpect(status().isCreated());
         mvc.perform(post(prefix+"/mark-policy").with(admin).contentType(MediaType.APPLICATION_JSON)
             .content("{\"maximumPoints\":90}")).andExpect(status().isConflict());
+        mvc.perform(get(exams).with(entry)).andExpect(status().isOk()).andExpect(jsonPath("$[0].maximumPoints").value(100));
         mvc.perform(put(mark).with(entry).contentType(MediaType.APPLICATION_JSON)
             .content(scored.replace("77.50","101"))).andExpect(status().isBadRequest());
         mvc.perform(put(mark).with(entry).contentType(MediaType.APPLICATION_JSON)
