@@ -2460,6 +2460,134 @@ class SchoolDirectoryTest {
     }
 
     @Test
+    void conferencesReserveOnlyAnEligibleLinkedChildWithNoDelivery() throws Exception {
+        var broad=jwt().jwt(j->j.subject("academics-manager"));
+        var teacher=jwt().jwt(j->j.subject("conference-fixture-teacher"));
+        var guardian=jwt().jwt(j->j.subject("conference-fixture-guardian"));
+        var second=jwt().jwt(j->j.subject("conference-fixture-other-guardian"));
+        String school="/api/v1/schools/"+B, family=school+"/my-conferences";
+        mvc.perform(get(school+"/conference-capabilities").with(broad)).andExpect(status().isForbidden());
+        UUID year=UUID.randomUUID(), cls=UUID.randomUUID(), other=UUID.randomUUID(), learner=UUID.randomUUID(), role=UUID.randomUUID();
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("""
+                insert into role_permission values ('%1$s','%2$s','conferences.slots.manage');
+                insert into school_module_setting(school_id,module_key,enabled,revision) values ('%1$s','conferences',true,1);
+                insert into school_membership(school_id,subject) values
+                    ('%1$s','conference-fixture-teacher'),('%1$s','conference-fixture-guardian'),('%1$s','conference-fixture-other-guardian');
+                insert into school_role(school_id,id,label) values ('%1$s','%7$s','Synthetic Conference Teacher');
+                insert into role_permission values ('%1$s','%7$s','conferences.slots.assigned');
+                insert into membership_role values ('%1$s','conference-fixture-teacher','%7$s');
+                insert into academic_year(school_id,id,label,starts_on,ends_on) values
+                  ('%1$s','%3$s','Synthetic conference year',current_date-5,current_date+90);
+                insert into academic_class(school_id,year_id,id,label,section) values
+                  ('%1$s','%3$s','%4$s','Synthetic conference cohort','A'),('%1$s','%3$s','%5$s','Synthetic other conference cohort','B');
+                insert into class_staff values ('%1$s','%3$s','%4$s','conference-fixture-teacher',false);
+                insert into student(school_id,id,student_number,display_name) values ('%1$s','%6$s','ZZ-CONFERENCE-STUDENT','Synthetic Conference Learner');
+                insert into student_placement(school_id,year_id,student_id,class_id) values ('%1$s','%3$s','%6$s','%4$s');
+                insert into guardian_relationship(school_id,student_id,subject) values
+                   ('%1$s','%6$s','conference-fixture-guardian'),('%1$s','%6$s','conference-fixture-other-guardian');
+                """.formatted(B,MANAGER,year,cls,other,learner,role));
+        }
+        try {
+            String tz=app.queryForObject("select timezone from school where id=?",String.class,B);
+            var zone=java.time.ZoneId.of(tz);
+            var date=java.time.LocalDate.now(zone).plusDays(1);
+            var start=date.atTime(9,0).atZone(zone).toOffsetDateTime();
+            var end=start.plusMinutes(20);
+            String base=school+"/academic-years/"+year+"/classes/"+cls+"/conference-slots";
+            String otherBase=school+"/academic-years/"+year+"/classes/"+other+"/conference-slots";
+            String exact=family+"/children/"+learner;
+            String body="""
+                {"facilitatorLabel":"Fictional Teacher","label":"Synthetic coursework meeting","startsAt":"%s","endsAt":"%s"}
+                """.formatted(start,end);
+            mvc.perform(get(family+"/capabilities").with(guardian)).andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(true));
+            mvc.perform(get(school+"/conference-capabilities").with(teacher)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.canPlanForOthers").value(false)).andExpect(jsonPath("$.timezone").value(tz));
+            mvc.perform(post(otherBase).with(teacher).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isForbidden());
+            if(!start.getOffset().equals(java.time.ZoneOffset.UTC)) {
+                mvc.perform(post(base).with(teacher).contentType(MediaType.APPLICATION_JSON)
+                    .content(body.replace(start.toString(),start.withOffsetSameInstant(java.time.ZoneOffset.UTC).toString())))
+                    .andExpect(status().isBadRequest());
+            }
+            String id=id(mvc.perform(post(base).with(teacher).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.reserved").value(false)).andReturn().getResponse().getContentAsString());
+            mvc.perform(post(base).with(teacher).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict());
+            mvc.perform(get(exact+"/slots").with(guardian)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$[0].id").value(id)).andExpect(jsonPath("$[0].facilitatorSubject").doesNotExist())
+                .andExpect(jsonPath("$[0].localStart").value("09:00")).andExpect(jsonPath("$[0].localEnd").value("09:20"))
+                .andExpect(jsonPath("$[0].serviceOn").value(date.toString()));
+            mvc.perform(get(exact.replace(learner.toString(),UUID.randomUUID().toString())+"/slots").with(guardian))
+                .andExpect(status().isNotFound());
+            String bookingUrl=exact+"/slots/"+id+"/reservation";
+            String booking=id(mvc.perform(post(bookingUrl).with(guardian)).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.active").value(true)).andExpect(jsonPath("$.canCancel").value(true))
+                .andExpect(jsonPath("$.guardianSubject").doesNotExist())
+                .andReturn().getResponse().getContentAsString());
+            mvc.perform(post(bookingUrl).with(guardian)).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(booking));
+            mvc.perform(post(bookingUrl).with(second)).andExpect(status().isConflict());
+            mvc.perform(get(exact+"/slots").with(second)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(get(exact+"/reservations").with(second)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            String cancelSlot="""
+                {"expectedRevision":0}
+                """;
+            mvc.perform(put(base+"/"+id+"/cancel").with(teacher).contentType(MediaType.APPLICATION_JSON).content(cancelSlot))
+                .andExpect(status().isConflict());
+            String cancel=exact+"/reservations/"+booking+"/cancel";
+            mvc.perform(put(cancel).with(second)).andExpect(status().isNotFound());
+            mvc.perform(put(cancel).with(guardian)).andExpect(status().isOk()).andExpect(jsonPath("$.active").value(false))
+                .andExpect(jsonPath("$.canCancel").value(false));
+            mvc.perform(put(cancel).with(guardian)).andExpect(status().isOk()).andExpect(jsonPath("$.active").value(false))
+                .andExpect(jsonPath("$.canCancel").value(false));
+            String laterBody=body.replace(start.toString(),start.plusHours(2).toString())
+                .replace(end.toString(),end.plusHours(2).toString());
+            String later=id(mvc.perform(post(base).with(teacher).contentType(MediaType.APPLICATION_JSON).content(laterBody))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String laterUrl=exact+"/slots/"+later+"/reservation";
+            try(var workers=java.util.concurrent.Executors.newFixedThreadPool(2)) {
+                var gate=new java.util.concurrent.CountDownLatch(1);
+                var one=workers.submit(()->{gate.await();return mvc.perform(post(laterUrl).with(guardian)).andReturn().getResponse().getStatus();});
+                var two=workers.submit(()->{gate.await();return mvc.perform(post(laterUrl).with(second)).andReturn().getResponse().getStatus();});
+                gate.countDown();
+                assertThat(java.util.List.of(one.get(6,java.util.concurrent.TimeUnit.SECONDS),two.get(6,java.util.concurrent.TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(201,409);
+            }
+            String replacement=id(mvc.perform(post(bookingUrl).with(second)).andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString());
+            assertThat(replacement).isNotEqualTo(booking);
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("update guardian_relationship set revoked_at=now() where school_id='"+B+"' and subject='conference-fixture-other-guardian'");
+            }
+            mvc.perform(put(exact+"/reservations/"+replacement+"/cancel").with(second)).andExpect(status().isNotFound());
+            String staffRelease=base+"/"+id+"/release-reservation";
+            mvc.perform(put(staffRelease).with(teacher).contentType(MediaType.APPLICATION_JSON).content(cancelSlot.replace(":0",":3")))
+                .andExpect(status().isForbidden());
+            mvc.perform(put(staffRelease).with(broad).contentType(MediaType.APPLICATION_JSON).content(cancelSlot.replace(":0",":1")))
+                .andExpect(status().isConflict());
+            mvc.perform(put(staffRelease).with(broad).contentType(MediaType.APPLICATION_JSON).content(cancelSlot.replace(":0",":3")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.reserved").value(false))
+                .andExpect(jsonPath("$.revision").value(4));
+            mvc.perform(get(exact+"/reservations").with(second)).andExpect(status().isNotFound());
+            mvc.perform(put(base+"/"+id+"/cancel").with(broad).contentType(MediaType.APPLICATION_JSON).content(cancelSlot.replace(":0",":4")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("CANCELLED"));
+            mvc.perform(post(bookingUrl).with(guardian)).andExpect(status().isConflict());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("update guardian_relationship set revoked_at=now() where school_id='"+B+"' and subject='conference-fixture-guardian'");
+            }
+            mvc.perform(get(exact+"/reservations").with(guardian)).andExpect(status().isNotFound());
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("delete from school_module_setting where school_id='"+B+"' and module_key='conferences'");
+                sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission='conferences.slots.manage'");
+            }
+        }
+    }
+
+    @Test
     void hostelAllocationsExposeOnlyTheExactCurrentPrivateBed() throws Exception {
         var manager=jwt().jwt(j->j.subject("academics-manager"));
         var self=jwt().jwt(j->j.subject("hostel-fixture-learner"));

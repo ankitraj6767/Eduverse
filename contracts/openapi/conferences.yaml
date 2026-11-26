@@ -1,0 +1,669 @@
+openapi: 3.1.0
+info:
+  title: Eduverse class conferences and guardian reservations
+  version: 0.1.0
+  description: Default-off, in-app only. Authorized school staff plan school-local
+    slots, and guardians may reserve an exact place for an actively linked child.
+    No external calendar event, SMS, email, video meeting or shared private notes
+    are created.
+paths:
+  /api/v1/schools/{school}/conference-capabilities:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readStaffConferenceCapability
+      summary: Read school-local timezone and exact staff permission
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConferenceCapabilities'
+        '400':
+          description: Malformed IDs, revision, duration or school-local time offset
+        '401':
+          description: Authentication required
+        '403':
+          description: School module disabled or action not authorized
+        '404':
+          description: Exact school, class, link, slot or reservation unavailable
+        '409':
+          description: Overlapping or occupied slot, stale revision, past slot or
+            invalid state
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/conference-slots:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: year
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: cls
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readClassConferenceSlots
+      summary: Read authorized slots in the exact class
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StaffConferenceSlot'
+        '400':
+          description: Malformed IDs, revision, duration or school-local time offset
+        '401':
+          description: Authentication required
+        '403':
+          description: School module disabled or action not authorized
+        '404':
+          description: Exact school, class, link, slot or reservation unavailable
+        '409':
+          description: Overlapping or occupied slot, stale revision, past slot or
+            invalid state
+      parameters:
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 40
+      - name: after
+        in: query
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: planClassConferenceSlot
+      summary: Plan a nonoverlapping 10–60-minute school-local slot for an eligible
+        facilitator; no invitations sent
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffConferenceSlot'
+        '400':
+          description: Malformed IDs, revision, duration or school-local time offset
+        '401':
+          description: Authentication required
+        '403':
+          description: School module disabled or action not authorized
+        '404':
+          description: Exact school, class, link, slot or reservation unavailable
+        '409':
+          description: Overlapping or occupied slot, stale revision, past slot or
+            invalid state
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewConferenceSlot'
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/conference-slots/{slot}/cancel:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: year
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: cls
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: slot
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    put:
+      operationId: cancelClassConferenceSlot
+      summary: Cancel the exact upcoming unreserved slot revision
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffConferenceSlot'
+        '400':
+          description: Malformed IDs, revision, duration or school-local time offset
+        '401':
+          description: Authentication required
+        '403':
+          description: School module disabled or action not authorized
+        '404':
+          description: Exact school, class, link, slot or reservation unavailable
+        '409':
+          description: Overlapping or occupied slot, stale revision, past slot or
+            invalid state
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelConferenceSlot'
+  /api/v1/schools/{school}/my-conferences/capabilities:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readMemberConferenceCapability
+      summary: Read module availability as an active school member
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberConferenceCapability'
+        '400':
+          description: Malformed IDs, revision, duration or school-local time offset
+        '401':
+          description: Authentication required
+        '403':
+          description: School module disabled or action not authorized
+        '404':
+          description: Exact school, class, link, slot or reservation unavailable
+        '409':
+          description: Overlapping or occupied slot, stale revision, past slot or
+            invalid state
+  /api/v1/schools/{school}/my-conferences/children/{child}/slots:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: child
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: listExactChildBookableSlots
+      summary: Read upcoming available slots for one currently linked and exactly
+        placed child
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MemberConferenceSlot'
+        '400':
+          description: Malformed IDs, revision, duration or school-local time offset
+        '401':
+          description: Authentication required
+        '403':
+          description: School module disabled or action not authorized
+        '404':
+          description: Exact school, class, link, slot or reservation unavailable
+        '409':
+          description: Overlapping or occupied slot, stale revision, past slot or
+            invalid state
+      parameters:
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 40
+      - name: after
+        in: query
+        schema:
+          type: string
+          format: uuid
+  /api/v1/schools/{school}/my-conferences/children/{child}/reservations:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: child
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: listExactChildReservations
+      summary: Read only this guardian’s own active child reservations
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MemberConferenceBooking'
+        '400':
+          description: Malformed IDs, revision, duration or school-local time offset
+        '401':
+          description: Authentication required
+        '403':
+          description: School module disabled or action not authorized
+        '404':
+          description: Exact school, class, link, slot or reservation unavailable
+        '409':
+          description: Overlapping or occupied slot, stale revision, past slot or
+            invalid state
+      parameters:
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 40
+      - name: after
+        in: query
+        schema:
+          type: string
+          format: uuid
+  /api/v1/schools/{school}/my-conferences/children/{child}/slots/{slot}/reservation:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: child
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: slot
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      operationId: bookExactChildConference
+      summary: Reserve one open slot for an exact linked child, without double-booking
+        a guardian or child
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberConferenceBooking'
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberConferenceBooking'
+        '400':
+          description: Malformed IDs, revision, duration or school-local time offset
+        '401':
+          description: Authentication required
+        '403':
+          description: School module disabled or action not authorized
+        '404':
+          description: Exact school, class, link, slot or reservation unavailable
+        '409':
+          description: Overlapping or occupied slot, stale revision, past slot or
+            invalid state
+  /api/v1/schools/{school}/my-conferences/children/{child}/reservations/{booking}/cancel:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: child
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: booking
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    put:
+      operationId: cancelOwnExactChildConference
+      summary: Idempotently cancel this guardian’s exact upcoming reservation
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberConferenceBooking'
+        '400':
+          description: Malformed IDs, revision, duration or school-local time offset
+        '401':
+          description: Authentication required
+        '403':
+          description: School module disabled or action not authorized
+        '404':
+          description: Exact school, class, link, slot or reservation unavailable
+        '409':
+          description: Overlapping or occupied slot, stale revision, past slot or
+            invalid state
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/conference-slots/{slot}/release-reservation:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: year
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: cls
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: slot
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    put:
+      operationId: releaseReviewedConferenceReservation
+      summary: Broad staff may release exactly the current reviewed reservation revision,
+        without sending notifications
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffConferenceSlot'
+        '400':
+          description: Malformed IDs, revision, duration or school-local time offset
+        '401':
+          description: Authentication required
+        '403':
+          description: School module disabled or action not authorized
+        '404':
+          description: Exact school, class, link, slot or reservation unavailable
+        '409':
+          description: Overlapping or occupied slot, stale revision, past slot or
+            invalid state
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelConferenceSlot'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ConferenceCapabilities:
+      type: object
+      additionalProperties: false
+      required:
+      - canPlanForOthers
+      - timezone
+      properties:
+        canPlanForOthers:
+          type: boolean
+        timezone:
+          type: string
+    MemberConferenceCapability:
+      type: object
+      additionalProperties: false
+      required:
+      - enabled
+      properties:
+        enabled:
+          type: boolean
+    StaffConferenceSlot:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - label
+      - facilitatorLabel
+      - startsAt
+      - endsAt
+      - state
+      - revision
+      - reserved
+      - timezone
+      properties:
+        id:
+          type: string
+          format: uuid
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        facilitatorLabel:
+          type: string
+          minLength: 1
+          maxLength: 120
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        state:
+          type: string
+          enum:
+          - OPEN
+          - CANCELLED
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        reserved:
+          type: boolean
+        timezone:
+          type: string
+    MemberConferenceSlot:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - label
+      - facilitatorLabel
+      - startsAt
+      - endsAt
+      - timezone
+      - serviceOn
+      - localStart
+      - localEnd
+      properties:
+        id:
+          type: string
+          format: uuid
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        facilitatorLabel:
+          type: string
+          minLength: 1
+          maxLength: 120
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        timezone:
+          type: string
+        serviceOn:
+          type: string
+          format: date
+        localStart:
+          type: string
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+        localEnd:
+          type: string
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+    MemberConferenceBooking:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - label
+      - facilitatorLabel
+      - startsAt
+      - endsAt
+      - timezone
+      - active
+      - serviceOn
+      - localStart
+      - localEnd
+      - canCancel
+      properties:
+        id:
+          type: string
+          format: uuid
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        facilitatorLabel:
+          type: string
+          minLength: 1
+          maxLength: 120
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        timezone:
+          type: string
+        active:
+          type: boolean
+        serviceOn:
+          type: string
+          format: date
+        localStart:
+          type: string
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+        localEnd:
+          type: string
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+        canCancel:
+          type: boolean
+          description: Active and still upcoming according to the server; rechecked
+            at mutation
+    NewConferenceSlot:
+      type: object
+      additionalProperties: false
+      required:
+      - facilitatorLabel
+      - label
+      - startsAt
+      - endsAt
+      properties:
+        facilitatorSubject:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          maxLength: 255
+        facilitatorLabel:
+          type: string
+          minLength: 1
+          maxLength: 120
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+    CancelConferenceSlot:
+      type: object
+      additionalProperties: false
+      required:
+      - expectedRevision
+      properties:
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
