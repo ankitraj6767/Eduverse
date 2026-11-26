@@ -204,6 +204,11 @@ const reportDrafts = new Map();
 const reportPublishPermission = 'reports.cards.publish';
 const reportPublisherSchool = 'f275342e-e3ad-4d50-b0f1-ddde456f0471';
 const reportApproverSchool = '83f862d2-5911-448f-8d11-c2d0f3cbaf83';
+const reportScheduleStudent = '1deba9b5-0382-4d04-afbb-49377920e00f';
+const reportScheduleReview = { reviewRevision: 1, approvedVersion: 2, releasedVersion: null };
+let reportSchedulingEnabled = false;
+let reviewSchedule = null;
+const reportScheduleCalls = { availability: 0, detailCalls: 0, writeCalls: [] };
 const reportReviewStudent = 'daf6859c-c5c8-4414-a29f-30c1fce67bd7';
 let currentReportSources = true;
 const reportReviewPutCalls = [];
@@ -315,6 +320,15 @@ const requestHandler = async (request, response) => {
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
   if (path.pathname === '/health/report-card-drafts') return json(200, reportDraftRequests);
+  if (path.pathname === '/health/report-card-schedules') {
+    if (request.method === 'GET') return json(200, reportScheduleCalls);
+    if (request.method !== 'POST') return json(405, {});
+    const { enabled, block } = JSON.parse(await read(request));
+    if (typeof enabled === 'boolean') reportSchedulingEnabled = enabled;
+    if (block && reviewSchedule?.state === 'PENDING') reviewSchedule = { ...reviewSchedule, state: 'BLOCKED',
+      processedAt: new Date().toISOString(), scheduleRevision: reviewSchedule.scheduleRevision + 1 };
+    return json(200, { enabled: reportSchedulingEnabled });
+  }
   if (path.pathname === '/health/report-card-review') {
     if (request.method === 'GET') return json(200, { putCalls: reportReviewPutCalls });
     if (request.method !== 'POST') return json(405, {});
@@ -1007,11 +1021,36 @@ const requestHandler = async (request, response) => {
     calendarPeriods.push(added);
     return json(201, added);
   }
+  const cardSchedule = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/terms\/([0-9a-f-]+)\/students\/([0-9a-f-]+)\/report-card\/schedule(?:\/(availability|cancel))?$/);
+  if (cardSchedule) {
+    const [, tenant, year, term, student, kind] = cardSchedule;
+    if (kind === 'availability') reportScheduleCalls.availability++;
+    else reportScheduleCalls.detailCalls++;
+    if (!reportSchedulingEnabled || tenant !== school || year !== seedYear || term !== draftTerms.id || student !== reportScheduleStudent)
+      return json(404, {});
+    response.setHeader('Cache-Control', 'no-store');
+    if (kind === 'availability') return request.method === 'GET' ? json(200, { enabled: true }) : json(405, {});
+    if (request.method === 'GET' && !kind) return reviewSchedule ? json(200, reviewSchedule) : json(404, {});
+    if (request.method !== 'PUT') return json(405, {});
+    const input = JSON.parse(await read(request));
+    reportScheduleCalls.writeCalls.push({ intent: kind === 'cancel' ? 'cancel' : 'save', ...input });
+    if (input.expectedScheduleRevision !== (reviewSchedule?.scheduleRevision ?? 0)) return json(409, {});
+    if (kind === 'cancel') {
+      if (reviewSchedule?.state !== 'PENDING') return json(409, {});
+      reviewSchedule = { ...reviewSchedule, scheduleRevision: input.expectedScheduleRevision + 1, state: 'CANCELLED', processedAt: new Date().toISOString() };
+    } else {
+      if (input.version !== 2 || input.expectedReviewRevision !== reportScheduleReview.reviewRevision) return json(409, {});
+      reviewSchedule = { scheduleRevision: input.expectedScheduleRevision + 1, cardVersion: input.version,
+        publishAt: input.publishAt, state: 'PENDING', processedAt: null };
+    }
+    return json(200, reviewSchedule);
+  }
   const cardReview = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/terms\/([0-9a-f-]+)\/students\/([0-9a-f-]+)\/report-card\/review$/);
   if (cardReview) {
     const [, tenant, year, term, student] = cardReview;
-    const review = reportReviewStates.get(tenant);
-    if (!review || year !== (tenant === instructorSchool ? instructorYear : seedYear) || term !== draftTerms.id || student !== reportReviewStudent)
+    const scheduledStudent = tenant === school && student === reportScheduleStudent;
+    const review = scheduledStudent ? reportScheduleReview : reportReviewStates.get(tenant);
+    if (!review || year !== (tenant === instructorSchool ? instructorYear : seedYear) || term !== draftTerms.id || (!scheduledStudent && student !== reportReviewStudent))
       return json(404, {});
     const current = { id: 'e38c7013-2664-4151-af44-dabb2cba94e4', templateId: draftTemplate.id, cardRevision: 2, version: 2,
       content: { studentName: 'Synthetic review learner', classLabel: 'Grade 1', section: 'A', termLabel: draftTerms.termLabel,

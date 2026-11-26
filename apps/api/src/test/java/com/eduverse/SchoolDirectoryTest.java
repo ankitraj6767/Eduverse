@@ -313,8 +313,9 @@ class SchoolDirectoryTest {
             System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
             var s=c.createStatement()) {
             s.execute("""
-                insert into role_permission values ('%s','%s','attendance.read'),('%s','%s','attendance.manage')
-                """.formatted(B,MANAGER,B,MANAGER));
+                insert into role_permission values ('%1$s','%2$s','attendance.read'),('%1$s','%2$s','attendance.manage'),
+                    ('%1$s','%2$s','attendance.corrections.decide')
+                """.formatted(B,MANAGER));
         }
         try {
             mvc.perform(put(roster+"/"+student).with(admin).contentType(MediaType.APPLICATION_JSON).content(body))
@@ -362,13 +363,74 @@ class SchoolDirectoryTest {
                 rs.next();
                 assertThat(rs.getLong(1)).isEqualTo(2);
             }
+            verifyAttendanceCorrections(roster,student,year,cohort,admin);
         } finally {
             try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
                 System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
                 var s=c.createStatement()) {
-                s.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission in ('attendance.read','attendance.manage')");
+                s.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission in ('attendance.read','attendance.manage','attendance.corrections.decide')");
             }
         }
+    }
+
+    private void verifyAttendanceCorrections(String date,String student,String year,String cls,
+            org.springframework.test.web.servlet.request.RequestPostProcessor admin) throws Exception {
+        var teacher=jwt().jwt(j->j.subject("attendance-correction-teacher"));
+        var outsider=jwt().jwt(j->j.subject("writer"));
+        String requests=date+"/corrections";
+        String request="""
+            {"studentId":"%s","expectedMarkRevision":2,"requestedStatus":"LATE","reason":"Synthetic bell timing correction"}
+            """.formatted(student);
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("""
+                insert into school_membership(school_id,subject) values ('%1$s','attendance-correction-teacher');
+                insert into school_role(school_id,id,label) values ('%1$s','2f414279-7a31-4ef6-940a-fbbff843a53b','Synthetic attendance correction');
+                insert into role_permission values ('%1$s','2f414279-7a31-4ef6-940a-fbbff843a53b','attendance.corrections.request'),
+                    ('%1$s','2f414279-7a31-4ef6-940a-fbbff843a53b','attendance.corrections.decide');
+                insert into membership_role values ('%1$s','attendance-correction-teacher','2f414279-7a31-4ef6-940a-fbbff843a53b');
+                """.formatted(B));
+        }
+        mvc.perform(post(requests).with(teacher).contentType(MediaType.APPLICATION_JSON).content(request)).andExpect(status().isForbidden());
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.prepareStatement("insert into class_staff values (?,?,?,'attendance-correction-teacher',true)")) {
+            sql.setObject(1,B);sql.setObject(2,UUID.fromString(year));sql.setObject(3,UUID.fromString(cls));sql.executeUpdate();
+        }
+        mvc.perform(get(requests).with(outsider)).andExpect(status().isForbidden());
+        mvc.perform(post(requests).with(teacher).contentType(MediaType.APPLICATION_JSON)
+            .content(request.replace("Revision\":2","Revision\":1"))).andExpect(status().isConflict());
+        String first=id(mvc.perform(post(requests).with(teacher).contentType(MediaType.APPLICATION_JSON)
+            .content(request)).andExpect(status().isCreated()).andExpect(jsonPath("$.state").value("PENDING"))
+            .andExpect(jsonPath("$.canDecide").value(false)).andReturn().getResponse().getContentAsString());
+        mvc.perform(post(requests).with(teacher).contentType(MediaType.APPLICATION_JSON)
+            .content(request)).andExpect(status().isConflict());
+        mvc.perform(get(date).with(admin)).andExpect(jsonPath("$[0].status").value("EXCUSED"))
+            .andExpect(jsonPath("$[0].revision").value(2));
+        String approval="{\"expectedRevision\":0,\"decision\":\"APPROVE\",\"reason\":\"Synthetic reviewed decision\"}";
+        mvc.perform(put(requests+"/"+first+"/decision").with(teacher).contentType(MediaType.APPLICATION_JSON)
+            .content(approval)).andExpect(status().isForbidden());
+        mvc.perform(get(requests).with(admin)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$[0].canDecide").value(true)).andExpect(jsonPath("$[0].requestSubject").doesNotExist());
+        mvc.perform(put(requests+"/"+first+"/decision").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(approval)).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("APPROVED"));
+        mvc.perform(put(requests+"/"+first+"/decision").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(approval)).andExpect(status().isConflict());
+        mvc.perform(get(date).with(admin)).andExpect(jsonPath("$[0].status").value("LATE"))
+            .andExpect(jsonPath("$[0].revision").value(3));
+        String second=id(mvc.perform(post(requests).with(teacher).contentType(MediaType.APPLICATION_JSON)
+            .content(request.replace("Revision\":2","Revision\":3").replace("LATE","PRESENT")))
+            .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        mvc.perform(put(date+"/"+student).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"status\":\"ABSENT\",\"expectedRevision\":3}")).andExpect(status().isOk());
+        mvc.perform(put(requests+"/"+second+"/decision").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(approval)).andExpect(status().isConflict());
+        mvc.perform(put(requests+"/"+second+"/decision").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(approval.replace("APPROVE","REJECT"))).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("REJECTED"));
+        mvc.perform(get(date).with(admin)).andExpect(jsonPath("$[0].status").value("ABSENT"))
+            .andExpect(jsonPath("$[0].revision").value(4));
+        assertThat(app.queryForObject("select count(*) from attendance_correction",Long.class)).isZero();
     }
 
     @Test

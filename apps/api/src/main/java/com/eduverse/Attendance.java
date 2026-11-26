@@ -139,6 +139,10 @@ class AttendanceService {
         SchoolModuleService.lock(db,school,"attendance",true);
         ClassStaffService.scopedLock(db,school,year,classId,actor,true);
         if (!canAccess(actor,school,year,classId,write,named)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        validateWindow(school,year,classId,date,write);
+    }
+
+    void validateWindow(UUID school,UUID year,UUID classId,LocalDate date,boolean write) {
         var window=db.sql("""
             select y.starts_on,y.ends_on,s.timezone from academic_class c
             join academic_year y on y.school_id=c.school_id and y.id=c.year_id

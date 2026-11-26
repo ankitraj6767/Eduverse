@@ -2623,6 +2623,74 @@ paths:
         '403': {description: Separate report publication capability required}
         '404': {description: Not visible or scheduling is disabled}
         '409': {description: Stale revision, unapproved version or invalid transition}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/attendance/{date}/corrections:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: cls, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: date, required: true, schema: {type: string, format: date}}
+    get:
+      operationId: listAttendanceCorrections
+      description: Decision makers see exact class requests. Request-only staff see only their own requests.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact scoped correction record or private page
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/AttendanceCorrectionView'}}
+        '400': {description: Invalid reason, date, state or revision}
+        '403': {description: Not authorized or module disabled}
+        '404': {description: Exact class or record not found}
+        '409': {description: Active request exists, mark is stale or already decided}
+    post:
+      operationId: requestAttendanceCorrection
+      description: Records a request against an existing attendance revision. Does not change the official mark.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RequestAttendanceCorrection'}
+      responses:
+        '201':
+          description: Exact scoped correction record or private page
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AttendanceCorrectionView'}
+        '400': {description: Invalid reason, date, state or revision}
+        '403': {description: Not authorized or module disabled}
+        '404': {description: Exact class or record not found}
+        '409': {description: Active request exists, mark is stale or already decided}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/attendance/{date}/corrections/{id}/decision:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: cls, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: date, required: true, schema: {type: string, format: date}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: decideAttendanceCorrection
+      description: Requires a separate authorized decision maker. Approval changes the mark only if the original revision is still current.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DecideAttendanceCorrection'}
+      responses:
+        '200':
+          description: Exact scoped correction record or private page
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AttendanceCorrectionView'}
+        '400': {description: Invalid reason, date, state or revision}
+        '403': {description: Not authorized or module disabled}
+        '404': {description: Exact class or record not found}
+        '409': {description: Active request exists, mark is stale or already decided}
 components:
   requestBodies:
     RoleMembership:
@@ -3114,6 +3182,35 @@ components:
         termLabel: {type: string}
         startsOn: {type: string, format: date}
         endsOn: {type: string, format: date}
+    RequestAttendanceCorrection:
+      type: object
+      required: [studentId, expectedMarkRevision, requestedStatus, reason]
+      properties:
+        studentId: {type: string, format: uuid}
+        expectedMarkRevision: {type: integer, minimum: 1, maximum: 9007199254740990}
+        requestedStatus: {type: string, enum: [PRESENT, ABSENT, LATE, EXCUSED]}
+        reason: {type: string, minLength: 1, maxLength: 400}
+    DecideAttendanceCorrection:
+      type: object
+      required: [expectedRevision, decision, reason]
+      properties:
+        expectedRevision: {type: integer, const: 0}
+        decision: {type: string, enum: [APPROVE, REJECT]}
+        reason: {type: string, minLength: 1, maxLength: 400}
+    AttendanceCorrectionView:
+      type: object
+      required: [id, studentId, originalStatus, requestedStatus, originalRevision, state, revision, reason, canDecide]
+      properties:
+        id: {type: string, format: uuid}
+        studentId: {type: string, format: uuid}
+        originalStatus: {type: string, enum: [PRESENT, ABSENT, LATE, EXCUSED]}
+        requestedStatus: {type: string, enum: [PRESENT, ABSENT, LATE, EXCUSED]}
+        originalRevision: {type: integer, minimum: 1, maximum: 9007199254740990}
+        state: {type: string, enum: [PENDING, APPROVED, REJECTED]}
+        revision: {type: integer, minimum: 0, maximum: 1}
+        reason: {type: string, maxLength: 400}
+        decisionReason: {type: [string, 'null'], maxLength: 400}
+        canDecide: {type: boolean}
     SaveReportSchedule:
       type: object
       required: [publishAt, version, expectedReviewRevision, expectedScheduleRevision]
