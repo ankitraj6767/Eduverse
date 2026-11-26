@@ -109,6 +109,7 @@ class _StudentHomeworkSubmissionViewState
     extends State<_StudentHomeworkSubmissionView> {
   final _draft = TextEditingController();
   final _form = GlobalKey<FormState>();
+  final _feedbackPanel = GlobalKey<_StudentFeedbackPanelState>();
   late final AppLifecycleListener _lifecycle;
   late final int _generation;
   late final int _epoch;
@@ -166,6 +167,7 @@ class _StudentHomeworkSubmissionViewState
 
   void _forget() {
     _locked = true;
+    _feedbackPanel.currentState?._forget();
     _request?.cancel();
     _request = null;
     _saved = null;
@@ -217,6 +219,7 @@ class _StudentHomeworkSubmissionViewState
 
   void _openEditor() {
     if (!_mayWrite) return;
+    _feedbackPanel.currentState?._forget();
     _draft.text = _saved?.answer ?? '';
     setState(() {
       _editing = true;
@@ -332,7 +335,7 @@ class _StudentHomeworkSubmissionViewState
     final saved = _saved;
     final status = _status;
     return _List(
-      count: 4,
+      count: saved != null && !_editing ? 5 : 4,
       item: (_, index) => switch (index) {
         0 => _Heading(
           info.title,
@@ -357,7 +360,23 @@ class _StudentHomeworkSubmissionViewState
               const Text('No submitted answer is recorded for this homework.'),
           ],
         ),
-        _ => _actions(saved),
+        3 => _actions(saved),
+        _ => _StudentFeedbackPanel(
+          key: _feedbackPanel,
+          school: widget.school,
+          runtime: widget.runtime,
+          selection: widget.selection,
+          saved: saved!,
+          onChangedAnswer: (latest) => setState(() {
+            _saved = latest;
+            _status =
+                'The submitted answer changed elsewhere. Review the current answer before checking feedback again.';
+          }),
+          onAccessLost: (error) => setState(() {
+            _saved = null;
+            _readError = error;
+          }),
+        ),
       },
     );
   }

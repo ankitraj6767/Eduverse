@@ -14,6 +14,7 @@ part 'fee_plans.dart';
 part 'linked_children.dart';
 part 'school_invitation.dart';
 part 'student_homework.dart';
+part 'student_homework_feedback.dart';
 part 'student_placements.dart';
 
 enum DirectoryFailureKind {
@@ -397,6 +398,7 @@ class SchoolDirectory {
     Map<String, Object>? query,
     CancelToken? cancel,
     DirectoryFailure? badRequest,
+    T Function()? onNotFound,
     required T Function(Object?) parse,
   }) async {
     AccessLease? rejected;
@@ -438,6 +440,10 @@ class SchoolDirectory {
         }
         if (status == 400 && badRequest != null) throw badRequest;
         if (status == 401) throw _signedOut;
+        if (status == 404 && onNotFound != null) {
+          if (cancel?.isCancelled ?? false) throw _unavailable;
+          return onNotFound();
+        }
         if (status == 403 || status == 404) throw _forbidden;
         throw _unavailable;
       } on FormatException {

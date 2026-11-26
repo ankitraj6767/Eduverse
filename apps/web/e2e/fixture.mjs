@@ -120,6 +120,15 @@ const placements = new Map([[seedYear + ':f4140406-c255-4030-832e-9e09760a5dbc',
 const attendanceMarks = new Map();
 const accessToken = 'synthetic-fixture-bearer';
 const platformToken = 'synthetic-platform-fixture-bearer';
+const studentToken = 'synthetic-student-fixture-bearer';
+const studentAssignments = [
+  { id: '03c88679-6ada-49eb-9093-1db2d05493cd', title: 'Explain the experiment',
+    instructions: '<em>Write one paragraph</em>', subjectLabel: 'Science', classLabel: 'Grade 1', section: 'A', dueOn: '2099-01-01' },
+  { id: 'a89b233f-d059-447f-b7f2-f2049aa69790', title: 'Closed reading exercise',
+    instructions: 'Write a short answer.', subjectLabel: 'Reading', classLabel: 'Grade 1', section: 'A', dueOn: '2000-01-01' },
+];
+const studentAnswers = new Map();
+
 const platformSchools = new Set(['in-use-fixture']);
 let previousUnusedCodeActive = true;
 let rotationRequests = 0;
@@ -171,7 +180,8 @@ const requestHandler = async (request, response) => {
     const code = crypto.randomUUID();
     const platform = (request.headers.cookie || '').split(/;\s*/).includes('fixture-operator=enabled');
     const family = (request.headers.cookie || '').split(/;\s*/).includes('fixture-family=enabled');
-    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family });
+    const student = (request.headers.cookie || '').split(/;\s*/).includes('fixture-student=enabled');
+    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student });
     return go(callback + '?' + new URLSearchParams({ code, state: q.get('state') }));
   }
   if (path.pathname === '/token') {
@@ -190,8 +200,8 @@ const requestHandler = async (request, response) => {
     }
     const idToken = await new SignJWT({ nonce: details.nonce })
       .setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).setAudience('fixture').setIssuer(issuer)
-      .setSubject(details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
-    return json(200, { access_token: details.platform ? platformToken : details.family ? familyAccessToken : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
+      .setSubject(details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    return json(200, { access_token: details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
   }
   if (path.pathname === '/end-session') return go(origin + '/workspace');
   if (path.pathname === '/api/v1/public/schools/orchard') {
@@ -230,6 +240,41 @@ const requestHandler = async (request, response) => {
     return json(201, { id: '5cf4c4fe-4761-4e36-a085-d50857b1dfbb', expiresAt: '2026-11-27T13:15:00Z', token: 'R'.repeat(43) });
   }
   if (platform && path.pathname === '/api/v1/me/schools') return json(200, []);
+  const student = request.headers.authorization === 'Bearer ' + studentToken;
+  if (student && path.pathname === '/api/v1/me/schools')
+    return json(200, [{ id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [] }]);
+  const studentIdentityPath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-student$/);
+  if (studentIdentityPath) {
+    if (!student || studentIdentityPath[1] !== school) return json(404, {});
+    if (request.method !== 'GET') return json(405, {});
+    return json(200, { displayName: 'Fixture Student', studentNumber: 'Hidden student number' });
+  }
+  const studentHomeworkPath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-student-homework(?:\/([0-9a-f-]+)\/submission)?$/);
+  if (studentHomeworkPath) {
+    const [, tenant, work] = studentHomeworkPath;
+    if (!student || tenant !== school) return json(403, {});
+    if (!work) {
+      if (request.method !== 'GET') return json(405, {});
+      const after = path.searchParams.get('after') || '';
+      const limit = Number(path.searchParams.get('limit') || '50');
+      const visible = studentAssignments.filter(({ id }) => id > after).slice(0, limit);
+      return json(200, visible.map((row) => ({ ...row, submissionRevision: studentAnswers.get(row.id)?.revision ?? null })));
+    }
+    const assignment = studentAssignments.find(({ id }) => id === work);
+    if (!assignment) return json(404, {});
+    const current = studentAnswers.get(work);
+    if (request.method === 'GET') return current ? json(200, current) : json(404, {});
+    if (request.method !== 'PUT') return json(405, {});
+    const input = JSON.parse(await read(request));
+    if (typeof input.answer !== 'string' || !input.answer.trim() || input.answer.length > 4000 ||
+        !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) return json(400, {});
+    if (assignment.dueOn < '2026-01-01') return json(422, {});
+    const revision = current?.revision ?? 0;
+    if (revision !== input.expectedRevision) return json(409, {});
+    const saved = { answer: input.answer.trim(), revision: revision + 1, submittedAt: '2026-11-26T09:00:00Z' };
+    studentAnswers.set(work, saved);
+    return json(200, saved);
+  }
   const family = request.headers.authorization === 'Bearer ' + familyAccessToken;
   const familyHomeworkRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-homework$/);
   if (familyHomeworkRoute && (family || request.headers.authorization === 'Bearer ' + accessToken)) {

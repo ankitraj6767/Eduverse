@@ -9,7 +9,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, TextField;
+    show AppLifecycleState, Scrollable, ScrollableState, TextField;
 
 import 'my_children_test.dart' show activeMember, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -319,6 +319,11 @@ void main() {
       adapter.requests.where((r) => r.path == _submission).single.method,
       'PUT',
     );
+    tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position
+        .jumpTo(0);
+    await tester.pumpAndSettle();
     final success = find.text('Your answer was submitted.').hitTestable();
     await tester.scrollUntilVisible(success, 100);
     expect(find.text('My own plain answer'), findsOneWidget);

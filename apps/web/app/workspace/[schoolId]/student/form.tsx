@@ -1,0 +1,34 @@
+'use client';
+
+import { useActionState, useState } from 'react';
+import { STUDENT_ANSWER_LIMIT, type OwnHomeworkAnswer } from '../../../../lib/student-homework-contracts';
+import styles from '../homework/homework.module.css';
+import { submitAnswer, type AnswerState } from './actions';
+
+export function StudentAnswerForm({ schoolId, workId, initial }: { schoolId: string; workId: string; initial?: OwnHomeworkAnswer }) {
+  const [answer, setAnswer] = useState(initial?.answer ?? '');
+  const [saved, setSaved] = useState(initial);
+  const [state, action, pending] = useActionState<AnswerState, FormData>(async (_previous, form) => {
+    const result = await submitAnswer(schoolId, workId, form);
+    if (result.saved) {
+      setSaved(result.saved);
+      setAnswer(result.saved.answer);
+    }
+    return result;
+  }, { kind: 'idle' });
+  const locked = state.kind === 'conflict' || state.kind === 'closed';
+  return <form className={styles.form} action={action} onReset={(event) => event.preventDefault()} aria-labelledby="written-answer">
+    <h2 id="written-answer">Your written answer</h2>
+    {saved && <p className="hint">Last submitted: <time dateTime={saved.submittedAt}>{new Date(saved.submittedAt).toISOString().slice(0, 16).replace('T', ' ')} UTC</time></p>}
+    <input type="hidden" name="expectedRevision" value={saved?.revision ?? 0} />
+    <label htmlFor="student-answer">Answer (plain text)</label>
+    <textarea id="student-answer" name="answer" required maxLength={STUDENT_ANSWER_LIMIT} value={answer}
+      readOnly={pending || locked} aria-describedby="student-answer-limit" onChange={(event) => setAnswer(event.target.value)} />
+    <p className="hint" id="student-answer-limit">{answer.length} / {STUDENT_ANSWER_LIMIT} characters. Your teacher can read answers you submit.</p>
+    <div className={styles.inlineActions}>
+      <button type="submit" className="button" disabled={pending || locked}>{pending ? 'Submitting…' : saved ? 'Submit revised answer' : 'Submit answer'}</button>
+      {state.kind === 'conflict' && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload latest answer</button>}
+    </div>
+    {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
+  </form>;
+}

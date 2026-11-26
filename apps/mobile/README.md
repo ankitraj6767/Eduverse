@@ -209,6 +209,16 @@ student data are stored or offered. Navigation, sign-out and backgrounding
 clear the draft and cancel pending requests; a cancelled send may already
 have reached the school.
 
+### Released homework feedback
+
+In an already submitted assignment, **Check feedback** reads the student's
+own current answer before calling the V30 `/feedback` endpoint. The screen
+shows only the score and plain-text comment released for that exact
+submission revision. A missing grade is an empty state, not a score of zero.
+Refresh and a changed answer discard prior feedback; edits, navigation and
+the workspace lock hide the panel and cancel pending checks. No teacher
+identifiers, draft grades, grading actions or external links are available.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

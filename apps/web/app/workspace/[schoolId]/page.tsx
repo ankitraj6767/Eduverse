@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { ApiError, DIRECTORY_LIMIT, memberships, students } from '../../../lib/api';
 import { sessionToken } from '../../../lib/auth';
+import { ownStudent } from '../../../lib/student-homework-api';
 import { assignedClasses } from '../../../lib/assigned-class-api';
 import { linkedChildren } from '../../../lib/guardian-api';
 import { HOMEWORK_MANAGE, HOMEWORK_READ } from '../../../lib/homework-contracts';
@@ -33,9 +34,10 @@ export default async function Directory({ params, searchParams }: {
     if (!(error instanceof ApiError && error.status === 403 && school)) throw error;
   }
   if (!school) notFound();
-  const [hasAssignedClasses, hasChildren] = await Promise.all([
+  const [hasAssignedClasses, hasChildren, hasOwnStudent] = await Promise.all([
     assignedClasses(token, school.id).then((items) => items.length > 0).catch(() => false),
     linkedChildren(token, school.id, undefined, 1).then((items) => items.length > 0).catch(() => false),
+    ownStudent(token, school.id).then(() => true).catch(() => false),
   ]);
   const hasHomework = [HOMEWORK_READ, HOMEWORK_MANAGE].some((key) => school.permissions.includes(key));
   const currentRows = rows?.slice(0, DIRECTORY_LIMIT);
@@ -46,12 +48,13 @@ export default async function Directory({ params, searchParams }: {
       <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link><span aria-hidden="true">/</span><span>{school.displayName}</span></nav>
-      <p className="eyebrow">{school.displayName}</p><h1>{(hasAssignedClasses || hasChildren) && !currentRows ? 'School workspace' : 'Student directory'}</h1>
-      {(hasAssignedClasses || hasChildren || hasHomework || [BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, ACADEMICS_READ, ACADEMICS_MANAGE, FEES_MANAGE, FEES_READ, 'schools.modules.manage'].some((permission) => school.permissions.includes(permission))) && <nav className="workspace-tools" aria-label="Workspace tools">
+      <p className="eyebrow">{school.displayName}</p><h1>{(hasAssignedClasses || hasChildren || hasOwnStudent) && !currentRows ? 'School workspace' : 'Student directory'}</h1>
+      {(hasAssignedClasses || hasChildren || hasOwnStudent || hasHomework || [BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, ACADEMICS_READ, ACADEMICS_MANAGE, FEES_MANAGE, FEES_READ, 'schools.modules.manage'].some((permission) => school.permissions.includes(permission))) && <nav className="workspace-tools" aria-label="Workspace tools">
         {[FEES_READ, FEES_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/fees'}>Fee plans <span aria-hidden="true">→</span></Link>}
         {hasChildren && <Link className="button secondary" href={base + '/my-children'}>My children <span aria-hidden="true">→</span></Link>}
         {hasChildren && <Link className="button secondary" href={base + '/my-invoices'}>My invoices <span aria-hidden="true">→</span></Link>}
         {hasChildren && <Link className="button secondary" href={base + '/my-homework'}>My homework <span aria-hidden="true">→</span></Link>}
+        {hasOwnStudent && <Link className="button secondary" href={base + '/student'}>Student workspace <span aria-hidden="true">→</span></Link>}
         {hasHomework && <Link className="button secondary" href={base + '/homework'}>Class homework <span aria-hidden="true">→</span></Link>}
         {hasAssignedClasses && <Link className="button secondary" href={base + '/my-classes'}>My classes <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(ACADEMICS_READ) && <Link className="button secondary" href={base + '/curriculum'}>Curriculum <span aria-hidden="true">→</span></Link>}
@@ -65,7 +68,7 @@ export default async function Directory({ params, searchParams }: {
         {school.permissions.includes(ROLE_MANAGE_PERMISSION) && <Link className="button secondary" href={base + '/roles'}>School roles <span aria-hidden="true">→</span></Link>}
       </nav>}
       {school.permissions.includes('students.create') && <NewStudent schoolId={school.id} />}
-      {!currentRows ? <section className="panel"><h2>Directory access isn’t enabled for your account</h2><p>Contact your school administrator if you need access.</p></section>
+      {!currentRows ? (hasOwnStudent ? null : <section className="panel"><h2>Directory access isn’t enabled for your account</h2><p>Contact your school administrator if you need access.</p></section>)
         : <section className="panel directory-panel" aria-label="Students">
           {currentRows.length ? <div className="table-scroll" role="region" aria-label="Student records table" tabIndex={0}><table><thead><tr><th scope="col">Student number</th><th scope="col">Name</th></tr></thead>
             <tbody>{currentRows.map((student) => <tr key={student.id}><td>{student.studentNumber}</td><td><Link className="text-link" prefetch={false}

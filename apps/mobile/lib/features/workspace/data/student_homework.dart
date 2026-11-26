@@ -155,7 +155,7 @@ extension StudentHomeworkDirectory on SchoolDirectory {
     );
   }
 
-  String _ownSubmissionPath(
+  String _ownHomeworkPath(
     SchoolMembership school,
     MyStudentAccess student,
     StudentHomework task,
@@ -163,7 +163,7 @@ extension StudentHomeworkDirectory on SchoolDirectory {
     final scope = _studentHomeworkScope(school);
     if (student._scope != scope || task._scope != scope) throw _forbidden;
     return '/api/v1/schools/${school.id}/my-student-homework/'
-        '${task.assignment._homeworkId}/submission';
+        '${task.assignment._homeworkId}';
   }
 
   Future<StudentHomeworkAnswer> myHomeworkAnswer(
@@ -172,7 +172,7 @@ extension StudentHomeworkDirectory on SchoolDirectory {
     StudentHomework task, {
     CancelToken? cancel,
   }) async => _getObject(
-    _ownSubmissionPath(school, student, task),
+    '${_ownHomeworkPath(school, student, task)}/submission',
     cancel: cancel,
     parse: (json) => StudentHomeworkAnswer._parse(task, json),
   );
@@ -198,7 +198,7 @@ extension StudentHomeworkDirectory on SchoolDirectory {
     }
     final String path;
     try {
-      path = _ownSubmissionPath(school, student, task);
+      path = '${_ownHomeworkPath(school, student, task)}/submission';
     } on DirectoryFailure {
       throw denied;
     }

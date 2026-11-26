@@ -18,6 +18,7 @@ part 'fee_plans_view.dart';
 part 'my_children_view.dart';
 part 'paged_students.dart';
 part 'school_invite_form.dart';
+part 'student_homework_feedback_view.dart';
 part 'student_homework_view.dart';
 part 'student_placements_view.dart';
 part 'workspace_pager.dart';
