@@ -1448,6 +1448,62 @@ class SchoolDirectoryTest {
         }
     }
 
+    @Test
+    void verifiedStudentAccountOnlyLinksItsSelectedRecordAndRevocationClosesAccess() throws Exception {
+        var manager=jwt().jwt(j->j.subject("academics-manager"));
+        var student=jwt().jwt(j->j.subject("verified-learner").claim("email","learner@example.test").claim("email_verified",true));
+        var wrong=jwt().jwt(j->j.subject("different-learner").claim("email","other@example.test").claim("email_verified",true));
+        String school="/api/v1/schools/"+B;
+        var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("insert into role_permission values ('"+B+"','"+MANAGER+"','students.accounts.manage')");
+        }
+        try {
+            String first=id(mvc.perform(post(school+"/students").with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"studentNumber\":\"SELF-01\",\"displayName\":\"Synthetic Learner Account\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String second=id(mvc.perform(post(school+"/students").with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"studentNumber\":\"SELF-02\",\"displayName\":\"Other Synthetic Learner\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String issue=school+"/students/"+first+"/account-invites";
+            String mail="{\"email\":\"learner@example.test\"}";
+            String receipt=mvc.perform(post(issue).with(manager).contentType(MediaType.APPLICATION_JSON).content(mail))
+                .andExpect(status().isCreated()).andExpect(header().string("Cache-Control","no-store"))
+                .andReturn().getResponse().getContentAsString();
+            String token=mapper.readTree(receipt).get("token").asText();
+            String request="{\"token\":\"%s\"}";
+            String redeem=school+"/member-invites/redeem";
+            mvc.perform(post(redeem).with(wrong).contentType(MediaType.APPLICATION_JSON).content(request.formatted(token)))
+                .andExpect(status().isNotFound());
+            mvc.perform(post(redeem).with(student).contentType(MediaType.APPLICATION_JSON).content(request.formatted(token)))
+                .andExpect(status().isNoContent());
+            mvc.perform(get(school+"/my-student").with(student)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.displayName").value("Synthetic Learner Account"))
+                .andExpect(jsonPath("$.studentId").doesNotExist());
+            mvc.perform(get(school+"/students/"+second).with(student)).andExpect(status().isForbidden());
+            String otherToken=mapper.readTree(mvc.perform(post(issue.replace(first,second)).with(manager)
+                .contentType(MediaType.APPLICATION_JSON).content(mail))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).get("token").asText();
+            mvc.perform(post(redeem).with(student).contentType(MediaType.APPLICATION_JSON).content(request.formatted(otherToken)))
+                .andExpect(status().isConflict());
+            String status=school+"/students/"+first+"/account";
+            mvc.perform(get(status).with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.active").value(true));
+            mvc.perform(delete(status).with(manager)).andExpect(status().isNoContent());
+            mvc.perform(get(status).with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.active").value(false));
+            mvc.perform(get(school+"/my-student").with(student)).andExpect(status().isNotFound());
+            assertThat(app.queryForObject("select count(*) from student_account",Long.class)).isZero();
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER
+                    +"' and permission='students.accounts.manage'");
+            }
+        }
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }

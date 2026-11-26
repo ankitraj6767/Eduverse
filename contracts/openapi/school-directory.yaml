@@ -409,7 +409,7 @@ paths:
     post:
       operationId: redeemSchoolMemberInvite
       security: [{bearerAuth: []}]
-      description: Requires a verified identity email matching the invitation. Grants school membership. Guardian invitations also activate one student relationship. Only a separately issued platform owner invitation grants the initial protected owner role.
+      description: Requires a verified identity email matching the invitation. Grants school membership. Guardian and student-account invitations activate the specific verified relationship they describe. Only an initial platform owner invitation grants the protected owner role.
       requestBody:
         required: true
         content:
@@ -1725,6 +1725,85 @@ paths:
             application/json:
               schema: {type: array, items: {$ref: '#/components/schemas/FamilyHomework'}}
         '403': {description: Active membership for this school required}
+  /api/v1/schools/{school}/my-student:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readMyStudentProfile
+      description: Returns only the active member’s own linked student display name.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Minimum self identity
+          content:
+            application/json:
+              schema: {type: object, required: [displayName], properties: {displayName: {type: string, maxLength: 160}}}
+        '404': {description: No active student link for this account and school}
+  /api/v1/schools/{school}/students/{student}/account-invites:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: issueStudentAccountInvite
+      description: Requires students.read and students.accounts.manage. School staff must independently verify identity and consent before creating this code.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [email], properties: {email: {type: string, format: email, maxLength: 254}}}
+      responses:
+        '201':
+          description: One-time email-bound student account code. No email is sent.
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IssuedEnrollmentInvite'}
+        '403': {description: Student account management permission required}
+        '404': {description: Student not found in selected school}
+  /api/v1/schools/{school}/students/{student}/account-invites/{invite}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: invite, required: true, schema: {type: string, format: uuid}}
+    delete:
+      operationId: revokeStudentAccountInvite
+      security: [{bearerAuth: []}]
+      responses:
+        '204': {description: Pending code revoked}
+        '403': {description: Student account management permission required}
+        '404': {description: Pending code not found}
+  /api/v1/schools/{school}/students/{student}/account:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getStudentAccountLink
+      description: Requires students.read and students.accounts.manage.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Existing identity link without contact address
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [subject, linkedAt, active]
+                properties:
+                  subject: {type: string, maxLength: 255}
+                  linkedAt: {type: string, format: date-time}
+                  active: {type: boolean}
+        '403': {description: Student account management permission required}
+        '404': {description: Student or identity link not found}
+    delete:
+      operationId: revokeStudentAccountLink
+      description: Revokes student access without deleting the academic record or reopening via an existing code.
+      security: [{bearerAuth: []}]
+      responses:
+        '204': {description: Student access removed or already absent}
+        '403': {description: Student account management permission required}
+        '404': {description: Student not found}
 components:
   requestBodies:
     RoleMembership:
