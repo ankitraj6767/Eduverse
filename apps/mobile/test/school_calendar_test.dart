@@ -1,0 +1,404 @@
+import 'dart:async';
+import 'dart:ui' show Size;
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable, TextField;
+
+import 'my_children_test.dart' show activeMember, otherMember;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _membership = '/api/v1/me/schools';
+const _calendar = '/api/v1/schools/$schoolId/my-calendar';
+const _start = '2028-02-28';
+const _end = '2028-03-02';
+
+Map<String, Object?> _event(int i) => {
+  'id': '665a8ad5-5474-4ce3-95a8-${i.toString().padLeft(12, '0')}',
+  'title': 'Synthetic calendar entry $i',
+  'kind': i == 1 ? 'CLOSURE' : 'EVENT',
+  'startsOn': '2028-02-29',
+  'endsOn': '2028-03-01',
+  'classLabel': i == 1 ? null : 'Synthetic class',
+  'section': i == 1 ? null : 'B',
+};
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(activeMember);
+  final range = SchoolCalendarRange.tryParse(_start, _end)!;
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn() async {
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<void> tapInList(
+    WidgetTester tester,
+    String text, [
+    double step = 110,
+  ]) async {
+    final button = find.text(text).hitTestable();
+    await tester.scrollUntilVisible(
+      button,
+      step,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> mountCalendar(
+    WidgetTester tester,
+    DirectoryAdapter adapter,
+  ) async {
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    await tapInList(tester, 'School calendar');
+  }
+
+  Future<void> fillDates(WidgetTester tester, String from, String to) async {
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), from);
+    await tester.enterText(fields.at(1), to);
+    await tester.pump();
+  }
+
+  (int, Object?) standard(RequestOptions r) => switch (r.path) {
+    _membership => (200, [activeMember]),
+    _calendar => (200, [_event(1)]),
+    _ => (404, null),
+  };
+
+  test('accepts exact school dates and API range boundary only', () {
+    expect(
+      SchoolCalendarRange.tryParse(
+        '2028-01-01',
+        '2029-01-01',
+      )!.to.difference(DateTime.utc(2028)).inDays,
+      366,
+    );
+    expect(SchoolCalendarRange.tryParse('2028-01-01', '2029-01-02'), isNull);
+    expect(SchoolCalendarRange.tryParse('2028-02-29', '2028-02-29'), isNotNull);
+    expect(SchoolCalendarRange.tryParse('2027-02-29', '2027-03-01'), isNull);
+    expect(SchoolCalendarRange.tryParse('2028-03-02', '2028-03-01'), isNull);
+    expect(SchoolCalendarRange.tryParse('1899-12-31', '1900-01-01'), isNull);
+    expect(
+      SchoolCalendarRange.tryParse('2028-01-01T00:00:00Z', '2028-01-02'),
+      isNull,
+    );
+  });
+
+  test(
+    'exact protected queries recheck membership and use keyset independent of display sorting',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _calendar
+            ? r.queryParameters['after'] == null
+                  ? (
+                      200,
+                      [
+                        ...List.generate(49, (i) => _event(i + 1)),
+                        {..._event(50), 'startsOn': _start},
+                      ],
+                    )
+                  : (200, [_event(51)])
+            : standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final first = await directory.myCalendar(school, range);
+      expect(first.events.first.title, 'Synthetic calendar entry 50');
+      expect(first.events[1].kind, PublishedCalendarKind.closure);
+      final more = await directory.myCalendar(school, range, after: first.next);
+      expect(more.events.single.classLabel, 'Synthetic class');
+      expect(more.next, isNull);
+      expect(adapter.requests.map((r) => r.path), [
+        _membership,
+        _calendar,
+        _membership,
+        _calendar,
+      ]);
+      expect(adapter.requests[1].queryParameters, {
+        'from': _start,
+        'to': _end,
+        'limit': 50,
+      });
+      expect(adapter.requests.last.queryParameters, {
+        'from': _start,
+        'to': _end,
+        'limit': 50,
+        'after': _event(50)['id'],
+      });
+      for (final request in adapter.requests) {
+        expect(request.method, 'GET');
+        expect(request.headers['Authorization'], 'Bearer access-initial');
+        expect(request.headers['Cache-Control'], 'no-store');
+        expect(request.followRedirects, isFalse);
+        expect(request.data, isNull);
+      }
+    },
+  );
+
+  test(
+    'vanished membership, cursor replay across window, school or epoch make no event request',
+    () async {
+      var revoked = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _membership when revoked => (200, []),
+          _calendar => (200, List.generate(50, (i) => _event(i + 1))),
+          _ => standard(r),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final first = await directory.myCalendar(school, range);
+      final deny = failure(DirectoryFailureKind.forbidden);
+      await expectLater(
+        directory.myCalendar(
+          school,
+          SchoolCalendarRange.tryParse('2028-03-01', _end)!,
+          after: first.next,
+        ),
+        deny,
+      );
+      await expectLater(
+        directory.myCalendar(
+          SchoolMembership.fromJson(otherMember),
+          range,
+          after: first.next,
+        ),
+        deny,
+      );
+      await expectLater(
+        SchoolDirectory(
+          dio,
+          session,
+        ).myCalendar(school, range, after: first.next),
+        deny,
+      );
+      revoked = true;
+      await expectLater(
+        directory.myCalendar(school, range, after: first.next),
+        deny,
+      );
+      session.suspendProtectedReads();
+      await expectLater(
+        directory.myCalendar(school, range, after: first.next),
+        deny,
+      );
+      expect(adapter.requests.map((r) => r.path), [
+        _membership,
+        _calendar,
+        _membership,
+      ]);
+    },
+  );
+
+  test('malformed and non-published rows are not calendar events', () async {
+    await signIn();
+    for (final rows in [
+      [_event(1), _event(1)],
+      [_event(2), _event(1)],
+      [
+        {..._event(1), 'startsOn': '2028-03-02', 'endsOn': '2028-03-01'},
+      ],
+      [
+        {..._event(1), 'startsOn': '2028-03-04', 'endsOn': '2028-03-05'},
+      ],
+      [
+        {..._event(1), 'classLabel': 'Synthetic class'},
+      ],
+      [
+        {..._event(1), 'state': 'DRAFT'},
+      ],
+      [
+        {..._event(1), 'kind': 'CANCELLED'},
+      ],
+    ]) {
+      dio.httpClientAdapter = DirectoryAdapter(
+        (r) => r.path == _calendar ? (200, rows) : standard(r),
+      );
+      await expectLater(
+        directory.myCalendar(school, range),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+    }
+  });
+
+  testWidgets(
+    'manual range only; official closure labels and local dates fit enlarged text',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 680);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _calendar
+            ? (
+                200,
+                [
+                  {..._event(1), 'studentName': 'Never visible'},
+                  _event(2),
+                ],
+              )
+            : standard(r),
+      );
+      await mountCalendar(tester, adapter);
+      expect(adapter.requests.where((r) => r.path == _calendar), isEmpty);
+      await fillDates(tester, _start, '2029-03-06');
+      await tapInList(tester, 'Show published calendar');
+      expect(
+        find.textContaining('no more than 366 days apart'),
+        findsOneWidget,
+      );
+      expect(adapter.requests.where((r) => r.path == _calendar), isEmpty);
+      await fillDates(tester, _start, _end);
+      await tapInList(tester, 'Show published calendar');
+      final closed = find.text('Closure').hitTestable();
+      await tester.scrollUntilVisible(closed, 130);
+      expect(find.textContaining('February 29, 2028'), findsWidgets);
+      expect(find.text('School-wide'), findsOneWidget);
+      final section = find.text('Synthetic class · Section B').hitTestable();
+      await tester.scrollUntilVisible(section, 120);
+      expect(find.text('Event'), findsOneWidget);
+      expect(find.text('Never visible'), findsNothing);
+      expect(find.text(_event(1)['id']! as String), findsNothing);
+      expect(find.text('Download'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'refresh hides old published data and distinguishes empty from revoked',
+    (tester) async {
+      var state = 0;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _calendar when state == 1 => (200, []),
+          _calendar when state == 2 => (403, null),
+          _ => standard(r),
+        },
+      );
+      await mountCalendar(tester, adapter);
+      await fillDates(tester, _start, _end);
+      await tapInList(tester, 'Show published calendar');
+      expect(find.text('Synthetic calendar entry 1'), findsOneWidget);
+      state = 1;
+      await tapInList(tester, 'Refresh calendar');
+      expect(
+        find.text('No published calendar dates are shared in this range.'),
+        findsOneWidget,
+      );
+      expect(find.text('Synthetic calendar entry 1'), findsNothing);
+      state = 2;
+      await tapInList(tester, 'Refresh calendar');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(
+        find.text('No published calendar dates are shared in this range.'),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'back cancels the date request and a different range never shows stale results',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter((r) {
+        if (r.path != _calendar) return standard(r);
+        return r.queryParameters['from'] == _start ? pending.future : (200, []);
+      });
+      await mountCalendar(tester, adapter);
+      await fillDates(tester, _start, _end);
+      final button = find.text('Show published calendar').hitTestable();
+      await tester.scrollUntilVisible(
+        button,
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(button);
+      await tester.pump();
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      final old = adapter.requests.last;
+      expect(old.path, _calendar);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(old.cancelToken?.isCancelled, isTrue);
+      await fillDates(tester, '2028-03-02', '2028-03-03');
+      await tapInList(tester, 'Show published calendar');
+      pending.complete((200, [_event(1)]));
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic calendar entry 1'), findsNothing);
+      expect(
+        find.text('No published calendar dates are shared in this range.'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'native workspace privacy lifecycle cancels and discards calendar results',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _calendar ? pending.future : standard(r),
+      );
+      await mountCalendar(tester, adapter);
+      await fillDates(tester, _start, _end);
+      await tester.tap(find.text('Show published calendar'));
+      await tester.pump();
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      final old = adapter.requests.last;
+      expect(old.path, _calendar);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(old.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, [_event(1)]));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic calendar entry 1'), findsNothing);
+      expect(find.text(_start), findsNothing);
+    },
+  );
+}

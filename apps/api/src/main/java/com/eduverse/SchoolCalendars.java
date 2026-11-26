@@ -59,7 +59,7 @@ record NewCalendarEvent(@NotNull UUID yearId,UUID classId,@NotBlank @Size(max=12
 record CalendarState(@NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision,
                      @NotBlank @Pattern(regexp="DRAFT|PUBLISHED|CANCELLED") String state) {}
 record CalendarEvent(UUID id,UUID yearId,UUID classId,String title,String kind,LocalDate startsOn,LocalDate endsOn,
-                     String state,long revision) {}
+                     String state,long revision,String yearLabel,String classLabel,String section) {}
 record PublishedCalendarEvent(UUID id,String title,String kind,LocalDate startsOn,LocalDate endsOn,String classLabel,String section) {}
 record CalendarWindow(LocalDate startsOn,LocalDate endsOn) {}
 
@@ -68,7 +68,13 @@ class SchoolCalendarService {
     private static final String MODULE="calendar";
     private static final String MANAGE="calendar.manage";
     private static final String READ="calendar.read";
-    private static final String COLUMNS="e.id,e.year_id,e.class_id,e.title,e.event_kind as kind,e.starts_on,e.ends_on,e.state,e.revision";
+    private static final String STAFF_SELECT="""
+        select e.id,e.year_id,e.class_id,e.title,e.event_kind as kind,e.starts_on,e.ends_on,e.state,e.revision,
+            y.label as year_label,c.label as class_label,c.section
+        from school_calendar_event e join academic_year y on y.school_id=e.school_id and y.id=e.year_id
+        left join academic_class c on c.school_id=e.school_id and c.year_id=e.year_id and c.id=e.class_id
+        where e.school_id=:school
+        """;
     private final JdbcClient db;
     private final SchoolService schools;
 
@@ -78,7 +84,7 @@ class SchoolCalendarService {
     List<CalendarEvent> staff(String actor,UUID school,LocalDate from,LocalDate to,int limit,UUID after) {
         authorize(actor,school,false);
         window(from,to);
-        return range("select "+COLUMNS+" from school_calendar_event e where e.school_id=:school",school,from,to,limit,after)
+        return range(STAFF_SELECT,school,from,to,limit,after)
             .query(CalendarEvent.class).list();
     }
 
@@ -175,7 +181,7 @@ class SchoolCalendarService {
     }
 
     private CalendarEvent view(UUID school,UUID id) {
-        return db.sql("select "+COLUMNS+" from school_calendar_event e where e.school_id=:school and e.id=:id")
+        return db.sql(STAFF_SELECT+" and e.id=:id")
             .param("school",school).param("id",id).query(CalendarEvent.class).optional().orElseThrow(SchoolCalendarService::notFound);
     }
 

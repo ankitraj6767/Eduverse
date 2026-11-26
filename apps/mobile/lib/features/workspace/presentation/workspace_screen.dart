@@ -22,6 +22,7 @@ part 'paged_students.dart';
 part 'personal_exam_result_view.dart';
 part 'personal_exams_view.dart';
 part 'released_report_cards_view.dart';
+part 'school_calendar_view.dart';
 part 'school_invite_form.dart';
 part 'student_homework_feedback_view.dart';
 part 'student_homework_view.dart';
@@ -39,6 +40,7 @@ enum _WorkspaceArea {
   personalExams,
   reportCards,
   linkedReportCards,
+  calendar,
 }
 
 class WorkspaceScreen extends ConsumerWidget {
@@ -128,6 +130,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   _StudentWorkSelection? _studentWork;
   final _submissionForm = GlobalKey<_StudentHomeworkSubmissionViewState>();
   final _assignedAttendance = GlobalKey<_ClassAttendanceViewState>();
+  final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
   bool _showInvite = false;
   bool _inviteAccepted = false;
   final _inviteForm = GlobalKey<_SchoolInviteFormState>();
@@ -234,6 +237,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_year != null) {
         _year = null;
       } else if (_area != null) {
+        if (_schoolCalendar.currentState?._returnToRange() ?? false) return;
         _area = null;
       } else {
         _school = null;
@@ -336,6 +340,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school,
                   guardian: true,
                 ),
+                _WorkspaceArea.calendar => _SchoolCalendarView(
+                  key: _schoolCalendar,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 null => _SchoolTools(
                   school: school,
                   students: () =>
@@ -357,6 +366,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.reportCards),
                   linkedReportCards: () =>
                       setState(() => _area = _WorkspaceArea.linkedReportCards),
+                  calendar: () =>
+                      setState(() => _area = _WorkspaceArea.calendar),
                 ),
               },
       ),

@@ -19,6 +19,7 @@ part 'linked_children.dart';
 part 'personal_exam_results.dart';
 part 'personal_exams.dart';
 part 'released_report_cards.dart';
+part 'school_calendar.dart';
 part 'school_invitation.dart';
 part 'student_homework.dart';
 part 'student_homework_feedback.dart';
@@ -250,6 +251,7 @@ class SchoolDirectory {
   SchoolDirectory(this._dio, this._session);
   final Object _assignmentAuthority = Object();
   final Object _attendanceCorrectionAuthority = Object();
+  final Object _schoolCalendarAuthority = Object();
   final Object _admissionsAuthority = Object();
   final Object _feeAuthority = Object();
   final Object _familyAuthority = Object();

@@ -1,0 +1,62 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { calendarEvents } from '../../../../lib/calendar-event-api';
+import { CALENDAR_EVENT_PAGE, CALENDAR_MANAGE, CALENDAR_READ, calendarAudience, calendarDay, calendarEventUrl, calendarWindowSchema, defaultCalendarWindow } from '../../../../lib/calendar-event-contracts';
+import { HomeworkFrame } from '../homework/frame';
+import styles from './calendar.module.css';
+import { CalendarStateForm } from './state-form';
+
+export const metadata: Metadata = { title: 'School calendar events', robots: { index: false, follow: false } };
+export const dynamic = 'force-dynamic';
+const statuses = { DRAFT: 'Draft', PUBLISHED: 'Published', CANCELLED: 'Cancelled' };
+
+export default async function SchoolCalendarEvents({ params, searchParams }: {
+  params: Promise<{ schoolId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const { school, token } = await signedSchool((await params).schoolId);
+  const canManage = school.permissions.includes(CALENDAR_MANAGE);
+  if (!canManage && !school.permissions.includes(CALENDAR_READ)) notFound();
+  const query = await searchParams;
+  const initial = defaultCalendarWindow(Date.now());
+  const candidate = query.from === undefined && query.to === undefined && query.after === undefined ? initial : query;
+  const parsed = calendarWindowSchema.safeParse(candidate);
+  const view = parsed.success ? parsed.data : initial;
+  const rows = parsed.success ? await academicView(calendarEvents(token, school.id, view)) : [];
+  const visible = rows.slice(0, CALENDAR_EVENT_PAGE);
+  const last = visible.at(-1);
+  const base = calendarEventUrl(school.id);
+  const from = calendarDay.safeParse(query.from);
+  const to = calendarDay.safeParse(query.to);
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="School calendar" title="School calendar events">
+    <p className="lead">View school events and closures by school-local date. A published closure can block attendance marking, exam creation, and exam publication for its dates and audience. It does not rewrite existing records.</p>
+    {canManage && <p><Link className="button" href={base + '/new'} prefetch={false}>Create a calendar draft</Link></p>}
+    <section className={'panel ' + styles.panel} aria-labelledby="calendar-filter-heading">
+      <h2 id="calendar-filter-heading">Date window</h2>
+      <form className={styles.form + ' ' + styles.filters} action={base} method="get" aria-label="Filter calendar dates">
+        <label>From<input type="date" name="from" defaultValue={from.success ? from.data : view.from} min="1900-01-01" max="9999-12-31" required /></label>
+        <label>To<input type="date" name="to" defaultValue={to.success ? to.data : view.to} min="1900-01-01" max="9999-12-31" required /></label>
+        <button className="button secondary" type="submit">Filter dates</button>
+      </form>
+      {!parsed.success && <p role="alert" className="alert">Enter a valid start and end date that are no more than 366 days apart, with the start first.</p>}
+    </section>
+    {parsed.success && <section className={'panel ' + styles.panel} aria-labelledby="calendar-list-heading">
+      <h2 id="calendar-list-heading">Calendar records</h2>
+      {visible.length ? <ul className={styles.list}>{visible.map((event) => <li className={styles.item} key={event.id}>
+        <h3>{event.title}</h3>
+        <p>{event.kind === 'CLOSURE' ? 'Closure' : 'Event'} · {calendarAudience(event)} · <strong>{statuses[event.state]}</strong></p>
+        {event.yearLabel && <p className="hint">Academic year: {event.yearLabel}</p>}
+        <p><time dateTime={event.startsOn}>{event.startsOn}</time>
+          {event.startsOn !== event.endsOn && <> to <time dateTime={event.endsOn}>{event.endsOn}</time></>}</p>
+        {canManage && <CalendarStateForm schoolId={school.id} event={event} view={view} />}
+      </li>)}</ul> : <p className="hint">No calendar records overlap these dates.</p>}
+      {(view.after || (last && rows.length > CALENDAR_EVENT_PAGE)) && <nav className="pagination" aria-label="Calendar event pages">
+        {view.after && <Link className="button secondary" href={calendarEventUrl(school.id, { ...view, after: undefined })} prefetch={false}>First page</Link>}
+        {last && rows.length > CALENDAR_EVENT_PAGE && <Link className="button secondary"
+          href={calendarEventUrl(school.id, { ...view, after: last.id })} prefetch={false}>Next page</Link>}
+      </nav>}
+    </section>}
+  </HomeworkFrame>;
+}

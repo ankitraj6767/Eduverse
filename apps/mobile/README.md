@@ -275,6 +275,18 @@ an uncertain response is checked in the request list rather than resent.
 The app does not approve or reject requests. Drafts and requests are
 discarded from the screen when changing scope or locking the workspace.
 
+### School calendar
+
+**School calendar** queries the school's private V40 `/my-calendar` only
+after you enter a start and end date. The dates must be valid calendar days
+at most 366 days apart. The app rechecks active membership before each page;
+the server decides which published school and class events are visible.
+Published records determine the event and closure labels. Dates are shown
+without any device time zone conversion, sorted by start date within each
+page. No child identifiers, editable records, external links, or exports are
+available. Changing the date window, leaving, or locking clears prior results
+and cancels reads.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

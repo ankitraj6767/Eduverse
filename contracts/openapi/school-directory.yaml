@@ -3342,11 +3342,14 @@ components:
       allOf:
         - {$ref: '#/components/schemas/NewSchoolCalendarEvent'}
         - type: object
-          required: [id, state, revision]
+          required: [id, state, revision, yearLabel]
           properties:
             id: {type: string, format: uuid}
             state: {type: string, enum: [DRAFT, PUBLISHED, CANCELLED]}
             revision: {type: integer, minimum: 0, maximum: 9007199254740991}
+            yearLabel: {type: string}
+            classLabel: {type: [string, 'null']}
+            section: {type: [string, 'null']}
     PublishedSchoolCalendarEvent:
       type: object
       required: [id, title, kind, startsOn, endsOn]
