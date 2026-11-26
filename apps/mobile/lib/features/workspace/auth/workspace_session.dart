@@ -150,6 +150,7 @@ class WorkspaceSession extends ChangeNotifier {
   }
 
   bool get protectedReadsSuspended => _readsSuspended;
+  int get protectedReadEpoch => _readEpoch;
 
   /// Invalidate protected read leases without cancelling browser auth or a
   /// secure-store refresh-token rotation already in progress.

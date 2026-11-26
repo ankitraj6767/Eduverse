@@ -780,6 +780,17 @@ class SchoolDirectoryTest {
                 .andExpect(status().isConflict());
             String item=cases+"/"+id;
             String move=item+"/moves";
+            String enroll=item+"/enrollment";
+            String enrollmentBody="{\"studentNumber\":\"CASE-ENROLLED\",\"expectedRevision\":%d}";
+            mvc.perform(put(enroll).with(admin).contentType(MediaType.APPLICATION_JSON).content(enrollmentBody.formatted(0)))
+                .andExpect(status().isForbidden());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("insert into role_permission values ('"+B+"','"+MANAGER+"','admissions.enroll')");
+            }
+            mvc.perform(put(enroll).with(admin).contentType(MediaType.APPLICATION_JSON).content(enrollmentBody.formatted(0)))
+                .andExpect(status().isUnprocessableEntity());
             String transition="{\"targetStage\":\"%s\",\"expectedRevision\":%d}";
             mvc.perform(post(move).with(admin).contentType(MediaType.APPLICATION_JSON).content(transition.formatted("yes",0)))
                 .andExpect(status().isUnprocessableEntity());
@@ -806,6 +817,22 @@ class SchoolDirectoryTest {
             mvc.perform(get(item).with(admin)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.applicantName").value("Synthetic Applicant"));
             mvc.perform(get(item.replace(B.toString(),A.toString())).with(outsider)).andExpect(status().isForbidden());
+            mvc.perform(put(enroll).with(admin).contentType(MediaType.APPLICATION_JSON).content(enrollmentBody.formatted(1)))
+                .andExpect(status().isConflict());
+            String result=mvc.perform(put(enroll).with(admin).contentType(MediaType.APPLICATION_JSON).content(enrollmentBody.formatted(2)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.studentNumber").value("CASE-ENROLLED"))
+                .andReturn().getResponse().getContentAsString();
+            String student=new com.fasterxml.jackson.databind.ObjectMapper().readTree(result).get("studentId").asText();
+            mvc.perform(put(enroll).with(admin).contentType(MediaType.APPLICATION_JSON).content(enrollmentBody.formatted(2)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.studentId").value(student));
+            mvc.perform(put(enroll).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(enrollmentBody.formatted(2).replace("CASE-ENROLLED","CASE-OTHER")))
+                .andExpect(status().isConflict());
+            mvc.perform(get(enroll).with(admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.studentId").value(student));
+            mvc.perform(get(prefix+"/students/"+student).with(admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.displayName").value("Synthetic Applicant"));
+            assertThat(app.queryForObject("select count(*) from admission_enrollment",Long.class)).isZero();
             assertThat(app.queryForObject("select count(*) from admission_case",Long.class)).isZero();
             assertThat(app.queryForObject("select count(*) from admission_case_history",Long.class)).isZero();
         } finally {

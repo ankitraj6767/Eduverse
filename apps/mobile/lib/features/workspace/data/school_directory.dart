@@ -5,6 +5,7 @@ import '../auth/workspace_session.dart';
 
 part 'assigned_classes.dart';
 part 'class_attendance.dart';
+part 'linked_children.dart';
 part 'school_invitation.dart';
 
 enum DirectoryFailureKind {
@@ -185,6 +186,7 @@ bool _matchesClass(
 class SchoolDirectory {
   SchoolDirectory(this._dio, this._session);
   final Object _assignmentAuthority = Object();
+  final Object _childrenAuthority = Object();
   final Dio _dio;
   final WorkspaceSession _session;
   static const pageSize = 50;

@@ -833,6 +833,49 @@ paths:
         '404': {description: Case not found in this school}
         '409': {description: Stale revision. Reload before retrying}
         '422': {description: Transition is not allowed by the configured pipeline}
+  /api/v1/schools/{school}/admission-cases/{id}/enrollment:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readAdmissionEnrollment
+      description: Requires admissions.read and students.read.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Existing link from case to a student in this school.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdmissionEnrollment'}
+        '401': {description: Authentication required}
+        '403': {description: Admissions and student read permissions required}
+        '404': {description: Enrollment not found in this school}
+    put:
+      operationId: enrollApprovedAdmission
+      description: Requires admissions.read, admissions.enroll and students.create. Registers an approved applicant once and links the new student to its case.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [studentNumber, expectedRevision]
+              properties:
+                studentNumber: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$'}
+                expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740991}
+      responses:
+        '200':
+          description: New or existing same-student enrollment link
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdmissionEnrollment'}
+        '400': {description: Invalid input}
+        '401': {description: Authentication required}
+        '403': {description: Enrollment permission required}
+        '404': {description: Admission case not found in this school}
+        '409': {description: Case changed, student number is taken, or case already enrolled under another number}
+        '422': {description: Application is not currently approved}
 components:
   requestBodies:
     RoleMembership:
@@ -847,6 +890,14 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    AdmissionEnrollment:
+      type: object
+      required: [caseId, studentId, studentNumber, enrolledAt]
+      properties:
+        caseId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid}
+        studentNumber: {type: string, maxLength: 40}
+        enrolledAt: {type: string, format: date-time}
     NewAdmissionCase:
       type: object
       required: [pipelineId, reference, applicantName]

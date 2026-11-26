@@ -10,10 +10,11 @@ import '../data/workspace_providers.dart';
 part 'academic_browse.dart';
 part 'assigned_classes_view.dart';
 part 'class_attendance_view.dart';
+part 'my_children_view.dart';
 part 'paged_students.dart';
 part 'school_invite_form.dart';
 
-enum _WorkspaceArea { students, academics, assigned }
+enum _WorkspaceArea { students, academics, assigned, children }
 
 class WorkspaceScreen extends ConsumerWidget {
   const WorkspaceScreen({super.key});
@@ -226,7 +227,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                             candidate.canReadStudents ||
                                     candidate.canReadAcademics
                                 ? 'Open available school tools'
-                                : 'Check your assigned classes',
+                                : 'Open your personal school tools',
                           ),
                           trailing: const Icon(Icons.chevron_right),
                           onTap: () => setState(() => _school = candidate),
@@ -252,6 +253,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 ),
                 _WorkspaceArea.academics => _academicPage(school),
                 _WorkspaceArea.assigned => _assignedPage(school),
+                _WorkspaceArea.children => _MyChildrenView(
+                  key: ValueKey(('children', school.id)),
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 null => _SchoolTools(
                   school: school,
                   students: () =>
@@ -260,6 +266,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.academics),
                   assigned: () =>
                       setState(() => _area = _WorkspaceArea.assigned),
+                  children: () =>
+                      setState(() => _area = _WorkspaceArea.children),
                 ),
               },
       ),

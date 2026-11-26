@@ -114,3 +114,17 @@ directory or school-wide academics access is inferred. The app cancels work and
 drops rows if the user changes school/class, backgrounds the workspace, or
 signs out. Attendance remains read-only, even if the assignment may mark
 attendance in another client.
+
+### My children
+
+Open a school and choose **My children** to see the children currently linked
+to the signed-in member at that school. The screen shows names only; there
+are no child detail or management actions, and it grants no broad student
+or class access.
+
+The app reads `GET /api/v1/schools/{schoolId}/my-children?limit=50&after={studentId}`
+with an optional opaque UUID cursor bound to the current school and session.
+The server checks active membership and non-revoked links on each call. Moving
+to the next page or refreshing replaces the last page rather than accumulating
+names, and access errors clear the page. Switching school, backgrounding, or
+signing out cancels outstanding reads and removes private rows.

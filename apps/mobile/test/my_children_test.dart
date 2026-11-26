@@ -1,0 +1,301 @@
+import 'dart:async';
+import 'dart:ui' show Size;
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show ListTile;
+
+import 'workspace_directory_test.dart'
+    show DirectoryAdapter, allowedSchool, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const anotherSchoolId = 'c9e8f72a-a3ae-48ed-82e2-54e7db25225e';
+const membershipPath = '/api/v1/me/schools';
+const childrenPath = '/api/v1/schools/$schoolId/my-children';
+const otherChildrenPath = '/api/v1/schools/$anotherSchoolId/my-children';
+final activeMember = {...allowedSchool, 'permissions': <String>[]};
+final otherMember = {
+  ...activeMember,
+  'id': anotherSchoolId,
+  'slug': 'cedar-creek',
+  'displayName': 'Cedar Creek',
+};
+
+Map<String, String> child(int i) {
+  final suffix = i.toString().padLeft(12, '0');
+  return {
+    'studentId': '8cb0ef04-16c8-4ba1-be24-$suffix',
+    'displayName': 'Linked child $i',
+  };
+}
+
+List<Map<String, String>> fullPage() => List.generate(50, (i) => child(i + 1));
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(activeMember);
+  final other = SchoolMembership.fromJson(otherMember);
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn() async {
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<void> mount(WidgetTester tester, DirectoryAdapter adapter) async {
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> open(WidgetTester tester, String name) async {
+    await tester.tap(find.text(name));
+    await tester.pumpAndSettle();
+    final button = find.text('My children');
+    await tester.scrollUntilVisible(button, 140);
+    await tester.tap(button);
+    await tester.pump();
+  }
+
+  test(
+    'uses scope-specific GET, no broad roles and the exact ordered UUID cursor',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => (
+          200,
+          r.queryParameters['after'] == null ? fullPage() : [child(51)],
+        ),
+      );
+      dio.httpClientAdapter = adapter;
+      await expectLater(
+        directory.myChildren(school),
+        failure(DirectoryFailureKind.signInRequired),
+      );
+      expect(adapter.requests, isEmpty);
+      await signIn();
+      expect(school.permissions, isEmpty);
+      final first = await directory.myChildren(school);
+      expect(first.children.first.displayName, 'Linked child 1');
+      final second = await directory.myChildren(school, after: first.next);
+      expect(second.children.single.displayName, 'Linked child 51');
+      expect(second.next, isNull);
+      for (final request in adapter.requests) {
+        expect(request.method, 'GET');
+        expect(request.path, childrenPath);
+        expect(request.headers['Authorization'], 'Bearer access-initial');
+        expect(request.headers['Cache-Control'], 'no-store');
+        expect(request.followRedirects, isFalse);
+        expect(request.data, isNull);
+      }
+      expect(adapter.requests.first.queryParameters, {'limit': 50});
+      expect(adapter.requests.last.queryParameters, {
+        'limit': 50,
+        'after': child(50)['studentId'],
+      });
+    },
+  );
+
+  test(
+    'cursors are rejected across school, directory, privacy epoch or signed-in generation',
+    () async {
+      final adapter = DirectoryAdapter((_) => (200, fullPage()));
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final first = (await directory.myChildren(school)).next!;
+      await expectLater(
+        directory.myChildren(other, after: first),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      await expectLater(
+        SchoolDirectory(dio, session).myChildren(school, after: first),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      final epoch = session.suspendProtectedReads();
+      await session.resumeProtectedReads(epoch, revalidate: true);
+      await expectLater(
+        directory.myChildren(school, after: first),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      final second = (await directory.myChildren(school)).next!;
+      await session.signOut();
+      await session.signIn();
+      await expectLater(
+        directory.myChildren(school, after: second),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests, hasLength(2));
+    },
+  );
+
+  test(
+    'rejects malformed UUIDs, duplicate or backwards rows and oversized pages',
+    () async {
+      await signIn();
+      for (final badRows in [
+        [
+          {...child(1), 'studentId': 'not-a-uuid'},
+        ],
+        [child(1), child(1)],
+        [child(2), child(1)],
+        List.generate(51, (i) => child(i + 1)),
+      ]) {
+        dio.httpClientAdapter = DirectoryAdapter((_) => (200, badRows));
+        await expectLater(
+          directory.myChildren(school),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+      dio.httpClientAdapter = DirectoryAdapter(
+        (r) => (
+          200,
+          r.queryParameters['after'] == null ? fullPage() : [child(50)],
+        ),
+      );
+      final first = await directory.myChildren(school);
+      await expectLater(
+        directory.myChildren(school, after: first.next),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+    },
+  );
+
+  testWidgets(
+    'family view at large text displays names only and supports revocation refresh',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 640);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      var revoked = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          membershipPath => (200, [activeMember]),
+          childrenPath => (200, revoked ? [] : [child(1)]),
+          _ => (404, null),
+        },
+      );
+      await mount(tester, adapter);
+      await open(tester, 'Oak Grove');
+      await tester.pumpAndSettle();
+      expect(find.text('Linked child 1'), findsOneWidget);
+      expect(find.text(child(1)['studentId']!), findsNothing);
+      final row = tester.widget<ListTile>(
+        find.ancestor(
+          of: find.text('Linked child 1'),
+          matching: find.byType(ListTile),
+        ),
+      );
+      expect(row.onTap, isNull);
+      revoked = true;
+      await tester.tap(find.text('Refresh children'));
+      await tester.pumpAndSettle();
+      expect(find.text('Linked child 1'), findsNothing);
+      expect(
+        find.text('No children are linked to your account at this school.'),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+      expect(adapter.requests.map((r) => r.path), [
+        membershipPath,
+        childrenPath,
+        childrenPath,
+      ]);
+    },
+  );
+
+  testWidgets(
+    'next page removes the prior names before response; 403 is not empty',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          membershipPath => (200, [activeMember]),
+          childrenPath =>
+            r.queryParameters['after'] == null
+                ? (200, fullPage())
+                : pending.future,
+          _ => (404, null),
+        },
+      );
+      await mount(tester, adapter);
+      await open(tester, 'Oak Grove');
+      await tester.pumpAndSettle();
+      final next = find.text('Next page');
+      await tester.scrollUntilVisible(next, 240);
+      expect(find.text('Linked child 50'), findsOneWidget);
+      await tester.tap(next);
+      await tester.pump();
+      expect(find.text('Linked child 50'), findsNothing);
+      pending.complete((403, null));
+      await tester.pumpAndSettle();
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(
+        find.text('No children are linked to your account at this school.'),
+        findsNothing,
+      );
+      expect(find.text('Linked child 50'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'school switch cancels the old child request and cannot show its late results',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          membershipPath => (200, [activeMember, otherMember]),
+          childrenPath => pending.future,
+          otherChildrenPath => (200, [child(2)]),
+          _ => (404, null),
+        },
+      );
+      await mount(tester, adapter);
+      await open(tester, 'Oak Grove');
+      await tester.pump(const Duration(milliseconds: 30));
+      final old = adapter.requests.last;
+      expect(old.path, childrenPath);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(old.cancelToken?.isCancelled, isTrue);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      await open(tester, 'Cedar Creek');
+      await tester.pumpAndSettle();
+      expect(find.text('Linked child 2'), findsOneWidget);
+      pending.complete((200, [child(1)]));
+      await tester.pumpAndSettle();
+      expect(find.text('Linked child 1'), findsNothing);
+      await tester.tap(find.byTooltip('Sign out'));
+      await tester.pumpAndSettle();
+      expect(find.text('Linked child 2'), findsNothing);
+    },
+  );
+}
