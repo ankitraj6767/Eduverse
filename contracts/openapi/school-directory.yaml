@@ -64,6 +64,38 @@ paths:
         '401': {description: Authentication required}
         '403': {description: Membership or create permission absent}
         '409': {description: Duplicate student number in this school}
+  /api/v1/schools/{id}/branding:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readBrandConfiguration
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Tenant branding configuration including publication state and revision
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BrandConfiguration'}
+        '401': {description: Authentication required}
+        '403': {description: Branding configuration access absent}
+    put:
+      operationId: reviseBrandConfiguration
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReviseBrand'}
+      responses:
+        '200':
+          description: Committed branding configuration
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BrandConfiguration'}
+        '400': {description: Invalid branding configuration}
+        '401': {description: Authentication required}
+        '403': {description: Branding configuration permission absent}
+        '409': {description: Another editor has changed this configuration}
 components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
@@ -98,3 +130,22 @@ components:
           required: [id]
           properties:
             id: {type: string, format: uuid}
+
+    BrandConfiguration:
+      allOf:
+        - $ref: '#/components/schemas/SchoolBrand'
+        - type: object
+          required: [publicEnabled, brandRevision]
+          properties:
+            publicEnabled: {type: boolean}
+            brandRevision: {type: integer, minimum: 0, maximum: 9007199254740991}
+    ReviseBrand:
+      type: object
+      required: [displayName, brandColor, timezone, locale, publicEnabled, expectedRevision]
+      properties:
+        displayName: {type: string, minLength: 1, maxLength: 160}
+        brandColor: {type: string, pattern: '^#[0-9A-Fa-f]{6}$'}
+        timezone: {type: string, minLength: 1, maxLength: 64}
+        locale: {type: string, minLength: 1, maxLength: 35}
+        publicEnabled: {type: boolean}
+        expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}

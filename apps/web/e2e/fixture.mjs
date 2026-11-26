@@ -9,6 +9,7 @@ const origin = 'http://127.0.0.1:3024';
 const callback = origin + '/auth/callback';
 const school = '4b015a56-bceb-48ae-bdcd-536e529ee9e6';
 const foreign = '18fb5383-c059-4782-b33f-052a73d8f850';
+let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 const accessToken = 'synthetic-fixture-bearer';
 const codes = new Map();
 const { publicKey, privateKey } = await generateKeyPair('RS256');
@@ -61,7 +62,8 @@ const requestHandler = async (request, response) => {
   }
   if (path.pathname === '/end-session') return go(origin + '/workspace');
   if (path.pathname === '/api/v1/public/schools/orchard') {
-    return json(200, { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN' });
+    const { publicEnabled, brandRevision: _revision, ...publicBrand } = orchard;
+    return publicEnabled ? json(200, publicBrand) : json(404, {});
   }
   if (path.pathname === '/api/v1/public/schools/summit') {
     return json(200, { slug: 'summit', displayName: 'Summit Academy', brandColor: '#EFE8AA', timezone: 'America/New_York', locale: 'en-US' });
@@ -69,9 +71,25 @@ const requestHandler = async (request, response) => {
   if (path.pathname.startsWith('/api/v1/public/schools/')) return json(404, {});
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: 'Orchard Learning School', permissions: ['students.read','students.create'] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['students.read','students.create','schools.brand.configure'] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
   ]);
+  if (path.pathname === '/api/v1/schools/' + foreign + '/branding') return json(403, {});
+  if (path.pathname === '/api/v1/schools/' + school + '/branding') {
+    if (request.method === 'GET') return json(200, orchard);
+    if (request.method !== 'PUT') return json(405, {});
+    const { expectedRevision, displayName, brandColor, timezone, locale, publicEnabled } = JSON.parse(await read(request));
+    if (expectedRevision !== orchard.brandRevision) return json(409, {});
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: timezone });
+      Intl.getCanonicalLocales(locale);
+    } catch {
+      return json(400, {});
+    }
+    if (typeof publicEnabled !== 'boolean' || !displayName || !/^#[0-9a-f]{6}$/i.test(brandColor)) return json(400, {});
+    orchard = { slug: orchard.slug, displayName, brandColor, timezone, locale, publicEnabled, brandRevision: orchard.brandRevision + 1 };
+    return json(200, orchard);
+  }
   if (path.pathname === '/api/v1/schools/' + foreign + '/students') return json(403, {});
   if (path.pathname === '/api/v1/schools/' + school + '/students') {
     if (request.method === 'POST') {

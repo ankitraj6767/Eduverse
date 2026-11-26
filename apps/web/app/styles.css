@@ -76,3 +76,16 @@ th{font-size:.82rem;background:#eef1e9}
 .hint{font-size:.82rem;color:var(--muted);margin:.42rem 0 0}
 .success{background:#e8f3e7;color:#214e29;padding:.7rem .8rem}
 @media(max-width:730px){.art-panel{width:100%;min-width:0;height:auto;aspect-ratio:auto;min-height:0;block-size:clamp(13rem,53vw,22rem)}}
+.workspace-tools{display:flex;flex-wrap:wrap;margin-bottom:1rem}
+.branding-form{max-width:49rem}
+.branding-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem 1.25rem;margin:0;padding:0;border:0}
+.branding-legend{font:500 clamp(1.32rem,3vw,1.75rem)/1.15 Georgia,Cambria,serif;letter-spacing:-.035em;margin-bottom:1.3rem}
+.branding-fields input:not([type="checkbox"]){width:100%;min-width:0}
+.branding-fields input[type="color"]{width:5rem;padding:.25rem;cursor:pointer}
+.branding-public{grid-column:1/-1;border-top:1px solid var(--line);margin-top:.4rem;padding-top:1rem}
+.branding-checkbox{display:flex;gap:.65rem;align-items:center;min-height:2rem;cursor:pointer}
+.branding-checkbox input{height:1.1rem;min-height:0;width:1.1rem;min-width:0;accent-color:var(--brand)}
+.branding-buttons{display:flex;flex-wrap:wrap;gap:.65rem;margin-top:1.3rem}
+.branding-buttons button:disabled{opacity:.6;cursor:not-allowed}
+.branding-form .alert,.branding-form .success{margin-top:1rem}
+@media(max-width:575px){.branding-fields{grid-template-columns:1fr}}

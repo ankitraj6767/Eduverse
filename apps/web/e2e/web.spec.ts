@@ -44,3 +44,50 @@ test('OIDC callback establishes an HttpOnly session and honors school permission
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByRole('heading', { name: 'Sign in to Eduverse' })).toBeVisible();
 });
+test('school administrator can revise or unpublish branding but cannot overwrite another editor', async ({ page, context }) => {
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+  await page.getByRole('link', { name: /Summit Academy/ }).click();
+  await expect(page.getByRole('link', { name: 'Branding settings' })).toHaveCount(0);
+  expect((await page.goto('/workspace/18fb5383-c059-4782-b33f-052a73d8f850/branding'))?.status()).toBe(404);
+
+  await page.goto('/workspace/4b015a56-bceb-48ae-bdcd-536e529ee9e6');
+  await page.getByRole('link', { name: 'Branding settings' }).click();
+  await expect(page.getByRole('heading', { name: 'Branding settings' })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  const second = await context.newPage();
+  await second.goto(page.url());
+  await expect(second.getByLabel('School display name')).toHaveValue('Orchard Learning School');
+
+  await page.getByLabel('School display name').fill('Orchard Academy');
+  await page.getByLabel('Brand color').fill('#384962');
+  await page.getByLabel('Timezone').fill('Not/A_Timezone');
+  await page.getByLabel('Language tag').fill('en-GB');
+  await page.getByRole('button', { name: 'Save branding' }).click();
+  await expect(page.getByRole('form', { name: 'School branding' }).getByRole('alert')).toContainText('timezone and language tag');
+  await expect(page.getByLabel('School display name')).toHaveValue('Orchard Academy');
+  await page.getByLabel('Timezone').fill('Europe/London');
+  await page.getByRole('button', { name: 'Save branding' }).click();
+  await expect(page.getByRole('status')).toHaveText('Branding settings saved.');
+  const publicPage = await context.newPage();
+  expect((await publicPage.goto('/schools/orchard'))?.status()).toBe(200);
+  await expect(publicPage.getByRole('heading', { name: 'Orchard Academy' })).toBeVisible();
+  await expect(publicPage.getByText('Europe/London')).toBeVisible();
+  await expect(publicPage.getByText('en-GB')).toBeVisible();
+
+  await second.getByLabel('School display name').fill('Stale local name');
+  await second.getByRole('button', { name: 'Save branding' }).click();
+  await expect(second.getByRole('form', { name: 'School branding' }).getByRole('alert')).toContainText('Your changes were not saved.');
+  await expect(second.getByLabel('School display name')).toHaveValue('Stale local name');
+  await expect(second.getByRole('button', { name: 'Save branding' })).toBeDisabled();
+  await second.getByRole('button', { name: 'Reload latest settings' }).click();
+  await expect(second.getByLabel('School display name')).toHaveValue('Orchard Academy');
+
+  await page.getByLabel('Publish public school page').uncheck();
+  await page.getByRole('button', { name: 'Save branding' }).click();
+  await expect(page.getByRole('status')).toHaveText('Branding settings saved.');
+  await expect(page.getByRole('link', { name: 'View public page' })).toHaveCount(0);
+  expect((await publicPage.goto('/schools/orchard'))?.status()).toBe(404);
+});

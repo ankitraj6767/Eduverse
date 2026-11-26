@@ -4,9 +4,13 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.List;
+import java.util.Locale;
+import java.util.IllformedLocaleException;
+import java.time.ZoneId;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
@@ -53,6 +57,17 @@ class SchoolDirectory {
         }
     }
 
+    @GetMapping("/schools/{id}/branding")
+    BrandConfiguration branding(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        return service.branding(subject(jwt), id);
+    }
+
+    @PutMapping("/schools/{id}/branding")
+    BrandConfiguration reviseBranding(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id,
+            @Valid @RequestBody ReviseBrand body) {
+        return service.reviseBranding(subject(jwt), id, body);
+    }
+
     private String subject(Jwt jwt) {
         String subject = jwt.getSubject();
         if (subject == null || subject.isBlank() || subject.length() > 255) {
@@ -67,6 +82,15 @@ record SchoolMembership(UUID id, String slug, String displayName, List<String> p
 record StudentSummary(UUID id, String studentNumber, String displayName) {}
 record CreateStudent(@NotBlank @Pattern(regexp="[A-Za-z0-9][A-Za-z0-9._-]{0,39}") String studentNumber,
                      @NotBlank @Size(max=160) String displayName) {}
+
+record BrandConfiguration(String slug, String displayName, String brandColor, String timezone,
+                          String locale, boolean publicEnabled, long brandRevision) {}
+record ReviseBrand(@NotBlank @Size(max=160) String displayName,
+                   @NotBlank @Pattern(regexp="#[0-9A-Fa-f]{6}") String brandColor,
+                   @NotBlank @Size(max=64) String timezone,
+                   @NotBlank @Size(max=35) String locale,
+                   @NotNull Boolean publicEnabled,
+                   @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
 
 @Service
 class SchoolService {
@@ -122,6 +146,47 @@ class SchoolService {
             values(:id,:school,:actor,'student.created',:resource)
             """).param("id",UUID.randomUUID()).param("school",school).param("actor",subject).param("resource",id).update();
         return new StudentSummary(id, body.studentNumber(), name);
+    }
+
+    @Transactional(readOnly=true)
+    BrandConfiguration branding(String subject, UUID school) {
+        require(subject, school, "schools.brand.configure");
+        return db.sql("""
+            select slug,display_name,brand_color,timezone,locale,public_enabled,brand_revision
+            from school where id=:school and active
+            """).param("school",school).query(BrandConfiguration.class).single();
+    }
+
+    @Transactional
+    BrandConfiguration reviseBranding(String subject, UUID school, ReviseBrand body) {
+        require(subject, school, "schools.brand.configure");
+        String locale;
+        try {
+            Locale value = new Locale.Builder().setLanguageTag(body.locale()).build();
+            if (value.getLanguage().isEmpty()) throw new IllformedLocaleException();
+            locale = value.toLanguageTag();
+        } catch (IllformedLocaleException invalid) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid locale");
+        }
+        if (!ZoneId.getAvailableZoneIds().contains(body.timezone())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid timezone");
+        }
+        scope(school);
+        var changed = db.sql("""
+            update school set display_name=:name,brand_color=:color,timezone=:zone,locale=:locale,
+                public_enabled=:published,brand_revision=brand_revision+1
+            where id=:school and active and brand_revision=:revision
+            returning slug,display_name,brand_color,timezone,locale,public_enabled,brand_revision
+            """).param("name",body.displayName().strip()).param("color",body.brandColor())
+            .param("zone",body.timezone()).param("locale",locale).param("published",body.publicEnabled())
+            .param("school",school).param("revision",body.expectedRevision())
+            .query(BrandConfiguration.class).optional()
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Brand revision changed"));
+        db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id)
+            values(:id,:school,:actor,'school.branding.updated',:school)
+            """).param("id",UUID.randomUUID()).param("school",school).param("actor",subject).update();
+        return changed;
     }
 
     private void scope(UUID school) {

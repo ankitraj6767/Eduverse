@@ -9,6 +9,21 @@ export const brandSchema = z.object({
   timezone: z.string().min(1).max(64),
   locale: z.string().min(1).max(35),
 });
+export const BRAND_PERMISSION = 'schools.brand.configure';
+export const brandConfigurationSchema = brandSchema.extend({
+  publicEnabled: z.boolean(),
+  brandRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+});
+const formatName = z.string().trim().min(1).max(160);
+export const reviseBrandSchema = z.object({
+  displayName: formatName,
+  brandColor: brandSchema.shape.brandColor,
+  timezone: brandSchema.shape.timezone.trim(),
+  locale: brandSchema.shape.locale.trim(),
+  publicEnabled: z.boolean(),
+  expectedRevision: z.string().regex(/^(?:0|[1-9][0-9]{0,15})$/).transform(Number)
+    .pipe(z.number().int().min(0).max(Number.MAX_SAFE_INTEGER - 1)),
+});
 export const membershipSchema = z.object({
   id: schoolIdSchema, slug: slugSchema, displayName: z.string().trim().min(1).max(160),
   permissions: z.array(z.string().max(80)).default([]),

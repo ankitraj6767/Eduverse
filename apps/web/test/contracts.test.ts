@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { brandSchema, readableAccent, slugSchema } from '../lib/contracts.ts';
+import { brandConfigurationSchema, brandSchema, readableAccent, reviseBrandSchema, slugSchema } from '../lib/contracts.ts';
 import { seal, sessionKey, sessionSchema, unseal } from '../lib/session-crypto.ts';
 
 test('public tenant slug and brand exclude injection, PII, and arbitrary CSS', () => {
@@ -27,4 +27,20 @@ test('encrypted session is purpose-bound, tamper-resistant and expiry-bound', as
   split[3] = (split[3][0] === 'A' ? 'B' : 'A') + split[3].slice(1);
   assert.equal(await unseal(split.join('.'), 'session', key, sessionSchema), null);
   assert.equal(await unseal(await seal(input, 'session', -60, key), 'session', key, sessionSchema), null);
+});
+
+test('branding settings reject invalid revision and keep publication private', () => {
+  const input = { slug: 'sample-school', displayName: ' Sample ', brandColor: '#385347', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: false };
+  const admin = brandConfigurationSchema.parse({ ...input, brandRevision: 4 });
+  assert.equal(admin.publicEnabled, false);
+  const publiclyExposed = brandSchema.parse(admin);
+  assert.equal('brandRevision' in publiclyExposed, false);
+  assert.equal('publicEnabled' in publiclyExposed, false);
+  const valid = reviseBrandSchema.parse({ ...input, expectedRevision: '4' });
+  assert.equal(valid.displayName, 'Sample');
+  assert.equal(valid.expectedRevision, 4);
+  assert.equal(valid.publicEnabled, false);
+  for (const value of [null, '', '-1', '3.1', '+2', '04', '9007199254740991']) {
+    assert.equal(reviseBrandSchema.safeParse({ ...input, expectedRevision: value }).success, false);
+  }
 });

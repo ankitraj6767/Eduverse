@@ -18,6 +18,7 @@ management:
       exposure:
         include: health
 server:
+  address: ${EDU_HTTP_BIND:127.0.0.1}
   error:
     include-message: never
     include-stacktrace: never

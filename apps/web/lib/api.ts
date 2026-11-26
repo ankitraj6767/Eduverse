@@ -1,6 +1,6 @@
 import 'server-only';
 import { z } from 'zod';
-import { brandSchema, membershipSchema, studentSchema } from './contracts';
+import { brandConfigurationSchema, brandSchema, membershipSchema, studentSchema } from './contracts';
 
 export class ApiError extends Error {
   constructor(readonly status: number) {
@@ -8,11 +8,11 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path: string, accessToken?: string, body?: unknown) {
+async function request(path: string, accessToken?: string, body?: unknown, method: 'GET' | 'POST' | 'PUT' = 'GET') {
   const base = new URL(process.env.EDUVERSE_API_ORIGIN ?? 'http://localhost:8080');
   if (!['https:', 'http:'].includes(base.protocol)) throw new Error('Invalid API origin');
   const res = await fetch(new URL(path, base.origin), {
-    method: body ? 'POST' : 'GET',
+    method,
     headers: {
       Accept: 'application/json',
       ...(accessToken ? { Authorization: 'Bearer ' + accessToken } : {}),
@@ -40,5 +40,12 @@ export async function students(token: string, schoolId: string, cursor: string) 
     new URLSearchParams({ after: cursor, limit: String(DIRECTORY_LIMIT + 1) }), token));
 }
 export async function createStudent(token: string, schoolId: string, body: z.infer<typeof import('./contracts').createStudentSchema>) {
-  return studentSchema.parse(await request('/api/v1/schools/' + schoolId + '/students', token, body));
+  return studentSchema.parse(await request('/api/v1/schools/' + schoolId + '/students', token, body, 'POST'));
+}
+
+export async function brandConfiguration(token: string, schoolId: string) {
+  return brandConfigurationSchema.parse(await request('/api/v1/schools/' + schoolId + '/branding', token));
+}
+export async function reviseBranding(token: string, schoolId: string, body: z.output<typeof import('./contracts').reviseBrandSchema>) {
+  return brandConfigurationSchema.parse(await request('/api/v1/schools/' + schoolId + '/branding', token, body, 'PUT'));
 }

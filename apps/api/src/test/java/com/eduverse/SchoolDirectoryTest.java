@@ -31,6 +31,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class SchoolDirectoryTest {
     static final UUID A=UUID.fromString("ab100000-0000-4000-8000-000000000001");
     static final UUID B=UUID.fromString("ab100000-0000-4000-8000-000000000002");
+    static final UUID C=UUID.fromString("ab100000-0000-4000-8000-000000000003");
     static final UUID ROLE=UUID.fromString("ab200000-0000-4000-8000-000000000001");
     static final UUID READER=UUID.fromString("ab200000-0000-4000-8000-000000000002");
     @Autowired MockMvc mvc;
@@ -56,6 +57,14 @@ class SchoolDirectoryTest {
                 insert into role_permission values ('%s','%s','students.create'),('%s','%s','students.read'),('%s','%s','students.read');
                 insert into membership_role values ('%s','writer','%s'),('%s','reader','%s');
                 """.formatted(A,B,A,A,B,A,ROLE,A,READER,A,ROLE,A,ROLE,A,READER,A,ROLE,A,READER));
+            s.execute("""
+                insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
+                values ('%s','oak-school','Oak School','#164E63','Asia/Kolkata','en-IN',false);
+                insert into school_membership(school_id,subject) values ('%s','brand-editor');
+                insert into school_role values ('%s','%s','Brand editor');
+                insert into role_permission values ('%s','%s','schools.brand.configure');
+                insert into membership_role values ('%s','brand-editor','%s');
+                """.formatted(C,C,C,ROLE,C,ROLE,C,ROLE));
         }
     }
 
@@ -100,5 +109,31 @@ class SchoolDirectoryTest {
             .andExpect(status().isBadRequest());
         mvc.perform(get("/api/v1/schools/{id}/students?limit=101",A).with(jwt().jwt(j->j.subject("writer"))))
             .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void onlyAuthorizedEditorCanPublishAndStaleRevisionCannotOverwrite() throws Exception {
+        var request="""
+            {"displayName":"Oak Academy","brandColor":"#203040","timezone":"Asia/Kolkata",
+             "locale":"en-IN","publicEnabled":true,"expectedRevision":0}
+            """;
+        var editor=jwt().jwt(j->j.subject("brand-editor"));
+        mvc.perform(get("/api/v1/schools/{id}/branding",C).with(editor))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.brandRevision").value(0));
+        mvc.perform(put("/api/v1/schools/{id}/branding",C).with(jwt().jwt(j->j.subject("writer")))
+            .contentType(MediaType.APPLICATION_JSON).content(request)).andExpect(status().isForbidden());
+        mvc.perform(put("/api/v1/schools/{id}/branding",A).with(editor)
+            .contentType(MediaType.APPLICATION_JSON).content(request)).andExpect(status().isForbidden());
+        mvc.perform(put("/api/v1/schools/{id}/branding",C).with(editor)
+            .contentType(MediaType.APPLICATION_JSON).content(request.replace("Asia/Kolkata","Moon/Base")))
+            .andExpect(status().isBadRequest());
+        mvc.perform(put("/api/v1/schools/{id}/branding",C).with(editor)
+            .contentType(MediaType.APPLICATION_JSON).content(request))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.brandRevision").value(1));
+        mvc.perform(put("/api/v1/schools/{id}/branding",C).with(editor)
+            .contentType(MediaType.APPLICATION_JSON).content(request)).andExpect(status().isConflict());
+        mvc.perform(get("/api/v1/public/schools/oak-school")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.displayName").value("Oak Academy"));
+        assertThat(app.update("update school set display_name='never written' where id=?",C)).isZero();
     }
 }
