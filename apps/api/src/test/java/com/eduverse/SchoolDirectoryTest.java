@@ -354,6 +354,28 @@ class SchoolDirectoryTest {
         }
     }
 
+    @Test
+    void membershipPickerShowsOnlyActiveMembersOfAuthorizedSchool() throws Exception {
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var s=c.createStatement()) {
+            s.execute("insert into school_membership(school_id,subject,active) values ('"+C+"','disabled-member',false)");
+        }
+        var manager=jwt().jwt(j->j.subject("role-manager"));
+        String url="/api/v1/schools/"+C+"/members";
+        mvc.perform(get(url+"?limit=1").with(manager)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].subject").value("brand-editor"));
+        mvc.perform(get(url+"?after=brand-editor").with(manager)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(2))
+            .andExpect(jsonPath("$[0].subject").value("role-manager"))
+            .andExpect(jsonPath("$[1].subject").value("role-recipient"));
+        mvc.perform(get(url).with(jwt().jwt(j->j.subject("role-recipient"))))
+            .andExpect(status().isForbidden());
+        mvc.perform(get(url.replace(C.toString(),B.toString())).with(manager))
+            .andExpect(status().isForbidden());
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }

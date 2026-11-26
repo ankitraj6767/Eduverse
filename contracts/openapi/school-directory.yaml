@@ -334,6 +334,30 @@ paths:
         '403': {description: Attendance permission required}
         '404': {description: Class not found or student not on its roster}
         '409': {description: Stale revision. Reload before saving again}
+  /api/v1/schools/{school}/members:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listActiveSchoolMembers
+      security: [{bearerAuth: []}]
+      description: Requires schools.roles.manage. Returns active identities only, without names or contact information.
+      parameters:
+        - {in: query, name: after, schema: {type: string, maxLength: 255}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Page ordered by identity subject. Use the last subject as the next cursor.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [subject]
+                  properties:
+                    subject: {type: string, maxLength: 255}
+        '401': {description: Authentication required}
+        '403': {description: Role management permission required}
 components:
   requestBodies:
     RoleMembership:
