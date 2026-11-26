@@ -1671,8 +1671,36 @@ class SchoolDirectoryTest {
         mvc.perform(get(roster.replace(exam,otherExam)).with(entry)).andExpect(status().isNotFound());
         mvc.perform(post(prefix+"/mark-policy").with(entry).contentType(MediaType.APPLICATION_JSON)
             .content("{\"maximumPoints\":100}")).andExpect(status().isForbidden());
+        String scales=school+"/exam-grading-scales";
+        String scale="""
+            {"key":"qa-math","label":"Synthetic scale","expectedVersion":0,"bands":[
+                {"minimumPercent":0,"gradeLabel":"Pass band"},
+                {"minimumPercent":77.50,"gradeLabel":"Higher band"}]}
+            """;
+        mvc.perform(get(scales).with(entry)).andExpect(status().isForbidden());
+        mvc.perform(post(scales).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(scale.replace("minimumPercent\":0","minimumPercent\":1"))).andExpect(status().isBadRequest());
+        mvc.perform(post(scales).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(scale.replace("Higher band","pass band"))).andExpect(status().isBadRequest());
+        String gradeScale=id(mvc.perform(post(scales).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(scale)).andExpect(status().isCreated()).andExpect(jsonPath("$.bands[0].minimumPercent").value(77.50))
+            .andReturn().getResponse().getContentAsString());
+        mvc.perform(post(scales).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(scale)).andExpect(status().isConflict());
         mvc.perform(post(prefix+"/mark-policy").with(admin).contentType(MediaType.APPLICATION_JSON)
-            .content("{\"maximumPoints\":100}")).andExpect(status().isCreated());
+            .content("{\"maximumPoints\":100,\"gradingScaleId\":\""+UUID.randomUUID()+"\"}")).andExpect(status().isNotFound());
+        mvc.perform(post(prefix+"/mark-policy").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"maximumPoints\":100,\"gradingScaleId\":\""+gradeScale+"\"}")).andExpect(status().isCreated())
+            .andExpect(jsonPath("$.gradingScaleId").value(gradeScale));
+        String amendedScale=id(mvc.perform(post(scales).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(scale.replace("expectedVersion\":0","expectedVersion\":1").replace("Higher band","New band")))
+            .andExpect(status().isCreated()).andExpect(jsonPath("$.version").value(2))
+            .andReturn().getResponse().getContentAsString());
+        mvc.perform(get(scales).with(admin)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].id").value(amendedScale));
+        mvc.perform(get(scales+"/"+gradeScale).with(admin)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.bands[0].gradeLabel").value("Higher band"));
+        assertThat(app.queryForObject("select count(*) from exam_grading_scale",Long.class)).isZero();
         mvc.perform(post(prefix+"/mark-policy").with(admin).contentType(MediaType.APPLICATION_JSON)
             .content("{\"maximumPoints\":90}")).andExpect(status().isConflict());
         mvc.perform(get(exams).with(entry)).andExpect(status().isOk()).andExpect(jsonPath("$[0].maximumPoints").value(100));
@@ -1696,7 +1724,8 @@ class SchoolDirectoryTest {
         mvc.perform(put(mark+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
             .content(release)).andExpect(status().isOk()).andExpect(jsonPath("$.releasedVersion").value(1));
         mvc.perform(get(familyResult).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.points").value(77.50))
-            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.studentId").doesNotExist());
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.studentId").doesNotExist())
+            .andExpect(jsonPath("$.gradeLabel").value("Higher band"));
         try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
             System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
             var link=c.prepareStatement("insert into student_account(school_id,student_id,subject) values (?,?,'exam-student')")) {
@@ -1713,7 +1742,7 @@ class SchoolDirectoryTest {
         mvc.perform(put(mark).with(entry).contentType(MediaType.APPLICATION_JSON)
             .content("{\"status\":\"ABSENT\",\"expectedRevision\":3}")).andExpect(status().isOk())
             .andExpect(jsonPath("$.version").value(2)).andExpect(jsonPath("$.releasedVersion").value(1))
-            .andExpect(jsonPath("$.approvedVersion").isEmpty());
+            .andExpect(jsonPath("$.approvedVersion").isEmpty()).andExpect(jsonPath("$.gradeLabel").isEmpty());
         mvc.perform(get(familyResult).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1));
         mvc.perform(put(mark+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
             .content(release)).andExpect(status().isConflict());

@@ -72,7 +72,7 @@ class ExamMarks {
     }
 }
 
-record ExamPolicy(@NotNull @DecimalMin(value="0.01") @Digits(integer=6,fraction=2) BigDecimal maximumPoints) {}
+record ExamPolicy(@NotNull @DecimalMin(value="0.01") @Digits(integer=6,fraction=2) BigDecimal maximumPoints,UUID gradingScaleId) {}
 record SaveExamMark(@NotBlank @Pattern(regexp="SCORED|ABSENT|EXEMPT") String status,
                     @DecimalMin(value="0") @Digits(integer=6,fraction=2) BigDecimal points,
                     @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
@@ -80,8 +80,8 @@ record ExamMarkTransition(@NotBlank @Pattern(regexp="APPROVE|RELEASE|WITHDRAW") 
                          @NotNull @Min(1) @Max(9007199254740990L) Long expectedRevision,
                          @NotNull @Min(1) @Max(9007199254740991L) Long version) {}
 record ExamMarkView(long revision,long version,Long approvedVersion,Long releasedVersion,
-                    String status,BigDecimal points,BigDecimal maximumPoints) {}
-record ReleasedExamMark(long version,String status,BigDecimal points,BigDecimal maximumPoints) {}
+                    String status,BigDecimal points,BigDecimal maximumPoints,String gradeLabel) {}
+record ReleasedExamMark(long version,String status,BigDecimal points,BigDecimal maximumPoints,String gradeLabel) {}
 record ExamMarkSession(UUID yearId,UUID classId,String state) {}
 record ExamMarkSchedule(UUID id,String title,LocalDate examOn,String classLabel,String section,
                         String subjectLabel,String state,BigDecimal maximumPoints) {}
@@ -143,10 +143,14 @@ class ExamMarkService {
     ExamPolicy setup(String actor,UUID school,UUID exam,ExamPolicy input) {
         var session=authorize(actor,school,exam,MANAGE);
         if(session.state().equals("CANCELLED")) throw conflict();
+        UUID scale=input.gradingScaleId();
+        if(scale!=null && !db.sql("select exists(select 1 from exam_grading_scale where school_id=:school and id=:id)")
+            .param("school",school).param("id",scale).query(Boolean.class).single()) throw notFound();
         int created=db.sql("""
-            insert into exam_mark_policy(school_id,exam_id,maximum_points) values(:school,:exam,:maximum)
+            insert into exam_mark_policy(school_id,exam_id,maximum_points,grading_scale_id) values(:school,:exam,:maximum,:scale)
             on conflict do nothing
-            """).param("school",school).param("exam",exam).param("maximum",input.maximumPoints()).update();
+            """).param("school",school).param("exam",exam).param("maximum",input.maximumPoints())
+            .param("scale",scale,java.sql.Types.OTHER).update();
         if(created==0) throw conflict();
         audit(actor,school,exam,null,"exams.marks.policy-created");
         return input;
@@ -235,7 +239,10 @@ class ExamMarkService {
             ? " and exists(select 1 from student_account a where a.school_id=m.school_id and a.student_id=m.student_id and a.subject=:actor and a.revoked_at is null)"
             : " and m.student_id=:student and exists(select 1 from guardian_relationship a where a.school_id=m.school_id and a.student_id=m.student_id and a.subject=:actor and a.revoked_at is null)";
         var query=key("""
-            select v.version,v.mark_status as status,v.points,p.maximum_points
+            select v.version,v.mark_status as status,v.points,p.maximum_points,(
+                select b.grade_label from exam_grading_band b where b.school_id=m.school_id and b.scale_id=p.grading_scale_id
+                    and v.mark_status='SCORED' and v.points*100>=p.maximum_points*b.minimum_percent
+                order by b.minimum_percent desc limit 1) as grade_label
             from exam_mark m join exam_session e on e.school_id=m.school_id and e.id=m.exam_id
             join exam_mark_policy p on p.school_id=m.school_id and p.exam_id=m.exam_id
             join exam_mark_version v on v.school_id=m.school_id and v.exam_id=m.exam_id and v.student_id=m.student_id and v.version=m.released_version
@@ -272,7 +279,10 @@ class ExamMarkService {
 
     private ExamMarkView view(UUID school,UUID exam,UUID student,boolean lock) {
         return mark("""
-            select m.revision,v.version,m.approved_version,m.released_version,v.mark_status as status,v.points,p.maximum_points
+            select m.revision,v.version,m.approved_version,m.released_version,v.mark_status as status,v.points,p.maximum_points,(
+                select b.grade_label from exam_grading_band b where b.school_id=m.school_id and b.scale_id=p.grading_scale_id
+                    and v.mark_status='SCORED' and v.points*100>=p.maximum_points*b.minimum_percent
+                order by b.minimum_percent desc limit 1) as grade_label
             from exam_mark m join exam_mark_version v on v.school_id=m.school_id and v.exam_id=m.exam_id and v.student_id=m.student_id and v.version=m.current_version
             join exam_mark_policy p on p.school_id=m.school_id and p.exam_id=m.exam_id
             where m.school_id=:school and m.exam_id=:exam and m.student_id=:student

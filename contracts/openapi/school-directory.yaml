@@ -2197,6 +2197,57 @@ paths:
               schema: {type: array, items: {$ref: '#/components/schemas/ExamMarkRosterEntry'}}
         '403': {description: No mark-workflow capability or module disabled}
         '404': {description: Session is absent or outside the authorized scope}
+  /api/v1/schools/{school}/exam-grading-scales:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listLatestExamGradingScales
+      description: Requires an enabled examination module and exams.manage. Returns the latest version for each school scale key.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Latest grading scale revision summaries
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/ExamGradingScaleSummary'}}
+        '403': {description: Examination management not allowed or module disabled}
+    post:
+      operationId: createExamGradingScaleVersion
+      description: Appends an immutable version. It cannot change grades for exams bound to a previous version.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SaveExamGradingScale'}
+      responses:
+        '201':
+          description: New immutable version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExamGradingScale'}
+        '400': {description: Invalid bands or missing zero threshold}
+        '403': {description: Examination management not allowed or module disabled}
+        '409': {description: Expected version is stale}
+  /api/v1/schools/{school}/exam-grading-scales/{id}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readExamGradingScaleVersion
+      description: Reads an exact immutable grading scale version from the school, including superseded versions.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact grading scale revision
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExamGradingScale'}
+        '403': {description: Examination management not allowed or module disabled}
+        '404': {description: Exact version not found in the school}
 components:
   requestBodies:
     RoleMembership:
@@ -2607,11 +2658,46 @@ components:
       properties:
         studentId: {type: string, format: uuid}
         studentName: {type: string, maxLength: 160}
+    ExamGradingBand:
+      type: object
+      required: [minimumPercent, gradeLabel]
+      properties:
+        minimumPercent: {type: number, minimum: 0, maximum: 100, multipleOf: 0.01}
+        gradeLabel: {type: string, minLength: 1, maxLength: 24}
+    SaveExamGradingScale:
+      type: object
+      required: [key, label, expectedVersion, bands]
+      properties:
+        key: {type: string, pattern: '^[a-z][a-z0-9-]{0,39}$'}
+        label: {type: string, minLength: 1, maxLength: 100}
+        expectedVersion: {type: integer, minimum: 0, maximum: 9007199254740990}
+        bands:
+          type: array
+          minItems: 1
+          maxItems: 20
+          description: Labels and percentages must be unique and a zero threshold is required.
+          items: {$ref: '#/components/schemas/ExamGradingBand'}
+    ExamGradingScaleSummary:
+      type: object
+      required: [id, key, label, version]
+      properties:
+        id: {type: string, format: uuid}
+        key: {type: string, pattern: '^[a-z][a-z0-9-]{0,39}$'}
+        label: {type: string, maxLength: 100}
+        version: {type: integer, minimum: 1, maximum: 9007199254740991}
+    ExamGradingScale:
+      allOf:
+        - {$ref: '#/components/schemas/ExamGradingScaleSummary'}
+        - type: object
+          required: [bands]
+          properties:
+            bands: {type: array, items: {$ref: '#/components/schemas/ExamGradingBand'}}
     ExamMarkPolicy:
       type: object
       required: [maximumPoints]
       properties:
         maximumPoints: {type: number, minimum: 0.01, maximum: 999999.99, multipleOf: 0.01}
+        gradingScaleId: {type: [string, 'null'], format: uuid, description: Optional exact immutable grading scale ID}
     SaveExamMark:
       type: object
       required: [status, expectedRevision]
@@ -2634,6 +2720,7 @@ components:
         status: {type: string, enum: [SCORED, ABSENT, EXEMPT]}
         points: {type: [number, 'null'], minimum: 0, maximum: 999999.99, multipleOf: 0.01}
         maximumPoints: {type: number, minimum: 0.01, maximum: 999999.99, multipleOf: 0.01}
+        gradeLabel: {type: [string, 'null'], maxLength: 24, description: Rendered only for scored marks with a grading scale}
     ExamMarkView:
       allOf:
         - {$ref: '#/components/schemas/ReleasedExamMark'}
