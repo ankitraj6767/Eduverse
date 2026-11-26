@@ -8,6 +8,19 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 repo=$PWD
 web=$repo/apps/web
 die() { printf 'Live acceptance: %s\n' "$*" >&2; exit 1; }
+usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--library]' \
+  '  No option: run the four default live acceptance scenarios.' \
+  '  --library: run the standalone synthetic checkout, history, and return gate.'; }
+mode=canonical
+if (($#)); then
+  [[ $# == 1 ]] || { usage >&2; die 'pass at most one option.'; }
+  case $1 in
+    --library) mode=library ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; die 'unsupported option.' ;;
+  esac
+fi
+
 for tool in docker java mvn npm node python3 openssl timeout curl; do
   command -v "$tool" >/dev/null || die "missing prerequisite: $tool"
 done
@@ -123,7 +136,7 @@ printf 'Migrating PostgreSQL and loading synthetic school fixtures.\n'
 check_ports 8080
 (
   # Shell environment assignments (not argv) keep credentials out of process listings.
-  unset "${!SPRING_@}" "${!EDU_@}" "${!SERVER_@}" JDK_JAVA_OPTIONS JAVA_TOOL_OPTIONS _JAVA_OPTIONS
+  unset "${!SPRING_@}" "${!EDU_@}" "${!EDUVERSE_@}" "${!SERVER_@}" JDK_JAVA_OPTIONS JAVA_TOOL_OPTIONS _JAVA_OPTIONS
   export EDU_DB_URL=jdbc:postgresql://127.0.0.1:5432/eduverse EDU_DB_USER=edu_app
   export EDU_MIGRATION_USER=edu_migrate EDU_DB_PASSWORD=$db_password EDU_MIGRATION_PASSWORD=$migration_password
   export EDU_OIDC_ISSUER=http://localhost:8081/realms/eduverse EDU_PLATFORM_PROVISIONER_SUBJECTS=$operator
@@ -137,11 +150,15 @@ pids+=("$api_pid")
 ready API 'http://localhost:8080/actuator/health' "$api_pid"
 seed() {
   timeout -k 5s 45s "${compose[@]}" exec -T postgres \
-    sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -X -qAt --host 127.0.0.1 --username edu_migrate --dbname eduverse -v ON_ERROR_STOP=1 -v "registrar_subject=$1" -v "willow_subject=$2"' sh "$registrar" "$willow_registrar"
+    sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -X -qAt --host 127.0.0.1 --username edu_migrate --dbname eduverse -v ON_ERROR_STOP=1 "$@"' sh \
+    -v "registrar_subject=$registrar" "$@"
 }
-{ seed < infra/postgres/demo-school.sql && seed < infra/postgres/demo-academic-access.sql &&
-  seed < infra/postgres/live-auth-matrix.sql; } \
-  >"$tmp/seed.log" 2>&1 || die 'could not load synthetic fixtures into the isolated database.'
+seed < infra/postgres/demo-school.sql >"$tmp/seed.log" 2>&1 || die 'could not load the synthetic school fixture.'
+if [[ $mode == canonical ]]; then
+  { seed < infra/postgres/demo-academic-access.sql &&
+    seed -v "willow_subject=$willow_registrar" < infra/postgres/live-auth-matrix.sql; } \
+    >>"$tmp/seed.log" 2>&1 || die 'could not load the synthetic academic and JWT fixtures.'
+fi
 ready 'Public school fixture' 'http://localhost:8080/api/v1/public/schools/cedar-school' "$api_pid"
 
 printf 'Starting the loopback-only Next.js app.\n'
@@ -159,13 +176,45 @@ web_pid=$!
 pids+=("$web_pid")
 ready 'Next.js' 'http://localhost:3000' "$web_pid"
 
+audit_path=infra/postgres/live-auth-matrix-audit.sql
+minimum_cases=4
+if [[ $mode == library ]]; then
+  printf 'Preparing fresh signed identities and the disposable library catalog.\n'
+  # Mint these five short-lived API tokens only after both applications are ready.
+  unset EDUVERSE_SMOKE_LIBRARY_STUDENT_PASSWORD
+  library_student_password=$(openssl rand -hex 32)
+  if ! library_identities=$(
+    export KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD EDUVERSE_SMOKE_PASSWORD EDUVERSE_SMOKE_INVITE_PASSWORD \
+      EDUVERSE_SMOKE_OPERATOR_PASSWORD EDUVERSE_SMOKE_OWNER_PASSWORD TMPDIR="$tmp"
+    export EDUVERSE_SMOKE_LIBRARY_STUDENT_PASSWORD=$library_student_password
+    timeout -k 5s 90s python3 scripts/lib/live-report-card-fixtures.py "$tmp/library-fixtures.json" &&
+    timeout -k 5s 45s python3 scripts/lib/live-library-browser-student.py
+  ) 2>"$tmp/library-identity.log"; then die 'could not provision the synthetic library actors.'; fi
+  read -r library_registrar reviewer publisher guardian student extra <<< "$library_identities"
+  uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  [[ $library_registrar == "$registrar" && $reviewer =~ $uuid && $publisher =~ $uuid &&
+    $guardian =~ $uuid && $student =~ $uuid && -z $extra ]] || die 'invalid synthetic library identity fixture.'
+  seed -v "reviewer_subject=$reviewer" -v "publisher_subject=$publisher" \
+    -v "guardian_subject=$guardian" -v "student_subject=$student" \
+    < infra/postgres/live-library.sql >>"$tmp/seed.log" 2>&1 || die 'could not load the synthetic library fixture.'
+  audit_path=infra/postgres/live-library-audit.sql
+  minimum_cases=1
+fi
+
 printf 'Running live browser acceptance (no screenshots, traces or logs are published).\n'
 test_status=0
 (
   cd "$web"
   unset "${!PLAYWRIGHT_@}" NODE_OPTIONS NODE_DEBUG PWDEBUG DEBUG
-  export EDUVERSE_SMOKE_ACADEMICS=1 EDUVERSE_SMOKE_PASSWORD EDUVERSE_SMOKE_INVITE_PASSWORD \
-    EDUVERSE_SMOKE_OPERATOR_PASSWORD EDUVERSE_SMOKE_OWNER_PASSWORD TMPDIR=$tmp
+  unset EDUVERSE_SMOKE_LIBRARY_FIXTURE EDUVERSE_SMOKE_JWT_FIXTURE
+  export EDUVERSE_SMOKE_PASSWORD EDUVERSE_SMOKE_INVITE_PASSWORD TMPDIR=$tmp
+  if [[ $mode == library ]]; then
+    export EDUVERSE_SMOKE_LIBRARY_STUDENT_PASSWORD=$library_student_password
+    export EDUVERSE_SMOKE_LIBRARY_FIXTURE=$tmp/library-fixtures.json
+    exec timeout -k 5s 4m ./node_modules/.bin/playwright test \
+      --config=playwright.library.config.ts --workers=1 --reporter=json --trace=off --output="$tmp/playwright"
+  fi
+  export EDUVERSE_SMOKE_ACADEMICS=1 EDUVERSE_SMOKE_OPERATOR_PASSWORD EDUVERSE_SMOKE_OWNER_PASSWORD
   export EDUVERSE_SMOKE_JWT_FIXTURE=$tmp/jwt-fixtures.json
   exec timeout -k 5s 8m npm run --silent test:live -- --reporter=json --trace=off --timeout=90000 --output="$tmp/playwright"
 ) >"$tmp/playwright.json" 2>"$tmp/playwright.log" &
@@ -174,7 +223,7 @@ pids+=("$test_pid")
 wait "$test_pid" || test_status=$?
 # Show safe counts only; errors can embed invitation codes/login form values.
 report_status=0
-python3 - "$tmp/playwright.json" 2>/dev/null <<'PY' || report_status=$?
+python3 - "$tmp/playwright.json" "$minimum_cases" 2>/dev/null <<'PY' || report_status=$?
 import json
 import sys
 
@@ -188,11 +237,11 @@ except (OSError, TypeError, ValueError, KeyError):
     sys.exit(2)
 print(f"Live Playwright: {passed} passed, {failed} failed, {skipped} skipped, {flaky} flaky.")
 # Do not report green if an optional fixture unexpectedly skipped its coverage.
-sys.exit(0 if passed >= 4 and not (failed or skipped or flaky) else 1)
+sys.exit(0 if passed >= int(sys.argv[2]) and not (failed or skipped or flaky) else 1)
 PY
 ((report_status != 2)) || die 'no complete Playwright report; check Chromium installation and the browser timeout.'
-if ! auth_state=$(seed < infra/postgres/live-auth-matrix-audit.sql 2>"$tmp/auth-audit.log"); then
+if ! audit_state=$(seed < "$audit_path" 2>"$tmp/auth-audit.log"); then
   die 'could not verify the isolation audit.'
 fi
-[[ $auth_state = unchanged ]] || die 'denied requests changed a protected fixture or appended an unexpected audit event.'
+[[ $audit_state = unchanged ]] || die 'denied requests changed a protected fixture or appended an unexpected audit event.'
 ((report_status == 0 && test_status == 0)) || die 'browser acceptance did not pass completely.'

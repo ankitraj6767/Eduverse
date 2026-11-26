@@ -1,0 +1,95 @@
+import {expect,test,type Page} from '@playwright/test';
+const teacher='/workspace/8554818c-eb0d-41af-8c34-e89ed704ac82';
+const reader='/workspace/c39b7dea-600e-4094-93e4-1be402f6bba9';
+const wide='/workspace/e223dc50-d3c7-4e8c-bce4-845b8fe85922';
+const disabled='/workspace/32daab0b-bc91-43d7-8f86-a34a64de5db3';
+const base='/announcements';
+const year='2c4aff88-e3bb-4c7b-a0f3-6edcf7d4c73f',cls='cc7179b4-2e10-4c28-ac76-543144c29a27',
+  wrong='a941b6f2-b08c-4f00-8cf7-ee0903108564',unknown='a8fd00c7-ec63-418e-867c-fbd00a42bb3c';
+const scope='?'+new URLSearchParams({year,schoolClass:cls});
+const stats='http://127.0.0.1:8024/health/staff-announcements';
+test.describe.configure({timeout:120_000});
+async function login(page:Page){
+  await page.goto('/workspace');
+  await page.getByRole('button',{name:'Continue to school sign-in'}).click();
+  await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
+}
+test('disabled modules hide entry, class authors lack school-wide writes, and reading is published only',async({page})=>{
+  await login(page);
+  await page.goto(disabled);
+  await expect(page.getByRole('link',{name:'Staff announcements'})).toHaveCount(0);
+  expect((await page.goto(disabled+base))?.status()).toBe(404);
+  await page.goto(teacher+base);
+  await expect(page.getByRole('link',{name:'Published school fixture'})).toBeVisible();
+  await expect(page.getByRole('form',{name:'Create announcement draft'})).toHaveCount(0);
+  expect((await page.goto(teacher+base+scope.replace(cls,unknown)))?.status()).toBe(404);
+  await page.goto(reader+base+scope);
+  await page.getByRole('link',{name:'Published class fixture'}).click();
+  await expect(page.getByText('Only published class news.')).toBeVisible();
+  await expect(page.getByRole('form',{name:'Review announcement withdrawal'})).toHaveCount(0);
+});
+test('assigned teacher reviews exact draft edits, publishes without notification, and permanently withdraws',async({page,context,request})=>{
+  await login(page);
+  await page.setViewportSize({width:320,height:820});
+  await page.goto(teacher);
+  await page.getByRole('link',{name:'Staff announcements'}).click();
+  await page.getByRole('link',{name:'Open announcements for Write Class section A, Fixture Year'}).click();
+  const create=page.getByRole('form',{name:'Create announcement draft'});
+  await expect(create.getByText('Write Class · Section A · Fixture Year',{exact:false})).toBeVisible();
+  await create.getByLabel('Announcement title').fill('Fictional class update');
+  await create.getByLabel('Announcement text').fill('<em>Plain class text</em>\nSecond line.');
+  await create.getByRole('button',{name:'Save private announcement draft'}).click();
+  await page.getByRole('link',{name:'Open created announcement draft'}).click();
+  await expect(page.getByRole('heading',{name:'Fictional class update',level:1})).toBeVisible();
+  const exact=page.url();
+  const id=new URL(exact).pathname.split('/').at(-1);
+  await expect(page.getByText('<em>Plain class text</em>',{exact:false})).toBeVisible();
+  await expect(page.locator('em',{hasText:'Plain class text'})).toHaveCount(0);
+  expect(await page.content()).not.toContain('must-not-show-synthetic-announcement-staff');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(320);
+  const publish=page.getByRole('form',{name:'Review announcement publication'});
+  await expect(publish.getByRole('button',{name:'Publish in Eduverse'})).toBeDisabled();
+  await publish.getByLabel('I reviewed this exact announcement and audience.').check();
+  const old=await context.newPage();
+  expect((await old.goto(exact))?.headers()['cache-control']).toContain('no-store');
+  const stale=old.getByRole('form',{name:'Review announcement publication'});
+  await stale.getByLabel('I reviewed this exact announcement and audience.').check();
+  await page.getByText('Edit private draft',{exact:true}).click();
+  await page.getByLabel('Draft title').fill('Fictional class update revised');
+  await page.getByLabel('Draft text').fill('Text after revision.');
+  await page.getByRole('button',{name:'Save announcement text'}).click();
+  await expect(page.getByRole('heading',{name:'Fictional class update revised',level:1})).toBeVisible();
+  await expect(publish.getByRole('button',{name:'Publish in Eduverse'})).toBeDisabled();
+  await stale.getByRole('button',{name:'Publish in Eduverse'}).click();
+  await expect(stale.getByRole('alert')).toContainText('announcement changed');
+  expect((await old.goto(exact.replace(cls,wrong)))?.status()).toBe(404);
+  expect((await old.goto(exact.split('?')[0]))?.status()).toBe(404);
+  await old.close();
+
+  await publish.getByLabel('I reviewed this exact announcement and audience.').check();
+  await publish.getByRole('button',{name:'Publish in Eduverse'}).click();
+  await expect(page.getByRole('region',{name:'Exact announcement text'}).getByText('Published in Eduverse',{exact:false})).toBeVisible();
+  await expect(page.getByText('Edit private draft',{exact:true})).toHaveCount(0);
+  const withdraw=page.getByRole('form',{name:'Review announcement withdrawal'});
+  await expect(withdraw.getByRole('button',{name:'Withdraw announcement'})).toBeDisabled();
+  await withdraw.getByLabel('I reviewed this exact announcement and audience.').check();
+  await withdraw.getByRole('button',{name:'Withdraw announcement'}).click();
+  await expect(page.getByText('Withdrawn permanently',{exact:false})).toBeVisible();
+  await expect(withdraw).toHaveCount(0);
+  const trail=(await(await request.get(stats)).json()).filter((row:{id:string})=>row.id===id);
+  expect(trail.map(({event,year:actualYear,cls:actualClass}:{event:string;year:string;cls:string})=>[event,actualYear,actualClass]))
+    .toEqual([['create',year,cls],['edit',year,cls],['PUBLISHED',year,cls],['WITHDRAWN',year,cls]]);
+});
+test('only explicit school-wide grants create a draft with a school-wide audience',async({page,request})=>{
+  await login(page);
+  await page.goto(wide+base);
+  const create=page.getByRole('form',{name:'Create announcement draft'});
+  await expect(create.getByText('School-wide',{exact:false})).toBeVisible();
+  await create.getByLabel('Announcement title').fill('Fictional school notice');
+  await create.getByLabel('Announcement text').fill('Synthetic general notice text.');
+  await create.getByRole('button',{name:'Save private announcement draft'}).click();
+  await page.getByRole('link',{name:'Open created announcement draft'}).click();
+  await expect(page.getByRole('heading',{name:'Fictional school notice',level:1})).toBeVisible();
+  const id=new URL(page.url()).pathname.split('/').at(-1);
+  expect((await(await request.get(stats)).json()).filter((row:{id:string})=>row.id===id)).toEqual([{id,event:'create',year:null,cls:null}]);
+});

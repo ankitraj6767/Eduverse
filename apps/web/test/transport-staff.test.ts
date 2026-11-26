@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createTransportRouteInput,nextTransportState,renameTransportInput,saveTransportInput,transportCapability,
-  transportDetail,transportPublicationInput,transportQuery} from '../lib/transport-staff-contracts.ts';
+  staffTransportMode,TRANSPORT_ROUTE_ASSIGNED,TRANSPORT_ROUTE_MANAGE,TRANSPORT_ROUTE_READ,transportDetail,transportPublicationInput,transportQuery} from '../lib/transport-staff-contracts.ts';
 const id='836fe27e-a88d-4222-9ecf-fa8e8f5a450d', stopId='67535cbf-1883-4b7d-b298-0a4a7286624b';
 const route={id,code:'BUS_A',label:'Fictional Route',state:'DRAFT' as const,revision:2};
 const stop={id:stopId,position:1,label:'Fictional Library',pickup:'07:20',dropOff:null};
@@ -31,4 +31,11 @@ test('private projection strips unrelated IDs and strict filters only allow the 
   assert.equal(transportQuery.safeParse({student:id}).success,false);
   assert(transportCapability.safeParse({canRead:true,canManage:true,timezone:'Asia/Kolkata'}).success);
   assert.equal(transportCapability.safeParse({canRead:false,canManage:true,timezone:'Asia/Kolkata'}).success,false);
+});
+
+test('scoped route supervisor does not inherit school-wide read, assignment management or authoring',()=>{
+  assert.equal(staffTransportMode([TRANSPORT_ROUTE_ASSIGNED]),'assigned');
+  assert.equal(staffTransportMode([TRANSPORT_ROUTE_ASSIGNED,TRANSPORT_ROUTE_READ]),'read');
+  assert.equal(staffTransportMode([TRANSPORT_ROUTE_ASSIGNED,TRANSPORT_ROUTE_MANAGE]),'manage');
+  assert.equal(staffTransportMode(['transport.assignments.manage','transport.supervisors.manage','students.read']),null);
 });

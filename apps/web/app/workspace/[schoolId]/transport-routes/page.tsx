@@ -1,5 +1,4 @@
 import type {Metadata} from 'next';
-import Link from 'next/link';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../lib/academic-view';
 import {staffTransportRoutes} from '../../../../lib/transport-staff-api';
@@ -17,7 +16,7 @@ export default async function TransportRouteList({params,searchParams}:{
 }){
   const query=transportQuery.safeParse(await searchParams);
   if(!query.success)notFound();
-  const {school,token,canManage,timezone,base}=await transportStaffAccess((await params).schoolId);
+  const {school,token,canManage,scopedOnly,timezone,base}=await transportStaffAccess((await params).schoolId);
   const all=await academicView(staffTransportRoutes(token,school.id,query.data.after));
   const shown=all.slice(0,TRANSPORT_PAGE);
   const visible=canManage?shown:shown.filter(({state})=>state==='PUBLISHED');
@@ -27,14 +26,14 @@ export default async function TransportRouteList({params,searchParams}:{
     <div className={styles.layout+(canManage?' '+styles.columns:'')}>
       <section className={'panel '+styles.panel} aria-labelledby="route-records">
         <h2 id="route-records">Route records</h2>
-        {!canManage&&<p className="hint">Your account can view published routes only.</p>}
+        {!canManage&&<p className="hint">{scopedOnly?'Your account can view only published routes assigned to you.':'Your account can view published routes only.'}</p>}
         {visible.length?<ul className={styles.items}>{visible.map((route)=><li className={styles.item} key={route.id}>
-          <h3><Link prefetch={false} href={transportStaffPath(school.id,route.id)}>{route.label}</Link></h3>
+          <h3><a href={transportStaffPath(school.id,route.id)}>{route.label}</a></h3>
           <p>{route.code} · {states[route.state]}</p>
         </li>)}</ul>:<p>No transport routes are visible on this page.</p>}
         {(query.data.after||next)&&<nav className="pagination" aria-label="Route inventory pages">
-          {query.data.after&&<Link prefetch={false} href={base}>First page</Link>}
-          {next&&<Link prefetch={false} href={base+'?'+new URLSearchParams({after:next})}>Next page</Link>}
+          {query.data.after&&<a href={base}>First page</a>}
+          {next&&<a href={base+'?'+new URLSearchParams({after:next})}>Next page</a>}
         </nav>}
       </section>
       {canManage&&<section className={'panel '+styles.panel} aria-labelledby="create-transport-route">

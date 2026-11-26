@@ -1,0 +1,77 @@
+'use client';
+import Link from 'next/link';
+import {useActionState,useState} from 'react';
+import {scopedAnnouncementPath,type AnnouncementScope,type StaffAnnouncement} from '../../../../lib/staff-announcement-contracts';
+import styles from '../homework/homework.module.css';
+import {makeAnnouncementDraft,reviewAnnouncementPublication,reviseAnnouncementDraft,type AnnouncementSave} from './actions';
+
+const idle:AnnouncementSave={kind:'idle'};
+function Result({state,url}:{state:AnnouncementSave;url:string}){
+  return <>
+    {state.message&&<p role={state.kind==='success'?'status':'alert'}>{state.message}</p>}
+    {state.kind==='stale'&&<p><a href={url}>Reload current announcement (discards unsaved text)</a></p>}
+  </>;
+}
+export function AnnouncementDraft({scope,audience}:{scope:AnnouncementScope;audience:string}){
+  const [state,send,busy]=useActionState<AnnouncementSave,FormData>((_prior,form)=>makeAnnouncementDraft(scope,form),idle);
+  return <form action={send} onReset={(e)=>e.preventDefault()} className={styles.form} aria-label="Create announcement draft">
+    <p><strong>Exact audience:</strong> {audience}</p>
+    <p className="hint">Do not include private learner information. Drafts do not send emails, SMS or push notifications.</p>
+    <fieldset className={styles.form} disabled={busy||state.kind==='stale'||state.kind==='success'}>
+      <label>Announcement title<input name="title" maxLength={160} required/></label>
+      <label>Announcement text<textarea name="body" maxLength={8000} required/></label>
+      <div><button type="submit" className="button primary">{busy?'Saving draft…':'Save private announcement draft'}</button></div>
+    </fieldset>
+    <Result state={state} url={scopedAnnouncementPath(scope)}/>
+    {state.id&&<p><Link prefetch={false} href={scopedAnnouncementPath(scope,state.id)}>Open created announcement draft</Link></p>}
+  </form>;
+}
+export function EditAnnouncementDraft({scope,announcement}:{scope:AnnouncementScope;announcement:StaffAnnouncement}){
+  const [opened,setOpened]=useState(false);
+  const [draft,setDraft]=useState<{title:string;body:string;revision:number}>();
+  const [state,send,busy]=useActionState<AnnouncementSave,FormData>(async(_prior,form)=>{
+    const result=await reviseAnnouncementDraft(scope,announcement.id,form);
+    if(result.kind==='success')setDraft(undefined);
+    return result;
+  },idle);
+  const display=draft??announcement;
+  const old=draft&&draft.revision!==announcement.revision;
+  const locked=busy||old||state.kind==='stale';
+  const changed=!!draft&&(display.title!==announcement.title||display.body!==announcement.body);
+  const edit=(field:'title'|'body',value:string)=>setDraft((previous)=>({...previous??{
+    title:announcement.title,body:announcement.body,revision:announcement.revision,
+  },[field]:value}));
+  const url=scopedAnnouncementPath(scope,announcement.id);
+  return <details className="attendance-roster" onToggle={(e)=>setOpened(e.currentTarget.open)}>
+    <summary>Edit private draft</summary>
+    {opened&&<form action={send} onReset={(e)=>e.preventDefault()} className={styles.form} aria-label="Edit announcement draft">
+      <p className="hint">The audience cannot be changed here.</p>
+      <input type="hidden" name="expectedRevision" value={display.revision}/>
+      <label>Draft title<input name="title" maxLength={160} value={display.title} required readOnly={!!locked}
+        onChange={(e)=>edit('title',e.target.value)}/></label>
+      <label>Draft text<textarea name="body" maxLength={8000} value={display.body} required readOnly={!!locked}
+        onChange={(e)=>edit('body',e.target.value)}/></label>
+      <div><button type="submit" className="button secondary" disabled={!changed||!!locked}>{busy?'Saving…':'Save announcement text'}</button></div>
+      {old&&state.kind!=='stale'&&<Result state={{kind:'stale',message:'The exact draft changed while you were editing. Copy your unsaved text.'}} url={url}/>}
+      <Result state={state} url={url}/>
+    </form>}
+  </details>;
+}
+export function AnnouncePublication({scope,item,audience,target}:{scope:AnnouncementScope;item:StaffAnnouncement;audience:string;target:'PUBLISHED'|'WITHDRAWN'}){
+  const [confirmed,setConfirmed]=useState(false);
+  const [state,send,busy]=useActionState<AnnouncementSave,FormData>((_prior,form)=>reviewAnnouncementPublication(scope,item.id,form),idle);
+  const publish=target==='PUBLISHED';
+  return <form action={send} className={styles.form} aria-label={publish?'Review announcement publication':'Review announcement withdrawal'}>
+    <p><strong>Exact audience:</strong> {audience}</p>
+    <p>{publish?'This publishes the reviewed text inside Eduverse only. It does not send email, SMS, or push notifications.':
+      'This permanently removes the announcement from this in-app audience. It does not send a withdrawal message.'}</p>
+    <fieldset className={styles.form} disabled={busy||state.kind==='stale'||state.kind==='success'}>
+      <input type="hidden" name="state" value={target}/><input type="hidden" name="expectedRevision" value={item.revision}/>
+      <label className="role-checkbox"><input type="checkbox" name="confirm" value="yes" required checked={confirmed}
+        onChange={(e)=>setConfirmed(e.target.checked)}/> {publish?'I reviewed this exact announcement and audience. Publish it in Eduverse.':
+        'I reviewed this exact announcement and audience. Withdraw it permanently.'}</label>
+      <div><button className="button secondary" type="submit" disabled={!confirmed}>{busy?'Applying…':publish?'Publish in Eduverse':'Withdraw announcement'}</button></div>
+    </fieldset>
+    <Result state={state} url={scopedAnnouncementPath(scope,item.id)}/>
+  </form>;
+}

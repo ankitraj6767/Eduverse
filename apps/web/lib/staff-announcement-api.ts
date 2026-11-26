@@ -1,0 +1,53 @@
+import 'server-only';
+import {z} from 'zod';
+import {response} from './api';
+import {
+  announcementScope,matchesAnnouncementScope,newsId,STAFF_ANNOUNCEMENT_PAGE,staffAnnouncementCapabilitySchema,staffAnnouncementParams,staffAnnouncementSchema,
+  type AnnouncementScope,type announcementDraftInput,type announcementEditInput,type announcementPublicationInput,
+} from './staff-announcement-contracts';
+
+const base=(school:string)=>'/api/v1/schools/'+newsId.parse(school)+'/announcements';
+const item=(scope:AnnouncementScope,id:string)=>base(scope.school)+'/'+newsId.parse(id);
+const exactParams=(scope:AnnouncementScope)=>{
+  const params=staffAnnouncementParams(scope);
+  return params.size?'?'+params:'';
+};
+export async function staffAnnouncementCapability(token:string,school:string){
+  return staffAnnouncementCapabilitySchema.parse(await(await response(base(school)+'/capabilities',token)).json());
+}
+export async function schoolStaffAnnouncements(token:string,scope:AnnouncementScope,after?:string){
+  const exact=announcementScope.parse(scope);
+  const query=staffAnnouncementParams(exact,after);
+  query.set('limit',String(STAFF_ANNOUNCEMENT_PAGE+1));
+  const rows=z.array(staffAnnouncementSchema).max(STAFF_ANNOUNCEMENT_PAGE+1)
+    .parse(await(await response(base(exact.school)+'?'+query,token)).json());
+  if(rows.some((row,i)=>!matchesAnnouncementScope(exact,row)||row.id<=(i?rows[i-1].id:after??'')))
+    throw new Error('Unexpected announcement scope or order');
+  return rows;
+}
+export async function exactStaffAnnouncement(token:string,scope:AnnouncementScope,id:string){
+  const row=staffAnnouncementSchema.parse(await(await response(item(scope,id)+exactParams(scope),token)).json());
+  if(row.id!==id||!matchesAnnouncementScope(scope,row))throw new Error('Unexpected announcement');
+  return row;
+}
+export async function createStaffAnnouncement(token:string,scope:AnnouncementScope,input:z.output<typeof announcementDraftInput>){
+  const result=await response(base(scope.school),token,{...input,yearId:scope.year,classId:scope.schoolClass},'POST');
+  const row=staffAnnouncementSchema.parse(await result.json());
+  if(result.status!==201||row.state!=='DRAFT'||row.revision!==0||!matchesAnnouncementScope(scope,row)||row.title!==input.title||row.body!==input.body)
+    throw new Error('Announcement creation not confirmed');
+  return row;
+}
+export async function editStaffAnnouncement(token:string,scope:AnnouncementScope,id:string,input:z.output<typeof announcementEditInput>){
+  const result=await response(item(scope,id)+'/draft'+exactParams(scope),token,input,'PUT');
+  const row=staffAnnouncementSchema.parse(await result.json());
+  if(result.status!==200||row.state!=='DRAFT'||row.id!==id||row.revision!==input.expectedRevision+1||!matchesAnnouncementScope(scope,row)||
+    row.title!==input.title||row.body!==input.body)throw new Error('Announcement edit not confirmed');
+  return row;
+}
+export async function changeStaffAnnouncement(token:string,scope:AnnouncementScope,id:string,input:z.output<typeof announcementPublicationInput>){
+  const result=await response(item(scope,id)+'/publication'+exactParams(scope),token,input,'PUT');
+  const row=staffAnnouncementSchema.parse(await result.json());
+  if(result.status!==200||row.state!==input.state||row.id!==id||row.revision!==input.expectedRevision+1||!matchesAnnouncementScope(scope,row))
+    throw new Error('Announcement status not confirmed');
+  return row;
+}

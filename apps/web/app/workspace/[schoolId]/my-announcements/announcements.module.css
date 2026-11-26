@@ -1,0 +1,5 @@
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; }
+.notices { padding: 0; margin: 1rem 0; list-style: none; }
+.notice { border-block-start: 1px solid var(--line, #dce4ea); padding-block: 1rem; }
+.notice h3 { margin: 0.35rem 0; overflow-wrap: anywhere; }
+.plain { white-space: pre-wrap; overflow-wrap: anywhere; max-inline-size: 78ch; }

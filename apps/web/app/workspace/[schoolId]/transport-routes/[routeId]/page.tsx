@@ -1,5 +1,4 @@
 import type {Metadata} from 'next';
-import Link from 'next/link';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
 import {staffTransportDetail} from '../../../../../lib/transport-staff-api';
@@ -15,7 +14,7 @@ export default async function TransportRouteDetail({params}:{params:Promise<{sch
   const routeParams=await params;
   const id=transportId.safeParse(routeParams.routeId);
   if(!id.success)notFound();
-  const {school,token,canManage,timezone,base}=await transportStaffAccess(routeParams.schoolId);
+  const {school,token,canManage,scopedOnly,timezone,base}=await transportStaffAccess(routeParams.schoolId);
   const detail=await academicView(staffTransportDetail(token,school.id,id.data));
   if(!canManage&&detail.route.state!=='PUBLISHED')notFound();
   const {route,stops}=detail;
@@ -23,9 +22,10 @@ export default async function TransportRouteDetail({params}:{params:Promise<{sch
   const target=nextTransportState(detail);
   const editor={school:school.id,route:route.id,revision:route.revision};
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={route.label} caption="Staff transport route">
-    <Link prefetch={false} href={base} className="text-link">Back to transport routes</Link>
+    <a href={base} className="text-link">Back to transport routes</a>
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="route-details">
       <h2 id="route-details">Exact route plan</h2>
+      {scopedOnly&&<p className="hint">Read-only access to this assigned route. This does not include learner transport assignments.</p>}
       <p><strong>Route code:</strong> {route.code}</p>
       <p><strong>Status:</strong> {route.state==='DRAFT'?'Private draft':route.state==='PUBLISHED'?'Published · stops frozen':'Archived permanently'}</p>
       <p><strong>School-local time:</strong> {timezone}</p>

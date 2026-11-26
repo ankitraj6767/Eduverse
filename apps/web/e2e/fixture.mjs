@@ -28,6 +28,11 @@ const fixtureReadCourse = '72b8b149-3073-454b-8a17-5de23691e56d';
 const fixtureLearningMutations = [];
 const fixtureLearningEdits = [];
 const fixtureLearningRecords = new Map();
+const announcementWideSchool='e223dc50-d3c7-4e8c-bce4-845b8fe85922';
+const announcementDisabledSchool='32daab0b-bc91-43d7-8f86-a34a64de5db3';
+const seededStaffAnnouncement='c7621b86-5bbb-4cdd-b479-7b15b85937be';
+const staffAnnouncementRecords=new Map();
+const staffAnnouncementChanges=[];
 const homeworkReader = 'c39b7dea-600e-4094-93e4-1be402f6bba9';
 const homeworkRead = 'academics.assignments.read';
 const homeworkManage = 'academics.assignments.manage';
@@ -81,6 +86,37 @@ const fixtureLibraryCopy = '67535cbf-1883-4b7d-b298-0a4a7286624b';
 const staffLibraryFixture = new Map(libraryStaffTenants.map((tenant) => [tenant, new Map([[fixtureLibraryBook,
   {id:fixtureLibraryBook, title:'Seeded reading title', author:'Fixture author', isbn:null, state:'DRAFT', revision:0,
     copies:new Map([[fixtureLibraryCopy, {id:fixtureLibraryCopy, accessionCode:'STAFF.SEED-01', status:'ACTIVE', revision:0}]])} ]])]));
+const assignmentSchool='f5f5b648-550e-4728-8615-af2c3095cc0e';
+const assignmentNoRead='c9ecb98d-e754-4888-aa54-97f58c73a7a6';
+const assignmentStudent='514005f7-dc28-4b7d-a6d9-920b435696fd';
+const assignmentIneligible='9810b68e-ca37-484a-8da9-10fdcdc672c4';
+const assignmentRoute='ab1133d0-e61b-4a8e-b5e9-f2b04404eb14';
+const assignmentStopsFixture=[
+  {id:'3110341e-8ced-4448-b7f6-f2d1bdbd0ece',position:1,label:'Fictional east gate',pickup:'07:15',dropOff:null},
+  {id:'5fedebc5-f2d3-495f-a316-4e8c3410da6f',position:2,label:'Fictional south gate',pickup:null,dropOff:'16:00'},
+];
+const fixtureAssignmentTitle={id:assignmentRoute,code:'BUS-ONLY',label:'Fictional assignment route',learnerName:'never-show-another-student'};
+const fixtureAssignmentStudents=new Map([
+  [assignmentStudent,{id:assignmentStudent,displayName:'Fictional Student A',studentNumber:'PRIVATE-ASSIGNMENT-A',revision:0}],
+  [assignmentIneligible,{id:assignmentIneligible,displayName:'Fictional Student B',studentNumber:'PRIVATE-ASSIGNMENT-B',revision:0}],
+]);
+const fixtureAssignmentEvents=[];
+const fixtureAssignments=new Map();
+const transportScopedSchool='5a7d6274-3f9c-4745-98b4-1dd80653a4ea';
+const transportNoRouteGrant='d3826176-32f9-41c7-b32b-578d208d9251';
+const transportScopedAllowed='a6c71d66-d01b-4c02-b331-50dfb028786d';
+const transportScopedSibling='c6bc2ad3-d390-4b67-8b32-22e66a175dad';
+let transportScopeGrant=true;
+const supervisorFixtureRoutes = new Map([
+  [transportScopedAllowed,{
+    route:{id:transportScopedAllowed,code:'OWN-01',label:'Published assigned route',state:'PUBLISHED',revision:2},
+    stops:[{id:'b8ab8669-a613-4448-9090-15fa58969ef0',position:1,label:'Assigned stop fixture',pickup:'07:30',dropOff:null}],
+  }],
+  [transportScopedSibling,{
+    route:{id:transportScopedSibling,code:'OTHER-01',label:'Same-school unrelated route',state:'PUBLISHED',revision:2},
+    stops:[{id:'a65f89af-fb1a-4ab6-9dce-eda0c937c8d8',position:1,label:'Unrelated stop fixture',pickup:'07:45',dropOff:null}],
+  }],
+]);
 const transportStaffManager = '9339af71-6934-421c-a8d8-889b5c1db7c8';
 const transportStaffReader = '2714133b-fc5a-4ac3-8e29-223f3c6b52a2';
 const transportStaffDisabled = '99077a59-1ff6-4db4-ae26-4c769dd182dc';
@@ -422,6 +458,15 @@ const memberTransportCalls = [];
 const memberTransportChildren = Array.from({ length: 24 }, (_, i) => ({
   studentId: '1a191618-8139-4874-ab3f-' + String(i+1).padStart(12, '0'), displayName: 'Fixture linked child ' + (i+1),
 }));
+let memberAnnouncementMode = null;
+const memberNoticeCalls = [];
+const memberNoticeId = (n) => 'fa1a54ee-304a-4129-b19e-' + String(n).padStart(12, '0');
+const fixtureSchoolNotices = Array.from({ length: 25 }, (_, i) => ({
+  cursor: memberNoticeId(i+1), title: 'School notice ' + String(i+1).padStart(2, '0'), audience: 'SCHOOL',
+  body: '<strong>Read as text</strong>\nhttps://example.invalid/' + 'a'.repeat(180),
+  publishedAt: '2026-11-26T13:54:19.123456+05:30', privateDraftMetadata: 'must-not-expose-notice-fixture',
+}));
+const fixtureClassNotice = { ...fixtureSchoolNotices[0], cursor: memberNoticeId(0), audience: 'CLASS' };
 let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
@@ -511,6 +556,16 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
+  if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
+  if(path.pathname==='/health/transport-supervisor'){
+    if(request.method==='POST'){
+      const {active}=JSON.parse(await read(request));
+      if(typeof active!=='boolean')return json(400,{});
+      transportScopeGrant=active;
+    }
+    return json(200,{active:transportScopeGrant});
+  }
+  if(path.pathname==='/health/staff-transport-assignment')return json(200,fixtureAssignmentEvents);
   if (path.pathname === '/health/transport-staff') {
     if (request.method==='POST') {syntheticTransportArchiveBlocked=!!JSON.parse(await read(request)).blocked;return json(200,{});}
     return json(200,transportStates);
@@ -695,6 +750,32 @@ const requestHandler = async (request, response) => {
     const children = memberTransportMode === 'link-revoked' ? [] :
       [...memberTransportChildren, { studentId: fixtureStudentId, displayName: 'Synthetic Learner' }];
     return json(200, children.filter(({ studentId }) => studentId > after).slice(0, limit));
+  }
+  if (path.pathname === '/health/member-announcements') {
+    if (request.method === 'GET') return json(200, memberNoticeCalls);
+    if (request.method !== 'POST') return json(405, {});
+    const { mode, reset } = JSON.parse(await read(request));
+    if (![null, 'on', 'off', 'withdrawn', 'revoked'].includes(mode)) return json(400, {});
+    memberAnnouncementMode = mode;
+    if (reset) memberNoticeCalls.length = 0;
+    return json(200, { mode });
+  }
+  const memberNoticePath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-announcements(?:\/(capabilities|children\/([0-9a-f-]+)))?$/);
+  if (memberNoticePath && memberAnnouncementMode !== null) {
+    const [, tenant, operation, child] = memberNoticePath;
+    const bearer = request.headers.authorization;
+    if (request.method !== 'GET') return json(405, {});
+    if (tenant !== school || ![familyAccessToken, studentToken, accessToken].some((token) => bearer === 'Bearer ' + token))
+      return json(403, {});
+    if (operation === 'capabilities') return json(200, { enabled: memberAnnouncementMode !== 'off' });
+    const after = path.searchParams.get('after') || '', limit = Number(path.searchParams.get('limit') || '40');
+    memberNoticeCalls.push({ child: child ?? null, after });
+    if (memberAnnouncementMode === 'off') return json(403, {});
+    if (child && (bearer !== 'Bearer ' + familyAccessToken || child !== fixtureStudentId || memberAnnouncementMode === 'revoked'))
+      return json(404, {});
+    const classTitle = child ? 'Exact child class notice' : bearer === 'Bearer ' + studentToken ? 'Own class notice' : null;
+    const rows = classTitle && memberAnnouncementMode !== 'withdrawn' ? [{ ...fixtureClassNotice, title: classTitle }, ...fixtureSchoolNotices] : fixtureSchoolNotices;
+    return json(200, rows.filter(({ cursor }) => cursor > after).slice(0, limit));
   }
   if (path.pathname === '/health/my-calendar') return json(200, personalCalendarCalls);
   if (path.pathname === '/health/calendar-events') return json(200, { states: calendarChanges, creates: calendarCreates,
@@ -1139,12 +1220,18 @@ const requestHandler = async (request, response) => {
     { id: libraryReadSchool, slug: 'fixture-library-read', displayName: 'Fixture Library Reader School', permissions: ['library.read'] },
     { id: libraryDisabledSchool, slug: 'fixture-library-disabled', displayName: 'Fixture Disabled Library School', permissions: ['library.manage'] },
     { id: learningDisabledSchool, slug:'fixture-learning-disabled', displayName:'Fixture Disabled Learning', permissions:['learning.courses.manage'] },
+    { id: assignmentSchool, slug:'fixture-transport-assignment', displayName:'Fixture Assignment Staff', permissions:['transport.assignments.manage','students.read'] },
+    { id: assignmentNoRead, slug:'fixture-transport-no-students', displayName:'Fixture Assignment No Student Grant', permissions:['transport.assignments.manage'] },
+    { id: transportScopedSchool, slug:'fixture-transport-supervisor', displayName:'Fixture Route Supervisor', permissions:['transport.routes.assigned'] },
+    { id: transportNoRouteGrant, slug:'fixture-transport-no-grant', displayName:'Fixture Supervisor Without Grant', permissions:['transport.routes.assigned'] },
     { id: transportStaffManager, slug:'fixture-transport-manager', displayName:'Fixture Transport Manager', permissions:['transport.routes.manage'] },
     { id: transportStaffReader, slug:'fixture-transport-reader', displayName:'Fixture Transport Reader', permissions:['transport.routes.read'] },
     { id: transportStaffDisabled, slug:'fixture-transport-disabled', displayName:'Fixture Disabled Transport', permissions:['transport.routes.manage'] },
+    { id: announcementWideSchool, slug:'fixture-announcements-wide', displayName:'Fixture School-wide Announcements', permissions:['announcements.manage','schools.modules.manage'] },
+    { id: announcementDisabledSchool, slug:'fixture-announcements-disabled', displayName:'Fixture Disabled Announcements', permissions:['announcements.manage'] },
     { id: guardianSchool, slug: 'cedar-guardians', displayName: 'Cedar Guardian School', permissions: [] },
-    { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [calendarManage, draftPermission, homeworkManage, marksEnter, 'learning.courses.manage'] },
-    { id: homeworkReader, slug: 'fixture-homework-read', displayName: 'Fixture Homework Reader School', permissions: [homeworkRead, submissionRead, 'learning.courses.read'] },
+    { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [calendarManage, draftPermission, homeworkManage, marksEnter, 'learning.courses.manage','announcements.manage'] },
+    { id: homeworkReader, slug: 'fixture-homework-read', displayName: 'Fixture Homework Reader School', permissions: [homeworkRead, submissionRead, 'learning.courses.read','announcements.read'] },
     { id: examReadSchool, slug: 'fixture-exam-read', displayName: 'Fixture Exam Reader School', permissions: [examRead] },
     { id: examManageSchool, slug: 'fixture-exam-manage', displayName: 'Fixture Exam Manager School', permissions: [examManage] },
     { id: disabledExamSchool, slug: 'fixture-exam-disabled', displayName: 'Fixture Exams Disabled School', permissions: ['academics.read', examManage] },
@@ -1342,9 +1429,62 @@ const requestHandler = async (request, response) => {
     }
     return json(405,{});
   }
+  const assignmentAPI=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/transport\/(assignment-capabilities|assignment-route-options|students)(?:\/([0-9a-f-]+)\/(stops|assignment-options|assignment)(?:\/([0-9a-f-]+)\/revoke)?)?$/);
+  if(assignmentAPI){
+    const [,tenant,resource,exact,side,assignmentId]=assignmentAPI;
+    if(tenant!==assignmentSchool)return json(403,{});
+    if(resource==='assignment-capabilities'&&request.method==='GET')return json(200,{canManage:true});
+    if(resource==='assignment-route-options'&&request.method==='GET'){
+      if(!exact){
+        fixtureAssignmentEvents.push({event:'options'});
+        return json(200,path.searchParams.get('after')?[]:[fixtureAssignmentTitle]);
+      }
+      if(exact!==assignmentRoute||side!=='stops')return json(404,{});
+      fixtureAssignmentEvents.push({event:'stops'});
+      return json(200,assignmentStopsFixture);
+    }
+    if(resource!=='students'||!fixtureAssignmentStudents.has(exact))return json(404,{});
+    if(side==='assignment-options'&&request.method==='GET')return json(200,{eligible:exact===assignmentStudent});
+    if(side!=='assignment')return json(404,{});
+    const active=[...fixtureAssignments.values()].find((row)=>row.active&&row.student===exact);
+    const show=({student,...row})=>({...row,otherStudent:'never-show-another-student'});
+    if(request.method==='GET')return active?json(200,show(active)):json(404,{});
+    if(request.method==='POST'&&!assignmentId){
+      if(active)return json(409,{});
+      const input=JSON.parse(await read(request));
+      const stop=assignmentStopsFixture.find(({id})=>id===input.stopId);
+      if(exact!==assignmentStudent||input.routeId!==assignmentRoute||!stop)return json(404,{});
+      const record={student:exact,id:crypto.randomUUID(),routeId:assignmentRoute,routeLabel:fixtureAssignmentTitle.label,
+        stopId:stop.id,stopLabel:stop.label,pickup:stop.pickup,dropOff:stop.dropOff,timezone:'Asia/Kolkata',assignedOn:'2026-11-26',active:true};
+      fixtureAssignments.set(record.id,record);
+      fixtureAssignmentEvents.push({event:'assigned',record:record.id});
+      return json(201,show(record));
+    }
+    if(request.method==='PUT'&&assignmentId){
+      const record=fixtureAssignments.get(assignmentId);
+      if(!record||record.student!==exact)return json(404,{});
+      if(record.active){record.active=false;fixtureAssignmentEvents.push({event:'revoked',record:record.id});}
+      else fixtureAssignmentEvents.push({event:'revoke-replayed',record:record.id});
+      return json(200,show(record));
+    }
+    return json(405,{});
+  }
   const transportStaff=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/transport\/(route-capabilities|routes)(?:\/([0-9a-f-]+)(?:\/(draft|stops|publication)(?:\/([0-9a-f-]+))?)?)?$/);
   if (transportStaff) {
     const [,tenant,resource,id,operation,stopId]=transportStaff;
+    if([transportScopedSchool,transportNoRouteGrant].includes(tenant)){
+      const active=tenant===transportScopedSchool&&transportScopeGrant;
+      if(request.method!=='GET')return json(403,{});
+      if(resource==='route-capabilities')return active?json(200,{canRead:true,canManage:false,timezone:'Asia/Kolkata'}):json(403,{});
+      if(!id){
+        const after=path.searchParams.get('after')||'';
+        const only=supervisorFixtureRoutes.get(transportScopedAllowed);
+        return json(200,active&&only.route.id>after?[only.route]:[]);
+      }
+      const selected=supervisorFixtureRoutes.get(id);
+      if(operation||!active||id!==transportScopedAllowed||!selected)return json(404,{});
+      return json(200,selected);
+    }
     const records=transportRecords.get(tenant);
     if(!records)return json(403,{});
     const manage=tenant===transportStaffManager;
@@ -1388,6 +1528,64 @@ const requestHandler = async (request, response) => {
       if(!stop){stop={id:crypto.randomUUID(),position:found.stops.length+1};found.stops.push(stop);}
       stop.label=input.label;stop.pickup=input.pickup;stop.dropOff=input.dropOff;found.route.revision++;
       return json(stopId?200:201,stop);
+    }
+    return json(405,{});
+  }
+  const staffNews=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/announcements(?:\/(capabilities|[0-9a-f-]+)(?:\/(draft|publication))?)?$/);
+  if(staffNews) {
+    const [,tenant,id,operation]=staffNews;
+    if(![announcementWideSchool,instructorSchool,homeworkReader].includes(tenant))return json(403,{});
+    const canManage=tenant!==homeworkReader, schoolWideManage=tenant===announcementWideSchool;
+    if(id==='capabilities'&&request.method==='GET')return json(200,{canRead:true,canManage,schoolWideManage});
+    const create=!id&&request.method==='POST';
+    const input=create?JSON.parse(await read(request)):null;
+    const year=create?input.yearId:path.searchParams.get('year');
+    const cls=create?input.classId:path.searchParams.get('schoolClass');
+    if((year===null)!==(cls===null))return json(400,{});
+    if(cls&&!(tenant===announcementWideSchool?false:
+      instructorClasses.some((group)=>group.yearId===year&&group.classId===cls)))return json(403,{});
+    const manage=cls?canManage:schoolWideManage;
+    if(request.method!=='GET'&&!manage)return json(403,{});
+    const key=tenant+':'+year+':'+cls;
+    if(!staffAnnouncementRecords.has(key))staffAnnouncementRecords.set(key,new Map());
+    const rows=staffAnnouncementRecords.get(key);
+    if(!rows.size&&!manage&&!cls)rows.set(seededStaffAnnouncement,{
+      id:seededStaffAnnouncement,yearId:null,classId:null,title:'Published school fixture',body:'Only published school news.',
+      state:'PUBLISHED',revision:1,publishedAt:'2026-11-26T09:00:00Z',
+    });
+    if(!rows.size&&!manage&&cls)rows.set(seededStaffAnnouncement,{
+      id:seededStaffAnnouncement,yearId:year,classId:cls,title:'Published class fixture',body:'Only published class news.',
+      state:'PUBLISHED',revision:1,publishedAt:'2026-11-26T09:00:00Z',
+    });
+    const projection=(record)=>({...record,privateStaff:'must-not-show-synthetic-announcement-staff'});
+    if(request.method==='GET'&&!id){
+      const after=path.searchParams.get('after')||'',limit=Number(path.searchParams.get('limit')||'40');
+      return json(200,[...rows.values()].filter((row)=>row.id>after&&(manage||row.state==='PUBLISHED'))
+        .sort((a,b)=>a.id.localeCompare(b.id)).slice(0,limit).map(projection));
+    }
+    const current=rows.get(id);
+    if(request.method==='GET'&&id&&!operation)return current&&(manage||current.state==='PUBLISHED')?json(200,projection(current)):json(404,{});
+    if(create){
+      const draft={id:crypto.randomUUID(),yearId:year,classId:cls,title:input.title,body:input.body,state:'DRAFT',revision:0,publishedAt:null};
+      rows.set(draft.id,draft);
+      staffAnnouncementChanges.push({id:draft.id,event:'create',year,cls});
+      return json(201,projection(draft));
+    }
+    if(!current||request.method!=='PUT')return json(404,{});
+    const patch=JSON.parse(await read(request));
+    if(current.revision!==patch.expectedRevision)return json(409,{});
+    if(operation==='draft'){
+      if(current.state!=='DRAFT')return json(409,{});
+      current.title=patch.title;current.body=patch.body;current.revision++;
+      staffAnnouncementChanges.push({id,event:'edit',year,cls});
+      return json(200,projection(current));
+    }
+    if(operation==='publication'){
+      if(patch.state==='PUBLISHED'?current.state!=='DRAFT':patch.state!=='WITHDRAWN'||current.state!=='PUBLISHED')return json(409,{});
+      current.state=patch.state;current.revision++;
+      current.publishedAt??='2026-11-26T09:20:00Z';
+      staffAnnouncementChanges.push({id,event:patch.state,year,cls});
+      return json(200,projection(current));
     }
     return json(405,{});
   }
@@ -2315,6 +2513,10 @@ const requestHandler = async (request, response) => {
   const profilePath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/students\/([0-9a-f-]+)$/);
   if (profilePath) {
     const [, tenant, id] = profilePath;
+    if (tenant===assignmentSchool) {
+      const row=fixtureAssignmentStudents.get(id);
+      return request.method!=='GET'?json(403,{}):row?json(200,row):json(404,{});
+    }
     if (tenant !== school && tenant !== limited) return json(403, {});
     const row = tenant === school ? [...students.values()].find((item) => item.id === id) : mapleProfile.id === id ? mapleProfile : undefined;
     if (!row) return json(404, {});

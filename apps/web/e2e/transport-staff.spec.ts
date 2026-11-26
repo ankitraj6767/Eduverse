@@ -91,8 +91,13 @@ test('manager drafts and edits exact local stops, rejects stale confirmation, pu
   expect((await states()).filter((row)=>row.id===id).map(({state})=>state)).toEqual(['PUBLISHED']);
   try {
     await request.post(stats,{data:{blocked:false}});
-    await archive.getByRole('link',{name:'Reload route to review latest values'}).click();
-    await archive.getByLabel('I reviewed this exact route. Archive it permanently.').check();
+    await expect(archive.getByRole('link',{name:'Reload route to review latest values'})).toBeVisible();
+    await page.reload();
+    await expect(archive).toBeVisible();
+    const reviewed = archive.getByLabel('I reviewed this exact route. Archive it permanently.');
+    await expect(reviewed).not.toBeChecked();
+    await reviewed.check();
+    await expect(archive.getByRole('button',{name:'Archive route permanently'})).toBeEnabled();
     await archive.getByRole('button',{name:'Archive route permanently'}).click();
     await expect(page.getByText('Archived permanently',{exact:false})).toBeVisible();
     await expect(archive).toHaveCount(0);

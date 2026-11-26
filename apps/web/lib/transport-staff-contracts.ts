@@ -2,6 +2,13 @@ import {z} from 'zod';
 
 export const TRANSPORT_ROUTE_READ='transport.routes.read';
 export const TRANSPORT_ROUTE_MANAGE='transport.routes.manage';
+export const TRANSPORT_ROUTE_ASSIGNED='transport.routes.assigned';
+export const TRANSPORT_ROUTE_READ_GRANTS=[TRANSPORT_ROUTE_MANAGE,TRANSPORT_ROUTE_READ,TRANSPORT_ROUTE_ASSIGNED] as const;
+export function staffTransportMode(grants:readonly string[]) {
+  if(grants.includes(TRANSPORT_ROUTE_MANAGE))return 'manage';
+  if(grants.includes(TRANSPORT_ROUTE_READ))return 'read';
+  return grants.includes(TRANSPORT_ROUTE_ASSIGNED)?'assigned':null;
+}
 export const TRANSPORT_PAGE=24;
 export const TRANSPORT_STOP_LIMIT=80;
 export const transportId=z.uuid().transform((value)=>value.toLowerCase());
