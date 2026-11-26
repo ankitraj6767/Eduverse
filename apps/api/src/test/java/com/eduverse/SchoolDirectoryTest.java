@@ -1313,6 +1313,52 @@ class SchoolDirectoryTest {
         assertThat(app.queryForObject("select count(*) from student_promotion",Long.class)).isZero();
     }
 
+    @Test
+    void dynamicRoleCatalogAllowsHeldFinanceKeysWithoutDelegatingOwnership() throws Exception {
+        var actor=jwt().jwt(j->j.subject("role-manager"));
+        var nonManager=jwt().jwt(j->j.subject("reader"));
+        String base="/api/v1/schools/"+C;
+        String registry=base+"/role-capabilities";
+        mvc.perform(get(registry).with(nonManager)).andExpect(status().isForbidden());
+        mvc.perform(get(registry).with(actor)).andExpect(status().isOk())
+            .andExpect(jsonPath("$[?(@.key == 'students.read')]").isNotEmpty())
+            .andExpect(jsonPath("$[?(@.key == 'schools.roles.manage')]").isEmpty())
+            .andExpect(jsonPath("$[?(@.key == 'fees.read')]").isEmpty());
+        var capabilities=new String[]{"fees.read","fees.manage","admissions.read","academics.read","schools.modules.manage"};
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.prepareStatement("insert into role_permission(school_id,role_id,permission) values (?,?,?)")) {
+            for(String key : capabilities) {
+                sql.setObject(1,C); sql.setObject(2,MANAGER); sql.setString(3,key); sql.addBatch();
+            }
+            sql.executeBatch();
+        }
+        try {
+            mvc.perform(get(registry).with(actor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.key == 'fees.read')].groupName").value(org.hamcrest.Matchers.contains("Fees")))
+                .andExpect(jsonPath("$[?(@.key == 'fees.issue')]").isEmpty());
+            String allowed="""
+                {"label":"Configured operations team","permissions":["students.read","fees.read","fees.manage",
+                 "admissions.read","academics.read","schools.modules.manage"]}
+                """;
+            mvc.perform(post(base+"/roles").with(actor).contentType(MediaType.APPLICATION_JSON).content(allowed))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.permissions.length()").value(6));
+            mvc.perform(post(base+"/roles").with(actor).contentType(MediaType.APPLICATION_JSON)
+                .content(allowed.replace("fees.manage","fees.issue"))).andExpect(status().isForbidden());
+            mvc.perform(post(base+"/roles").with(actor).contentType(MediaType.APPLICATION_JSON)
+                .content(allowed.replace("fees.manage","schools.roles.manage"))).andExpect(status().isBadRequest());
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.prepareStatement("delete from role_permission where school_id=? and role_id=? and permission=?")) {
+                for(String key:capabilities) {
+                    sql.setObject(1,C); sql.setObject(2,MANAGER); sql.setString(3,key); sql.addBatch();
+                }
+                sql.executeBatch();
+            }
+        }
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }

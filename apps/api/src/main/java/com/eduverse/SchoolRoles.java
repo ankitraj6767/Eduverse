@@ -68,18 +68,31 @@ class SchoolRoles {
 
 }
 
+@RestController
+@RequestMapping("/api/v1/schools/{school}/role-capabilities")
+class SchoolRoleCapabilities {
+    private final SchoolRoleService roles;
+    SchoolRoleCapabilities(SchoolRoleService roles) { this.roles=roles; }
+
+    @GetMapping
+    List<RoleCapability> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school) {
+        return roles.capabilities(SchoolDirectory.subject(jwt),school);
+    }
+}
+
+record RoleCapability(String key,String groupName,String label) {}
+
 record RoleMember(@NotBlank @Size(max=255) String subject) {}
 record RoleRecord(UUID id,String label,List<String> permissions,long revision) {}
 record NewRole(@NotBlank @Size(max=100) String label,
-               @NotNull @Size(max=5) List<@NotBlank @Size(max=80) String> permissions) {}
+               @NotNull @Size(max=32) List<@NotBlank @Size(max=80) String> permissions) {}
 record ReviseRole(@NotBlank @Size(max=100) String label,
-                  @NotNull @Size(max=5) List<@NotBlank @Size(max=80) String> permissions,
+                  @NotNull @Size(max=32) List<@NotBlank @Size(max=80) String> permissions,
                   @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
 
 @Service
 class SchoolRoleService {
     private static final String MANAGE="schools.roles.manage";
-    private static final Set<String> DELEGABLE=Set.of("students.read","students.create","schools.brand.configure","academics.read","academics.manage");
     private static final String ROLE_SELECT="""
         select r.id,r.label,r.revision,
             coalesce(array_agg(distinct p.permission order by p.permission)
@@ -93,6 +106,20 @@ class SchoolRoleService {
     SchoolRoleService(JdbcClient db,SchoolService schoolService) { this.db=db; this.schoolService=schoolService; }
 
     @Transactional(readOnly=true)
+    List<RoleCapability> capabilities(String actor,UUID school) {
+        schoolService.require(actor,school,MANAGE);
+        return db.sql("""
+            select permission as key,group_name,label from permission_catalog
+            where delegable order by group_name,label,permission
+            """).query(RoleCapability.class).list().stream()
+            .filter(item->schoolService.hasPermission(actor,school,item.key())).toList();
+    }
+
+    private Set<String> delegable() {
+        return Set.copyOf(db.sql("select permission from permission_catalog where delegable").query(String.class).list());
+    }
+
+    @Transactional(readOnly=true)
     List<RoleRecord> list(String subject,UUID school) {
         schoolService.require(subject,school,MANAGE);
         return db.sql(ROLE_SELECT+" group by r.id,r.school_id order by r.label,r.id limit 200")
@@ -103,7 +130,7 @@ class SchoolRoleService {
     RoleRecord save(String subject,UUID school,UUID role,String label,List<String> values,Long expected) {
         manageLocked(subject,school);
         Set<String> requested=new HashSet<>(values);
-        if (requested.size()!=values.size() || !DELEGABLE.containsAll(requested)) {
+        if (requested.size()!=values.size() || !delegable().containsAll(requested)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Unknown, duplicate or non-delegable permission");
         }
         for (String permission:requested) schoolService.require(subject,school,permission);
@@ -118,8 +145,11 @@ class SchoolRoleService {
             RoleRecord existing=db.sql(ROLE_SELECT+" and r.id=:id group by r.id,r.school_id")
                 .param("school",school).param("id",id).query(SchoolRoleService::map).optional()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-            if (existing.permissions().contains(MANAGE)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-            for (String permission:existing.permissions()) schoolService.require(subject,school,permission);
+            if (!delegable().containsAll(existing.permissions())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            for (String permission:existing.permissions()) {
+                if(!schoolService.hasConfiguredPermission(subject,school,permission))
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            }
             int updated=db.sql("""
                 update school_role set label=:label,revision=revision+1
                 where school_id=:school and id=:id and revision=:revision
@@ -147,8 +177,12 @@ class SchoolRoleService {
         RoleRecord definition=db.sql(ROLE_SELECT+" and r.id=:id group by r.id,r.school_id")
             .param("school",school).param("id",role).query(SchoolRoleService::map).optional()
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-        if (definition.permissions().contains(MANAGE)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        for (String permission:definition.permissions()) schoolService.require(actor,school,permission);
+        if (!delegable().containsAll(definition.permissions())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        for (String permission:definition.permissions()) {
+            if(grant) schoolService.require(actor,school,permission);
+            else if(!schoolService.hasConfiguredPermission(actor,school,permission))
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
         boolean targetExists=db.sql("""
             select exists(select 1 from school_membership where school_id=:school and subject=:target
                 and (not :grant or active))

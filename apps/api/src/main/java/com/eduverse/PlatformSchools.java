@@ -69,11 +69,6 @@ record ProvisionedSchool(UUID id,String slug,String displayName,boolean publicEn
 
 @Service
 class PlatformProvisioningService {
-    private static final java.util.List<String> SCHOOL_OWNER_PERMISSIONS=java.util.List.of(
-        "students.read","students.create","students.update","students.guardians.manage","schools.brand.configure",
-        "schools.roles.manage","schools.modules.manage","academics.read","academics.manage","academics.class-staff.manage",
-        "attendance.read","attendance.manage","admissions.read","admissions.configure","admissions.intake","admissions.transition",
-        "admissions.decide","admissions.enroll","admissions.documents.manage","fees.read","fees.manage","fees.issue");
     private final JdbcClient db;
     private final SchoolService schools;
     private final SchoolInvitationService invitations;
@@ -112,10 +107,10 @@ class PlatformProvisioningService {
             .param("locale",locale).update();
         db.sql("insert into school_role(school_id,id,label) values(:school,:role,'School owner')")
             .param("school",school).param("role",role).update();
-        for(String permission:SCHOOL_OWNER_PERMISSIONS) {
-            db.sql("insert into role_permission(school_id,role_id,permission) values(:school,:role,:permission)")
-                .param("school",school).param("role",role).param("permission",permission).update();
-        }
+        db.sql("""
+            insert into role_permission(school_id,role_id,permission)
+            select :school,:role,permission from permission_catalog
+            """).param("school",school).param("role",role).update();
         IssuedInvite invite=invitations.issueInitialOwner(actor,school,role,body.ownerEmail());
         db.sql("""
             insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)

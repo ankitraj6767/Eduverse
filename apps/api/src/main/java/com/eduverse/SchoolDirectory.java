@@ -201,6 +201,14 @@ class SchoolService {
     }
 
     boolean hasPermission(String subject, UUID school, String permission) {
+        return permission(subject,school,permission,false);
+    }
+
+    boolean hasConfiguredPermission(String subject, UUID school, String permission) {
+        return permission(subject,school,permission,true);
+    }
+
+    private boolean permission(String subject, UUID school, String permission,boolean ignoreAvailability) {
         return db.sql("""
             select exists(
                 select 1 from school_membership m
@@ -208,10 +216,10 @@ class SchoolService {
                 join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
                 join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
                 where m.school_id=:school and m.subject=:subject and m.active and rp.permission=:permission
-                    and not exists (select 1 from school_module_setting setting where setting.school_id=m.school_id
-                        and setting.module_key=split_part(rp.permission,'.',1) and not setting.enabled)
+                    and (:ignoreAvailability or not exists (select 1 from school_module_setting setting where setting.school_id=m.school_id
+                        and setting.module_key=split_part(rp.permission,'.',1) and not setting.enabled))
             )
             """).param("school",school).param("subject",subject).param("permission",permission)
-            .query(Boolean.class).single();
+            .param("ignoreAvailability",ignoreAvailability).query(Boolean.class).single();
     }
 }

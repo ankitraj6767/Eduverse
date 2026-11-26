@@ -1603,6 +1603,28 @@ paths:
                   lines: {type: array, items: {$ref: '#/components/schemas/FeePlanLine'}}
         '403': {description: Active membership at the selected school required}
         '404': {description: No issued invoice is shared with this account}
+  /api/v1/schools/{school}/role-capabilities:
+    get:
+      operationId: listDelegableSchoolCapabilities
+      description: Requires schools.roles.manage. Returns only effective permissions the caller holds and is allowed to delegate in this school.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Role-editor options grouped by display metadata
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [key, groupName, label]
+                  properties:
+                    key: {type: string, maxLength: 80}
+                    groupName: {type: string, maxLength: 80}
+                    label: {type: string, maxLength: 100}
+        '403': {description: School role manager authority required}
 components:
   requestBodies:
     RoleMembership:
