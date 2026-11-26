@@ -66,6 +66,10 @@ Map<String, Object?> _detail([int n = 1]) => {
       when r.path == '$_courses/${_courseId(1)}' ||
           r.path == '${_childCourses(1)}/${_courseId(1)}' =>
     (200, _detail()),
+  _
+      when r.path == '$_courses/${_courseId(1)}/progress' ||
+          r.path == '${_childCourses(1)}/${_courseId(1)}/progress' =>
+    (200, {'lessonCount': 2, 'completed': []}),
   _ => (404, null),
 };
 
@@ -434,7 +438,7 @@ void main() {
       await tester.scrollUntilVisible(find.text(_lessonBody).hitTestable(), 90);
       expect(find.text(_lessonBody), findsOneWidget);
       expect(find.text(_subject), findsNothing);
-      expect(find.text('Mark complete'), findsNothing);
+      expect(find.text('Mark lesson complete'), findsNothing);
       expect(find.text('Edit'), findsNothing);
       expect(
         adapter.requests.where((r) => r.path == linkedDetail),
@@ -490,6 +494,427 @@ void main() {
       expect(find.text('Synthetic course 1'), findsNothing);
       expect(find.text(_lessonBody), findsNothing);
       expect(adapter.requests.where((r) => r.path == ownDetail), hasLength(1));
+    },
+  );
+
+  test(
+    'exact own or linked learner progress validates lesson count, ordering and dates',
+    () async {
+      final record = {
+        'lessonId': _lesson(1)['id'],
+        'completedOn': '2028-02-29',
+      };
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _
+              when r.path == '$ownDetail/progress' ||
+                  r.path == '$linkedDetail/progress' =>
+            (
+              200,
+              {
+                'lessonCount': 2,
+                'completed': [record],
+              },
+            ),
+          _ => _standard(r),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.learningAccess(school);
+      final course = (await directory.learningCourses(
+        school,
+        access,
+      )).courses.single;
+      final detail = await directory.learningCourseDetail(
+        school,
+        access,
+        course,
+      );
+      final progress = await directory.learningProgress(school, access, detail);
+      expect(progress.lessonCount, 2);
+      expect(progress.completedCount, 1);
+      expect(
+        progress.completedOn(detail.lessons.first),
+        DateTime.utc(2028, 2, 29),
+      );
+      expect(progress.completedOn(detail.lessons.last), isNull);
+      final linked = (await directory.learningChildren(
+        school,
+        access,
+      )).children.first;
+      final linkedCourse = (await directory.learningCourses(
+        school,
+        access,
+        child: linked,
+      )).courses.single;
+      final linkedLessons = await directory.learningCourseDetail(
+        school,
+        access,
+        linkedCourse,
+        child: linked,
+      );
+      final linkedProgress = await directory.learningProgress(
+        school,
+        access,
+        linkedLessons,
+        child: linked,
+      );
+      expect(linkedProgress.completedCount, 1);
+      expect(
+        adapter.requests
+            .where((r) => r.path.endsWith('/progress'))
+            .map((r) => r.path),
+        ['$ownDetail/progress', '$linkedDetail/progress'],
+      );
+      expect(adapter.requests[adapter.requests.length - 2].path, childrenPath);
+      for (final wire in [
+        {
+          'lessonCount': 1,
+          'completed': [record],
+        },
+        {
+          'lessonCount': 2,
+          'completed': [record, record],
+        },
+        {
+          'lessonCount': 2,
+          'completed': [
+            {...record, 'lessonId': _subject},
+          ],
+        },
+        {
+          'lessonCount': 2,
+          'completed': [
+            {...record, 'completedOn': '2027-02-29'},
+          ],
+        },
+        {
+          'lessonCount': 2,
+          'completed': [
+            {...record, 'lessonId': _lesson(2)['id']},
+            record,
+          ],
+        },
+      ]) {
+        dio.httpClientAdapter = DirectoryAdapter(
+          (r) => r.path == '$ownDetail/progress' ? (200, wire) : _standard(r),
+        );
+        await expectLater(
+          directory.learningProgress(school, access, detail),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+    },
+  );
+
+  test(
+    'write uses exactly own published lesson after fresh proof and no body',
+    () async {
+      final path = '$ownDetail/lessons/${_lesson(1)['id']}/completion';
+      final adapter = DirectoryAdapter(
+        (r) => r.path == path
+            ? (200, {'lessonId': _lesson(1)['id'], 'completedOn': '2028-02-29'})
+            : _standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.learningAccess(school);
+      final course = (await directory.learningCourses(
+        school,
+        access,
+      )).courses.single;
+      final detail = await directory.learningCourseDetail(
+        school,
+        access,
+        course,
+      );
+      await directory.completeLearningLesson(
+        school,
+        access,
+        detail,
+        detail.lessons.first,
+        cancel: CancelToken(),
+      );
+      expect(
+        adapter.requests.skip(adapter.requests.length - 2).map((r) => r.path),
+        [_student, path],
+      );
+      final request = adapter.requests.last;
+      expect(request.method, 'PUT');
+      expect(request.data, isNull);
+      expect(request.followRedirects, isFalse);
+      expect(request.headers['Cache-Control'], 'no-store');
+    },
+  );
+
+  test(
+    'linked detail, forged lesson from another detail and old privacy epoch are refused locally',
+    () async {
+      final adapter = DirectoryAdapter(_standard);
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.learningAccess(school);
+      final own = (await directory.learningCourses(
+        school,
+        access,
+      )).courses.single;
+      final ownLessons = await directory.learningCourseDetail(
+        school,
+        access,
+        own,
+      );
+      final linked = (await directory.learningChildren(
+        school,
+        access,
+      )).children.first;
+      final linkedCourse = (await directory.learningCourses(
+        school,
+        access,
+        child: linked,
+      )).courses.single;
+      final linkedLessons = await directory.learningCourseDetail(
+        school,
+        access,
+        linkedCourse,
+        child: linked,
+      );
+      final count = adapter.requests.length;
+      final deny = throwsA(
+        isA<LearningCompletionFailure>().having(
+          (err) => err.issue,
+          'issue',
+          LearningCompletionIssue.denied,
+        ),
+      );
+      await expectLater(
+        directory.completeLearningLesson(
+          school,
+          access,
+          linkedLessons,
+          linkedLessons.lessons.first,
+          cancel: CancelToken(),
+        ),
+        deny,
+      );
+      await expectLater(
+        directory.completeLearningLesson(
+          school,
+          access,
+          ownLessons,
+          linkedLessons.lessons.first,
+          cancel: CancelToken(),
+        ),
+        deny,
+      );
+      await expectLater(
+        directory.learningProgress(school, access, ownLessons, child: linked),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      session.suspendProtectedReads();
+      await expectLater(
+        directory.completeLearningLesson(
+          school,
+          access,
+          ownLessons,
+          ownLessons.lessons.first,
+          cancel: CancelToken(),
+        ),
+        deny,
+      );
+      expect(adapter.requests.length, count);
+    },
+  );
+
+  test(
+    'link revocation during preflight or 401/403/malformed write never replay a completion',
+    () async {
+      var status = 401;
+      var loseLink = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _student && loseLink) return (404, null);
+        if (r.method == 'PUT') {
+          return (status, {'lessonId': _subject, 'completedOn': '2028-02-29'});
+        }
+        return _standard(r);
+      });
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.learningAccess(school);
+      final own = (await directory.learningCourses(
+        school,
+        access,
+      )).courses.single;
+      final detail = await directory.learningCourseDetail(school, access, own);
+      Matcher issue(LearningCompletionIssue problem) => throwsA(
+        isA<LearningCompletionFailure>().having(
+          (err) => err.issue,
+          'issue',
+          problem,
+        ),
+      );
+      Future<void> attempt() => directory.completeLearningLesson(
+        school,
+        access,
+        detail,
+        detail.lessons.first,
+        cancel: CancelToken(),
+      );
+      loseLink = true;
+      await expectLater(attempt(), issue(LearningCompletionIssue.denied));
+      expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
+      loseLink = false;
+      for (final (code, result) in [
+        (401, LearningCompletionIssue.signedOut),
+        (403, LearningCompletionIssue.denied),
+        (404, LearningCompletionIssue.denied),
+        (503, LearningCompletionIssue.unconfirmed),
+        (200, LearningCompletionIssue.unconfirmed),
+      ]) {
+        status = code;
+        final count = adapter.requests.where((r) => r.method == 'PUT').length;
+        await expectLater(attempt(), issue(result));
+        expect(
+          adapter.requests.where((r) => r.method == 'PUT').length,
+          count + 1,
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'own button does not update progress until authoritative reload finishes',
+    (tester) async {
+      var sent = false;
+      final waiting = Completer<(int, Object?)>();
+      final receipt = {
+        'lessonId': _lesson(1)['id'],
+        'completedOn': '2028-02-29',
+      };
+      final adapter = DirectoryAdapter((r) {
+        if (r.method == 'PUT') {
+          sent = true;
+          return (200, receipt);
+        }
+        if (r.path == '$ownDetail/progress' && sent) return waiting.future;
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'My learning courses');
+      await tapList(tester, 'Synthetic course 1');
+      expect(find.text('0 of 2 lessons completed'), findsOneWidget);
+      await tapList(tester, 'Lesson 1: Synthetic lesson 1');
+      expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
+      await tapList(tester, 'Mark lesson complete', settle: false);
+      await tester.pump();
+      for (var i = 0; i < 7; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(sent, isTrue);
+      expect(adapter.requests.last.path, '$ownDetail/progress');
+      expect(find.text('1 of 2 lessons completed'), findsNothing);
+      waiting.complete((
+        200,
+        {
+          'lessonCount': 2,
+          'completed': [receipt],
+        },
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('1 of 2 lessons completed'), findsOneWidget);
+      expect(
+        find.textContaining('February 29, 2028 (school date)'),
+        findsOneWidget,
+      );
+      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'linked child shows school progress without any completion action',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == '$linkedDetail/progress'
+            ? (
+                200,
+                {
+                  'lessonCount': 2,
+                  'completed': [
+                    {'lessonId': _lesson(1)['id'], 'completedOn': '2028-02-29'},
+                  ],
+                },
+              )
+            : _standard(r),
+      );
+      await open(tester, adapter);
+      await tapList(tester, 'Linked learning courses');
+      await tapList(tester, 'Linked child 1');
+      await tapList(tester, 'Synthetic course 1');
+      expect(find.text('1 of 2 lessons completed'), findsOneWidget);
+      await tapList(tester, 'Lesson 2: Synthetic lesson 2');
+      expect(find.text('Mark lesson complete'), findsNothing);
+      expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'unconfirmed save shows verify-only refresh and does not replay',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => r.method == 'PUT' ? (503, null) : _standard(r),
+      );
+      await open(tester, adapter);
+      await tapList(tester, 'My learning courses');
+      await tapList(tester, 'Synthetic course 1');
+      await tapList(tester, 'Lesson 1: Synthetic lesson 1');
+      await tapList(tester, 'Mark lesson complete');
+      expect(
+        find.text('Lesson completion could not be confirmed'),
+        findsOneWidget,
+      );
+      expect(find.text('Mark lesson complete'), findsNothing);
+      expect(find.text('0 of 2 lessons completed'), findsNothing);
+      await tapList(tester, 'Refresh course');
+      expect(find.text('0 of 2 lessons completed'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'app lock cancels in-flight completion and ignores late response without replay',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter(
+        (r) => r.method == 'PUT' ? pending.future : _standard(r),
+      );
+      await open(tester, adapter);
+      await tapList(tester, 'My learning courses');
+      await tapList(tester, 'Synthetic course 1');
+      await tapList(tester, 'Lesson 1: Synthetic lesson 1');
+      await tapList(tester, 'Mark lesson complete', settle: false);
+      await tester.pump();
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      final request = adapter.requests.last;
+      expect(request.method, 'PUT');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(request.cancelToken?.isCancelled, isTrue);
+      pending.complete((
+        200,
+        {'lessonId': _lesson(1)['id'], 'completedOn': '2028-02-29'},
+      ));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic course 1'), findsNothing);
+      expect(find.text('1 of 2 lessons completed'), findsNothing);
+      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+      expect(
+        adapter.requests.where((r) => r.path == '$ownDetail/progress'),
+        hasLength(1),
+      );
     },
   );
 }

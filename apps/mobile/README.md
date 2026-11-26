@@ -349,8 +349,13 @@ learning module. **My learning courses** uses the verified student account;
 children. Course pages and lesson detail recheck the appropriate account link;
 the API enforces the current school-local placement and published revision.
 The app renders summaries and ordered lessons as plain text and does not
-activate links, load media, edit content, or track progress. Archived or
-unavailable courses do not leave cached lessons visible. Leaving scope or
+activate links, load media, or edit course content. The V47 course progress
+panel counts completed lessons using the school’s records. Only students can
+mark a lesson from their own published course complete; the linked-child view
+is read-only. Completion dates are school-local dates. The app reads saved
+progress after a successful submission rather than assuming it was recorded,
+and never retries a write automatically. Archived or unavailable courses
+do not leave cached lessons or progress visible. Leaving scope or
 locking the workspace clears selections and cancels reads.
 
 ### Native workspace capture privacy

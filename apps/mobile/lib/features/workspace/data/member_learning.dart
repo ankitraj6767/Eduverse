@@ -124,7 +124,13 @@ class LearningCoursesPage {
 }
 
 class PublishedLearningLesson {
-  const PublishedLearningLesson._(this.position, this.title, this.body);
+  const PublishedLearningLesson._(
+    this._id,
+    this.position,
+    this.title,
+    this.body,
+  );
+  final String _id;
   final int position;
   final String title;
   final String body;
@@ -318,6 +324,7 @@ extension MemberLearningDirectory on SchoolDirectory {
           }
           lessons.add(
             PublishedLearningLesson._(
+              _id(row),
               lessons.length + 1,
               _learningText(row, 'title', 140),
               _learningText(row, 'body', 18000, multiline: true),

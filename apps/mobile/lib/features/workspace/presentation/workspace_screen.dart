@@ -20,6 +20,7 @@ part 'family_invoices_view.dart';
 part 'family_recorded_fees_view.dart';
 part 'fee_plans_view.dart';
 part 'guardian_exam_results_view.dart';
+part 'member_learning_progress_view.dart';
 part 'member_learning_view.dart';
 part 'member_library_loans_view.dart';
 part 'member_library_view.dart';

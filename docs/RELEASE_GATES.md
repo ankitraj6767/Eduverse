@@ -23,3 +23,29 @@ current verification.
 ## Local logical-restore rehearsal
 
 On an approved disposable development machine with a full PostgreSQL 17 toolchain, run `bash scripts/test-recovery.sh`. Preview is the default. The deliberate `--apply-reviewed-synthetic` path restores one exact Cedar historical report revision into a completely new disposable current database and verifies that newer Willow attendance and Cedar link/quarantine restrictions survive. The script refuses existing database connection/runtime state, starts only a private Unix socket, and does not take externally supplied backups. Shell and mocked boundary checks passed; the current cloud image lacked PostgreSQL clients, so a native dump/restore run is still pending. This local logical script does not prove production recovery targets of 15 minutes (RPO) and four hours (RTO), identity recovery, or document decryption.
+
+## Native debug packaging rehearsal
+
+Use a frozen checkout on an approved Android SDK runner with Flutter 3.50.1,
+Java 17 or newer, platform/build tools for SDK 36, and NDK 28.2.13676358.
+Keep the package caches and disposable debug signing identity separate
+from production. The Gradle wrapper pins the published checksum for the
+9.5.0 complete archive. After prestaging the locked dependencies:
+
+```sh
+cd apps/mobile
+flutter pub get --offline --enforce-lockfile
+flutter build apk --debug --no-pub \
+  --dart-define=EDU_API_ORIGIN=https://api.eduverse.invalid \
+  --dart-define=EDU_OIDC_ISSUER=https://id.eduverse.invalid/realms/eduverse-synthetic
+apksigner verify --verbose --print-certs build/app/outputs/flutter-apk/app-debug.apk
+```
+
+On a separate approved macOS/Xcode runner with locked dependencies, replace
+the APK build with `flutter build ios --debug --simulator --no-codesign --no-pub`
+with the same synthetic defines. The reserved domains deliberately
+cannot contact a school service. These are packaging checks only; they do
+not establish approved production identity, store signing, callback
+association or supported-device behavior. Current Linux runner can parse
+native sources and run Flutter tests, but lacks the required Android SDK
+and Xcode.

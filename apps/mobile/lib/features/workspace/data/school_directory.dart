@@ -20,6 +20,7 @@ part 'fee_plans.dart';
 part 'guardian_exam_results.dart';
 part 'linked_children.dart';
 part 'member_learning.dart';
+part 'member_learning_progress.dart';
 part 'member_library.dart';
 part 'member_library_loans.dart';
 part 'personal_exam_results.dart';
