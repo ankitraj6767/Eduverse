@@ -391,6 +391,16 @@ explicitly selected linked child may see. Notices are read-only, with
 plain text and no active links, push, SMS, email, or outbound actions.
 Leaving or locking the workspace clears the selection and cancels reads.
 
+### Boarding bed allocation
+
+**Hostel allocation** is a private, default-off V54 view. The app rechecks
+school membership, module access, and the student's own account or the
+guardian’s exact selected child before every read. It shows only the active
+allocation's building and room labels, bed code and school-local allocation
+date. An unavailable allocation does not reveal whether it was released or
+never assigned. No resident directory, addresses, internal IDs, editing, or
+local persistence. Leaving or locking clears the view and cancels reads.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge
