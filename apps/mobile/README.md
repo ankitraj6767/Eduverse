@@ -287,6 +287,19 @@ page. No child identifiers, editable records, external links, or exports are
 available. Changing the date window, leaving, or locking clears prior results
 and cancels reads.
 
+### Personal and linked-child attendance
+
+**My attendance** verifies the student's own active school link. **Linked
+attendance** first opens a private child chooser; it never opens a child's
+records until a child and a date range are chosen. Reads use the school's
+V42 `/my-attendance` or exact `/my-attendance/children/{child}` endpoint.
+Each page rechecks the corresponding link. The app shows recorded status,
+class, section and academic year newest first, using school-local dates
+without device time zone conversion. Unrecorded dates are not inferred.
+The date range is bounded to 366 days apart. Changing it, leaving the view,
+or locking the workspace clears prior results and cancels reads. There are no
+editing, export, or internal identifier displays.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

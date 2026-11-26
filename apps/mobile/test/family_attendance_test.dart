@@ -1,0 +1,432 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable, TextField;
+
+import 'my_children_test.dart'
+    show
+        activeMember,
+        child,
+        childrenPath,
+        fullPage,
+        membershipPath,
+        otherMember;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _mine = '/api/v1/schools/$schoolId/my-attendance';
+const _student = '/api/v1/schools/$schoolId/my-student';
+final _linked = '$_mine/children/${child(1)['studentId']}';
+const _from = '2028-02-28';
+const _to = '2028-03-02';
+const _day = '2028-02-29';
+
+Map<String, Object?> mark(int rank, {String day = _day}) => {
+  'cursor': '$day~440c0c3d-cec1-4a81-bcd6-${rank.toString().padLeft(12, '0')}',
+  'date': day,
+  'status': rank == 1 ? 'LATE' : 'EXCUSED',
+  'classLabel': 'Synthetic class',
+  'section': 'A',
+  'yearLabel': 'Synthetic year',
+};
+
+(int, Object?) standard(RequestOptions r) => switch (r.path) {
+  membershipPath => (200, [activeMember]),
+  _student => (200, {'displayName': 'Synthetic student'}),
+  childrenPath => (200, [child(1), child(2)]),
+  _mine => (200, [mark(1)]),
+  _ when r.path == _linked => (200, [mark(2)]),
+  _ => (404, null),
+};
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(activeMember);
+  final range = SchoolCalendarRange.tryParse(_from, _to)!;
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn() async {
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<void> tapInList(
+    WidgetTester tester,
+    String text, {
+    bool settle = true,
+  }) async {
+    final target = find.text(text).hitTestable();
+    await tester.scrollUntilVisible(
+      target,
+      125,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(target);
+    if (settle) await tester.pumpAndSettle();
+  }
+
+  Future<void> mount(
+    WidgetTester tester,
+    DirectoryAdapter adapter,
+    String tool,
+  ) async {
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    await tapInList(tester, tool);
+  }
+
+  Future<void> enterDates(WidgetTester tester, String end) async {
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), _from);
+    await tester.enterText(fields.at(1), end);
+    await tester.pump();
+  }
+
+  test(
+    'own proof, descending composite cursor, exact query and GET only',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _mine
+            ? (
+                200,
+                r.queryParameters['after'] == null
+                    ? List.generate(50, (i) => mark(51 - i))
+                    : [mark(1), mark(10, day: _from)],
+              )
+            : standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+
+      final first = await directory.familyAttendance(school, range);
+      expect(first.verifiedChildName, isNull);
+      expect(first.records, hasLength(50));
+      expect(first.records.first.status, AttendanceStatus.excused);
+      final next = await directory.familyAttendance(
+        school,
+        range,
+        after: first.next!,
+      );
+      expect(next.records.map((row) => row.date.day), [29, 28]);
+      expect(next.records.first.status, AttendanceStatus.late);
+      expect(next.next, isNull);
+      expect(adapter.requests.map((r) => r.path), [
+        _student,
+        _mine,
+        _student,
+        _mine,
+      ]);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(adapter.requests.last.queryParameters, {
+        'from': _from,
+        'to': _to,
+        'limit': 50,
+        'after': mark(2)['cursor'],
+      });
+    },
+  );
+
+  test(
+    'child from exact second linked page is freshly reverified before every read',
+    () async {
+      var revoked = false;
+      final secondChild = child(51);
+      final selectedPath = '$_mine/children/${secondChild['studentId']}';
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          childrenPath when r.queryParameters['after'] == null => (
+            200,
+            fullPage(),
+          ),
+          childrenPath => (200, revoked ? [child(52)] : [secondChild]),
+          _ when r.path == selectedPath => (
+            200,
+            List.generate(50, (i) => mark(50 - i)),
+          ),
+          _ => standard(r),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final chooserOne = await directory.attendanceChildren(school);
+      final second = await directory.attendanceChildren(
+        school,
+        after: chooserOne.next!,
+      );
+      final selection = second.children.single;
+      final page = await directory.familyAttendance(
+        school,
+        range,
+        child: selection,
+      );
+      expect(page.verifiedChildName, 'Linked child 51');
+      revoked = true;
+      await expectLater(
+        directory.familyAttendance(
+          school,
+          range,
+          child: selection,
+          after: page.next!,
+        ),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests.map((r) => r.path), [
+        childrenPath,
+        childrenPath,
+        childrenPath,
+        selectedPath,
+        childrenPath,
+      ]);
+      expect(
+        adapter.requests.last.queryParameters['after'],
+        child(50)['studentId'],
+      );
+    },
+  );
+
+  test(
+    'foreign child, school, range, directory or privacy epoch cannot reuse a cursor',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _linked
+            ? (200, List.generate(50, (i) => mark(50 - i)))
+            : standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final children = (await directory.attendanceChildren(school)).children;
+      final first = await directory.familyAttendance(
+        school,
+        range,
+        child: children.first,
+      );
+      final deny = failure(DirectoryFailureKind.forbidden);
+      await expectLater(
+        directory.familyAttendance(school, range, after: first.next),
+        deny,
+      );
+      await expectLater(
+        directory.familyAttendance(
+          school,
+          range,
+          child: children.last,
+          after: first.next,
+        ),
+        deny,
+      );
+      await expectLater(
+        directory.familyAttendance(
+          school,
+          SchoolCalendarRange.tryParse(_day, _to)!,
+          child: children.first,
+          after: first.next,
+        ),
+        deny,
+      );
+      await expectLater(
+        directory.familyAttendance(
+          SchoolMembership.fromJson(otherMember),
+          range,
+          child: children.first,
+        ),
+        deny,
+      );
+      await expectLater(
+        SchoolDirectory(
+          dio,
+          session,
+        ).familyAttendance(school, range, child: children.first),
+        deny,
+      );
+      session.suspendProtectedReads();
+      await expectLater(
+        directory.familyAttendance(school, range, child: children.first),
+        deny,
+      );
+      expect(adapter.requests.map((r) => r.path), [
+        childrenPath,
+        childrenPath,
+        _linked,
+      ]);
+    },
+  );
+
+  test(
+    'ineligible own account sends no attendance request or guardian fallback',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _student ? (404, null) : standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      await expectLater(
+        directory.familyAttendance(school, range),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests.map((r) => r.path), [_student]);
+    },
+  );
+
+  test(
+    'noncanonical, duplicate, out of range, unsorted and unknown marks fail closed',
+    () async {
+      await signIn();
+      for (final rows in [
+        [mark(1), mark(1)],
+        [mark(1), mark(2)],
+        [mark(1, day: '2028-03-03')],
+        [
+          {...mark(1), 'status': 'UNMARKED'},
+        ],
+        [
+          {...mark(1), 'date': _to},
+        ],
+        [
+          {...mark(1), 'cursor': (mark(1)['cursor']! as String).toUpperCase()},
+        ],
+      ]) {
+        dio.httpClientAdapter = DirectoryAdapter(
+          (r) => r.path == _mine ? (200, rows) : standard(r),
+        );
+        await expectLater(
+          directory.familyAttendance(school, range),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'guardian explicitly selects a child and dates; only recorded facts are shown',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _linked
+            ? (
+                200,
+                [
+                  {
+                    ...mark(2),
+                    'studentName': 'Never render',
+                    'note': 'Private note',
+                  },
+                ],
+              )
+            : standard(r),
+      );
+      await mount(tester, adapter, 'Linked attendance');
+      expect(find.text('Choose a linked child'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path.startsWith(_mine)), isEmpty);
+      await tester.tap(find.text('Linked child 1'));
+      await tester.pumpAndSettle();
+      expect(find.text('Linked child 1'), findsNothing);
+      expect(adapter.requests.where((r) => r.path.startsWith(_mine)), isEmpty);
+      await enterDates(tester, '2029-03-03');
+      await tapInList(tester, 'Show attendance records');
+      expect(
+        find.textContaining('no more than 366 days apart'),
+        findsOneWidget,
+      );
+      expect(adapter.requests.where((r) => r.path.startsWith(_mine)), isEmpty);
+      await enterDates(tester, _to);
+      await tapInList(tester, 'Show attendance records');
+      expect(find.textContaining('February 29, 2028'), findsWidgets);
+      expect(find.text('Status: Excused'), findsOneWidget);
+      expect(find.text('Synthetic class · Section A'), findsOneWidget);
+      expect(find.text('Academic year: Synthetic year'), findsOneWidget);
+      expect(find.text('Oak Grove · Linked child 1'), findsOneWidget);
+      expect(find.text('Never render'), findsNothing);
+      expect(find.text('Private note'), findsNothing);
+      expect(find.text(mark(2)['cursor']! as String), findsNothing);
+      expect(
+        adapter.requests
+            .where((r) => r.path.startsWith(_mine))
+            .map((r) => r.path),
+        [_linked],
+      );
+      await tapInList(tester, 'Change date range');
+      expect(find.text('Status: Excused'), findsNothing);
+      expect(find.text('Oak Grove · Linked child 1'), findsNothing);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose a linked child'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'refresh discards private results on denial, not as no attendance',
+    (tester) async {
+      var revoked = false;
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _mine && revoked ? (403, null) : standard(r),
+      );
+      await mount(tester, adapter, 'My attendance');
+      await enterDates(tester, _to);
+      await tapInList(tester, 'Show attendance records');
+      expect(find.text('Status: Late'), findsOneWidget);
+      revoked = true;
+      await tapInList(tester, 'Refresh attendance');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Status: Late'), findsNothing);
+      expect(find.textContaining('No attendance records'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'background cancels pending attendance, clears dates and prevents stale display',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _mine ? pending.future : standard(r),
+      );
+      await mount(tester, adapter, 'My attendance');
+      await enterDates(tester, _to);
+      await tapInList(tester, 'Show attendance records', settle: false);
+      await tester.pump();
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      final old = adapter.requests.last;
+      expect(old.path, _mine);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(old.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, [mark(1)]));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Status: Late'), findsNothing);
+      expect(find.byType(TextField), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _mine), hasLength(1));
+    },
+  );
+}

@@ -11,6 +11,7 @@ part 'assigned_classes.dart';
 part 'assigned_timetable.dart';
 part 'attendance_corrections.dart';
 part 'class_attendance.dart';
+part 'family_attendance.dart';
 part 'family_homework.dart';
 part 'family_invoices.dart';
 part 'fee_plans.dart';
@@ -252,6 +253,7 @@ class SchoolDirectory {
   final Object _assignmentAuthority = Object();
   final Object _attendanceCorrectionAuthority = Object();
   final Object _schoolCalendarAuthority = Object();
+  final Object _familyAttendanceAuthority = Object();
   final Object _admissionsAuthority = Object();
   final Object _feeAuthority = Object();
   final Object _familyAuthority = Object();

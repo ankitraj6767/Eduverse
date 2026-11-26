@@ -13,6 +13,7 @@ part 'assigned_classes_view.dart';
 part 'assigned_timetable_view.dart';
 part 'attendance_corrections_view.dart';
 part 'class_attendance_view.dart';
+part 'family_attendance_view.dart';
 part 'family_homework_view.dart';
 part 'family_invoices_view.dart';
 part 'fee_plans_view.dart';
@@ -41,6 +42,8 @@ enum _WorkspaceArea {
   reportCards,
   linkedReportCards,
   calendar,
+  myAttendance,
+  linkedAttendance,
 }
 
 class WorkspaceScreen extends ConsumerWidget {
@@ -130,6 +133,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   _StudentWorkSelection? _studentWork;
   final _submissionForm = GlobalKey<_StudentHomeworkSubmissionViewState>();
   final _assignedAttendance = GlobalKey<_ClassAttendanceViewState>();
+  AttendanceChild? _attendanceChild;
+  final _familyAttendance = GlobalKey<_FamilyAttendanceViewState>();
   final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
   bool _showInvite = false;
   bool _inviteAccepted = false;
@@ -194,6 +199,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _showInvite = false;
         // A sent request may have succeeded even when the form was left.
         _load();
+      } else if (_familyAttendance.currentState?._returnToRange() ?? false) {
+        return;
+      } else if (_attendanceChild != null) {
+        _attendanceChild = null;
       } else if (_reportCard != null) {
         _reportCard = null;
       } else if (_reportChild != null) {
@@ -345,6 +354,14 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.myAttendance => _attendanceRecords(
+                  school,
+                  guardian: false,
+                ),
+                _WorkspaceArea.linkedAttendance => _attendanceRecords(
+                  school,
+                  guardian: true,
+                ),
                 null => _SchoolTools(
                   school: school,
                   students: () =>
@@ -366,11 +383,33 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.reportCards),
                   linkedReportCards: () =>
                       setState(() => _area = _WorkspaceArea.linkedReportCards),
+                  myAttendance: () =>
+                      setState(() => _area = _WorkspaceArea.myAttendance),
+                  linkedAttendance: () =>
+                      setState(() => _area = _WorkspaceArea.linkedAttendance),
                   calendar: () =>
                       setState(() => _area = _WorkspaceArea.calendar),
                 ),
               },
       ),
+    );
+  }
+
+  Widget _attendanceRecords(SchoolMembership school, {required bool guardian}) {
+    final child = _attendanceChild;
+    if (guardian && child == null) {
+      return _AttendanceChildrenView(
+        key: ValueKey(('attendance-children', school.id)),
+        school: school,
+        runtime: widget.runtime,
+        select: (child) => setState(() => _attendanceChild = child),
+      );
+    }
+    return _FamilyAttendanceView(
+      key: _familyAttendance,
+      school: school,
+      runtime: widget.runtime,
+      child: child,
     );
   }
 

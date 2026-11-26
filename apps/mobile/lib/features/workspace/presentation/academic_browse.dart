@@ -14,6 +14,8 @@ class _SchoolTools extends StatelessWidget {
     required this.reportCards,
     required this.linkedReportCards,
     required this.calendar,
+    required this.myAttendance,
+    required this.linkedAttendance,
   });
   final SchoolMembership school;
   final VoidCallback students;
@@ -27,6 +29,8 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback reportCards;
   final VoidCallback linkedReportCards;
   final VoidCallback calendar;
+  final VoidCallback myAttendance;
+  final VoidCallback linkedAttendance;
 
   @override
   Widget build(BuildContext context) {
@@ -116,6 +120,20 @@ class _SchoolTools extends StatelessWidget {
             'See published events and closures shared with this account.',
         allowed: true,
         open: calendar,
+      ),
+      _tool(
+        icon: Icons.fact_check_outlined,
+        label: 'My attendance',
+        description: 'See your recorded marks for dates you choose.',
+        allowed: true,
+        open: myAttendance,
+      ),
+      _tool(
+        icon: Icons.family_restroom_outlined,
+        label: 'Linked attendance',
+        description: 'Choose a linked child to view their recorded marks.',
+        allowed: true,
+        open: linkedAttendance,
       ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);
