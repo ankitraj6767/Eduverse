@@ -33,6 +33,7 @@ part 'personal_exams.dart';
 part 'released_report_cards.dart';
 part 'school_calendar.dart';
 part 'school_invitation.dart';
+part 'school_operations.dart';
 part 'student_homework.dart';
 part 'student_homework_feedback.dart';
 part 'student_placements.dart';
@@ -84,6 +85,7 @@ class SchoolMembership {
   final String displayName;
   final Set<String> permissions;
 
+  bool get canReadOperations => permissions.contains('analytics.overview.read');
   bool get canReadAdmissions => permissions.contains('admissions.read');
   bool get canReadFees =>
       permissions.contains('fees.read') || permissions.contains('fees.manage');
@@ -268,6 +270,7 @@ class SchoolDirectory {
   final Object _announcementsAuthority = Object();
   final Object _hostelAuthority = Object();
   final Object _conferenceAuthority = Object();
+  final Object _operationsAuthority = Object();
   final Object _attendanceCorrectionAuthority = Object();
   final Object _schoolCalendarAuthority = Object();
   final Object _familyAttendanceAuthority = Object();

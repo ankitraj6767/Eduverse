@@ -22,6 +22,7 @@ class _SchoolTools extends StatelessWidget {
     required this.notices,
     required this.hostel,
     required this.conferences,
+    required this.operations,
   });
   final SchoolMembership school;
   final VoidCallback students;
@@ -43,6 +44,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback notices;
   final VoidCallback hostel;
   final VoidCallback conferences;
+  final VoidCallback operations;
 
   @override
   Widget build(BuildContext context) {
@@ -193,6 +195,14 @@ class _SchoolTools extends StatelessWidget {
         allowed: true,
         open: conferences,
       ),
+      if (school.canReadOperations)
+        _tool(
+          icon: Icons.fact_check_outlined,
+          label: 'Operations overview',
+          description: 'Read the school’s permitted operational counts.',
+          allowed: true,
+          open: operations,
+        ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);
   }

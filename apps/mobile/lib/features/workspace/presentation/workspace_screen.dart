@@ -36,6 +36,7 @@ part 'personal_exams_view.dart';
 part 'released_report_cards_view.dart';
 part 'school_calendar_view.dart';
 part 'school_invite_form.dart';
+part 'school_operations_view.dart';
 part 'student_homework_feedback_view.dart';
 part 'student_homework_view.dart';
 part 'student_placements_view.dart';
@@ -61,6 +62,7 @@ enum _WorkspaceArea {
   notices,
   hostel,
   conferences,
+  operations,
 }
 
 class WorkspaceScreen extends ConsumerWidget {
@@ -167,6 +169,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   ({MemberHostelAccess access, bool guardian})? _hostelAudience;
   HostelChild? _hostelChild;
   final _conferences = GlobalKey<_GuardianConferenceViewState>();
+  final _operations = GlobalKey<_SchoolOperationsViewState>();
   final _memberLibrary = GlobalKey<_MemberLibraryViewState>();
   final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
   bool _showInvite = false;
@@ -233,6 +236,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         // A sent request may have succeeded even when the form was left.
         _load();
       } else if (_familyAttendance.currentState?._returnToRange() ?? false) {
+        return;
+      } else if (_operations.currentState?._returnToDate() ?? false) {
         return;
       } else if (_conferences.currentState?._back() ?? false) {
         return;
@@ -430,6 +435,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.transport => _transportPage(school),
                 _WorkspaceArea.notices => _noticesPage(school),
                 _WorkspaceArea.hostel => _hostelPage(school),
+                _WorkspaceArea.operations => _SchoolOperationsView(
+                  key: _operations,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.conferences => _GuardianConferenceView(
                   key: _conferences,
                   school: school,
@@ -461,6 +471,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   linkedAttendance: () =>
                       setState(() => _area = _WorkspaceArea.linkedAttendance),
                   library: () => setState(() => _area = _WorkspaceArea.library),
+                  operations: () =>
+                      setState(() => _area = _WorkspaceArea.operations),
                   conferences: () =>
                       setState(() => _area = _WorkspaceArea.conferences),
                   hostel: () => setState(() => _area = _WorkspaceArea.hostel),

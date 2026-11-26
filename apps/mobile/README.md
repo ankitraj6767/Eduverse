@@ -414,6 +414,17 @@ links or outbound messages. Closing or locking clears selections and cancels
 client requests; check reservations later if an action may already have reached
 the school.
 
+### School operations overview
+
+**Operations overview** is an optional, read-only V57 tool for authorized
+school staff. The app checks the module and access, displays the school's
+attendance date window and requests an exact day only after explicit
+selection. The response labels the chosen attendance day separately from
+today's school-local snapshot. Sections that are not available to the account
+never display zero. Available sections show aggregate counts only, not charts,
+student records or raw identifiers. Leaving or locking clears data and
+cancels reads.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge
