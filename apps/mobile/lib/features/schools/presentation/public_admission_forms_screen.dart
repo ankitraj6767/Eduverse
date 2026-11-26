@@ -1,0 +1,356 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../design_system/edu_theme.dart';
+import '../data/public_admission_forms.dart';
+import '../data/school_providers.dart';
+import '../domain/school_brand.dart';
+
+class PublicAdmissionFormsScreen extends ConsumerWidget {
+  const PublicAdmissionFormsScreen({
+    required this.rawSlug,
+    this.rawFormKey,
+    super.key,
+  });
+
+  final String rawSlug;
+  final String? rawFormKey;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final slug = SchoolSlug.tryParse(rawSlug);
+    final rawKey = rawFormKey;
+    final key = rawKey == null ? null : PublicFormKey.tryParse(rawKey);
+    final fallback = slug == null
+        ? '/'
+        : key == null
+        ? '/schools/${slug.value}'
+        : '/schools/${slug.value}/admission-forms';
+    final backLabel = slug == null
+        ? 'Back to school search'
+        : key == null
+        ? 'Back to school profile'
+        : 'Back to admission forms';
+    if (slug == null || (rawKey != null && key == null)) {
+      return _FormsFrame(
+        fallback: fallback,
+        backLabel: backLabel,
+        child: const _Status(
+          title: 'Invalid admission form address',
+          message: 'Open admissions from the school’s public profile.',
+        ),
+      );
+    }
+    return ref
+        .watch(schoolBrandProvider(slug))
+        .when(
+          skipLoadingOnRefresh: false,
+          loading: () => _FormsFrame(
+            fallback: fallback,
+            backLabel: backLabel,
+            child: const _Loading('Checking the public school profile'),
+          ),
+          error: (error, _) => _FormsFrame(
+            fallback: fallback,
+            backLabel: backLabel,
+            child: _failure(
+              error,
+              notFoundTitle: 'School not available',
+              notFoundMessage: 'This school is not currently publicly listed.',
+              retry: () => ref.invalidate(schoolBrandProvider(slug)),
+            ),
+          ),
+          data: (brand) => Theme(
+            data: EduTheme.build(
+              Theme.of(context).brightness,
+              brand: Color(brand.brandColor),
+            ),
+            child: _FormsFrame(
+              fallback: fallback,
+              backLabel: backLabel,
+              child: key == null
+                  ? _FormsList(brand: brand)
+                  : _FormDetail(brand: brand, formKey: key),
+            ),
+          ),
+        );
+  }
+}
+
+class _FormsList extends ConsumerWidget {
+  const _FormsList({required this.brand});
+  final SchoolBrand brand;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final provider = publishedAdmissionFormsProvider(brand.slug);
+    return _PageColumn(
+      children: [
+        _Heading('Admission forms', school: brand.displayName),
+        const Text(
+          'Browse the forms published by your school. Applications are not '
+          'submitted from this mobile preview.',
+        ),
+        ref
+            .watch(provider)
+            .when(
+              skipLoadingOnRefresh: false,
+              loading: () =>
+                  const _Loading('Loading published admission forms'),
+              error: (error, _) => _failure(
+                error,
+                notFoundTitle: 'Admissions not available',
+                notFoundMessage:
+                    'Admission forms are not publicly available for this school.',
+                retry: () => ref.invalidate(provider),
+              ),
+              data: (forms) => forms.isEmpty
+                  ? const _Status(
+                      title: 'No published forms',
+                      message:
+                          'Contact the school for current admissions information.',
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final form in forms)
+                          Card(
+                            child: ListTile(
+                              leading: const Icon(Icons.description_outlined),
+                              title: Text(form.title),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: () async {
+                                await context.push<void>(
+                                  '/schools/${brand.slug.value}/admission-forms/'
+                                  '${form.key.value}',
+                                );
+                                if (context.mounted) ref.invalidate(provider);
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
+            ),
+      ],
+    );
+  }
+}
+
+class _FormDetail extends ConsumerWidget {
+  const _FormDetail({required this.brand, required this.formKey});
+  final SchoolBrand brand;
+  final PublicFormKey formKey;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final provider = publicAdmissionFormProvider((
+      slug: brand.slug,
+      key: formKey,
+    ));
+    return ref
+        .watch(provider)
+        .when(
+          skipLoadingOnRefresh: false,
+          loading: () => const _Loading('Loading admission form preview'),
+          error: (error, _) => _failure(
+            error,
+            notFoundTitle: 'This form is no longer available',
+            notFoundMessage: 'Go back to admission forms for the school.',
+            retry: () => ref.invalidate(provider),
+          ),
+          data: (form) => _PageColumn(
+            children: [
+              _Heading(form.title, school: brand.displayName),
+              const Text(
+                'Read-only preview. Nothing is collected or submitted here.',
+              ),
+              if (form.guidance.trim().isNotEmpty)
+                _PageColumn(
+                  children: [
+                    _Heading('Application guidance', small: true),
+                    Text(form.guidance),
+                  ],
+                ),
+              if (form.questions.isEmpty)
+                const Text('There are no additional published questions.')
+              else ...[
+                _Heading('Form questions', small: true),
+                for (final (index, question) in form.questions.indexed)
+                  _QuestionCard(index: index + 1, question: question),
+              ],
+            ],
+          ),
+        );
+  }
+}
+
+class _QuestionCard extends StatelessWidget {
+  const _QuestionCard({required this.index, required this.question});
+  final int index;
+  final PublicAdmissionQuestion question;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(EduSpace.m),
+      child: _PageColumn(
+        children: [
+          _Heading('$index. ${question.label}', small: true),
+          Text(question.required ? 'Required' : 'Optional'),
+          for (final option in question.options) Text('• $option'),
+        ],
+      ),
+    ),
+  );
+}
+
+class _FormsFrame extends StatelessWidget {
+  const _FormsFrame({
+    required this.fallback,
+    required this.backLabel,
+    required this.child,
+  });
+  final String fallback;
+  final String backLabel;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      leading: IconButton(
+        tooltip: backLabel,
+        icon: const BackButtonIcon(),
+        onPressed: () =>
+            context.canPop() ? context.pop() : context.go(fallback),
+      ),
+      title: const Text('Admissions'),
+    ),
+    body: SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        key: ValueKey(fallback),
+        padding: const EdgeInsets.fromLTRB(
+          EduSpace.m,
+          EduSpace.m,
+          EduSpace.m,
+          EduSpace.xxl,
+        ),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 760),
+            child: child,
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _PageColumn extends StatelessWidget {
+  const _PageColumn({required this.children});
+  final List<Widget> children;
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: EduSpace.s,
+    children: children,
+  );
+}
+
+class _Heading extends StatelessWidget {
+  const _Heading(this.title, {this.school, this.small = false});
+  final String title;
+  final String? school;
+  final bool small;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return _PageColumn(
+      children: [
+        if (school case final name?)
+          Text(name, style: theme.textTheme.labelLarge),
+        Semantics(
+          header: true,
+          child: Text(
+            title,
+            style: small
+                ? theme.textTheme.titleMedium
+                : theme.textTheme.headlineMedium,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _Loading extends StatelessWidget {
+  const _Loading(this.label);
+  final String label;
+  @override
+  Widget build(BuildContext context) => Semantics(
+    liveRegion: true,
+    child: _PageColumn(
+      children: [
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: CircularProgressIndicator(semanticsLabel: label),
+        ),
+        ExcludeSemantics(child: Text(label)),
+      ],
+    ),
+  );
+}
+
+class _Status extends StatelessWidget {
+  const _Status({required this.title, required this.message, this.retry});
+  final String title;
+  final String message;
+  final VoidCallback? retry;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    liveRegion: true,
+    child: _PageColumn(
+      children: [
+        _Heading(title, small: true),
+        Text(message),
+        if (retry != null)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton(
+              onPressed: retry,
+              child: const Text('Try again'),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+_Status _failure(
+  Object error, {
+  required String notFoundTitle,
+  required String notFoundMessage,
+  required VoidCallback retry,
+}) => switch (error is SchoolFailure ? error.kind : null) {
+  SchoolFailureKind.notFound => _Status(
+    title: notFoundTitle,
+    message: notFoundMessage,
+  ),
+  SchoolFailureKind.configuration => const _Status(
+    title: 'Admissions preview is not configured',
+    message: 'Ask your Eduverse administrator to check the app’s API settings.',
+  ),
+  SchoolFailureKind.invalidResponse => _Status(
+    title: 'Admission form details unavailable',
+    message: 'The school directory did not return valid details.',
+    retry: retry,
+  ),
+  _ => _Status(
+    title: 'Could not reach admissions',
+    message: 'Check your connection and try again.',
+    retry: retry,
+  ),
+};

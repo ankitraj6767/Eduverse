@@ -58,6 +58,7 @@ export default async function AdmissionsPage({params, searchParams}: {
         <h2 id="workflow-list">Admission pipelines</h2>
         {school.permissions.includes('admissions.configure') && <nav className="workspace-tools academic-pages" aria-label="Admission pipeline tools">
           <Link className="button secondary" href={url + '/pipelines/new'}>New pipeline</Link>
+          <Link className="button secondary" href={url + '/forms'}>Admissions forms</Link>
         </nav>}
         {workflows.length ? <ul className="academic-list">{workflows.map((workflow) => <li key={workflow.id}>
           <Link href={url + '/pipelines/' + workflow.id}>{workflow.label}</Link>

@@ -255,6 +255,17 @@ class _BrandedSchool extends StatelessWidget {
                 const SizedBox(height: EduSpace.l),
                 Align(
                   alignment: AlignmentDirectional.centerStart,
+                  child: FilledButton.icon(
+                    onPressed: () => context.push(
+                      '/schools/${brand.slug.value}/admission-forms',
+                    ),
+                    icon: const Icon(Icons.description_outlined),
+                    label: const Text('Browse admission forms'),
+                  ),
+                ),
+                const SizedBox(height: EduSpace.s),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
                   child: OutlinedButton.icon(
                     onPressed: () => context.go('/'),
                     icon: const Icon(Icons.swap_horiz_rounded),

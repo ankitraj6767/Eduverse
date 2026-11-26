@@ -4,6 +4,7 @@ import type { Metadata } from 'next';
 import { CASE_PAGE, enrollment, history, loadCase, pipeline } from '../../../../../lib/admissions';
 import { outcomeLabels } from '../../../../../lib/admission-contracts';
 import { schoolIdSchema } from '../../../../../lib/contracts';
+import { staffFormAnswers } from '../../../../../lib/managed-admission-forms';
 import { EduverseMark } from '../../../../mark';
 import { onAdmissionError, schoolForAdmissions } from '../access';
 import { AdmissionUpdateForm } from '../forms';
@@ -23,9 +24,10 @@ export default async function AdmissionCasePage({params, searchParams}: {
   const record = await loadCase(token, school.id, id.data).catch(onAdmissionError);
   const user = new Set(school.permissions);
   const approved = record.outcome === 'ADMITTED';
-  const [workflow, events, enrolled] = await Promise.all([
+  const [workflow, events, enrolled, answers] = await Promise.all([
     pipeline(token, school.id, record.pipelineId), history(token, school.id, record.id, after),
     approved && user.has('students.read') ? enrollment(token, school.id, record.id) : null,
+    staffFormAnswers(token, school.id, record.id),
   ]).catch(onAdmissionError);
   const targets = new Set(workflow.transitions.filter((move) => move.fromStage === record.stageKey).map((move) => move.toStage));
   const stages = workflow.stages.filter((stage) => targets.has(stage.key) && (stage.outcome === 'OPEN' || user.has('admissions.decide')))
@@ -53,7 +55,14 @@ export default async function AdmissionCasePage({params, searchParams}: {
         {approved && !enrolled && user.has('admissions.enroll') && user.has('students.create') && user.has('students.read') &&
           <AdmissionUpdateForm school={school.id} caseId={record.id} revision={record.revision} operation="enroll" />}
       </div>
-      <section className="panel" aria-labelledby="case-history">
+      <section className="panel attendance-roster" aria-labelledby="case-answers">
+        <h2 id="case-answers">Application form answers</h2>
+        {answers === null ? <p className="hint">No public form submission is linked to this case.</p> :
+          answers.length ? <dl className="academic-list">{answers.map((answer, index) => <div key={index} className="attendance-roster">
+            <dt><strong>{answer.label}</strong></dt><dd>{answer.selected}</dd>
+          </div>)}</dl> : <p className="hint">No multiple-choice answers were submitted.</p>}
+      </section>
+      <section className="panel attendance-roster" aria-labelledby="case-history">
         <h2 id="case-history">Stage history</h2>
         {rows.length ? <ol className="academic-list">{rows.map((event) => <li key={event.revision}>
           <div><strong>{event.previousStage ? (labels.get(event.previousStage) ?? event.previousStage) + ' → ' : 'Started at '}

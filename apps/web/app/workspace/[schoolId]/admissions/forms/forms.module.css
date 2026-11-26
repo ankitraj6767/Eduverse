@@ -1,0 +1,13 @@
+.panel { max-width: 50rem; overflow-wrap: anywhere; }
+.fields, .question { display: grid; gap: .9rem; min-width: 0; }
+.fields, .buttons { margin-top: .8rem; }
+.question { border: 1px solid var(--line); border-radius: .55rem; padding: .9rem; }
+.question legend, .fields h3 { font-weight: 700; }
+.fields input:not([type="checkbox"]), .fields select, .fields textarea { width: 100%; min-width: 0; }
+.fields select, .fields textarea { min-height: 2.78rem; border: 1px solid #9fa9a1; border-radius: .45rem; background: var(--paper); color: #202924; padding: .5rem .7rem; }
+.buttons { display: flex; flex-wrap: wrap; gap: .65rem; }
+.buttons button:disabled { opacity: .6; cursor: not-allowed; }
+.option { display: flex; align-items: end; flex-wrap: wrap; gap: .5rem; }
+.option>div { flex: 1 1 12rem; min-width: 0; }
+.messages { padding-left: 1.25rem; list-style: disc; }
+.status { margin-top: 1rem; }

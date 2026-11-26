@@ -18,6 +18,7 @@ The origin is environment configuration, not something supplied by a school. The
 ## Scope and next work
 
 - Public API: `GET /api/v1/public/schools/{slug}`; validates the returned school code and brand settings. No authentication or sensitive data is sent.
+- A published school profile offers **Browse admission forms**. The V21 preview makes anonymous, read-only requests to `GET /api/v1/public/schools/{slug}/admission-forms` and `GET /api/v1/public/schools/{slug}/admission-forms/{formKey}` using the same configured API origin. It shows the school's published titles, guidance, and question choices without displaying form inputs. It sends no answers, applicant information, authentication, or receipt requests and does not open any external application URLs. Direct preview links first check that the school profile is publicly available. The API still determines whether each form is available.
 - Separate cache and cancellation per school, safe transport error states, and dynamic Material 3 colors.
 - Next slices: verified production callbacks, additional permission-based workflows, and privacy-reviewed offline storage. The public profile does not assert school membership or expose a private workspace.
 - Native build, simulator/device, app links, and store signing need platform-specific verification. No stores or release deployment are configured.

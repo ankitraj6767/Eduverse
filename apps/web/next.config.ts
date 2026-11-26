@@ -14,7 +14,7 @@ const config: NextConfig = {
           { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
         ],
       },
-      ...['/workspace/:path*', '/auth/:path*', '/join-school', '/platform/:path*'].map((source) => ({
+      ...['/workspace/:path*', '/auth/:path*', '/join-school', '/schools/:slug/apply/:path*', '/platform/:path*'].map((source) => ({
         source,
         headers: [
           { key: 'Cache-Control', value: 'private, no-store' },

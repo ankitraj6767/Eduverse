@@ -42,7 +42,17 @@ let guardianLinked = true;
 let guardianInvitePending = false;
 const admissionConfigurator = '7dca3aac-9850-4a0f-a905-623427775c4c';
 const admissionReader = '9ae40675-e6bd-4fb5-a38e-e69230ebd6c2';
-const fixturePipelines = new Map();
+const seedFormPipeline = {id: '2bdcd10a-e69a-4f52-8987-fb5f4d91e211', label: 'Fixture Intake Pipeline', createdAt: '2026-11-26T08:00:00Z',
+  stages: [{key: 'received', label: 'Received', entryPoint: true, outcome: 'OPEN'},
+    {key: 'approved', label: 'Approved', entryPoint: false, outcome: 'ADMITTED'}],
+  transitions: [{fromStage: 'received', toStage: 'approved'}]};
+const fixturePipelines = new Map([[seedFormPipeline.id, seedFormPipeline]]);
+const fixtureAdmissionForms = new Map();
+const readerPipeline = { ...seedFormPipeline, id: '9bfcf7bc-81f4-476a-a4e2-680415e3aba6' };
+const submissionCaseId = '81f931ce-003c-4bb5-9f87-315b4d732859';
+const staffCaseId = '9ceb6851-81f8-4cf5-8cb7-68cdac854ea1';
+const fixtureCases = [submissionCaseId, staffCaseId].map((id, index) => ({ id, pipelineId: readerPipeline.id, reference: 'FIX-CASE-' + (index + 1),
+  applicantName: index === 0 ? 'Fixture Applicant' : 'Fixture Staff-Entry Applicant', stageKey: 'received', stageLabel: 'Received', outcome: 'OPEN', revision: 0 }));
 const management = 'schools.roles.manage';
 const delegation = ['students.read', 'students.create', 'schools.brand.configure', 'academics.read', 'academics.manage'];
 const protectedRole = '9759de50-def7-4033-96e7-a07655b789f9';
@@ -178,15 +188,54 @@ const requestHandler = async (request, response) => {
     { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', 'academics.read', management] },
   ]);
+  const formManagement = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/admission-forms(?:\/([0-9a-f-]+)\/publication)?$/);
+  if (formManagement) {
+    const [, tenant, id] = formManagement;
+    if (tenant !== admissionConfigurator) return json(403, {});
+    if (request.method === 'GET' && !id) return json(200, [...fixtureAdmissionForms.values()]);
+    if (request.method === 'POST' && !id) {
+      const fields = JSON.parse(await read(request));
+      if (!fixturePipelines.has(fields.pipelineId)) return json(404, {});
+      if ([...fixtureAdmissionForms.values()].some((record) => record.formKey === fields.formKey)) return json(409, {});
+      const result = { ...fields, id: crypto.randomUUID(), enabled: false, revision: 0 };
+      fixtureAdmissionForms.set(result.id, result);
+      return json(201, result);
+    }
+    if (request.method === 'PUT' && id) {
+      const current = fixtureAdmissionForms.get(id);
+      if (!current) return json(404, {});
+      const { enabled, expectedRevision } = JSON.parse(await read(request));
+      if (current.revision !== expectedRevision) return json(409, {});
+      const saved = { ...current, enabled, revision: current.revision + 1 };
+      fixtureAdmissionForms.set(id, saved);
+      return json(200, saved);
+    }
+    return json(405, {});
+  }
+  const caseProjection = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/admission-cases\/([0-9a-f-]+)\/(history|form-answers)$/);
+  if (caseProjection) {
+    const [, tenant, id, kind] = caseProjection;
+    if (tenant !== admissionReader || request.method !== 'GET') return json(403, {});
+    if (!fixtureCases.some((item) => item.id === id)) return json(404, {});
+    if (kind === 'history') return json(200, [{revision: 0, previousStage: null, nextStage: 'received', occurredAt: '2026-11-26T08:00:00Z'}]);
+    if (id !== submissionCaseId) return json(404, {});
+    return json(200, [{label: 'Which cycle?', selected: 'Autumn', accountEmail: 'must-not-appear@example.test', applicantSubject: 'must-not-appear'}]);
+  }
   const admissionRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/(admission-pipelines|admission-cases)(?:\/([0-9a-f-]+))?$/);
   if (admissionRoute) {
     const [, tenant, resource, id] = admissionRoute;
     if (tenant !== admissionConfigurator && tenant !== admissionReader) return json(403, {});
-    if (resource === 'admission-cases') return tenant === admissionReader && !id && request.method === 'GET' ? json(200, []) : json(403, {});
+    if (resource === 'admission-cases') {
+      if (tenant !== admissionReader || request.method !== 'GET') return json(403, {});
+      if (!id) return json(200, fixtureCases);
+      const item = fixtureCases.find((record) => record.id === id);
+      return item ? json(200, item) : json(404, {});
+    }
     if (request.method === 'GET' && !id) {
       return json(200, tenant === admissionConfigurator ? [...fixturePipelines.values()].map(({ id, label, createdAt }) => ({ id, label, createdAt })) : []);
     }
     if (request.method === 'GET' && id) {
+      if (tenant === admissionReader && id === readerPipeline.id) return json(200, readerPipeline);
       if (tenant !== admissionConfigurator || !fixturePipelines.has(id)) return json(404, {});
       return json(200, fixturePipelines.get(id));
     }

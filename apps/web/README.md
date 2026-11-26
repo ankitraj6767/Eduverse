@@ -15,6 +15,7 @@ Copy `.env.example` to `.env.local` and configure valid values. The Keycloak con
 - **My children** lists only linked student names for the signed-in school member. Authorized staff can manage a student’s verified app access, issue a private one-time invitation, and revoke links with confirmation. Does not send emails or represent custody.
 - Staff with admissions configuration access can build, validate and review a pipeline before publishing the immutable definition, without gaining permission to read admission cases.
 - **Curriculum** manages each academic year’s terms and subjects. **Timetable** shows weekly periods in school-local time; academic managers can schedule periods and assigned teachers can view their own classes.
+- **Admissions forms** allows configuration staff to build closed forms from a saved pipeline, preview their structured questions, and explicitly open or close intake. Applicants can reach an open form only when school branding is also public.
 - Browser code never sees the API access token in JavaScript. Web stores an encrypted HttpOnly short-lived session cookie, with no refresh token; a fresh authorization is required on expiry, and oversized cookies are rejected. The IdP can still have its own SSO session.
 - Run `npm test`, `npm run typecheck`, and `npm run build`. For fixture-driven browser tests, first run `npx playwright install chromium`, then `npm run test:e2e`. The fixture tests use local synthetic data only, and do not replace real Keycloak/PostgreSQL acceptance.
 

@@ -4,6 +4,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ApiError, schoolBrand } from '../../../lib/api';
+import { publishedForms } from '../../../lib/applicant-api';
 import { readableAccent, slugSchema } from '../../../lib/contracts';
 import { EduverseMark, OrbitArtwork } from '../../mark';
 
@@ -25,6 +26,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 }
 export default async function SchoolPage({ params }: Props) {
   const school = await loadSchool((await params).slug);
+  const admissions = await publishedForms(school.slug);
   const brand = readableAccent(school.brandColor);
   const initials = school.displayName.split(/\s+/u).slice(0, 2).map((word) => [...word][0]).join('').toLocaleUpperCase();
   return <div className="page-shell" style={{ '--brand': brand, '--school-color': school.brandColor } as CSSProperties}>
@@ -32,7 +34,7 @@ export default async function SchoolPage({ params }: Props) {
       <Link className="wordmark school-wordmark" href={'/schools/' + school.slug}><span className="monogram" aria-hidden="true">{initials}</span><span>{school.displayName}</span></Link>
       <Link className="text-link" href="/workspace">School workspace <span aria-hidden="true">↗</span></Link>
     </header>
-    <main id="content">
+    <main id="content" tabIndex={-1}>
       <section className="home-grid school-hero" aria-labelledby="school-title">
         <div className="hero-copy">
           <p className="eyebrow">Official school page</p>
@@ -42,6 +44,12 @@ export default async function SchoolPage({ params }: Props) {
         </div>
         <div className="art-panel school-art"><OrbitArtwork /><span className="art-label">{school.displayName}</span></div>
       </section>
+      {admissions.length>0&&<section className="school-information" aria-labelledby="school-admissions">
+        <div><p className="eyebrow">Admissions</p><h2 id="school-admissions">Open applications</h2></div>
+        <ul className="academic-list">{admissions.map(({formKey,title})=><li key={formKey}>
+          <Link href={'/schools/'+school.slug+'/apply/'+formKey}>{title}</Link>
+        </li>)}</ul>
+      </section>}
       <section className="school-information" aria-labelledby="school-info">
         <div><p className="eyebrow">School information</p><h2 id="school-info">Local details</h2></div>
         <dl><div><dt>Time zone</dt><dd>{school.timezone.replaceAll('_', ' ')}</dd></div><div><dt>Language region</dt><dd>{school.locale}</dd></div></dl>

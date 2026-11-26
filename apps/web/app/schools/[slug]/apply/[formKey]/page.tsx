@@ -1,0 +1,46 @@
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import type { Metadata } from 'next';
+import { privateReceipt, publishedForm } from '../../../../../lib/applicant-api';
+import { formRoute } from '../../../../../lib/applicant-contracts';
+import { sessionToken } from '../../../../../lib/auth';
+import { EduverseMark } from '../../../../mark';
+import { ApplicantForm } from './form';
+
+export const metadata: Metadata = {title: 'School application', robots: {index:false,follow:false}};
+const status = {OPEN:'Under review',ADMITTED:'Approved',REJECTED:'Not approved',WITHDRAWN:'Withdrawn'} as const;
+
+export default async function PublicApplicationPage({params}: {params:Promise<{slug:string;formKey:string}>}) {
+  const route = formRoute.safeParse(await params);
+  if (!route.success) notFound();
+  const {slug,formKey}=route.data;
+  const token=await sessionToken();
+  const [form,receipt]=await Promise.all([publishedForm(slug,formKey),token?privateReceipt(token,slug,formKey):null]);
+  const signIn='/auth/login?'+new URLSearchParams({applySchool:slug,applyForm:formKey});
+  return <div className="page-shell">
+    <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
+      {token&&<form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form>}
+    </header>
+    <main id="content" tabIndex={-1} className="workspace-main">
+      <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={'/schools/'+slug}>School home</Link></nav>
+      <p className="eyebrow">Admissions</p>
+      <h1>{form?.title ?? (receipt?'Your school application':'School application')}</h1>
+      {receipt?<section className="panel" aria-labelledby="submission-status">
+        <h2 id="submission-status">Application status</h2>
+        <p className="lead">{status[receipt.outcome]}</p>
+        <dl><dt>Application reference</dt><dd><code>{receipt.reference}</code></dd></dl>
+        <p>Keep this reference. You can return here with the same account even after the form closes.</p>
+        {receipt.outcome==='ADMITTED'&&<p>Approval is not confirmation of enrollment. Contact the school for next steps.</p>}
+      </section>:<section className="panel">
+        {form?<p className="lead">{form.guidance}</p>:<p className="lead">This form is not currently accepting applications. If you already applied, sign in with the same account to check your status.</p>}
+        {form&&token?<><p>Enter only the information requested. Do not upload or share identity documents on this page.</p>
+          <ApplicantForm slug={slug} formKey={formKey} questions={form.questions} /></>:null}
+        <form action={signIn} method="post">
+          <button className={token?'button secondary':'button'} type="submit">
+            {form&&!token?'Sign in to apply':token?'Sign in again with a verified email':'Sign in to check application status'}
+          </button>
+        </form>
+      </section>}
+    </main>
+  </div>;
+}

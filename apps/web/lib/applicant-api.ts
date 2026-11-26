@@ -1,0 +1,29 @@
+import 'server-only';
+import { z } from 'zod';
+import { ApiError, response } from './api';
+import { applicantFormKey, applicantSchool, applicationSchema, publicFormSchema, publicFormSummary, receiptSchema } from './applicant-contracts';
+
+const root = (school: string) => '/api/v1/public/schools/' + applicantSchool.parse(school) + '/admission-forms';
+const formPath = (school: string, form: string) => root(school) + '/' + applicantFormKey.parse(form);
+
+export async function publishedForms(school: string) {
+  try { return z.array(publicFormSummary).max(100).parse(await (await response(root(school))).json()); }
+  catch (error) { if (error instanceof ApiError && error.status === 404) return []; throw error; }
+}
+
+export async function publishedForm(school: string, form: string) {
+  try {
+    const value = publicFormSchema.parse(await (await response(formPath(school,form))).json());
+    if (value.formKey !== form) throw new Error('Unexpected public form');
+    return value;
+  } catch (error) { if (error instanceof ApiError && error.status === 404) return null; throw error; }
+}
+
+export async function privateReceipt(token: string, school: string, form: string) {
+  try { return receiptSchema.parse(await (await response(formPath(school,form) + '/my-application',token)).json()); }
+  catch (error) { if (error instanceof ApiError && (error.status === 404 || error.status === 401)) return null; throw error; }
+}
+
+export async function submitApplication(token: string, school: string, form: string, input: z.output<typeof applicationSchema>) {
+  return receiptSchema.parse(await (await response(formPath(school,form) + '/applications',token,input,'POST')).json());
+}

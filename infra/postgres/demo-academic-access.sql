@@ -19,4 +19,10 @@ insert into admission_transition(school_id,pipeline_id,from_stage,to_stage)
 select 'ab100000-0000-4000-8000-000000000001','ab300000-0000-4000-8000-000000000001',origin,destination
 from (values ('start','review'),('review','accepted')) as fixture(origin,destination)
 on conflict do nothing;
+insert into public_admission_form(school_id,id,pipeline_id,form_key,title,guidance,questions,enabled)
+values ('ab100000-0000-4000-8000-000000000001','ab310000-0000-4000-8000-000000000001',
+    'ab300000-0000-4000-8000-000000000001','grade-five','Grade 5 synthetic applications',
+    'Use the verified synthetic applicant account.',
+    '[{"key":"program","label":"Preferred program","required":true,"options":["Day","Boarding"]}]'::jsonb,true)
+on conflict do nothing;
 commit;

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 
 import '../design_system/edu_theme.dart';
+import '../features/schools/presentation/public_admission_forms_screen.dart';
 import '../features/schools/presentation/school_screens.dart';
 import '../features/workspace/presentation/workspace_lifecycle.dart';
 import '../features/workspace/presentation/workspace_screen.dart';
@@ -28,6 +29,23 @@ class _EduverseAppState extends State<EduverseApp> {
         path: '/schools/:slug',
         builder: (_, state) =>
             SchoolScreen(rawSlug: state.pathParameters['slug']!),
+        routes: [
+          GoRoute(
+            path: 'admission-forms',
+            builder: (_, state) => PublicAdmissionFormsScreen(
+              rawSlug: state.pathParameters['slug']!,
+            ),
+            routes: [
+              GoRoute(
+                path: ':formKey',
+                builder: (_, state) => PublicAdmissionFormsScreen(
+                  rawSlug: state.pathParameters['slug']!,
+                  rawFormKey: state.pathParameters['formKey']!,
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     ],
     errorBuilder: (_, _) => const SchoolStatusScreen(

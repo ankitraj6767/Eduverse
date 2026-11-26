@@ -20,7 +20,10 @@ export async function GET(request: NextRequest) {
       const wrapped = await seal({ accessToken: tokens.access_token }, 'session', ttl, key());
       if (wrapped.length > 3800) return response;
       response.cookies.set(cookieName('session'), wrapped, cookieOptions(ttl));
-      response.headers.set('Location', new URL(flow.join ? '/join-school' : '/workspace', appOrigin()).href);
+      const landing = flow.application
+        ? '/schools/' + flow.application.slug + '/apply/' + flow.application.formKey
+        : flow.join ? '/join-school' : '/workspace';
+      response.headers.set('Location', new URL(landing, appOrigin()).href);
     } catch {
       // Never return callback query data, OAuth errors or tokens to the browser.
     }

@@ -1,0 +1,28 @@
+'use client';
+
+import { useActionState, useSyncExternalStore } from 'react';
+import { applyForSchool, type ApplicationState } from './actions';
+import type { FormQuestion } from '../../../../../lib/applicant-contracts';
+
+const subscribe = () => () => {};
+export function ApplicantForm({slug, formKey, questions}: {slug:string;formKey:string;questions:readonly FormQuestion[]}) {
+  const ready=useSyncExternalStore(subscribe,()=>true,()=>false);
+  const [state, action, saving]=useActionState<ApplicationState,FormData>(
+    applyForSchool.bind(null,slug,formKey),{kind:'idle'},
+  );
+  return <form action={action} className="academic-form" aria-labelledby="application-detail">
+    <h2 id="application-detail">Application details</h2>
+    <fieldset disabled={!ready || saving || state.kind==='success'} className="academic-fields" aria-label="Applicant information">
+      <div><label htmlFor="applicant">Applicant name</label>
+        <input id="applicant" name="applicantName" required maxLength={160} autoComplete="off" /></div>
+      {questions.map(({key,label,required,options})=><div key={key}>
+        <label htmlFor={'q-'+key}>{label}{required?' (required)':''}</label>
+        <select id={'q-'+key} name={'q:'+key} required={required} defaultValue="">
+          <option value="">Select an option</option>{options.map((value)=><option key={value}>{value}</option>)}
+        </select></div>)}
+      <div><label><input type="checkbox" name="reviewed" value="yes" required /> I’ve reviewed these details and want to submit this application.</label></div>
+    </fieldset>
+    <button className="button" type="submit" disabled={!ready||saving||state.kind==='success'}>{saving?'Submitting…':'Submit application'}</button>
+    {state.message&&<p role={state.kind==='success'?'status':'alert'} className={state.kind==='success'?'success':'alert'}>{state.message}</p>}
+  </form>;
+}
