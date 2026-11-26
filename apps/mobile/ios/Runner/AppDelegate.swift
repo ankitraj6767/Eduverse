@@ -19,5 +19,38 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    let channel = FlutterMethodChannel(
+      name: "eduverse/workspace_capture",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    channel.setMethodCallHandler { call, result in
+      DispatchQueue.main.async {
+        let delegates = UIApplication.shared.connectedScenes.compactMap {
+          $0.delegate as? SceneDelegate
+        }
+        guard delegates.count == 1, let scene = delegates.first else {
+          result(FlutterError(code: "capture_unavailable", message: nil, details: nil))
+          return
+        }
+
+        let success: Bool
+        switch call.method {
+        case "arm":
+          success = scene.armWorkspaceCapture()
+        case "foregroundReady":
+          success = scene.revealWorkspaceForeground()
+        case "disarm":
+          success = scene.disarmWorkspaceCapture()
+        default:
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        if success {
+          result(true)
+        } else {
+          result(FlutterError(code: "capture_unavailable", message: nil, details: nil))
+        }
+      }
+    }
   }
 }

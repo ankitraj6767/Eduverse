@@ -144,3 +144,31 @@ load 50 records at a time. Case links and cursors are bound to the school,
 session and privacy epoch. Leaving or backgrounding the workspace cancels
 requests and removes private rows. No case creation, editing, public
 application, or enrollment actions are available in this screen.
+
+### Native workspace capture privacy
+
+Private workspace rendering waits for the native privacy bridge to acknowledge
+protection; a bridge failure leaves the private UI hidden. Flutter also clears
+the rendered workspace and revalidates private access on foreground return.
+Foreground reveal and public-route release wait for a newly rasterized Flutter
+frame.
+
+- **Android:** the workspace Activity window uses `FLAG_SECURE`, which can
+  block private foreground screenshots and non-secure screen casting. On API
+  33 and later, the app also explicitly disables its Recents screenshot; older
+  versions use `FLAG_SECURE` alone. Public lookup clears the
+  workspace-owned protection after rendering. Platform/device limitations
+  still apply. See [Android secure activities](https://developer.android.com/security/fraud-prevention/activities)
+  and [Activity Recents control](https://developer.android.com/reference/android/app/Activity#setRecentsScreenshotEnabled(boolean)).
+- **iOS:** a synchronous opaque view covers the protected scene on deactivate
+  and background, before UIKit captures the app-switcher snapshot. This is not
+  foreground screenshot or screen-recording prevention. The shield stays up
+  until the app is active and Flutter has rasterized safe foreground content.
+  See [Apple snapshot guidance](https://developer.apple.com/documentation/UIKit/preparing-your-ui-to-run-in-the-background).
+
+The protection belongs to the Eduverse Activity/scene, not the external
+browser used for sign-in. Before any production rollout, verify public
+screenshots, private Recents snapshots, foreground transitions, capture
+behavior, and browser login/logout on actual supported Android and iOS devices.
+Flutter tests simulate the native acknowledgements; they do not verify what
+the operating system captures.

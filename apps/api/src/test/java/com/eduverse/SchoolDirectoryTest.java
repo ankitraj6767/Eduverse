@@ -25,7 +25,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@SpringBootTest(properties="EDU_PLATFORM_PROVISIONER_SUBJECTS=synthetic-provisioner")
+@SpringBootTest(properties={"EDU_PLATFORM_PROVISIONER_SUBJECTS=synthetic-provisioner",
+    "EDU_DOCUMENT_INGEST_SUBJECTS=synthetic-ingest","EDU_DOCUMENT_SCANNER_SUBJECTS=synthetic-scanner"})
 @AutoConfigureMockMvc
 @Import(SchoolDirectoryTest.TestJwt.class)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
@@ -763,7 +764,7 @@ class SchoolDirectoryTest {
         try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
             System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
             var s=c.createStatement()) {
-            for (String capability : new String[]{"admissions.configure","admissions.read","admissions.intake","admissions.transition"}) {
+            for (String capability : new String[]{"admissions.configure","admissions.read","admissions.intake","admissions.transition","admissions.documents.manage"}) {
                 s.execute("insert into role_permission values ('"+B+"','"+MANAGER+"','"+capability+"')");
             }
         }
@@ -832,6 +833,7 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$.studentId").value(student));
             mvc.perform(get(prefix+"/students/"+student).with(admin)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.displayName").value("Synthetic Applicant"));
+            exerciseQuarantine(admin,outsider,prefix,id);
             assertThat(app.queryForObject("select count(*) from admission_enrollment",Long.class)).isZero();
             assertThat(app.queryForObject("select count(*) from admission_case",Long.class)).isZero();
             assertThat(app.queryForObject("select count(*) from admission_case_history",Long.class)).isZero();
@@ -1012,6 +1014,59 @@ class SchoolDirectoryTest {
                     +"' and permission in ('academics.class-staff.manage','attendance.read')");
             }
         }
+    }
+
+    private void exerciseQuarantine(
+            org.springframework.test.web.servlet.request.RequestPostProcessor staff,
+            org.springframework.test.web.servlet.request.RequestPostProcessor outsider,String prefix,String caseId) throws Exception {
+        var ingest=jwt().jwt(j->j.subject("synthetic-ingest").claim("realm_access",
+            java.util.Map.of("roles",java.util.List.of("eduverse-document-ingest"))));
+        var scanner=jwt().jwt(j->j.subject("synthetic-scanner").claim("realm_access",
+            java.util.Map.of("roles",java.util.List.of("eduverse-document-scanner"))));
+        String root=prefix+"/admission-cases/"+caseId;
+        var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
+        var intent=mapper.readTree(mvc.perform(post(root+"/document-intents").with(staff).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"label\":\"Synthetic document\"}"))
+            .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String doc=intent.get("id").asText(), key=intent.get("objectKey").asText(), digest="a".repeat(64);
+        String callbacks="/api/v1/internal/schools/"+B+"/admission-documents/"+doc;
+        String stored="""
+            {"objectKey":"%s","objectVersion":"immutable-v1","sha256":"%s","sizeBytes":10}
+            """.formatted(key,digest);
+        String scan="""
+            {"eventId":"%s","objectKey":"%s","objectVersion":"immutable-v1","sha256":"%s","verdict":"%s"}
+            """;
+        String good=scan.formatted("scan-1",key,digest,"CLEAN");
+        mvc.perform(post(callbacks+"/scan-results").with(staff).contentType(MediaType.APPLICATION_JSON).content(good))
+            .andExpect(status().isForbidden());
+        mvc.perform(put(callbacks+"/object").with(scanner).contentType(MediaType.APPLICATION_JSON).content(stored))
+            .andExpect(status().isForbidden());
+        mvc.perform(post(callbacks+"/scan-results").with(scanner).contentType(MediaType.APPLICATION_JSON).content(good))
+            .andExpect(status().isNoContent());
+        mvc.perform(post(callbacks+"/scan-results").with(scanner).contentType(MediaType.APPLICATION_JSON).content(good))
+            .andExpect(status().isNoContent());
+        mvc.perform(get(root+"/documents").with(staff)).andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].state").value("PENDING"));
+        mvc.perform(put(callbacks+"/object").with(ingest).contentType(MediaType.APPLICATION_JSON).content(stored))
+            .andExpect(status().isNoContent());
+        mvc.perform(get(root+"/documents").with(staff)).andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].state").value("CLEAN"))
+            .andExpect(jsonPath("$[0].objectKey").doesNotExist()).andExpect(jsonPath("$[0].sha256").doesNotExist());
+        mvc.perform(put(callbacks+"/object").with(ingest).contentType(MediaType.APPLICATION_JSON)
+            .content(stored.replace("immutable-v1","other-version"))).andExpect(status().isConflict());
+        mvc.perform(post(callbacks+"/scan-results").with(scanner).contentType(MediaType.APPLICATION_JSON)
+            .content(good.replace("CLEAN","FAILED"))).andExpect(status().isConflict());
+        mvc.perform(post(callbacks+"/scan-results").with(scanner).contentType(MediaType.APPLICATION_JSON)
+            .content(scan.formatted("scan-other",key,"b".repeat(64),"CLEAN"))).andExpect(status().isConflict());
+        mvc.perform(post(callbacks+"/scan-results").with(scanner).contentType(MediaType.APPLICATION_JSON)
+            .content(scan.formatted("scan-2",key,digest,"UNSUPPORTED"))).andExpect(status().isNoContent());
+        mvc.perform(post(callbacks+"/scan-results").with(scanner).contentType(MediaType.APPLICATION_JSON)
+            .content(scan.formatted("scan-3",key,digest,"CLEAN"))).andExpect(status().isNoContent());
+        mvc.perform(get(root+"/documents").with(staff)).andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].state").value("QUARANTINED"));
+        mvc.perform(get(root.replace(B.toString(),A.toString())+"/documents").with(outsider))
+            .andExpect(status().isForbidden());
+        assertThat(app.queryForObject("select count(*) from admission_document",Long.class)).isZero();
     }
 
     private static String id(String json) throws Exception {

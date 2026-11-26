@@ -1110,6 +1110,108 @@ paths:
         '403': {description: Academic management permission required}
         '404': {description: Class, term, subject or active teacher assignment not found}
         '409': {description: Class, teacher or room has a conflicting period}
+  /api/v1/schools/{school}/admission-cases/{caseId}/documents:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: caseId, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listAdmissionDocumentStatus
+      description: Restricted admissions staff metadata. This path never serves files or storage links.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Document status without private storage identity
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/AdmissionDocument'}}
+        '401': {description: Authentication required}
+        '403': {description: Admissions document permission required}
+        '404': {description: Admission case not found in this school}
+  /api/v1/schools/{school}/admission-cases/{caseId}/document-intents:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: caseId, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: createAdmissionDocumentIntent
+      description: Creates quarantine metadata only. No storage upload URL or download is returned.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [label], properties: {label: {type: string, minLength: 1, maxLength: 100}}}
+      responses:
+        '201':
+          description: New pending document and opaque staging key
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, objectKey, state]
+                properties:
+                  id: {type: string, format: uuid}
+                  objectKey: {type: string, maxLength: 100}
+                  state: {type: string, const: PENDING}
+        '400': {description: Invalid metadata}
+        '401': {description: Authentication required}
+        '403': {description: Admissions document permission required}
+        '404': {description: Admission case not found in this school}
+  /api/v1/internal/schools/{school}/admission-documents/{doc}/object:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: doc, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: attestAdmissionDocumentObject
+      description: Allowlisted ingestion identity only. Binds one exact version and digest; an identical request is safe to repeat.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/AdmissionDocumentObject'}
+                - type: object
+                  required: [sizeBytes]
+                  properties:
+                    sizeBytes: {type: integer, minimum: 1, maximum: 10485760}
+      responses:
+        '204': {description: Immutable storage identity accepted}
+        '400': {description: Invalid storage attestation}
+        '401': {description: Authentication required}
+        '403': {description: Trusted ingestion identity required}
+        '404': {description: Document not found}
+        '409': {description: Stored upload already bound or staging key does not match}
+  /api/v1/internal/schools/{school}/admission-documents/{doc}/scan-results:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: doc, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: storeAdmissionDocumentVerdict
+      description: Allowlisted scanner identity only. Handles duplicate and early events; unsafe verdicts fail closed.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/AdmissionDocumentObject'}
+                - type: object
+                  required: [eventId, verdict]
+                  properties:
+                    eventId: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+$'}
+                    verdict: {type: string, enum: [CLEAN, MALICIOUS, UNSUPPORTED, FAILED]}
+      responses:
+        '204': {description: Verdict persisted or identically replayed}
+        '400': {description: Invalid verdict}
+        '401': {description: Authentication required}
+        '403': {description: Trusted scanner identity required}
+        '404': {description: Document not found}
+        '409': {description: Object identity or conflicting event payload rejected}
 components:
   requestBodies:
     RoleMembership:
@@ -1124,6 +1226,20 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    AdmissionDocument:
+      type: object
+      required: [id, label, state]
+      properties:
+        id: {type: string, format: uuid}
+        label: {type: string, maxLength: 100}
+        state: {type: string, enum: [PENDING, SCANNING, CLEAN, QUARANTINED]}
+    AdmissionDocumentObject:
+      type: object
+      required: [objectKey, objectVersion, sha256]
+      properties:
+        objectKey: {type: string, pattern: '^staging/[a-f0-9-]{36}$'}
+        objectVersion: {type: string, minLength: 1, maxLength: 256}
+        sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
     TimetablePeriod:
       type: object
       required: [id, subjectId, subjectCode, subjectLabel, weekday, startsAt, endsAt, room]

@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../auth/workspace_session.dart';
 import '../data/workspace_providers.dart';
+import 'workspace_capture.dart';
 
 /// Protects the workspace route's Flutter content while the app is inactive.
 class WorkspaceLifecycle extends ConsumerWidget {
@@ -16,8 +18,10 @@ class WorkspaceLifecycle extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final session = ref.watch(workspaceProvider)?.session;
     if (session == null) return child;
+    final capture = ref.watch(workspaceCaptureProvider);
     return _ProtectedWorkspace(
-      key: ObjectKey(session),
+      key: ValueKey((session, capture)),
+      capture: capture,
       session: session,
       child: child,
     );
@@ -27,11 +31,13 @@ class WorkspaceLifecycle extends ConsumerWidget {
 class _ProtectedWorkspace extends StatefulWidget {
   const _ProtectedWorkspace({
     required this.session,
+    required this.capture,
     required this.child,
     super.key,
   });
 
   final WorkspaceSession session;
+  final WorkspaceCaptureCoordinator? capture;
   final Widget child;
 
   @override
@@ -40,6 +46,10 @@ class _ProtectedWorkspace extends StatefulWidget {
 
 class _ProtectedWorkspaceState extends State<_ProtectedWorkspace> {
   late final AppLifecycleListener _lifecycle;
+  late final Object? _captureOwner;
+  late bool _captureReady;
+  bool _captureFailed = false;
+  int _captureAttempt = 0;
   late bool _foreground;
   bool _revalidate = false;
   bool _restoreFailed = false;
@@ -52,14 +62,15 @@ class _ProtectedWorkspaceState extends State<_ProtectedWorkspace> {
     super.initState();
     final state = WidgetsBinding.instance.lifecycleState;
     _foreground = state == null || state == AppLifecycleState.resumed;
+    _captureOwner = widget.capture?.claim();
+    _captureReady = _captureOwner == null;
     _lifecycle = AppLifecycleListener(onStateChange: _onLifecycle);
-    if (!_foreground) {
+    if (!_foreground || widget.session.protectedReadsSuspended) {
       _mask();
-    } else if (widget.session.protectedReadsSuspended) {
-      // A previous workspace route might have been removed while suspended.
-      _mask();
+    }
+    if (_foreground && (!_captureReady || _blockedEpoch != null)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) unawaited(_resume());
+        if (mounted) unawaited(_prepareForeground());
       });
     }
   }
@@ -67,6 +78,8 @@ class _ProtectedWorkspaceState extends State<_ProtectedWorkspace> {
   @override
   void dispose() {
     _lifecycle.dispose();
+    final owner = _captureOwner;
+    if (owner != null) widget.capture?.release(owner);
     super.dispose();
   }
 
@@ -86,14 +99,43 @@ class _ProtectedWorkspaceState extends State<_ProtectedWorkspace> {
     if (foreground == _foreground) return;
     setState(() {
       _foreground = foreground;
-      if (!foreground) _mask();
+      if (!foreground) {
+        _captureAttempt++;
+        _captureReady = _captureOwner == null;
+        _captureFailed = false;
+        _mask();
+      }
     });
-    if (foreground) unawaited(_resume());
+    if (foreground) unawaited(_prepareForeground());
+  }
+
+  Future<void> _prepareForeground() async {
+    if (!_foreground) return;
+    final capture = widget.capture;
+    final owner = _captureOwner;
+    if (_captureReady || capture == null || owner == null) {
+      await _resume();
+      return;
+    }
+    final attempt = ++_captureAttempt;
+    bool current() => mounted && _foreground && attempt == _captureAttempt;
+    setState(() => _captureFailed = false);
+    try {
+      await capture.arm(owner);
+      if (!current()) return;
+      await capture.foregroundReady(owner);
+      if (!current()) return;
+      setState(() => _captureReady = true);
+    } catch (_) {
+      if (current()) setState(() => _captureFailed = true);
+      return;
+    }
+    await _resume();
   }
 
   Future<void> _resume() async {
     final epoch = _blockedEpoch;
-    if (!_foreground || epoch == null || _working) return;
+    if (!_foreground || !_captureReady || epoch == null || _working) return;
     setState(() {
       _working = true;
       _restoreFailed = false;
@@ -131,13 +173,17 @@ class _ProtectedWorkspaceState extends State<_ProtectedWorkspace> {
 
   @override
   Widget build(BuildContext context) {
-    if (_foreground && _blockedEpoch == null) {
+    if (_foreground && _captureReady && _blockedEpoch == null) {
       // Always rebuild fresh, even if inactive+resumed occurred between frames.
       // The private picker then reloads server-authorized school memberships.
       return KeyedSubtree(key: ValueKey(_viewEpoch), child: widget.child);
     }
     final message = !_foreground
         ? 'Workspace hidden'
+        : _captureFailed
+        ? 'Could not protect the private workspace'
+        : !_captureReady
+        ? 'Preparing workspace protection'
         : _restoreFailed
         ? 'Could not verify current access'
         : 'Verifying current access';
@@ -158,7 +204,29 @@ class _ProtectedWorkspaceState extends State<_ProtectedWorkspace> {
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
-                  if (_restoreFailed) ...[
+                  if (_captureFailed) ...[
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Private school information remains hidden.',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton(
+                          onPressed: _prepareForeground,
+                          child: const Text('Retry protection'),
+                        ),
+                        OutlinedButton(
+                          onPressed: () => context.go('/'),
+                          child: const Text('Back to school search'),
+                        ),
+                      ],
+                    ),
+                  ] else if (_captureReady && _restoreFailed) ...[
                     const SizedBox(height: 8),
                     const Text(
                       'Private school information remains hidden.',
