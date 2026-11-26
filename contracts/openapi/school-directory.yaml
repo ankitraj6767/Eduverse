@@ -1804,6 +1804,83 @@ paths:
         '204': {description: Student access removed or already absent}
         '403': {description: Student account management permission required}
         '404': {description: Student not found}
+  /api/v1/schools/{school}/my-student-homework:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listMyStudentHomework
+      description: Returns only published work from classes in the verified student’s own placements.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Student assignments and own submission revisions
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/StudentHomework'}}
+        '403': {description: Verified active student account required}
+  /api/v1/schools/{school}/my-student-homework/{id}/submission:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readMyHomeworkSubmission
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Current student’s own written work
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HomeworkAnswer'}
+        '403': {description: Verified active student account required}
+        '404': {description: Work is not assigned to the student or not submitted}
+    put:
+      operationId: submitMyWrittenHomework
+      description: Requires a verified active student placement and open due date in school-local time. Revision 0 creates the first submission.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [answer, expectedRevision]
+              properties:
+                answer: {type: string, minLength: 1, maxLength: 4000}
+                expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
+      responses:
+        '200':
+          description: Saved written answer
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HomeworkAnswer'}
+        '403': {description: Verified active student account required}
+        '404': {description: The homework is not assigned to the student}
+        '409': {description: Submission revision is stale}
+        '422': {description: The submission date has passed}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/homework/{id}/submissions:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: cls, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: reviewClassHomeworkSubmissions
+      description: Requires academics.submissions.read and authorization for this class’s homework.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Student answers for the requested homework only
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/ReviewedHomeworkAnswer'}}
+        '403': {description: Submission and class authority required}
+        '404': {description: Assignment not found in the selected class}
 components:
   requestBodies:
     RoleMembership:
@@ -1818,6 +1895,28 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    StudentHomework:
+      allOf:
+        - {$ref: '#/components/schemas/FamilyHomework'}
+        - type: object
+          required: [submissionRevision]
+          properties:
+            submissionRevision: {type: [integer, 'null'], minimum: 1, maximum: 9007199254740991}
+    HomeworkAnswer:
+      type: object
+      required: [answer, revision, submittedAt]
+      properties:
+        answer: {type: string, maxLength: 4000}
+        revision: {type: integer, minimum: 1, maximum: 9007199254740991}
+        submittedAt: {type: string, format: date-time}
+    ReviewedHomeworkAnswer:
+      allOf:
+        - {$ref: '#/components/schemas/HomeworkAnswer'}
+        - type: object
+          required: [studentId, studentName]
+          properties:
+            studentId: {type: string, format: uuid}
+            studentName: {type: string, maxLength: 160}
     NewHomework:
       type: object
       required: [termId, subjectId, title, instructions, dueOn]

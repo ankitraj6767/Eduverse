@@ -11,7 +11,7 @@ class _FamilyInvoicesView extends StatelessWidget {
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
-  final FamilyFeeAccess family;
+  final FamilyAccess family;
   final ValueChanged<FamilyInvoiceLink> select;
 
   @override
@@ -81,7 +81,7 @@ class _FamilyInvoiceDetailView extends StatelessWidget {
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
-  final FamilyFeeAccess family;
+  final FamilyAccess family;
   final FamilyInvoiceLink invoice;
 
   @override

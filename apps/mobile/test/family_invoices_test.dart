@@ -114,7 +114,7 @@ void main() {
       );
       dio.httpClientAdapter = adapter;
       await signIn();
-      final family = (await directory.myChildren(school)).invoiceAccess!;
+      final family = (await directory.myChildren(school)).familyAccess!;
       final first = await directory.myFeeInvoices(school, family);
       final second = await directory.myFeeInvoices(
         school,
@@ -166,8 +166,8 @@ void main() {
       );
       dio.httpClientAdapter = adapter;
       await signIn();
-      final family = (await directory.myChildren(school)).invoiceAccess!;
-      final otherFamily = (await directory.myChildren(another)).invoiceAccess!;
+      final family = (await directory.myChildren(school)).familyAccess!;
+      final otherFamily = (await directory.myChildren(another)).familyAccess!;
       final page = await directory.myFeeInvoices(school, family);
       final link = page.invoices.first.link;
       final forbidden = failure(DirectoryFailureKind.forbidden);
@@ -199,7 +199,7 @@ void main() {
     () async {
       await signIn();
       dio.httpClientAdapter = DirectoryAdapter((_) => (200, [child(1)]));
-      final family = (await directory.myChildren(school)).invoiceAccess!;
+      final family = (await directory.myChildren(school)).familyAccess!;
       final invalid = failure(DirectoryFailureKind.invalidResponse);
       for (final rows in [
         [_first, _first],

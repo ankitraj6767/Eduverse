@@ -5,12 +5,14 @@ class _MyChildrenView extends StatefulWidget {
     required this.school,
     required this.runtime,
     required this.openFees,
+    required this.openHomework,
     super.key,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
-  final ValueChanged<FamilyFeeAccess> openFees;
+  final ValueChanged<FamilyAccess> openFees;
+  final ValueChanged<FamilyAccess> openHomework;
 
   @override
   State<_MyChildrenView> createState() => _MyChildrenViewState();
@@ -19,7 +21,7 @@ class _MyChildrenView extends StatefulWidget {
 class _MyChildrenViewState extends State<_MyChildrenView> {
   List<LinkedChild> _children = const [];
   LinkedChildCursor? _next;
-  FamilyFeeAccess? _invoiceAccess;
+  FamilyAccess? _familyAccess;
   LinkedChildCursor? _requestedAfter;
   Object? _error;
   CancelToken? _request;
@@ -36,7 +38,7 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
     _request?.cancel();
     _children = const [];
     _next = null;
-    _invoiceAccess = null;
+    _familyAccess = null;
     _requestedAfter = null;
     super.dispose();
   }
@@ -51,7 +53,7 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
       // Do not keep older pages visible: a link may have been revoked.
       _children = const [];
       _next = null;
-      _invoiceAccess = null;
+      _familyAccess = null;
       _error = null;
       _requestedAfter = after;
       _page = page;
@@ -74,7 +76,7 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
       setState(() {
         _children = result.children;
         _next = result.next;
-        _invoiceAccess = result.invoiceAccess;
+        _familyAccess = result.familyAccess;
         _request = null;
       });
     } catch (error) {
@@ -107,8 +109,8 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
       );
     }
     final next = _next;
-    final invoices = _invoiceAccess;
-    final childOffset = invoices == null ? 2 : 3;
+    final family = _familyAccess;
+    final childOffset = family == null ? 2 : 4;
     return KeyedSubtree(
       key: ValueKey(_page),
       child: _List(
@@ -131,13 +133,23 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
               ),
             );
           }
-          if (index == 2 && invoices != null) {
+          if (index == 2 && family != null) {
             return Align(
               alignment: AlignmentDirectional.centerStart,
               child: OutlinedButton.icon(
-                onPressed: () => widget.openFees(invoices),
+                onPressed: () => widget.openFees(family),
                 icon: const Icon(Icons.receipt_long_outlined),
                 label: const Text('View family invoices'),
+              ),
+            );
+          }
+          if (index == 3 && family != null) {
+            return Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: OutlinedButton.icon(
+                onPressed: () => widget.openHomework(family),
+                icon: const Icon(Icons.assignment_outlined),
+                label: const Text('View family homework'),
               ),
             );
           }

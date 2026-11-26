@@ -163,7 +163,7 @@ class HomeworkService {
         return list.query(FamilyHomework.class).list();
     }
 
-    private boolean access(String actor,UUID school,UUID year,UUID cls,boolean write) {
+    boolean access(String actor,UUID school,UUID year,UUID cls,boolean write) {
         schools.scope(school);
         boolean wideManage=schools.hasPermission(actor,school,"academics.manage");
         boolean broadRead=wideManage||schools.hasPermission(actor,school,"academics.read");

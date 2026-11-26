@@ -1,5 +1,19 @@
 part of 'school_directory.dart';
 
+typedef _FamilyScope = (
+  Object authority,
+  String school,
+  int account,
+  int foreground,
+);
+
+/// Authorizes navigation from an in-session, server-returned linked child list.
+/// The server rechecks the guardian relationship for each feature read.
+class FamilyAccess {
+  const FamilyAccess._(this._scope);
+  final _FamilyScope _scope;
+}
+
 class LinkedChild {
   const LinkedChild._(this._studentId, this.displayName);
 
@@ -28,14 +42,21 @@ class LinkedChildCursor {
 }
 
 class LinkedChildPage {
-  const LinkedChildPage._(this.children, this.next, this.invoiceAccess);
+  const LinkedChildPage._(this.children, this.next, this.familyAccess);
 
   final List<LinkedChild> children;
   final LinkedChildCursor? next;
-  final FamilyFeeAccess? invoiceAccess;
+  final FamilyAccess? familyAccess;
 }
 
 extension LinkedChildrenDirectory on SchoolDirectory {
+  _FamilyScope _familyScope(SchoolMembership school) => (
+    _familyAuthority,
+    school.id,
+    _session.generation,
+    _session.protectedReadEpoch,
+  );
+
   Future<LinkedChildPage> myChildren(
     SchoolMembership school, {
     LinkedChildCursor? after,
@@ -43,7 +64,7 @@ extension LinkedChildrenDirectory on SchoolDirectory {
   }) async {
     final generation = _session.generation;
     final readEpoch = _session.protectedReadEpoch;
-    final familyScope = _familyInvoiceScope(school);
+    final familyScope = _familyScope(school);
     if (after != null &&
         (!identical(after._authority, _childrenAuthority) ||
             after._schoolId != school.id ||
@@ -79,7 +100,7 @@ extension LinkedChildrenDirectory on SchoolDirectory {
               children.last._studentId,
             )
           : null,
-      children.isEmpty ? null : FamilyFeeAccess._(familyScope),
+      children.isEmpty ? null : FamilyAccess._(familyScope),
     );
   }
 }

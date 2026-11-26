@@ -12,6 +12,7 @@ part 'admissions_view.dart';
 part 'assigned_classes_view.dart';
 part 'assigned_timetable_view.dart';
 part 'class_attendance_view.dart';
+part 'family_homework_view.dart';
 part 'family_invoices_view.dart';
 part 'fee_plans_view.dart';
 part 'my_children_view.dart';
@@ -103,7 +104,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   AdmissionCaseLink? _admission;
   FeePlanLink? _feePlan;
   StudentPlacementLink? _studentPlacement;
-  FamilyFeeAccess? _familyFees;
+  FamilyAccess? _familyFees;
+  FamilyAccess? _familyHomework;
   FamilyInvoiceLink? _familyInvoice;
   _ClassTool? _classTool;
   bool _showInvite = false;
@@ -173,6 +175,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _familyInvoice = null;
       } else if (_familyFees != null) {
         _familyFees = null;
+      } else if (_familyHomework != null) {
+        _familyHomework = null;
       } else if (_studentPlacement != null) {
         _studentPlacement = null;
       } else if (_admission != null) {
@@ -304,6 +308,15 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   }
 
   Widget _familyPage(SchoolMembership school) {
+    final homework = _familyHomework;
+    if (homework != null) {
+      return _FamilyHomeworkView(
+        key: ObjectKey(homework),
+        school: school,
+        runtime: widget.runtime,
+        family: homework,
+      );
+    }
     final access = _familyFees;
     final invoice = _familyInvoice;
     if (access == null) {
@@ -312,6 +325,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         school: school,
         runtime: widget.runtime,
         openFees: (family) => setState(() => _familyFees = family),
+        openHomework: (family) => setState(() => _familyHomework = family),
       );
     }
     if (invoice == null) {

@@ -1364,27 +1364,28 @@ class SchoolDirectoryTest {
         var admin=jwt().jwt(j->j.subject("academics-manager"));
         var tutor=jwt().jwt(j->j.subject("homework-tutor"));
         var parent=jwt().jwt(j->j.subject("homework-family"));
+        var learner=jwt().jwt(j->j.subject("homework-learner"));
         String school="/api/v1/schools/"+B;
         UUID role=UUID.randomUUID();
         try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
             System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
             var sql=c.createStatement()) {
             sql.execute("""
-                insert into school_membership(school_id,subject) values ('%s','homework-tutor'),('%s','homework-family');
+                insert into school_membership(school_id,subject) values ('%s','homework-tutor'),('%s','homework-family'),('%s','homework-learner');
                 insert into school_role(school_id,id,label) values ('%s','%s','Homework tutor');
                 insert into membership_role values ('%s','homework-tutor','%s');
-                insert into role_permission values ('%s','%s','academics.assignments.manage'),
+                insert into role_permission values ('%s','%s','academics.assignments.manage'),('%s','%s','academics.submissions.read'),
                     ('%s','%s','academics.class-staff.manage'),('%s','%s','attendance.read');
-                """.formatted(B,B,B,role,B,role,B,role,B,MANAGER,B,MANAGER));
+                """.formatted(B,B,B,B,role,B,role,B,role,B,role,B,MANAGER,B,MANAGER));
         }
         try {
             String years=school+"/academic-years";
             String year=id(mvc.perform(post(years).with(admin).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"label\":\"Homework QA\",\"startsOn\":\"2028-01-01\",\"endsOn\":\"2028-12-31\"}"))
+                .content("{\"label\":\"Homework QA\",\"startsOn\":\"2098-01-01\",\"endsOn\":\"2098-12-31\"}"))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
             String root=years+"/"+year;
             String term=id(mvc.perform(post(root+"/terms").with(admin).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"label\":\"Homework term\",\"startsOn\":\"2028-01-01\",\"endsOn\":\"2028-08-31\"}"))
+                .content("{\"label\":\"Homework term\",\"startsOn\":\"2098-01-01\",\"endsOn\":\"2098-08-31\"}"))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
             String subject=id(mvc.perform(post(root+"/subjects").with(admin).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"code\":\"HW-1\",\"label\":\"Science\"}"))
@@ -1408,10 +1409,14 @@ class SchoolDirectoryTest {
                 System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
                 var sql=c.prepareStatement("insert into guardian_relationship(school_id,student_id,subject) values (?,?,?)")) {
                 sql.setObject(1,B); sql.setObject(2,UUID.fromString(student)); sql.setString(3,"homework-family"); sql.executeUpdate();
+                try(var link=c.prepareStatement("insert into student_account(school_id,student_id,subject) values (?,?,?)")) {
+                    link.setObject(1,B); link.setObject(2,UUID.fromString(student)); link.setString(3,"homework-learner");
+                    link.executeUpdate();
+                }
             }
             String item="""
                 {"termId":"%s","subjectId":"%s","title":"Read and reflect",
-                 "instructions":"Review the synthetic exercise.","dueOn":"2028-02-02"}
+                 "instructions":"Review the synthetic exercise.","dueOn":"2098-02-02"}
                 """.formatted(term,subject);
             String homework=scope+"/homework", family=school+"/my-homework";
             mvc.perform(get(scope+"/homework-options").with(tutor)).andExpect(status().isOk())
@@ -1421,7 +1426,7 @@ class SchoolDirectoryTest {
             mvc.perform(post(homework.replace(firstClass,otherClass)).with(tutor).contentType(MediaType.APPLICATION_JSON)
                 .content(item)).andExpect(status().isForbidden());
             mvc.perform(post(homework).with(tutor).contentType(MediaType.APPLICATION_JSON)
-                .content(item.replace("2028-02-02","2028-12-31"))).andExpect(status().isBadRequest());
+                .content(item.replace("2098-02-02","2098-12-31"))).andExpect(status().isBadRequest());
             String id=id(mvc.perform(post(homework).with(tutor).contentType(MediaType.APPLICATION_JSON).content(item))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.published").value(false))
                 .andReturn().getResponse().getContentAsString());
@@ -1437,6 +1442,23 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$[0].title").value("Read and reflect"))
                 .andExpect(jsonPath("$[0].studentId").doesNotExist());
             mvc.perform(get(family.replace(B.toString(),A.toString())).with(parent)).andExpect(status().isForbidden());
+            String own=school+"/my-student-homework", submit=own+"/"+id+"/submission";
+            mvc.perform(get(own).with(learner)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(id)).andExpect(jsonPath("$[0].submissionRevision").isEmpty());
+            String response="{\"answer\":\"Synthetic written response\",\"expectedRevision\":0}";
+            mvc.perform(put(submit).with(parent).contentType(MediaType.APPLICATION_JSON).content(response))
+                .andExpect(status().isForbidden());
+            mvc.perform(put(submit).with(learner).contentType(MediaType.APPLICATION_JSON).content(response))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1));
+            mvc.perform(put(submit).with(learner).contentType(MediaType.APPLICATION_JSON).content(response))
+                .andExpect(status().isConflict());
+            mvc.perform(get(submit).with(learner)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.answer").value("Synthetic written response"));
+            mvc.perform(get(homework+"/"+id+"/submissions").with(tutor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].studentName").value("Synthetic Homework Student"))
+                .andExpect(jsonPath("$[0].revision").value(1));
+            mvc.perform(get(homework.replace(firstClass,otherClass)+"/"+id+"/submissions").with(tutor)).andExpect(status().isForbidden());
+            assertThat(app.queryForObject("select count(*) from homework_submission",Long.class)).isZero();
             assertThat(app.queryForObject("select count(*) from class_homework",Long.class)).isZero();
         } finally {
             try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),

@@ -8,6 +8,7 @@ part 'admissions_cases.dart';
 part 'assigned_classes.dart';
 part 'assigned_timetable.dart';
 part 'class_attendance.dart';
+part 'family_homework.dart';
 part 'family_invoices.dart';
 part 'fee_plans.dart';
 part 'linked_children.dart';
@@ -241,7 +242,7 @@ class SchoolDirectory {
   final Object _assignmentAuthority = Object();
   final Object _admissionsAuthority = Object();
   final Object _feeAuthority = Object();
-  final Object _familyInvoiceAuthority = Object();
+  final Object _familyAuthority = Object();
   final Object _childrenAuthority = Object();
   final Object _placementsAuthority = Object();
   final Dio _dio;

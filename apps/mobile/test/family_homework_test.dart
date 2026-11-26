@@ -1,0 +1,299 @@
+import 'dart:async';
+import 'dart:ui' show Size;
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'my_children_test.dart'
+    show activeMember, otherMember, child, childrenPath, otherChildrenPath;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _memberships = '/api/v1/me/schools';
+const _homework = '/api/v1/schools/$schoolId/my-homework';
+const _instructions =
+    'Explain the result in your notebook.\n<i>Hint</i>: read the chart.\n'
+    'https://example.test/plain-text';
+
+Map<String, Object?> _assignment(int index) => {
+  'id': 'edffcf2a-8d09-4e93-ba61-${index.toString().padLeft(12, '0')}',
+  'classLabel': 'Primary science class',
+  'section': 'C',
+  'subjectLabel': 'Natural sciences',
+  'title': 'Plant growth exercise $index',
+  'instructions': _instructions,
+  'dueOn': '2028-02-29',
+};
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(activeMember);
+  final other = SchoolMembership.fromJson(otherMember);
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn() async {
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<void> openChildren(
+    WidgetTester tester,
+    DirectoryAdapter adapter,
+  ) async {
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    final entry = find.text('My children').hitTestable();
+    await tester.scrollUntilVisible(entry, 130);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> openHomework(WidgetTester tester) async {
+    final entry = find.text('View family homework').hitTestable();
+    await tester.scrollUntilVisible(entry, 130);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+  }
+
+  test(
+    'fetches exact protected family GET with UUID pagination only',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          childrenPath => (200, [child(1)]),
+          _homework =>
+            r.queryParameters['after'] == null
+                ? (200, List.generate(50, (i) => _assignment(i + 1)))
+                : (200, [_assignment(51)]),
+          _ => (404, null),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = (await directory.myChildren(school)).familyAccess!;
+      final first = await directory.myHomework(school, access);
+      final more = await directory.myHomework(
+        school,
+        access,
+        after: first.next,
+      );
+      expect(first.assignments, hasLength(50));
+      expect(first.assignments.first.dueOn, DateTime.utc(2028, 2, 29));
+      expect(more.assignments.single.title, 'Plant growth exercise 51');
+      expect(more.assignments.single.instructions, _instructions);
+      expect(more.next, isNull);
+      expect(adapter.requests.map((r) => r.path), [
+        childrenPath,
+        _homework,
+        _homework,
+      ]);
+      expect(adapter.requests.last.queryParameters, {
+        'limit': 50,
+        'after': _assignment(50)['id'],
+      });
+      for (final request in adapter.requests) {
+        expect(request.method, 'GET');
+        expect(request.headers['Authorization'], 'Bearer access-initial');
+        expect(request.headers['Cache-Control'], 'no-store');
+        expect(request.followRedirects, isFalse);
+        expect(request.data, isNull);
+        expect(request.path, isNot(contains(child(1)['studentId']!)));
+      }
+    },
+  );
+
+  test(
+    'requires current linked family context and scoped cursor before lookup',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          childrenPath || otherChildrenPath => (200, [child(1)]),
+          _homework => (200, List.generate(50, (i) => _assignment(i + 1))),
+          _ => (404, null),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final family = (await directory.myChildren(school)).familyAccess!;
+      final otherFamily = (await directory.myChildren(other)).familyAccess!;
+      final first = await directory.myHomework(school, family);
+      final forbidden = failure(DirectoryFailureKind.forbidden);
+      await expectLater(directory.myHomework(other, family), forbidden);
+      await expectLater(
+        directory.myHomework(other, otherFamily, after: first.next),
+        forbidden,
+      );
+      await expectLater(
+        SchoolDirectory(dio, session).myHomework(school, family),
+        forbidden,
+      );
+      session.suspendProtectedReads();
+      await expectLater(directory.myHomework(school, family), forbidden);
+      expect(adapter.requests, hasLength(3));
+    },
+  );
+
+  test('fails closed for unpublished, malformed or backwards rows', () async {
+    final first = _assignment(1);
+    dio.httpClientAdapter = DirectoryAdapter((_) => (200, [child(1)]));
+    await signIn();
+    final family = (await directory.myChildren(school)).familyAccess!;
+    final invalid = failure(DirectoryFailureKind.invalidResponse);
+    for (final rows in [
+      [first, first],
+      [_assignment(2), first],
+      [
+        {...first, 'published': false},
+      ],
+      [
+        {...first, 'dueOn': '2027-02-29'},
+      ],
+      [
+        {...first, 'instructions': 'x' * 4001},
+      ],
+      [
+        {...first, 'subjectLabel': null},
+      ],
+    ]) {
+      dio.httpClientAdapter = DirectoryAdapter((_) => (200, rows));
+      await expectLater(directory.myHomework(school, family), invalid);
+    }
+  });
+
+  testWidgets('unlinked account has no entry and sends no homework requests', (
+    tester,
+  ) async {
+    final adapter = DirectoryAdapter(
+      (r) => switch (r.path) {
+        _memberships => (200, [activeMember]),
+        childrenPath => (200, []),
+        _ => (404, null),
+      },
+    );
+    await openChildren(tester, adapter);
+    expect(find.text('View family homework'), findsNothing);
+    expect(adapter.requests.map((r) => r.path), [_memberships, childrenPath]);
+  });
+
+  testWidgets(
+    'expanded plain text, due dates and access revocation at large text',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 650);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      var revoked = false;
+      final first = {
+        ..._assignment(1),
+        'teacherSubject': 'never-shown',
+        'studentId': child(1)['studentId'],
+      };
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _memberships => (200, [activeMember]),
+          childrenPath => (200, [child(1)]),
+          _homework when !revoked => (200, [first]),
+          _ => (403, null),
+        },
+      );
+      await openChildren(tester, adapter);
+      await openHomework(tester);
+      final record = find.text('Plant growth exercise 1').hitTestable();
+      await tester.scrollUntilVisible(record, 130);
+      expect(find.textContaining('February 29, 2028'), findsOneWidget);
+      expect(find.textContaining('Natural sciences'), findsOneWidget);
+      expect(find.text(_instructions), findsNothing);
+      await tester.tap(record);
+      await tester.pumpAndSettle();
+      final text = find.text(_instructions).hitTestable();
+      await tester.scrollUntilVisible(text, 110);
+      expect(find.text('Instructions'), findsOneWidget);
+      expect(find.textContaining('never-shown'), findsNothing);
+      expect(find.text(child(1)['studentId']!), findsNothing);
+      expect(find.text(first['id']! as String), findsNothing);
+      expect(find.text('Submit'), findsNothing);
+      await tester.tap(text);
+      await tester.pumpAndSettle();
+      expect(adapter.requests.map((r) => r.path), [
+        _memberships,
+        childrenPath,
+        _homework,
+      ]);
+      revoked = true;
+      final refresh = find.text('Refresh homework').hitTestable();
+      await tester.scrollUntilVisible(refresh, -130);
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text(_instructions), findsNothing);
+      expect(find.text('Plant growth exercise 1'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('leaving cancels old list and next open can show empty', (
+    tester,
+  ) async {
+    final pending = Completer<(int, Object?)>();
+    var pendingOnce = true;
+    final adapter = DirectoryAdapter(
+      (r) => switch (r.path) {
+        _memberships => (200, [activeMember]),
+        childrenPath => (200, [child(1)]),
+        _homework => pendingOnce ? pending.future : (200, []),
+        _ => (404, null),
+      },
+    );
+    await openChildren(tester, adapter);
+    final entry = find.text('View family homework').hitTestable();
+    await tester.scrollUntilVisible(entry, 130);
+    await tester.tap(entry);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 30));
+    final old = adapter.requests.last;
+    expect(old.path, _homework);
+    pendingOnce = false;
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(old.cancelToken?.isCancelled, isTrue);
+    await openHomework(tester);
+    pending.complete((200, [_assignment(1)]));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('No published homework is shared with this account.'),
+      findsOneWidget,
+    );
+    expect(find.text('Plant growth exercise 1'), findsNothing);
+  });
+}

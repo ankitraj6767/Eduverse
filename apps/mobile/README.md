@@ -183,6 +183,16 @@ shown. Due dates are school calendar dates, while the issue date is rendered
 in the device's time zone. Leaving the view or locking the workspace cancels
 reads; refresh clears old rows before rechecking access.
 
+### Family homework
+
+**My children → View family homework** appears after the school confirms a
+linked child. The V27 school-scoped `/my-homework` read lists only published
+assignments shared with the current family and pages 50 results at a time.
+It shows subject, class and section, school-calendar due dates and expandable
+plain-text instructions. It does not open links or show the author, child IDs,
+drafts, or submission actions. Changing school, leaving the screen or locking
+the workspace cancels reads. Refresh hides old rows while checking for updates.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

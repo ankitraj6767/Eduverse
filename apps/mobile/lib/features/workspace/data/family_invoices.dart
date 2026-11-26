@@ -1,19 +1,5 @@
 part of 'school_directory.dart';
 
-typedef _FamilyInvoiceScope = (
-  Object authority,
-  String school,
-  int account,
-  int foreground,
-);
-
-/// Authorizes navigation from an in-session, server-returned linked child list.
-/// The server must still recheck the guardian relationship for every read.
-class FamilyFeeAccess {
-  const FamilyFeeAccess._(this._scope);
-  final _FamilyInvoiceScope _scope;
-}
-
 class FamilyInvoiceLink {
   const FamilyInvoiceLink._(
     this._scope,
@@ -24,7 +10,7 @@ class FamilyInvoiceLink {
     this._totalMinor,
   );
 
-  final _FamilyInvoiceScope _scope;
+  final _FamilyScope _scope;
   final String _id;
   final String _reference;
   final FeeCurrency _currency;
@@ -42,10 +28,7 @@ class FamilyInvoice {
   DateTime get issuedAt => link._issuedAt;
   String get formattedTotal => link._currency.formatMinor(link._totalMinor);
 
-  static FamilyInvoice _parse(
-    _FamilyInvoiceScope scope,
-    Map<String, Object?> data,
-  ) {
+  static FamilyInvoice _parse(_FamilyScope scope, Map<String, Object?> data) {
     final currency = FeeCurrency.tryParse(
       data['currency'],
       data['currencyMinorDigits'],
@@ -74,7 +57,7 @@ class FamilyInvoice {
 
 class FamilyInvoiceCursor {
   const FamilyInvoiceCursor._(this._scope, this._lastId);
-  final _FamilyInvoiceScope _scope;
+  final _FamilyScope _scope;
   final String _lastId;
 }
 
@@ -94,20 +77,13 @@ class FamilyInvoiceDetail {
 }
 
 extension FamilyInvoicesDirectory on SchoolDirectory {
-  _FamilyInvoiceScope _familyInvoiceScope(SchoolMembership school) => (
-    _familyInvoiceAuthority,
-    school.id,
-    _session.generation,
-    _session.protectedReadEpoch,
-  );
-
   Future<FamilyInvoicesPage> myFeeInvoices(
     SchoolMembership school,
-    FamilyFeeAccess family, {
+    FamilyAccess family, {
     FamilyInvoiceCursor? after,
     CancelToken? cancel,
   }) async {
-    final scope = _familyInvoiceScope(school);
+    final scope = _familyScope(school);
     if (family._scope != scope || (after != null && after._scope != scope)) {
       throw _forbidden;
     }
@@ -134,11 +110,11 @@ extension FamilyInvoicesDirectory on SchoolDirectory {
 
   Future<FamilyInvoiceDetail> readMyFeeInvoice(
     SchoolMembership school,
-    FamilyFeeAccess family,
+    FamilyAccess family,
     FamilyInvoiceLink invoice, {
     CancelToken? cancel,
   }) async {
-    final scope = _familyInvoiceScope(school);
+    final scope = _familyScope(school);
     if (family._scope != scope || invoice._scope != scope) throw _forbidden;
     return _getObject(
       '/api/v1/schools/${school.id}/my-fee-invoices/${invoice._id}',
