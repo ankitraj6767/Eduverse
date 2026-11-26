@@ -2459,6 +2459,85 @@ class SchoolDirectoryTest {
         }
     }
 
+    @Test
+    void schoolLibraryCatalogPublishesScopedInventoryWithoutAccessionDetails() throws Exception {
+        var librarian=jwt().jwt(j->j.subject("academics-manager"));
+        var member=jwt().jwt(j->j.subject("library-browser"));
+        var outsider=jwt().jwt(j->j.subject("writer"));
+        String school="/api/v1/schools/"+B, books=school+"/library/books", catalog=school+"/my-library";
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("""
+                insert into school_membership(school_id,subject) values ('%1$s','library-browser');
+                insert into role_permission values ('%1$s','%2$s','library.read'),('%1$s','%2$s','library.manage'),
+                    ('%1$s','%2$s','schools.modules.manage');
+                """.formatted(B,MANAGER));
+        }
+        try {
+            String draft="{\"title\":\"Synthetic reference book\",\"author\":\"Synthetic author\",\"isbn\":\"0-000-00000-0\"}";
+            mvc.perform(get(books).with(member)).andExpect(status().isForbidden());
+            mvc.perform(get(catalog).with(outsider)).andExpect(status().isForbidden());
+            mvc.perform(get(catalog+"/capability").with(member)).andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(true));
+            mvc.perform(post(books).with(librarian).contentType(MediaType.APPLICATION_JSON)
+                .content(draft.replace("0-000-00000-0","9780000000009"))).andExpect(status().isBadRequest());
+            String book=id(mvc.perform(post(books).with(librarian).contentType(MediaType.APPLICATION_JSON).content(draft))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.isbn").value("9780000000002"))
+                .andExpect(jsonPath("$.state").value("DRAFT")).andReturn().getResponse().getContentAsString());
+            mvc.perform(post(books).with(librarian).contentType(MediaType.APPLICATION_JSON)
+                .content(draft.replace("0-000-00000-0","9780000000002"))).andExpect(status().isConflict());
+            mvc.perform(get(catalog).with(member)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(get(books+"/"+book).with(librarian)).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("DRAFT"));
+            mvc.perform(get(books+"/"+book).with(member)).andExpect(status().isForbidden());
+            String copies=books+"/"+book+"/copies";
+            String accession="{\"accessionCode\":\"qa-ref-1\"}";
+            String first=id(mvc.perform(post(copies).with(librarian).contentType(MediaType.APPLICATION_JSON).content(accession))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.accessionCode").value("QA-REF-1"))
+                .andReturn().getResponse().getContentAsString());
+            mvc.perform(post(copies).with(librarian).contentType(MediaType.APPLICATION_JSON).content(accession))
+                .andExpect(status().isConflict());
+            mvc.perform(post(copies).with(librarian).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"accessionCode\":\"QA-REF-2\"}")).andExpect(status().isCreated());
+            String state=books+"/"+book+"/state", publish="{\"state\":\"PUBLISHED\",\"expectedRevision\":0}";
+            mvc.perform(put(state).with(member).contentType(MediaType.APPLICATION_JSON).content(publish)).andExpect(status().isForbidden());
+            mvc.perform(put(state).with(librarian).contentType(MediaType.APPLICATION_JSON).content(publish))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.activeCopies").value(2));
+            mvc.perform(get(catalog).with(member).param("search","synthetic")).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].activeCopies").value(2)).andExpect(jsonPath("$[0].title").value("Synthetic reference book"))
+                .andExpect(jsonPath("$[0].accessionCode").doesNotExist()).andExpect(jsonPath("$[0].state").doesNotExist());
+            mvc.perform(get(catalog).with(member).param("after",book)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(get(copies).with(member)).andExpect(status().isForbidden());
+            mvc.perform(put(copies+"/"+first+"/retire").with(librarian).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"expectedRevision\":0}")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("RETIRED"));
+            mvc.perform(get(catalog).with(member)).andExpect(status().isOk()).andExpect(jsonPath("$[0].activeCopies").value(1));
+            mvc.perform(put(state).with(librarian).contentType(MediaType.APPLICATION_JSON)
+                .content(publish.replace("PUBLISHED","ARCHIVED"))).andExpect(status().isConflict());
+            mvc.perform(put(state).with(librarian).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"state\":\"ARCHIVED\",\"expectedRevision\":1}")).andExpect(status().isOk());
+            mvc.perform(get(catalog).with(member)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(post(copies).with(librarian).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"accessionCode\":\"QA-REF-3\"}")).andExpect(status().isConflict());
+            var module=school+"/modules/library";
+            mvc.perform(put(module).with(librarian).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":false,\"expectedRevision\":0}")).andExpect(status().isOk());
+            mvc.perform(get(catalog).with(member)).andExpect(status().isForbidden());
+            mvc.perform(get(catalog+"/capability").with(member)).andExpect(status().isForbidden());
+            mvc.perform(get(books).with(librarian)).andExpect(status().isForbidden());
+            mvc.perform(put(module).with(librarian).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":true,\"expectedRevision\":1}")).andExpect(status().isOk());
+            mvc.perform(get(copies).with(librarian)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2));
+            assertThat(app.queryForObject("select count(*) from library_book",Long.class)).isZero();
+            assertThat(app.queryForObject("select count(*) from library_copy",Long.class)).isZero();
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER
+                    +"' and permission in ('library.read','library.manage','schools.modules.manage')");}
+        }
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }

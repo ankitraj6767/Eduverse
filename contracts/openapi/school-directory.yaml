@@ -3135,6 +3135,189 @@ paths:
               schema: {type: array, items: {$ref: '#/components/schemas/SchoolAuditEntry'}}
         '400': {description: Invalid bounds, cursor or prefix}
         '403': {description: Exact school audit grant required}
+  /api/v1/schools/{school}/library/books:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listStaffLibraryBooks
+      description: Lists scoped library inventory and active copy totals.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: search, schema: {type: string, maxLength: 80}}
+      responses:
+        '200':
+          description: Exact private library resource or list
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/StaffLibraryBook'}}
+        '400': {description: Invalid resource fields or cursor}
+        '403': {description: Not authorized or library module disabled}
+        '404': {description: Resource absent in permitted scope}
+        '409': {description: Existing canonical identifier, stale revision, or terminal state}
+    post:
+      operationId: createStaffLibraryBook
+      description: Creates an unpublished book record. ISBN-10 and ISBN-13 inputs converge to one valid ISBN-13 key.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NewLibraryBook'}
+      responses:
+        '201':
+          description: Exact private library resource or list
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffLibraryBook'}
+        '400': {description: Invalid resource fields or cursor}
+        '403': {description: Not authorized or library module disabled}
+        '404': {description: Resource absent in permitted scope}
+        '409': {description: Existing canonical identifier, stale revision, or terminal state}
+  /api/v1/schools/{school}/library/books/{book}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: book, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getStaffLibraryBook
+      description: Reads one exact staff library book.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact private library resource or list
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffLibraryBook'}
+        '400': {description: Invalid resource fields or cursor}
+        '403': {description: Not authorized or library module disabled}
+        '404': {description: Resource absent in permitted scope}
+        '409': {description: Existing canonical identifier, stale revision, or terminal state}
+  /api/v1/schools/{school}/library/books/{book}/state:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: book, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: changeStaffLibraryBookState
+      description: Publishes, withdraws or permanently archives the current version.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LibraryBookState'}
+      responses:
+        '200':
+          description: Exact private library resource or list
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffLibraryBook'}
+        '400': {description: Invalid resource fields or cursor}
+        '403': {description: Not authorized or library module disabled}
+        '404': {description: Resource absent in permitted scope}
+        '409': {description: Existing canonical identifier, stale revision, or terminal state}
+  /api/v1/schools/{school}/library/books/{book}/copies:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: book, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listStaffLibraryCopies
+      description: Internal physical copy accession history for an exact book.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact private library resource or list
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/LibraryCopy'}}
+        '400': {description: Invalid resource fields or cursor}
+        '403': {description: Not authorized or library module disabled}
+        '404': {description: Resource absent in permitted scope}
+        '409': {description: Existing canonical identifier, stale revision, or terminal state}
+    post:
+      operationId: addStaffLibraryCopy
+      description: Adds one physical copy with a unique school accession code.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AddLibraryCopy'}
+      responses:
+        '201':
+          description: Exact private library resource or list
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LibraryCopy'}
+        '400': {description: Invalid resource fields or cursor}
+        '403': {description: Not authorized or library module disabled}
+        '404': {description: Resource absent in permitted scope}
+        '409': {description: Existing canonical identifier, stale revision, or terminal state}
+  /api/v1/schools/{school}/library/books/{book}/copies/{copy}/retire:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: book, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: copy, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: retireStaffLibraryCopy
+      description: Retains an exact physical copy record while removing it from the active count.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RetireLibraryCopy'}
+      responses:
+        '200':
+          description: Exact private library resource or list
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LibraryCopy'}
+        '400': {description: Invalid resource fields or cursor}
+        '403': {description: Not authorized or library module disabled}
+        '404': {description: Resource absent in permitted scope}
+        '409': {description: Existing canonical identifier, stale revision, or terminal state}
+  /api/v1/schools/{school}/my-library:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listMemberLibraryCatalog
+      description: Returns published book metadata and aggregate inventory, no staff or copy identifiers.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: search, schema: {type: string, maxLength: 80}}
+      responses:
+        '200':
+          description: Exact private library resource or list
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/MemberLibraryBook'}}
+        '400': {description: Invalid resource fields or cursor}
+        '403': {description: Not authorized or library module disabled}
+        '404': {description: Resource absent in permitted scope}
+        '409': {description: Existing canonical identifier, stale revision, or terminal state}
+  /api/v1/schools/{school}/my-library/capability:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: verifyMemberLibraryCatalog
+      description: Returns only the availability of the enabled library module for this active member.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact private library resource or list
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LibraryCatalogAvailable'}
+        '400': {description: Invalid resource fields or cursor}
+        '403': {description: Not authorized or library module disabled}
+        '404': {description: Resource absent in permitted scope}
+        '409': {description: Existing canonical identifier, stale revision, or terminal state}
 components:
   requestBodies:
     RoleMembership:
@@ -4002,6 +4185,62 @@ components:
     AttendanceStatus:
       type: string
       enum: [PRESENT, ABSENT, LATE, EXCUSED]
+    LibraryCatalogAvailable:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: {type: boolean, const: true}
+    NewLibraryBook:
+      type: object
+      required: [title]
+      properties:
+        title: {type: string, minLength: 1, maxLength: 180}
+        author: {type: [string, 'null'], maxLength: 160}
+        isbn: {type: [string, 'null'], maxLength: 24}
+    LibraryBookState:
+      type: object
+      required: [state, expectedRevision]
+      properties:
+        state: {type: string, enum: [DRAFT, PUBLISHED, ARCHIVED]}
+        expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
+    StaffLibraryBook:
+      type: object
+      required: [id, title, state, revision, activeCopies]
+      properties:
+        id: {type: string, format: uuid}
+        title: {type: string, maxLength: 180}
+        author: {type: [string, 'null'], maxLength: 160}
+        isbn: {type: [string, 'null'], pattern: '^97[89][0-9]{10}$'}
+        state: {type: string, enum: [DRAFT, PUBLISHED, ARCHIVED]}
+        revision: {type: integer, minimum: 0, maximum: 9007199254740991}
+        activeCopies: {type: integer, minimum: 0}
+    MemberLibraryBook:
+      type: object
+      required: [cursor, title, activeCopies]
+      properties:
+        cursor: {type: string, format: uuid}
+        title: {type: string, maxLength: 180}
+        author: {type: [string, 'null'], maxLength: 160}
+        isbn: {type: [string, 'null'], pattern: '^97[89][0-9]{10}$'}
+        activeCopies: {type: integer, minimum: 0}
+    AddLibraryCopy:
+      type: object
+      required: [accessionCode]
+      properties:
+        accessionCode: {type: string, minLength: 1, maxLength: 40}
+    RetireLibraryCopy:
+      type: object
+      required: [expectedRevision]
+      properties:
+        expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
+    LibraryCopy:
+      type: object
+      required: [id, accessionCode, status, revision]
+      properties:
+        id: {type: string, format: uuid}
+        accessionCode: {type: string, pattern: '^[A-Z0-9][A-Z0-9.-]{0,39}$'}
+        status: {type: string, enum: [ACTIVE, RETIRED]}
+        revision: {type: integer, minimum: 0, maximum: 9007199254740991}
     SchoolAuditEntry:
       type: object
       required: [cursor, action, occurredAt]

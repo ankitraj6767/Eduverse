@@ -13,3 +13,5 @@ Build the source-only, non-root API image locally with `docker build -t eduverse
 `EDU_SCHEDULED_REPORT_RELEASE=true` enables the API and worker for explicitly scheduled report publication. Leave it off until approved synthetic staging verifies worker availability, expected delay, blocked tasks, role removal, concurrent execution and audit retention. This capability does not email, text, or send push notifications.
 
 Build the standalone web image locally with `docker build -t eduverse-web:local apps/web`. The image uses a pinned Node LTS base and only traced standalone server files and static assets. The in-container health probe checks the public home page for liveness, not authentication, database or upstream API readiness. Configure and independently verify those dependencies in synthetic staging. No image was published or started by adding this recipe.
+
+An isolated [synthetic staging template](../infra/staging/README.md) is available for offline review. Its guard and static configuration checks passed. Container startup, gateway/egress boundaries and provider connectivity remain unverified. Use no production identities, documents or live providers.
