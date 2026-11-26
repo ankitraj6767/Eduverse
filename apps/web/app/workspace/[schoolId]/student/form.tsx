@@ -1,11 +1,14 @@
 'use client';
 
 import { useActionState, useState } from 'react';
+import { studentFeedbackRoute } from '../../../../lib/student-feedback-contracts';
 import { STUDENT_ANSWER_LIMIT, type OwnHomeworkAnswer } from '../../../../lib/student-homework-contracts';
 import styles from '../homework/homework.module.css';
 import { submitAnswer, type AnswerState } from './actions';
 
-export function StudentAnswerForm({ schoolId, workId, initial }: { schoolId: string; workId: string; initial?: OwnHomeworkAnswer }) {
+export function StudentAnswerForm({ schoolId, workId, initial, feedbackBase, assignmentFingerprint, after }: {
+  schoolId: string; workId: string; initial?: OwnHomeworkAnswer; feedbackBase: string; assignmentFingerprint: string; after?: string;
+}) {
   const [answer, setAnswer] = useState(initial?.answer ?? '');
   const [saved, setSaved] = useState(initial);
   const [state, action, pending] = useActionState<AnswerState, FormData>(async (_previous, form) => {
@@ -27,6 +30,8 @@ export function StudentAnswerForm({ schoolId, workId, initial }: { schoolId: str
     <p className="hint" id="student-answer-limit">{answer.length} / {STUDENT_ANSWER_LIMIT} characters. Your teacher can read answers you submit.</p>
     <div className={styles.inlineActions}>
       <button type="submit" className="button" disabled={pending || locked}>{pending ? 'Submitting…' : saved ? 'Submit revised answer' : 'Submit answer'}</button>
+      {saved && !pending && state.kind !== 'conflict' && <a className="button secondary"
+        href={studentFeedbackRoute(feedbackBase, workId, assignmentFingerprint, saved.revision, after)}>View feedback</a>}
       {state.kind === 'conflict' && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload latest answer</button>}
     </div>
     {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}

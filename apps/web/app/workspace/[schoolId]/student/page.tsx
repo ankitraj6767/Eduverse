@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { HOMEWORK_PAGE } from '../../../../lib/homework-contracts';
+import { studentAssignmentFingerprint } from '../../../../lib/student-feedback-api';
 import { ownHomework, ownHomeworkAnswer, ownStudent } from '../../../../lib/student-homework-api';
 import { ownHomeworkQuery } from '../../../../lib/student-homework-contracts';
 import { HomeworkFrame, HomeworkPager } from '../homework/frame';
@@ -36,7 +37,8 @@ export default async function StudentWorkspace({ params, searchParams }: {
       <h2 id="assignment-answer">{selected.title}</h2>
       <p>Due <time dateTime={selected.dueOn}>{selected.dueOn}</time> (school local date)</p>
       <p className={styles.instructions}>{selected.instructions}</p>
-      <StudentAnswerForm key={selected.id} schoolId={school.id} workId={selected.id} initial={saved} />
+      <StudentAnswerForm key={selected.id} schoolId={school.id} workId={selected.id} initial={saved} feedbackBase={base}
+        assignmentFingerprint={studentAssignmentFingerprint(selected)} after={after} />
     </section>}
     {!selected && <section className={'panel ' + styles.panel} aria-labelledby="student-homework-label">
       <h2 id="student-homework-label">Published assignments</h2>

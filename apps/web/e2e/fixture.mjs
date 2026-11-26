@@ -307,9 +307,14 @@ fixtureReportTemplates.get(school).push(draftTemplate);
 fixtureReportTemplates.set(instructorSchool, [draftTemplate]);
 const platformToken = 'synthetic-platform-fixture-bearer';
 const studentToken = 'synthetic-student-fixture-bearer';
+const studentFeedbackAssignment = '6f42badb-3d23-4f62-889c-b5b24620419c';
+const studentFeedbackCalls = [];
+let studentFeedbackMode = 'released';
 const studentAssignments = [
   { id: '03c88679-6ada-49eb-9093-1db2d05493cd', title: 'Explain the experiment',
     instructions: '<em>Write one paragraph</em>', subjectLabel: 'Science', classLabel: 'Grade 1', section: 'A', dueOn: '2099-01-01' },
+  { id: studentFeedbackAssignment, title: 'Describe a fictional landmark',
+    instructions: 'Use one sentence.', subjectLabel: 'Reading', classLabel: 'Grade 1', section: 'A', dueOn: '2099-01-02' },
   { id: 'a89b233f-d059-447f-b7f2-f2049aa69790', title: 'Closed reading exercise',
     instructions: 'Write a short answer.', subjectLabel: 'Reading', classLabel: 'Grade 1', section: 'A', dueOn: '2000-01-01' },
 ];
@@ -403,6 +408,15 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
+  if (path.pathname === '/health/student-homework-feedback') {
+    if (request.method === 'POST') {
+      const {mode} = JSON.parse(await read(request));
+      if (!['released', 'blank', 'absent', 'mismatch', 'unpublished', 'denied'].includes(mode)) return json(400, {});
+      studentFeedbackMode = mode;
+      return json(200, {});
+    }
+    return json(200, studentFeedbackCalls);
+  }
   if (path.pathname === '/health/family-receipts') {
     if (request.method === 'GET') return json(200, familyReceiptCalls);
     if (request.method !== 'POST') return json(405, {});
@@ -582,6 +596,19 @@ const requestHandler = async (request, response) => {
     if (!student || studentIdentityPath[1] !== school) return json(404, {});
     if (request.method !== 'GET') return json(405, {});
     return json(200, { displayName: 'Fixture Student', studentNumber: 'Hidden student number' });
+  }
+  const studentFeedbackPath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-student-homework\/([0-9a-f-]+)\/feedback$/);
+  if (studentFeedbackPath) {
+    studentFeedbackCalls.push({method: request.method, school: studentFeedbackPath[1], work: studentFeedbackPath[2]});
+    if (request.method !== 'GET') return json(405, {});
+    if (!student || studentFeedbackPath[1] !== school || studentFeedbackPath[2] !== studentFeedbackAssignment) return json(403, {});
+    const current = studentAnswers.get(studentFeedbackAssignment);
+    if (studentFeedbackMode === 'denied') return json(403, {});
+    if (!current || studentFeedbackMode === 'absent') return json(404, {});
+    return json(200, { submissionRevision: current.revision + (studentFeedbackMode === 'mismatch' ? 1 : 0), score: 0, maxScore: 10,
+      comment: studentFeedbackMode === 'blank' ? '' : '<em>Fictional teacher feedback</em>\nUse one clearer detail.',
+      published: studentFeedbackMode !== 'unpublished', revision: 2, gradedAt: '2026-11-26T09:20:00Z',
+      staffSubject: 'never-expose-fixture-staff-identity' });
   }
   const studentHomeworkPath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-student-homework(?:\/([0-9a-f-]+)\/submission)?$/);
   if (studentHomeworkPath) {
