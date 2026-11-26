@@ -448,6 +448,49 @@ class SchoolDirectoryTest {
             .content("{\"token\":\""+result.get("token").asText()+"\"}")).andExpect(status().isNotFound());
     }
 
+    @Test
+    void studentNameEditsAreScopedAndRejectStaleVersions() throws Exception {
+        var editor=jwt().jwt(j->j.subject("academics-manager"));
+        String base="/api/v1/schools/"+B+"/students";
+        String id=id(mvc.perform(post(base).with(editor).contentType(MediaType.APPLICATION_JSON).content("""
+            {"studentNumber":"DEMO-REVISION","displayName":"Synthetic Original"}
+            """)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String url=base+"/"+id;
+        var change="""
+            {"displayName":"Synthetic Revised","expectedRevision":0}
+            """;
+        mvc.perform(get(url).with(editor)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.displayName").value("Synthetic Original"))
+            .andExpect(jsonPath("$.revision").value(0));
+        mvc.perform(put(url).with(editor).contentType(MediaType.APPLICATION_JSON).content(change))
+            .andExpect(status().isForbidden());
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var s=c.createStatement()) {
+            s.execute("insert into role_permission values ('"+B+"','"+MANAGER+"','students.update')");
+        }
+        try {
+            mvc.perform(put(url).with(editor).contentType(MediaType.APPLICATION_JSON).content(change))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1))
+                .andExpect(jsonPath("$.studentNumber").value("DEMO-REVISION"));
+            mvc.perform(put(url).with(editor).contentType(MediaType.APPLICATION_JSON).content(change))
+                .andExpect(status().isConflict());
+            mvc.perform(put(url.replace(B.toString(),A.toString())).with(editor)
+                .contentType(MediaType.APPLICATION_JSON).content(change)).andExpect(status().isForbidden());
+            mvc.perform(put(base+"/"+UUID.randomUUID()).with(editor)
+                .contentType(MediaType.APPLICATION_JSON).content(change)).andExpect(status().isNotFound());
+            assertThat(app.update("update student set display_name='Invalid' where id=?",UUID.fromString(id))).isZero();
+            mvc.perform(get(url).with(editor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.displayName").value("Synthetic Revised"));
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var s=c.createStatement()) {
+                s.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission='students.update'");
+            }
+        }
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }
