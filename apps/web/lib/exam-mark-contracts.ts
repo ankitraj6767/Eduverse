@@ -15,8 +15,8 @@ const pointPattern = /^(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,2})?$/;
 const points = z.number().min(0).max(999999.99).refine((value) => Number(value.toFixed(2)) === value);
 const maximumPoints = points.refine((value) => value >= 0.01);
 const parsedPoints = z.string().regex(pointPattern).transform(Number).pipe(points);
-export const policySchema = z.object({ maximumPoints });
-export const markPolicyInput = z.object({ maximumPoints: parsedPoints.pipe(maximumPoints) });
+export const policySchema = z.object({ maximumPoints, gradingScaleId: id.nullish() });
+export const markPolicyInput = z.object({ maximumPoints: parsedPoints.pipe(maximumPoints), gradingScaleId: id.nullable().default(null) });
 const status = z.enum(['SCORED', 'ABSENT', 'EXEMPT']);
 export const markStateSchema = z.enum(['APPROVE', 'RELEASE', 'WITHDRAW']);
 const consistentPoints = (row: { status: z.output<typeof status>; points: number | null }) =>
@@ -41,7 +41,14 @@ export const markTransitionInput = z.object({
 });
 export const markQuery = z.object({
   exam: id.optional(), sessionAfter: id.optional(), after: id.optional(), student: id.optional(),
-}).refine((query) => (!query.after && !query.student) || !!query.exam);
+  pickScale: z.literal('1').optional(), scaleAfter: id.optional(), scale: id.optional(),
+}).refine((query) => {
+  const scaleIntent = Boolean(query.pickScale || query.scaleAfter || query.scale);
+  return (!(query.after || query.student || scaleIntent) || !!query.exam) &&
+    (!scaleIntent || (!query.student && !query.after)) &&
+    (!query.scaleAfter || !!query.pickScale) &&
+    (!query.pickScale || !query.scale);
+});
 export type MarkSession = z.output<typeof markSessionSchema>;
 export type StaffMark = z.output<typeof staffMarkSchema>;
 export type MarkInput = z.output<typeof markInputSchema>;

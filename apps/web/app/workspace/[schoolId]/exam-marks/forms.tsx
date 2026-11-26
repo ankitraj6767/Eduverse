@@ -6,6 +6,7 @@ import {
 } from '../../../../lib/exam-mark-contracts';
 import { changeMark, defineMarkPolicy, recordMark, type MarkActionReply } from './actions';
 import styles from '../exams/exam.module.css';
+import type { GradingScale } from '../../../../lib/grading-scale-contracts';
 
 const subscribe = () => () => {};
 const client = () => true;
@@ -16,10 +17,12 @@ function Feedback({ state }: { state: MarkActionReply }) {
     {state.kind === 'conflict' && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload current marks</button>}
   </>;
 }
-export function PermanentMarkPolicy({ schoolId, exam }: { schoolId: string; exam: MarkSession }) {
+export function PermanentMarkPolicy({ schoolId, exam, scale }: {
+  schoolId: string; exam: MarkSession; scale: Pick<GradingScale, 'id' | 'label' | 'version'> | null;
+}) {
   const ready = useSyncExternalStore(subscribe, client, server);
   const [state, action, pending] = useActionState<MarkActionReply, FormData>(
-    (_previous, data) => defineMarkPolicy(schoolId, exam.id, data), { kind: 'idle' },
+    (_previous, data) => defineMarkPolicy(schoolId, exam.id, scale?.id ?? null, data), { kind: 'idle' },
   );
   const blocked = !ready || pending || state.kind === 'conflict';
   return <div className={styles.form}>
@@ -28,7 +31,10 @@ export function PermanentMarkPolicy({ schoolId, exam }: { schoolId: string; exam
       <p className="hint">Set one maximum for this exam. The maximum cannot be changed afterward.</p>
       <label>Maximum points<input name="maximumPoints" type="number" inputMode="decimal" min={0.01} max={999999.99} step={0.01}
         required disabled={blocked} /></label>
-      <label className="role-checkbox"><input type="checkbox" name="confirm" required disabled={blocked} />I confirm this maximum is permanent.</label>
+      <label className="role-checkbox"><input type="checkbox" name="confirm" required disabled={blocked} />
+        {scale ? 'I confirm permanently using this maximum and ' + scale.label + ' Version ' + scale.version + '.' :
+          'I confirm setting this permanent maximum without a grading scale.'}
+      </label>
       <div className={styles.actions}><button className="button" type="submit" disabled={blocked}>{pending ? 'Saving…' : 'Set permanent maximum'}</button></div>
     </form>}
     <Feedback state={state} />

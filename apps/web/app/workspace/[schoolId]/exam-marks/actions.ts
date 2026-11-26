@@ -6,6 +6,7 @@ import { ApiError, memberships } from '../../../../lib/api';
 import { appOrigin, sessionToken } from '../../../../lib/auth';
 import { schoolIdSchema } from '../../../../lib/contracts';
 import { EXAMS_MANAGE } from '../../../../lib/exam-contracts';
+import { gradingScale } from '../../../../lib/grading-scale-api';
 import { createMarkPolicy, saveExamMark, transitionExamMark } from '../../../../lib/exam-mark-api';
 import {
   MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, markInputSchema, markPolicyInput, markTransitionInput,
@@ -39,16 +40,20 @@ function refresh(school: string) {
   revalidatePath('/workspace/' + school + '/my-exams');
 }
 
-export async function defineMarkPolicy(schoolId: string, examId: string, form: FormData): Promise<MarkActionReply> {
+export async function defineMarkPolicy(schoolId: string, examId: string, chosenScale: string | null, form: FormData): Promise<MarkActionReply> {
   try {
     const auth = await access(schoolId, examId, EXAMS_MANAGE);
     if (auth.error) return auth.error;
-    if (form.get('confirm') !== 'on') return fail('Confirm the maximum is permanent before saving it.');
-    const input = markPolicyInput.safeParse({ maximumPoints: form.get('maximumPoints') });
-    if (!input.success) return fail('Enter a maximum between 0.01 and 999999.99 with at most two decimal places.');
-    await createMarkPolicy(auth.token, auth.school, auth.exam, input.data.maximumPoints);
+    if (form.get('confirm') !== 'on') return fail('Confirm the maximum and grading scale choice are permanent before saving.');
+    const input = markPolicyInput.safeParse({ maximumPoints: form.get('maximumPoints'), gradingScaleId: chosenScale });
+    if (!input.success) return fail('Enter a maximum between 0.01 and 999999.99 with at most two decimal places and choose a valid scale.');
+    // Resolve only the exact immutable ID selected and previewed by the user, never a moving key or latest version.
+    const scale = input.data.gradingScaleId ? await gradingScale(auth.token, auth.school, input.data.gradingScaleId) : null;
+    await createMarkPolicy(auth.token, auth.school, auth.exam, input.data.maximumPoints, scale?.id ?? null);
     refresh(auth.school);
-    return { kind: 'success', message: 'The permanent mark maximum was set.' };
+    return { kind: 'success', message: scale ?
+      'The permanent mark maximum was set with ' + scale.label + ' · Version ' + scale.version + '.' :
+      'The permanent mark maximum was set.' };
   } catch (cause) { return errors(cause); }
 }
 

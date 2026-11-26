@@ -23,10 +23,14 @@ export async function currentExamMark(token: string, schoolId: string, examId: s
   try { return staffMarkSchema.parse(await (await response(mark(schoolId, examId, studentId), token)).json()); }
   catch (cause) { if (cause instanceof ApiError && cause.status === 404) return null; throw cause; }
 }
-export async function createMarkPolicy(token: string, schoolId: string, examId: string, maximumPoints: number) {
-  const answer = await response(exam(schoolId, examId) + '/mark-policy', token, { maximumPoints }, 'POST');
+export async function createMarkPolicy(token: string, schoolId: string, examId: string, maximumPoints: number, gradingScaleId: string | null) {
+  const chosen = gradingScaleId === null ? null : z.uuid().parse(gradingScaleId);
+  const answer = await response(exam(schoolId, examId) + '/mark-policy', token, {
+    maximumPoints, ...(chosen === null ? {} : { gradingScaleId: chosen }),
+  }, 'POST');
   const result = policySchema.parse(await answer.json());
-  if (answer.status !== 201 || result.maximumPoints !== maximumPoints) throw new Error('Unexpected examination mark policy');
+  if (answer.status !== 201 || result.maximumPoints !== maximumPoints || (result.gradingScaleId ?? null) !== chosen)
+    throw new Error('Unexpected examination mark policy');
   return result;
 }
 export async function saveExamMark(token: string, schoolId: string, examId: string, studentId: string, input: MarkInput) {

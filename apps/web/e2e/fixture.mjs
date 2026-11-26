@@ -172,6 +172,8 @@ const fixtureStaffExams = [
 }));
 const fixtureMarkExams = [
   [school, seededMarkExam, 'Fixture Staff Test Marking', null, true],
+  [school, 'bd44d3e0-b06f-4170-a685-149414b3fbbf', 'Fixture Scale Binding', null, true],
+  [examManageSchool, 'dc8757d4-ccb5-4ea4-ac8e-1772cf3141a1', 'Fixture Separate School Binding', null, true],
   [instructorSchool, seededTeacherExam, 'Fixture Assigned Marking', 30.25, true],
   [instructorSchool, seededOtherClassExam, 'Fixture Other Class', 10, false],
   [examManageSchool, fixtureMarkManagerExam, 'Fixture Policy Only Marking', null, true],
@@ -507,10 +509,11 @@ const requestHandler = async (request, response) => {
     if (kind === 'mark-policy') {
       if (![school, examManageSchool].includes(tenant) || request.method !== 'POST') return json(403, {});
       if (spec.maximumPoints !== null || spec.state === 'CANCELLED') return json(409, {});
-      const { maximumPoints } = JSON.parse(await read(request));
+      const { maximumPoints, gradingScaleId = null } = JSON.parse(await read(request));
       if (typeof maximumPoints !== 'number' || maximumPoints < 0.01 || maximumPoints > 999999.99) return json(400, {});
+      if (gradingScaleId !== null && fixtureScales.get(gradingScaleId)?.tenant !== tenant) return json(404, {});
       spec.maximumPoints = maximumPoints;
-      return json(201, { maximumPoints });
+      return json(201, { maximumPoints, gradingScaleId });
     }
     if (![school, instructorSchool].includes(tenant)) return json(403, {});
     if (kind === 'mark-roster' && request.method === 'GET')

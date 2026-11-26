@@ -7,7 +7,8 @@ import { currentExamMark, markRoster, markSessions } from '../../../../lib/exam-
 import { examMarksUrl, MARK_GRANTS, MARK_PAGE, markQuery } from '../../../../lib/exam-mark-contracts';
 import { HomeworkFrame, HomeworkPager } from '../homework/frame';
 import styles from '../exams/exam.module.css';
-import { MarkEditor, PermanentMarkPolicy } from './forms';
+import { MarkEditor } from './forms';
+import { MarkPolicySetup } from './scale-picker';
 
 export const metadata: Metadata = { title: 'Exam marks', robots: { index: false, follow: false } };
 const statusLabel = { SCORED: 'Scored', ABSENT: 'Absent', EXEMPT: 'Exempt' };
@@ -23,6 +24,7 @@ export default async function ExamMarksPage({ params, searchParams }: {
   const result = markQuery.safeParse(await searchParams);
   if (!result.success) notFound();
   const query = result.data;
+  if (!manager && (query.pickScale || query.scale)) notFound();
   const records = await academicView(markSessions(token, school.id, query.sessionAfter));
   const currentSessions = records.slice(0, MARK_PAGE);
   const session = currentSessions.find(({ id }) => id === query.exam);
@@ -55,7 +57,7 @@ export default async function ExamMarksPage({ params, searchParams }: {
         <p className="eyebrow">{stateLabel[session.state]}</p><h2>{session.title}</h2>
         <p>{session.classLabel} · Section {session.section} · {session.subjectLabel} · <time dateTime={session.examOn}>{session.examOn}</time></p>
         <p>{session.maximumPoints === null ? 'No mark maximum is set.' : 'Permanent maximum: ' + session.maximumPoints + ' points.'}</p>
-        {manager && session.state !== 'CANCELLED' && <PermanentMarkPolicy key={session.id} schoolId={school.id} exam={session} />}
+        {manager && session.state !== 'CANCELLED' && <MarkPolicySetup key={session.id} token={token} schoolId={school.id} exam={session} query={query} />}
         {!rosterAvailable && <p className="hint">{!markGrants.length ? 'Your account can manage exam policies but cannot read student marks.' :
           'A school exam manager must set the permanent maximum before marks can be recorded.'}</p>}
       </section>

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { markInputSchema, markPolicyInput, markQuery, markRosterRowSchema, markTransitionInput, staffMarkSchema } from '../lib/exam-mark-contracts.ts';
+import { policySchema, markInputSchema, markPolicyInput, markQuery, markRosterRowSchema, markTransitionInput, staffMarkSchema } from '../lib/exam-mark-contracts.ts';
 
 test('mark input parses exact scale without scientific notation and distinguishes scores from absences', () => {
   assert.equal(markPolicyInput.parse({ maximumPoints: '999999.99' }).maximumPoints, 999999.99);
@@ -23,4 +23,15 @@ test('roster strips private extras and refuses an independent student URL', () =
   const row = { studentId: uid, studentName: 'Synthetic Learner' };
   assert.deepEqual(markRosterRowSchema.parse({ ...row, studentNumber: 'Not needed', birthDate: '2000-01-01' }), row);
   assert.equal(markQuery.safeParse({ student: uid }).success, false);
+});
+
+test('policy setup accepts only an explicit immutable scale ID and keeps scale and roster routes separate', () => {
+  const id = '266ec2d9-d684-49d8-8c9b-ab8410aff408';
+  assert.equal(markPolicyInput.parse({ maximumPoints: '100' }).gradingScaleId, null);
+  assert.equal(markPolicyInput.parse({ maximumPoints: '100', gradingScaleId: id }).gradingScaleId, id);
+  assert.equal(markPolicyInput.safeParse({ maximumPoints: '100', gradingScaleId: 'latest' }).success, false);
+  assert.equal(policySchema.parse({ maximumPoints: 100, gradingScaleId: id }).gradingScaleId, id);
+  assert.equal(markQuery.safeParse({ exam: id, scale: id, student: id }).success, false);
+  assert.equal(markQuery.safeParse({ exam: id, pickScale: '1', scale: id }).success, false);
+  assert.equal(markQuery.safeParse({ exam: id, pickScale: '1', scaleAfter: id }).success, true);
 });
