@@ -383,6 +383,7 @@ class SchoolDirectoryTest {
             mvc.perform(put(roster+"/"+student).with(admin).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"status\":\"PRESENT\",\"expectedRevision\":6}")).andExpect(status().isLocked());
             mvc.perform(get(roster).with(admin)).andExpect(jsonPath("$[0].revision").value(6));
+            verifyFamilyAttendanceHistory(student);
         } finally {
             try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
                 System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
@@ -390,6 +391,50 @@ class SchoolDirectoryTest {
                 s.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission in ('attendance.read','attendance.manage','attendance.corrections.decide','calendar.manage')");
             }
         }
+    }
+
+    private void verifyFamilyAttendanceHistory(String student) throws Exception {
+        var own=jwt().jwt(j->j.subject("attendance-learner"));
+        var parent=jwt().jwt(j->j.subject("attendance-guardian"));
+        var unrelated=jwt().jwt(j->j.subject("attendance-unrelated"));
+        UUID studentId=UUID.fromString(student);
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("""
+                insert into school_membership(school_id,subject)
+                values ('%1$s','attendance-learner'),('%1$s','attendance-guardian'),('%1$s','attendance-unrelated');
+                insert into student_account(school_id,student_id,subject) values ('%1$s','%2$s','attendance-learner');
+                insert into guardian_relationship(school_id,student_id,subject) values ('%1$s','%2$s','attendance-guardian');
+                """.formatted(B,studentId));
+        }
+        String reports="/api/v1/schools/"+B+"/my-attendance", child=reports+"/children/"+student;
+        final String window="?from=2025-01-20&to=2025-01-21";
+        mvc.perform(get(reports+window).with(parent)).andExpect(status().isNotFound());
+        mvc.perform(get(child+window).with(own)).andExpect(status().isNotFound());
+        mvc.perform(get(child+window).with(unrelated)).andExpect(status().isNotFound());
+        mvc.perform(get(child.replace(B.toString(),A.toString())+window).with(parent)).andExpect(status().isNotFound());
+        var first=mvc.perform(get(child+window+"&limit=1").with(parent)).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].date").value("2025-01-21")).andExpect(jsonPath("$[0].status").value("PRESENT"))
+            .andExpect(jsonPath("$[0].classLabel").value("Attendance QA"))
+            .andExpect(jsonPath("$[0].studentId").doesNotExist()).andExpect(jsonPath("$[0].reason").doesNotExist())
+            .andReturn().getResponse().getContentAsString();
+        String cursor=new com.fasterxml.jackson.databind.ObjectMapper().readTree(first).get(0).get("cursor").asText();
+        mvc.perform(get(child+window).with(parent).param("after",cursor)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].date").value("2025-01-20"))
+            .andExpect(jsonPath("$[0].status").value("EXCUSED"));
+        mvc.perform(get(reports+window).with(own)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2));
+        mvc.perform(get(reports+window).with(own).param("after","z".repeat(47))).andExpect(status().isBadRequest());
+        mvc.perform(get(reports+"?from=2023-01-01&to=2025-01-21").with(own)).andExpect(status().isBadRequest());
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.prepareStatement("update guardian_relationship set revoked_at=now() where school_id=? and student_id=? and subject='attendance-guardian'")) {
+            sql.setObject(1,B);sql.setObject(2,studentId);
+            assertThat(sql.executeUpdate()).isEqualTo(1);
+        }
+        mvc.perform(get(child+window).with(parent)).andExpect(status().isNotFound());
+        mvc.perform(get(reports+window).with(own)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2));
     }
 
     private void verifyAttendanceCorrections(String date,String student,String year,String cls,
