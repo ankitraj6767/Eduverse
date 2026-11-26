@@ -28,3 +28,4 @@ server:
 eduverse:
   scheduled-report-release: ${EDU_SCHEDULED_REPORT_RELEASE:false}
   scheduled-report-release-delay-ms: ${EDU_SCHEDULED_REPORT_RELEASE_DELAY_MS:30000}
+  admissions-test-blob-store: ${EDU_ADMISSIONS_TEST_BLOB_STORE:false}

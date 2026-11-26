@@ -177,13 +177,17 @@ class AdmissionDocumentService {
             .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
-    private void authorizeStaff(String actor,UUID school,UUID caseId) {
+    void authorizeStaff(String actor,UUID school,UUID caseId) {
         schools.require(actor,school,"admissions.read");
         schools.require(actor,school,"admissions.documents.manage");
         schools.scope(school);
         boolean exists=db.sql("select exists(select 1 from admission_case where school_id=:school and id=:case)")
             .param("school",school).param("case",caseId).query(Boolean.class).single();
         if(!exists) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    }
+
+    String authorizeScanner(Jwt jwt) {
+        return machine(jwt,scanners,"eduverse-document-scanner");
     }
 
     private String machine(Jwt jwt,Set<String> allowed,String role) {

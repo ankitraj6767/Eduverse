@@ -27,7 +27,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @SpringBootTest(properties={"EDU_PLATFORM_PROVISIONER_SUBJECTS=synthetic-provisioner",
     "EDU_DOCUMENT_INGEST_SUBJECTS=synthetic-ingest","EDU_DOCUMENT_SCANNER_SUBJECTS=synthetic-scanner",
-    "eduverse.scheduled-report-release=true","eduverse.scheduled-report-release-delay-ms=3600000"})
+    "eduverse.scheduled-report-release=true","eduverse.scheduled-report-release-delay-ms=3600000",
+    "eduverse.admissions-test-blob-store=true"})
 @AutoConfigureMockMvc
 @Import(SchoolDirectoryTest.TestJwt.class)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
@@ -41,6 +42,14 @@ class SchoolDirectoryTest {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate app;
     @Autowired ReportCardScheduleService reportSchedules;
+    @org.springframework.test.context.DynamicPropertySource
+    static void syntheticBlobKey(org.springframework.test.context.DynamicPropertyRegistry registry) {
+        byte[] key=new byte[32];
+        new java.security.SecureRandom().nextBytes(key);
+        var encoded=java.util.Base64.getEncoder().encodeToString(key);
+        java.util.Arrays.fill(key,(byte)0);
+        registry.add("EDU_ADMISSIONS_TEST_BLOB_KEY",()->encoded);
+    }
     @TestConfiguration(proxyBeanMethods=false)
     static class TestJwt {
         @Bean JwtDecoder decoder() {
@@ -1186,6 +1195,65 @@ class SchoolDirectoryTest {
         mvc.perform(get(root.replace(B.toString(),A.toString())+"/documents").with(outsider))
             .andExpect(status().isForbidden());
         assertThat(app.queryForObject("select count(*) from admission_document",Long.class)).isZero();
+        exerciseEncryptedAdmissionBytes(staff,outsider,scanner,root);
+    }
+
+    private void exerciseEncryptedAdmissionBytes(
+            org.springframework.test.web.servlet.request.RequestPostProcessor staff,
+            org.springframework.test.web.servlet.request.RequestPostProcessor outsider,
+            org.springframework.test.web.servlet.request.RequestPostProcessor scanner,String root) throws Exception {
+        var registration=mvc.perform(post(root+"/document-intents").with(staff).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"label\":\"Synthetic encrypted sample\"}"))
+            .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String doc=id(registration), path=root+"/documents/"+doc+"/content";
+        byte[] sample="%PDF-1.7\nPurely synthetic offline file fixture.\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        String internal="/api/v1/internal/schools/"+B;
+        String queue=internal+"/admission-document-scan-queue", read=internal+"/admission-documents/"+doc+"/scan-source";
+        mvc.perform(get(path).with(staff)).andExpect(status().isNotFound());
+        mvc.perform(put(path).with(outsider).contentType(MediaType.APPLICATION_PDF).content(sample)).andExpect(status().isForbidden());
+        mvc.perform(put(path).with(staff).contentType(MediaType.IMAGE_PNG).content(sample)).andExpect(status().isUnsupportedMediaType());
+        mvc.perform(put(path).with(staff).contentType(MediaType.APPLICATION_PDF).content(sample)).andExpect(status().isCreated())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.state").value("SCANNING"))
+            .andExpect(jsonPath("$.objectVersion").doesNotExist()).andExpect(jsonPath("$.sha256").doesNotExist());
+        mvc.perform(put(path).with(staff).contentType(MediaType.APPLICATION_PDF).content(sample)).andExpect(status().isConflict());
+        mvc.perform(get(path).with(staff)).andExpect(status().isNotFound());
+        mvc.perform(get(queue).with(staff)).andExpect(status().isForbidden());
+        var item=new com.fasterxml.jackson.databind.ObjectMapper().readTree(mvc.perform(get(queue).with(scanner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].id").value(doc)).andExpect(jsonPath("$[0].sizeBytes").value(sample.length))
+            .andReturn().getResponse().getContentAsString()).get(0);
+        String version=item.get("objectVersion").asText(),digest=item.get("sha256").asText(),key=item.get("objectKey").asText();
+        mvc.perform(get(read).with(outsider).param("version",version).param("sha256",digest)).andExpect(status().isForbidden());
+        mvc.perform(get(read).with(scanner).param("version",version).param("sha256","a".repeat(64))).andExpect(status().isNotFound());
+        mvc.perform(get(read).with(scanner).param("version",version).param("sha256",digest))
+            .andExpect(status().isOk()).andExpect(content().bytes(sample));
+        String verdict="""
+            {"eventId":"%s","objectKey":"%s","objectVersion":"%s","sha256":"%s","verdict":"%s"}
+            """;
+        String notify=internal+"/admission-documents/"+doc+"/scan-results";
+        mvc.perform(post(notify).with(scanner).contentType(MediaType.APPLICATION_JSON)
+            .content(verdict.formatted("verdict-exact-clean",key,version,digest,"CLEAN"))).andExpect(status().isNoContent());
+        mvc.perform(get(path).with(staff)).andExpect(status().isOk()).andExpect(content().bytes(sample))
+            .andExpect(content().contentType(MediaType.APPLICATION_PDF)).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(header().string("Content-Disposition","attachment; filename=\"Eduverse-Admission-Document.pdf\""));
+        mvc.perform(get(path.replace(B.toString(),A.toString())).with(outsider)).andExpect(status().isForbidden());
+        mvc.perform(get(queue).with(scanner)).andExpect(jsonPath("$.length()").value(0));
+        assertThat(app.queryForObject("select count(*) from admission_document_blob",Long.class)).isZero();
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var s=c.createStatement()) {
+            try(var result=s.executeQuery("select ciphertext from admission_document_blob where document_id='"+doc+"'")) {
+                assertThat(result.next()).isTrue();
+                byte[] ciphertext=result.getBytes(1);
+                assertThat(ciphertext).hasSize(sample.length+16);
+                assertThat(new String(ciphertext,java.nio.charset.StandardCharsets.ISO_8859_1)).doesNotContain("Purely synthetic offline file fixture");
+            }
+            s.execute("update admission_document_blob set ciphertext=set_byte(ciphertext,0,get_byte(ciphertext,0)#1) where document_id='"+doc+"'");
+            mvc.perform(get(path).with(staff)).andExpect(status().isServiceUnavailable());
+            s.execute("update admission_document_blob set ciphertext=set_byte(ciphertext,0,get_byte(ciphertext,0)#1) where document_id='"+doc+"'");
+        }
+        mvc.perform(post(notify).with(scanner).contentType(MediaType.APPLICATION_JSON)
+            .content(verdict.formatted("negative-revocation",key,version,digest,"UNSUPPORTED"))).andExpect(status().isNoContent());
+        mvc.perform(get(path).with(staff)).andExpect(status().isNotFound());
     }
 
     @Test
