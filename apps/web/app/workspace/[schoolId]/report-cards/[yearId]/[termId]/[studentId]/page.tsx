@@ -1,0 +1,77 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { academicView, signedSchool } from '../../../../../../../lib/academic-view';
+import { reportCardContext, reportCardDraft } from '../../../../../../../lib/report-card-draft-api';
+import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftQuery, reportCardDraftUrl, reportCardScopeSchema } from '../../../../../../../lib/report-card-draft-contracts';
+import { reportTemplate, reportTemplates } from '../../../../../../../lib/report-template-api';
+import { REPORT_TEMPLATE_PAGE } from '../../../../../../../lib/report-template-contracts';
+import { HomeworkFrame } from '../../../../homework/frame';
+import { ReportDraftForm } from './form';
+import { ReportDraftSnapshot } from './snapshot';
+import styles from './draft.module.css';
+
+export const metadata: Metadata = { title: 'Report card draft', robots: { index: false, follow: false } };
+export const dynamic = 'force-dynamic';
+
+export default async function ReportCardComposer({ params, searchParams }: {
+  params: Promise<{ schoolId: string; yearId: string; termId: string; studentId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const parsedScope = reportCardScopeSchema.safeParse(await params);
+  const parsed = reportCardDraftQuery.safeParse(await searchParams);
+  if (!parsedScope.success || !parsed.success) notFound();
+  const scope = parsedScope.data;
+  const { version, template, after } = parsed.data;
+  if (version !== undefined && (template || after)) notFound();
+  const { school, token } = await signedSchool(scope.schoolId);
+  if (!school.permissions.includes(REPORT_CARD_DRAFT)) notFound();
+  // A missing draft response does not prove a valid student/term; verify it separately.
+  const target = await academicView(reportCardContext(token, scope));
+  const draft = await academicView(reportCardDraft(token, scope, version));
+  if (version !== undefined && !draft) notFound();
+  const selectedTemplate = version === undefined ? template ?? draft?.templateId : undefined;
+  const [options, chosen] = version === undefined ? await Promise.all([
+    academicView(reportTemplates(token, school.id, after)),
+    selectedTemplate ? academicView(reportTemplate(token, school.id, selectedTemplate)) : Promise.resolve(undefined),
+  ]) : [[], undefined] as const;
+  const visible = options.slice(0, REPORT_TEMPLATE_PAGE);
+  const last = visible.at(-1);
+  const canWritePrincipal = school.permissions.includes(REPORT_CARD_APPROVE);
+
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Report card draft">
+    <p><Link className="text-link" href={'/workspace/' + school.id + '/report-cards'} prefetch={false}>Back to report card drafts</Link></p>
+    <p className="lead">{target.studentName} · {target.classLabel} · Section {target.section} · {target.termLabel}</p>
+    <p className="hint">Term dates: <time dateTime={target.startsOn}>{target.startsOn}</time> to <time dateTime={target.endsOn}>{target.endsOn}</time></p>
+    <div className={styles.layout}>
+      {draft ? <>
+        <ReportDraftSnapshot draft={draft} />
+        <nav className="pagination" aria-label="Report draft versions">
+          {version !== undefined && <Link className="button secondary" href={reportCardDraftUrl(scope)} prefetch={false}>Back to latest draft</Link>}
+          {version === undefined && <Link className="button secondary" href={reportCardDraftUrl(scope, { version: draft.version })}
+            prefetch={false}>Open exact draft version {draft.version}</Link>}
+          {draft.version > 1 && <Link className="button secondary"
+            href={reportCardDraftUrl(scope, { version: draft.version - 1 })} prefetch={false}>Earlier draft version</Link>}
+        </nav>
+      </> : <section className={'panel ' + styles.panel}><h2>No private draft yet</h2><p className="hint">Choose an exact template to prepare the first version.</p></section>}
+      {version === undefined && <div className={styles.layout + ' ' + styles.columns}>
+        <section className={'panel ' + styles.panel} aria-labelledby="draft-template-heading">
+          <h2 id="draft-template-heading">Choose a template</h2>
+          <p className="hint">Choosing a template does not change the saved draft.</p>
+          {visible.length ? <ul className={styles.list}>{visible.map((item) => <li key={item.id} className={styles.item}>
+            <strong>{item.label}</strong><p className="hint">Template version {item.version}</p>
+            {chosen?.id === item.id ? <p>Selected</p> : <Link className="text-link" href={reportCardDraftUrl(scope, { template: item.id, after })} prefetch={false}
+              aria-label={'Choose ' + item.label + ' version ' + item.version}>Choose this version</Link>}
+          </li>)}</ul> : <p className="hint">No templates on this page.</p>}
+          {(after || (last && options.length > REPORT_TEMPLATE_PAGE)) && <nav className="pagination" aria-label="Template pages">
+            {after && <Link className="button secondary" href={reportCardDraftUrl(scope, { template })} prefetch={false}>First page</Link>}
+            {last && options.length > REPORT_TEMPLATE_PAGE && <Link className="button secondary"
+              href={reportCardDraftUrl(scope, { template, after: last.id })} prefetch={false}>Next page</Link>}
+          </nav>}
+        </section>
+        {chosen && <ReportDraftForm key={chosen.id}
+          scope={scope} draft={draft} template={chosen} canWritePrincipal={canWritePrincipal} />}
+      </div>}
+    </div>
+  </HomeworkFrame>;
+}

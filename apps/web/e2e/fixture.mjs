@@ -187,12 +187,35 @@ const accessToken = 'synthetic-fixture-bearer';
 const reportTemplateConfigure = 'reports.cards.template';
 const reportTemplateDraft = 'reports.cards.draft';
 const reportTemplateReaderSchool = 'aedaaa5e-cb2c-47e0-9c6c-c343b3f74d79';
+const draftPermission = 'reports.cards.draft';
+const reportApproverPermission = 'reports.cards.approve';
+const draftTerms = { id: '49a2ba43-f560-472a-a6e3-87d6c9e1cb29', termLabel: 'Fixture report term', startsOn: '2025-01-01', endsOn: '2025-11-01' };
+const draftTemplate = { id: '59e9f966-8958-43c7-8ba3-e1a3fd659da4', key: 'complete-report', label: 'Complete report template', version: 1,
+  sections: [
+    { kind: 'ATTENDANCE_SUMMARY', heading: 'Attendance summary' },
+    { kind: 'EXAM_RESULTS', heading: 'Released exam marks' },
+    { kind: 'TEACHER_REMARKS', heading: 'Teacher remarks' },
+    { kind: 'PRINCIPAL_REMARKS', heading: 'Principal remarks' },
+  ],
+};
+const instructorReportStudent = '26beadbb-a2fe-4ead-9f17-b5be3db238f9';
+const reportDraftRequests = [];
+const reportDrafts = new Map();
+const reportRosterCalls = [];
+const extraReportClasses = Array.from({ length: 24 }, (_, i) => ({
+  id: '90000000-0000-4000-a111-' + String(i + 1).padStart(12, '0'), label: 'Synthetic cohort ' + (i + 1),
+}));
+const extraReportStudents = Array.from({ length: 24 }, (_, i) => ({
+  studentId: '90000000-0000-4000-a222-' + String(i + 1).padStart(12, '0'), studentName: 'Synthetic roster only learner ' + (i + 1),
+}));
 const fixtureReportTemplates = new Map([
   [school, [{ id: '3a2bb9ea-cce1-49d2-aa2e-050935ee0b37', key: 'midyear', label: 'Fixture midyear', version: 1,
     sections: [{ kind: 'EXAM_RESULTS', heading: 'Original exam summary' }] }]],
   [reportTemplateReaderSchool, [{ id: '0a048d1f-e61c-4119-b10d-dc7f45701116', key: 'draft-only', label: 'Fixture draft-only template', version: 1,
     sections: [{ kind: 'TEACHER_REMARKS', heading: 'Teacher notes' }] }]],
 ]);
+fixtureReportTemplates.get(school).push(draftTemplate);
+fixtureReportTemplates.set(instructorSchool, [draftTemplate]);
 const platformToken = 'synthetic-platform-fixture-bearer';
 const studentToken = 'synthetic-student-fixture-bearer';
 const studentAssignments = [
@@ -247,6 +270,8 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
+  if (path.pathname === '/health/report-card-drafts') return json(200, reportDraftRequests);
+  if (path.pathname === '/health/report-card-discovery') return json(200, reportRosterCalls);
   if (path.pathname === '/health/personal-exam-results') {
     if (request.method === 'GET') return json(200, personalResultRequests);
     if (request.method !== 'POST') return json(405, {});
@@ -444,13 +469,13 @@ const requestHandler = async (request, response) => {
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-classes') return json(200, []);
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [reportTemplateConfigure, 'fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [reportTemplateConfigure, draftPermission, reportApproverPermission, 'fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
     { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },
     { id: feesReader, slug: 'fixture-fees-read', displayName: 'Fixture Fees Reader School', permissions: ['fees.read'] },
     { id: guardianSchool, slug: 'cedar-guardians', displayName: 'Cedar Guardian School', permissions: [] },
-    { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [homeworkManage, marksEnter] },
+    { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [draftPermission, homeworkManage, marksEnter] },
     { id: homeworkReader, slug: 'fixture-homework-read', displayName: 'Fixture Homework Reader School', permissions: [homeworkRead, submissionRead] },
     { id: examReadSchool, slug: 'fixture-exam-read', displayName: 'Fixture Exam Reader School', permissions: [examRead] },
     { id: examManageSchool, slug: 'fixture-exam-manage', displayName: 'Fixture Exam Manager School', permissions: [examManage] },
@@ -862,7 +887,37 @@ const requestHandler = async (request, response) => {
     calendarPeriods.push(added);
     return json(201, added);
   }
-  if (path.pathname.startsWith('/api/v1/schools/' + instructorSchool + '/')) {
+  const reportCohort = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/report-card-cohorts$/);
+  if (reportCohort) {
+    const [, tenant] = reportCohort;
+    if (![school, instructorSchool, reportTemplateReaderSchool].includes(tenant)) return json(403, {});
+    if (request.method !== 'GET') return json(405, {});
+    const rows = tenant === school ? [{ id: seedGrade, label: 'Grade 1' }, ...extraReportClasses] :
+      tenant === instructorSchool ? [{ id: instructorClasses[0].classId, label: instructorClasses[0].label }] : [];
+    const limit = Number(path.searchParams.get('limit') || '50');
+    const after = path.searchParams.get('after') || '';
+    return json(200, rows.map(({ id, label }) => ({ cursor: draftTerms.id + '~' + id,
+      yearId: tenant === instructorSchool ? instructorYear : seedYear, yearLabel: 'Fixture report year',
+      termId: draftTerms.id, termLabel: draftTerms.termLabel, classId: id, classLabel: label, section: 'A' }))
+      .filter(({ cursor }) => cursor > after).sort((a,b) => a.cursor.localeCompare(b.cursor)).slice(0, limit));
+  }
+  const reportRoster = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/terms\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/report-card-roster$/);
+  if (reportRoster) {
+    const [, tenant, year, term, cls] = reportRoster;
+    reportRosterCalls.push({ tenant, year, term, cls });
+    if (request.method !== 'GET') return json(405, {});
+    const matchesSchool = tenant === school && year === seedYear && cls === seedGrade;
+    const matchesInstructor = tenant === instructorSchool && year === instructorYear && cls === instructorClasses[0].classId;
+    if (term !== draftTerms.id || (!matchesSchool && !matchesInstructor)) return json(404, {});
+    const rows = matchesInstructor ? [{ studentId: instructorReportStudent, studentName: 'Synthetic assigned learner' }]
+      : [...extraReportStudents, { studentId: fixtureStudentId, studentName: 'Synthetic scoped learner' }];
+    const after = path.searchParams.get('after') || '';
+    const limit = Number(path.searchParams.get('limit') || '50');
+    return json(200, rows.filter(({ studentId }) => studentId > after).slice(0, limit)
+      .map((row) => ({ ...row, studentNumber: 'Hidden student number', contact: 'Hidden student contact' })));
+  }
+  if (path.pathname.startsWith('/api/v1/schools/' + instructorSchool + '/') &&
+      !/\/report-card(?:\/context)?$|\/report-card-templates(?:\/[0-9a-f-]+)?$/.test(path.pathname)) {
     instructorCalls.push(path.pathname);
     const scoped = path.pathname.match(/^\/api\/v1\/schools\/[^/]+\/academic-years\/([^/]+)\/classes\/([^/]+)\/(students|attendance\/(\d{4}-\d{2}-\d{2})\/(roster|[^/]+))$/);
     if (!scoped) return json(403, {});
@@ -958,6 +1013,42 @@ const requestHandler = async (request, response) => {
     const record = { id: crypto.randomUUID(), yearId, label, section };
     classes.set(record.id, record);
     return json(201, record);
+  }
+  const privateDraft = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/terms\/([0-9a-f-]+)\/students\/([0-9a-f-]+)\/report-card(\/context)?$/);
+  if (privateDraft) {
+    const [, tenant, targetYear, term, student, context] = privateDraft;
+    if (!context) reportDraftRequests.push({ tenant, targetYear, term, student, method: request.method });
+    const instructor = tenant === instructorSchool;
+    const allowed = term === draftTerms.id && ((tenant === school && targetYear === seedYear && student === fixtureStudentId) ||
+      (instructor && targetYear === instructorYear && student === instructorReportStudent));
+    if (!allowed) return json(404, {});
+    const target = { classId: instructor ? instructorClasses[0].classId : seedGrade, classLabel: 'Grade 1',
+      section: 'A', studentName: instructor ? 'Synthetic assigned learner' : 'Synthetic scoped learner',
+      termLabel: draftTerms.termLabel, startsOn: draftTerms.startsOn, endsOn: draftTerms.endsOn };
+    response.setHeader('Cache-Control', 'no-store');
+    if (context) return request.method === 'GET' ? json(200, { ...target, email: 'Do not show contact' }) : json(405, {});
+    const history = reportDrafts.get(tenant) ?? [];
+    const seed = instructor ? [{ templateId: draftTemplate.id, content: { ...target, templateLabel: draftTemplate.label,
+      sections: draftTemplate.sections, exams: [], attendance: [], teacherRemarks: 'Synthetic assigned note', principalRemarks: 'Protected principal note' } }] : [];
+    if (!history.length && seed.length) history.push(...seed);
+    const id = '48cad08f-53fd-4230-9104-108ad5635441';
+    if (request.method === 'GET') {
+      const requested = path.searchParams.get('version');
+      const version = requested ? Number(requested) : history.length;
+      const row = history[version - 1];
+      return row ? json(200, { id, ...row, cardRevision: history.length, version, hidden: 'Do not show contact' }) : json(404, {});
+    }
+    if (request.method !== 'PUT') return json(405, {});
+    const { templateId, expectedRevision, teacherRemarks, principalRemarks } = JSON.parse(await read(request));
+    if (templateId !== draftTemplate.id || (instructor && principalRemarks)) return json(403, {});
+    if (expectedRevision !== history.length) return json(409, {});
+    const snapshot = { templateId, content: { ...target, templateLabel: draftTemplate.label, sections: draftTemplate.sections,
+      exams: [{ examId: '09554c31-c93e-451b-bc46-a5924d3a58ea', markVersion: 1, examTitle: 'Fixture exam', subjectLabel: 'Science',
+        status: 'SCORED', points: 9.05, maximumPoints: 10, gradeLabel: 'A1' }],
+      attendance: [{ status: 'PRESENT', recordedDays: 4 }], teacherRemarks, principalRemarks } };
+    history.push(snapshot);
+    reportDrafts.set(tenant, history);
+    return json(200, { id, ...snapshot, cardRevision: history.length, version: history.length });
   }
   const reportRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/report-card-templates(?:\/([0-9a-f-]+))?$/);
   if (reportRoute) {
