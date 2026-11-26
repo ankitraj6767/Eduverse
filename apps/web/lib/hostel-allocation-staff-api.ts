@@ -1,0 +1,47 @@
+import 'server-only';
+import {z} from 'zod';
+import {ApiError,response} from './api';
+import {schoolIdSchema as id} from './contracts';
+import {HOSTEL_BED_PAGE,hostelAllocationCapability,hostelAllocationEligibility,hostelAvailableBed,
+  hostelBedSelection,hostelStaffAllocation,type HostelBedSelection} from './hostel-allocation-staff-contracts';
+
+const base=(school:string)=>'/api/v1/schools/'+id.parse(school)+'/hostel';
+const learner=(school:string,student:string)=>base(school)+'/students/'+id.parse(student);
+const allocation=(school:string,student:string)=>learner(school,student)+'/allocation';
+export async function staffHostelAllocationCapability(token:string,school:string){
+  return hostelAllocationCapability.parse(await(await response(base(school)+'/allocation-capabilities',token)).json());
+}
+export async function hostelStudentEligibility(token:string,school:string,student:string){
+  return hostelAllocationEligibility.parse(await(await response(learner(school,student)+'/allocation-options',token)).json());
+}
+export async function availableHostelBeds(token:string,school:string,after?:string){
+  const query=new URLSearchParams({limit:String(HOSTEL_BED_PAGE+1),...(after?{after:id.parse(after)}:{})});
+  const rows=z.array(hostelAvailableBed).max(HOSTEL_BED_PAGE+1)
+    .parse(await(await response(base(school)+'/available-beds?'+query,token)).json());
+  if(rows.some((row,i)=>row.bedId<=(i?rows[i-1].bedId:after??'')))throw new Error('Unexpected available bed order');
+  return rows;
+}
+export async function currentHostelAllocation(token:string,school:string,student:string){
+  try{
+    const row=hostelStaffAllocation.parse(await(await response(allocation(school,student),token)).json());
+    if(!row.active)throw new Error('Current allocation is not active');
+    return row;
+  }catch(error){
+    if(error instanceof ApiError&&error.status===404)return null;
+    throw error;
+  }
+}
+export async function createHostelAllocation(token:string,school:string,student:string,selection:HostelBedSelection){
+  const expected=hostelBedSelection.parse(selection);
+  const result=await response(allocation(school,student),token,expected,'POST');
+  const row=hostelStaffAllocation.parse(await result.json());
+  if(result.status!==201||!row.active||row.buildingId!==expected.buildingId||row.roomId!==expected.roomId||row.bedId!==expected.bedId)
+    throw new Error('Exact hostel allocation not confirmed');
+  return row;
+}
+export async function releaseHostelAllocation(token:string,school:string,student:string,assignment:string){
+  const result=await response(allocation(school,student)+'/'+id.parse(assignment)+'/release',token,undefined,'PUT');
+  const row=hostelStaffAllocation.parse(await result.json());
+  if(result.status!==200||row.active||row.id!==assignment)throw new Error('Exact hostel release not confirmed');
+  return row;
+}

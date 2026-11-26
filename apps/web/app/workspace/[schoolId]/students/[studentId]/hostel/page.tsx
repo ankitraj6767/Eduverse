@@ -1,0 +1,68 @@
+import type {Metadata} from 'next';
+import {notFound} from 'next/navigation';
+import {academicView} from '../../../../../../lib/academic-view';
+import {availableHostelBeds,currentHostelAllocation,hostelStudentEligibility} from '../../../../../../lib/hostel-allocation-staff-api';
+import {HOSTEL_BED_PAGE,hostelStaffAllocationQuery,staffHostelAllocationPath} from '../../../../../../lib/hostel-allocation-staff-contracts';
+import {HomeworkFrame} from '../../../homework/frame';
+import styles from '../../../homework/homework.module.css';
+import {exactHostelStudent} from './access';
+import {ReviewedHostelBed} from './forms';
+
+export const metadata:Metadata={title:'Student hostel allocation',robots:{index:false,follow:false}};
+export const dynamic='force-dynamic';
+export default async function StudentHostelAllocation({params,searchParams}:{
+  params:Promise<{schoolId:string;studentId:string}>; searchParams:Promise<Record<string,string|string[]|undefined>>;
+}){
+  const {schoolId,studentId}=await params;
+  const filter=hostelStaffAllocationQuery.safeParse(await searchParams);
+  if(!filter.success)notFound();
+  const {school,student,token,base}=await exactHostelStudent(schoolId,studentId);
+  const [current,{eligible}]=await academicView(Promise.all([
+    currentHostelAllocation(token,school.id,student.id),hostelStudentEligibility(token,school.id,student.id),
+  ]));
+  const {after,bed}=filter.data;
+  const showOptions=!current&&eligible;
+  const options=showOptions?await academicView(availableHostelBeds(token,school.id,after)):[];
+  const rows=options.slice(0,HOSTEL_BED_PAGE),next=options.length>HOSTEL_BED_PAGE&&rows.at(-1)?.bedId;
+  const selected=bed?rows.find(row=>row.bedId===bed):undefined;
+  const {displayName,studentNumber,revision}=student;
+  const context={school:school.id,student:student.id,learner:{displayName,studentNumber,revision},url:base};
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Student hostel allocation" caption="Private staff boarding">
+    <nav className="workspace-tools" aria-label="Hostel allocation navigation">
+      <a className="button secondary" href={'/workspace/'+school.id+'/students/'+student.id}>Back to student record</a>
+      <a className="button secondary" href={base}>Refresh exact allocation</a>
+    </nav>
+    <p className="lead">Manage the active hostel bed for {student.displayName} only. No room roster or other resident details are shown.</p>
+    <section className={'panel '+styles.panel} aria-labelledby="boarding-current">
+      <h2 id="boarding-current">Current allocation</h2>
+      {current?<>
+        <p>{current.buildingLabel} · {current.roomLabel} · {current.bedCode}</p>
+        <p>Allocated <time dateTime={current.allocatedOn}>{current.allocatedOn}</time> (school local).</p>
+        {!eligible&&<p>This student is not eligible for a new allocation. You may still release this exact allocation.</p>}
+        <details className="attendance-roster">
+          <summary>Review release</summary>
+          <ReviewedHostelBed key={current.id} {...context} mode="release" bed={current}/>
+        </details>
+      </>:<p>No active hostel allocation for this student.</p>}
+      {!current&&!eligible&&<p>A current academic placement is required before allocating a bed. No available beds were opened.</p>}
+    </section>
+    {showOptions&&<section className={'panel '+styles.panel} aria-labelledby="boarding-choices">
+      <h2 id="boarding-choices">Available beds</h2>
+      {rows.length?<ul className={styles.items}>{rows.map(row=><li key={row.bedId} className={styles.item}>
+        <p>{row.buildingLabel} · {row.roomLabel} · {row.bedCode}</p>
+        <a aria-current={row.bedId===selected?.bedId?true:undefined}
+          aria-label={'Review bed '+row.buildingLabel+' · '+row.roomLabel+' · '+row.bedCode}
+          href={staffHostelAllocationPath(school.id,student.id,{after,bed:row.bedId})}>Review this bed</a>
+      </li>)}</ul>:<p>No available beds on this page.</p>}
+      {(after||next)&&<nav className="pagination" aria-label="Available bed pages">
+        {after&&<a href={base}>First page</a>}
+        {next&&<a href={staffHostelAllocationPath(school.id,student.id,{after:next})}>Next page</a>}
+      </nav>}
+      {bed&&!selected&&<p role="status">This selected bed is no longer shown as available on this page.</p>}
+    </section>}
+    {showOptions&&selected&&<section className={'panel '+styles.panel} aria-labelledby="boarding-review">
+      <h2 id="boarding-review">Review this exact allocation</h2>
+      <ReviewedHostelBed key={selected.bedId} {...context} mode="allocate" bed={selected} after={after}/>
+    </section>}
+  </HomeworkFrame>;
+}

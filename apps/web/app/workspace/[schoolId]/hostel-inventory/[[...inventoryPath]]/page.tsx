@@ -1,0 +1,67 @@
+import type {Metadata} from 'next';
+import {notFound} from 'next/navigation';
+import {academicView} from '../../../../../lib/academic-view';
+import {exactHostelInventory,listHostelInventory} from '../../../../../lib/hostel-inventory-api';
+import {HOSTEL_PAGE,hostelInventoryPath,hostelKinds,hostelPathParts,hostelView,type HostelRecord} from '../../../../../lib/hostel-inventory-contracts';
+import {HomeworkFrame} from '../../homework/frame';
+import styles from '../../homework/homework.module.css';
+import {staffHostelAccess} from '../access';
+import {HostelInventoryForm} from '../forms';
+
+export const dynamic='force-dynamic';
+export const metadata:Metadata={title:'Hostel inventory',robots:{index:false,follow:false}};
+const labelOf=(row:HostelRecord)=>'label' in row?row.label:'Bed '+row.code;
+
+export default async function Inventory({params,searchParams}:{
+  params:Promise<{schoolId:string;inventoryPath?:string[]}>;searchParams:Promise<Record<string,string|string[]|undefined>>;
+}){
+  const {schoolId,inventoryPath}=await params;
+  const parts=hostelPathParts.safeParse(inventoryPath??[]),view=hostelView.safeParse(await searchParams);
+  if(!parts.success||!view.success)notFound();
+  const {school,token,canRead,canManage}=await staffHostelAccess(schoolId);
+  const path=parts.data,{after,includeInactive}=view.data;
+  if((includeInactive&&(!canRead||!canManage))||(!canRead&&(path.length||after))||(path.length===3&&after))notFound();
+  const readOptions={includeInactive};
+  const chain:HostelRecord[]=[];
+  for(let level=1;level<=path.length;level++)
+    chain.push(await academicView(exactHostelInventory(token,school.id,path.slice(0,level),includeInactive)));
+  const current=chain.at(-1);
+  const childKind=hostelKinds[path.length],kind=hostelKinds[path.length-1];
+  const all=canRead&&childKind?await academicView(listHostelInventory(token,school.id,path,view.data)):[];
+  const rows=all.slice(0,HOSTEL_PAGE), next=all.length>HOSTEL_PAGE&&rows.at(-1)?.id;
+  const activeParents=chain.slice(0,-1).every(row=>row.active),activeChain=chain.every(row=>row.active);
+  const canReviewHiddenHere=includeInactive&&Boolean(current)&&!activeChain;
+  const href=(ids:string[]=[],activeView=includeInactive)=>hostelInventoryPath(school.id,ids,{includeInactive:activeView});
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Hostel inventory" caption="Private staff inventory">
+    <p className="lead">Manage physical buildings, rooms and beds. Do not enter names or other personal details.</p>
+    {!canRead&&<p>You can add a building. Your current access does not include browsing existing inventory.</p>}
+    {canRead&&<>
+      {chain.length>0&&<nav className="pagination" aria-label="Hostel inventory location">
+        <a href={href()}>All buildings</a>
+        {chain.slice(0,-1).map((row,index)=><a key={row.id} href={href(path.slice(0,index+1))}>{labelOf(row)}</a>)}
+      </nav>}
+      {canManage&&<p>{includeInactive?<a href={href(canReviewHiddenHere?[]:path,false)}>Show active inventory only</a>:
+        <a href={href(path,true)}>Review inactive inventory</a>}</p>}
+      {includeInactive&&<p>Review view includes inactive records and records hidden under inactive ancestors.</p>}
+      {current&&<section className={'panel '+styles.panel} aria-label="Exact inventory details">
+        <h2>{labelOf(current)}</h2>
+        <p>Code {current.code} · {current.active?'Active':'Inactive'}{!activeParents?' · Hidden by inactive parent':''}</p>
+        {'floorLabel' in current&&<p>Floor: {current.floorLabel} · Bed capacity: {current.capacity}</p>}
+        {!activeParents&&<p>Reactivate the parent inventory before editing this {kind}.</p>}
+      </section>}
+      {childKind&&<section className={'panel '+styles.panel} aria-labelledby="hostel-children">
+        <h2 id="hostel-children">{childKind==='building'?'Buildings':childKind==='room'?'Rooms':'Beds'}</h2>
+        {rows.length?<ul className={styles.items}>{rows.map(row=><li key={row.id} className={styles.item}>
+          <h3><a href={href([...path,row.id])}>{labelOf(row)}</a></h3>
+          <p>{row.code} · {row.active?'Active':'Inactive'}{'floorLabel' in row?' · Floor: '+row.floorLabel+' · Bed capacity: '+row.capacity:''}</p>
+        </li>)}</ul>:<p>No {childKind}s in this view.</p>}
+        {(after||next)&&<nav className="pagination" aria-label="Hostel inventory pages">
+          {after&&<a href={href(path)}>First page</a>}
+          {next&&<a href={hostelInventoryPath(school.id,path,{...readOptions,after:next})}>Next page</a>}
+        </nav>}
+      </section>}
+      {canManage&&current&&activeParents&&kind&&<HostelInventoryForm key={current.id+':'+current.revision} school={school.id} parts={path} kind={kind} row={current} includeInactive={includeInactive}/>}
+    </>}
+    {canManage&&activeChain&&childKind&&<HostelInventoryForm school={school.id} parts={path} kind={childKind} includeInactive={includeInactive}/>}
+  </HomeworkFrame>;
+}

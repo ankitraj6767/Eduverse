@@ -1,0 +1,4 @@
+.actions { display: flex; flex-wrap: wrap; gap: 0.6rem 0.75rem; }
+.details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: 1rem 1.5rem; }
+.details dt { font-weight: 650; }
+.details dd { margin: 0.35rem 0 0; overflow-wrap: anywhere; }

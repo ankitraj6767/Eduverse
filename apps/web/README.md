@@ -43,6 +43,7 @@ Copy `.env.example` to `.env.local` and configure valid values. The Keycloak con
 - **My transport stop** appears when the school enables transport for verified students and linked guardians. It shows one exact current stop and the school’s scheduled local pickup and drop-off times. There is no route itinerary, map, vehicle tracking, or delay feed.
 - **School announcements** is a private in-app feed for active school members when enabled. It shows published school-wide notices plus the learner’s current class notices for a verified student or an exactly chosen linked child. Notices are plain text with no automatic links, email, SMS, or push delivery.
 - **Recorded transport trips** opens from private transport. A verified student or a guardian who chooses an exactly linked child can select an explicit school-local date within the server’s date window. It shows the school’s recorded trip and rider mark, not live location or the current assigned stop.
+- **My boarding bed** is available when the school enables boarding for verified students and guardians. A guardian explicitly selects one linked child. The view shows the current building and room labels, bed code, and school-local allocation date only; it does not show addresses, roommates, roster information, or inventory.
 - **My school calendar** is read-only for active members and lists published school dates plus class-specific dates authorized by an exact assignment or linked placement. Choose an explicit school-local date range; attendance closures do not erase past records.
 - **My attendance** is read-only. A verified student or linked guardian selects an explicit school-local date range to see recorded marks, newest first. Unmarked days and private administrative reasons are omitted.
 - **Class homework** supports class-scoped reads and drafts for staff with homework permissions. Publishing or withdrawing a draft is separate and revision-checked. **My homework** shows published items for linked classes only. No notifications, file attachments or submissions.
@@ -55,3 +56,11 @@ Copy `.env.example` to `.env.local` and configure valid values. The Keycloak con
 - Run `npm test`, `npm run typecheck`, and `npm run build`. For fixture-driven browser tests, first run `npx playwright install chromium`, then `npm run test:e2e`. The fixture tests use local synthetic data only, and do not replace real Keycloak/PostgreSQL acceptance.
 
 `npm run test:live` verifies the browser journey against local, real Keycloak and the school's PostgreSQL-backed API. Use only a disposable database seeded with the synthetic Cedar/Willow setup and give the synthetic registrar password via `EDUVERSE_SMOKE_PASSWORD`. This test creates a synthetic student record.
+
+### Private hostel inventory
+
+An opt-in school workspace for physical hostel buildings, rooms, and beds. Default browsing shows active records under active parents. Staff with both read and manage grants can explicitly review inactive inventory and confirm revision-checked updates. Read and manage are independent: a manage-only workspace can add a school building without exposing the inventory directory. Rooms have floor labels and a capacity of 1–30; named residents and allotment data are not part of this inventory view.
+
+### Exact staff hostel allocations
+
+On an existing student record, staff with student-read and hostel-allocation management grants can review an available bed and allocate it to that exact learner when currently placed. Allocation and idempotent release require separate explicit confirmation. Existing allocations may be released even if the learner is no longer eligible for a new bed. These workflows do not list other residents, move allocations automatically, or send notifications.
