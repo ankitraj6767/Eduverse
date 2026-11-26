@@ -425,6 +425,29 @@ paths:
         '401': {description: Authentication required}
         '403': {description: Email is not verified or an existing membership is disabled}
         '404': {description: No eligible invitation for this school and verified email}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/attendance/{date}/roster:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: date, required: true, schema: {type: string, format: date}}
+    get:
+      operationId: listClassAttendanceRoster
+      security: [{bearerAuth: []}]
+      description: Requires attendance.read and students.read. Includes unmarked roster members, ordered by student number.
+      parameters:
+        - {in: query, name: after, schema: {type: string, maxLength: 40}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Page of roster students with optional attendance for the date
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/AttendanceRosterRow'}}
+        '400': {description: Date not within the academic year or invalid input}
+        '401': {description: Authentication required}
+        '403': {description: Both attendance and student read permissions required}
+        '404': {description: Class not found in this academic year}
 components:
   requestBodies:
     RoleMembership:
@@ -439,6 +462,18 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    AttendanceRosterRow:
+      type: object
+      required: [studentId, studentNumber, displayName, status, revision]
+      properties:
+        studentId: {type: string, format: uuid}
+        studentNumber: {type: string, maxLength: 40}
+        displayName: {type: string, maxLength: 160}
+        status:
+          anyOf:
+            - {$ref: '#/components/schemas/AttendanceStatus'}
+            - {type: 'null'}
+        revision: {type: [integer, 'null'], minimum: 1, format: int64}
     AttendanceStatus:
       type: string
       enum: [PRESENT, ABSENT, LATE, EXCUSED]

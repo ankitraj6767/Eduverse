@@ -319,6 +319,14 @@ class SchoolDirectoryTest {
             mvc.perform(put(classes+"/students/"+student+"/placement").with(admin)
                 .contentType(MediaType.APPLICATION_JSON).content("{\"classId\":\""+cohort+"\"}"))
                 .andExpect(status().isOk());
+            mvc.perform(get(roster+"/roster").with(admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].studentId").value(student))
+                .andExpect(jsonPath("$[0].studentNumber").value("DEMO-ATTEND"))
+                .andExpect(jsonPath("$[0].displayName").value("Attendance Test Student"))
+                .andExpect(jsonPath("$[0].status").isEmpty())
+                .andExpect(jsonPath("$[0].revision").isEmpty());
+            mvc.perform(get(roster+"/roster").with(jwt().jwt(j->j.subject("writer"))))
+                .andExpect(status().isForbidden());
             mvc.perform(put(roster+"/"+student).with(admin).contentType(MediaType.APPLICATION_JSON).content("""
                 {"status":0,"expectedRevision":0}
                 """)).andExpect(status().isBadRequest());
@@ -334,6 +342,11 @@ class SchoolDirectoryTest {
             mvc.perform(get(roster).with(admin)).andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].studentId").value(student))
                 .andExpect(jsonPath("$[0].status").value("EXCUSED"));
+            mvc.perform(get(roster+"/roster?limit=1").with(admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].status").value("EXCUSED"))
+                .andExpect(jsonPath("$[0].revision").value(2));
+            mvc.perform(get(roster+"/roster?after=DEMO-ATTEND").with(admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
             mvc.perform(get(roster+"?after="+student).with(admin)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(0));
             mvc.perform(get(roster.replace(B.toString(),A.toString())).with(admin))
