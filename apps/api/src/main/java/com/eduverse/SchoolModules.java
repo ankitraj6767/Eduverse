@@ -5,7 +5,6 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -40,7 +39,6 @@ record ModuleUpdate(@NotNull Boolean enabled,@NotNull @Min(0) @Max(9007199254740
 @Service
 class SchoolModuleService {
     private static final String MANAGE="schools.modules.manage";
-    private static final Set<String> OPTIONAL_MODULES=Set.of("attendance");
     private final JdbcClient db;
     private final SchoolService schools;
 
@@ -50,17 +48,19 @@ class SchoolModuleService {
     List<SchoolModule> list(String actor,UUID school) {
         schools.require(actor,school,MANAGE);
         return db.sql("""
-            select catalog.key,coalesce(setting.enabled,true) as enabled,coalesce(setting.revision,0) as revision
-            from (values ('attendance')) as catalog(key)
-            left join school_module_setting setting on setting.school_id=:school and setting.module_key=catalog.key
-            order by catalog.key
+            select catalog.module_key as key,coalesce(setting.enabled,catalog.default_enabled) as enabled,
+                coalesce(setting.revision,0) as revision
+            from school_module_catalog catalog
+            left join school_module_setting setting on setting.school_id=:school and setting.module_key=catalog.module_key
+            order by catalog.module_key
             """).param("school",school).query(SchoolModule.class).list();
     }
 
     @Transactional
     SchoolModule save(String actor,UUID school,String module,ModuleUpdate body) {
         schools.require(actor,school,MANAGE);
-        if (!OPTIONAL_MODULES.contains(module)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if (!db.sql("select exists(select 1 from school_module_catalog where module_key=:key)")
+            .param("key",module).query(Boolean.class).single()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         lock(db,school,module,false);
         schools.require(actor,school,MANAGE);
         schools.scope(school);

@@ -109,12 +109,13 @@ class SchoolService {
         return db.sql("""
             select s.id, s.slug, s.display_name,
                 coalesce(array_agg(distinct rp.permission order by rp.permission)
-                    filter (where rp.permission is not null and coalesce(setting.enabled,true)), array[]::varchar[]) as permissions
+                    filter (where rp.permission is not null and coalesce(setting.enabled,module.default_enabled,true)), array[]::varchar[]) as permissions
             from school_membership m join school s on s.id=m.school_id
             left join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
             left join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+            left join school_module_catalog module on module.module_key=split_part(rp.permission,'.',1)
             left join school_module_setting setting on setting.school_id=s.id
-                and setting.module_key=split_part(rp.permission,'.',1)
+                and setting.module_key=module.module_key
             where m.subject=:subject and m.active and s.active
             group by s.id order by s.slug
             """).param("subject",subject).query((rs, row) -> new SchoolMembership(
@@ -216,8 +217,10 @@ class SchoolService {
                 join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
                 join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
                 where m.school_id=:school and m.subject=:subject and m.active and rp.permission=:permission
-                    and (:ignoreAvailability or not exists (select 1 from school_module_setting setting where setting.school_id=m.school_id
-                        and setting.module_key=split_part(rp.permission,'.',1) and not setting.enabled))
+                    and (:ignoreAvailability or not exists (
+                        select 1 from school_module_catalog module
+                        left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                        where module.module_key=split_part(rp.permission,'.',1) and not coalesce(setting.enabled,module.default_enabled)))
             )
             """).param("school",school).param("subject",subject).param("permission",permission)
             .param("ignoreAvailability",ignoreAvailability).query(Boolean.class).single();

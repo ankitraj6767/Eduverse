@@ -230,7 +230,7 @@ class SchoolDirectoryTest {
         var id=new com.fasterxml.jackson.databind.ObjectMapper().readTree(created.getResponse().getContentAsString())
             .get("id").asText();
         mvc.perform(get(path,B).with(auth)).andExpect(status().isOk())
-            .andExpect(jsonPath("$[0].id").value(id));
+            .andExpect(jsonPath("$[*].id").value(org.hamcrest.Matchers.hasItem(id)));
         mvc.perform(get(path,A).with(auth)).andExpect(status().isForbidden());
         var group="""
             {"label":"Foundation cohort","section":"Blue"}
@@ -519,7 +519,7 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$[0].enabled").value(true))
                 .andExpect(jsonPath("$[0].revision").value(0));
             mvc.perform(get(marks).with(admin)).andExpect(status().isNotFound());
-            mvc.perform(put(base+"/exams").with(admin).contentType(MediaType.APPLICATION_JSON).content(off))
+            mvc.perform(put(base+"/not-yet-supported").with(admin).contentType(MediaType.APPLICATION_JSON).content(off))
                 .andExpect(status().isNotFound());
             mvc.perform(put(base+"/attendance").with(admin).contentType(MediaType.APPLICATION_JSON).content(off))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1))
@@ -1543,6 +1543,92 @@ class SchoolDirectoryTest {
                 var sql=c.createStatement()) {
                 sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER
                     +"' and permission='students.accounts.manage'");
+            }
+        }
+    }
+
+    @Test
+    void examSessionsAreConflictCheckedAndVisibleOnlyToEligibleFamilies() throws Exception {
+        var admin=jwt().jwt(j->j.subject("academics-manager"));
+        var family=jwt().jwt(j->j.subject("exam-family"));
+        String school="/api/v1/schools/"+B;
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("""
+                insert into school_membership(school_id,subject) values ('%s','exam-family');
+                insert into role_permission values ('%s','%s','exams.read'),('%s','%s','exams.manage'),('%s','%s','schools.modules.manage');
+                """.formatted(B,B,MANAGER,B,MANAGER,B,MANAGER));
+        }
+        try {
+            String years=school+"/academic-years";
+            String year=id(mvc.perform(post(years).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"label\":\"Exams QA\",\"startsOn\":\"2030-01-01\",\"endsOn\":\"2030-12-31\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String root=years+"/"+year;
+            String term=id(mvc.perform(post(root+"/terms").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"label\":\"Term exams\",\"startsOn\":\"2030-01-01\",\"endsOn\":\"2030-06-30\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String subject=id(mvc.perform(post(root+"/subjects").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"EXAM01\",\"label\":\"Mathematics\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String cls=id(mvc.perform(post(root+"/classes").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"label\":\"Grade six\",\"section\":\"A\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String otherClass=id(mvc.perform(post(root+"/classes").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"label\":\"Grade six\",\"section\":\"B\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String student=id(mvc.perform(post(school+"/students").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"studentNumber\":\"EXAMS-QA-01\",\"displayName\":\"Synthetic Exam Learner\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            mvc.perform(put(root+"/students/"+student+"/placement").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"classId\":\""+cls+"\"}")).andExpect(status().isOk());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.prepareStatement("insert into guardian_relationship(school_id,student_id,subject) values(?,?,?)")) {
+                sql.setObject(1,B); sql.setObject(2,UUID.fromString(student)); sql.setString(3,"exam-family"); sql.executeUpdate();
+            }
+            String schedule=school+"/exam-sessions", mine=school+"/my-exams";
+            String session="""
+                {"yearId":"%s","termId":"%s","classId":"%s","subjectId":"%s",
+                 "title":"Synthetic midterm","examOn":"2030-04-15","startsAt":"09:00","endsAt":"10:30","room":"Hall A"}
+                """.formatted(year,term,cls,subject);
+            mvc.perform(post(schedule).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(session.replace("2030-04-15","2030-10-01"))).andExpect(status().isBadRequest());
+            String exam=id(mvc.perform(post(schedule).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(session)).andExpect(status().isCreated()).andExpect(jsonPath("$.state").value("DRAFT"))
+                .andReturn().getResponse().getContentAsString());
+            mvc.perform(get(mine).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(post(schedule).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(session.replace(cls,otherClass).replace("Hall A","hall a"))).andExpect(status().isConflict());
+            String second=id(mvc.perform(post(schedule).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(session.replace(cls,otherClass).replace("Hall A","Hall B")))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String publication="{\"state\":\"PUBLISHED\",\"expectedRevision\":0}";
+            mvc.perform(put(schedule+"/"+exam+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(publication)).andExpect(status().isOk());
+            mvc.perform(put(schedule+"/"+second+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(publication)).andExpect(status().isOk());
+            mvc.perform(get(mine).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(exam)).andExpect(jsonPath("$[0].startsAt").value("09:00"))
+                .andExpect(jsonPath("$[0].studentId").doesNotExist());
+            mvc.perform(put(school+"/modules/exams").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":false,\"expectedRevision\":0}")).andExpect(status().isOk());
+            mvc.perform(get(mine).with(family)).andExpect(status().isForbidden());
+            mvc.perform(get(schedule).with(admin)).andExpect(status().isForbidden());
+            mvc.perform(put(school+"/modules/exams").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":true,\"expectedRevision\":1}")).andExpect(status().isOk());
+            mvc.perform(get(mine).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+            mvc.perform(put(schedule+"/"+exam+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"state\":\"CANCELLED\",\"expectedRevision\":1}")).andExpect(status().isOk());
+            mvc.perform(get(mine).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            assertThat(app.queryForObject("select count(*) from exam_session",Long.class)).isZero();
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER
+                    +"' and permission in ('exams.read','exams.manage','schools.modules.manage')");
             }
         }
     }
