@@ -1752,6 +1752,55 @@ class SchoolDirectoryTest {
         assertThat(app.queryForObject("select count(*) from exam_mark_version",Long.class)).isZero();
     }
 
+    @Test
+    void reportTemplatesAreTenantScopedOrderedAndSupersededWithoutMutation() throws Exception {
+        var manager=jwt().jwt(j->j.subject("academics-manager"));
+        var outsider=jwt().jwt(j->j.subject("guardian-no-template-access"));
+        String path="/api/v1/schools/"+B+"/report-card-templates";
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("insert into role_permission values ('"+B+"','"+MANAGER+"','reports.cards.template')");
+        }
+        try {
+            String draft="""
+                {"key":"term-summary","label":"Term report","expectedVersion":0,"sections":[
+                    {"kind":"ATTENDANCE_SUMMARY","heading":"Attendance"},
+                    {"kind":"EXAM_RESULTS","heading":"Subjects"},
+                    {"kind":"TEACHER_REMARKS","heading":"Class teacher remarks"}]}
+                """;
+            mvc.perform(get(path).with(outsider)).andExpect(status().isForbidden());
+            mvc.perform(post(path).with(outsider).contentType(MediaType.APPLICATION_JSON).content(draft))
+                .andExpect(status().isForbidden());
+            mvc.perform(post(path).with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content(draft.replace("EXAM_RESULTS","ATTENDANCE_SUMMARY"))).andExpect(status().isBadRequest());
+            mvc.perform(post(path).with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content(draft.replace("EXAM_RESULTS","ARBITRARY_HTML"))).andExpect(status().isBadRequest());
+            var row=mvc.perform(post(path).with(manager).contentType(MediaType.APPLICATION_JSON).content(draft))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.sections[0].kind").value("ATTENDANCE_SUMMARY"))
+                .andExpect(jsonPath("$.sections[1].heading").value("Subjects")).andReturn();
+            String first=id(row.getResponse().getContentAsString());
+            mvc.perform(post(path).with(manager).contentType(MediaType.APPLICATION_JSON).content(draft))
+                .andExpect(status().isConflict());
+            String next=id(mvc.perform(post(path).with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content(draft.replace("expectedVersion\":0","expectedVersion\":1").replace("Subjects","Assessments")))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.version").value(2)).andReturn().getResponse().getContentAsString());
+            mvc.perform(get(path).with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(next));
+            mvc.perform(get(path+"/"+first).with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.sections[1].heading").value("Subjects"));
+            mvc.perform(get(path+"/"+next).with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.sections[1].heading").value("Assessments"));
+            mvc.perform(get(path.replace(B.toString(),A.toString())+"/"+first).with(manager)).andExpect(status().isForbidden());
+            assertThat(app.queryForObject("select count(*) from report_card_template",Long.class)).isZero();
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER
+                    +"' and permission='reports.cards.template'");
+            }
+        }
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }
