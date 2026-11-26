@@ -425,6 +425,18 @@ never display zero. Available sections show aggregate counts only, not charts,
 student records or raw identifiers. Leaving or locking clears data and
 cancels reads.
 
+### Course quizzes
+
+In a published course, **View course quizzes** opens the verified student's
+own plain-text single-choice paper or existing saved score. Review all
+answers before explicitly submitting the one attempt. If a response is
+ambiguous, the app checks for a saved score before offering an explicit retry
+of the identical answers with the same operation ID. Nothing is retried
+automatically. **View quiz scores** for an explicitly verified linked child
+only reads scores and totals. No answer keys, proctoring or tracking.
+Leaving or locking clears the quiz form, pending review and operation ID;
+responses are not persisted locally.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

@@ -24,6 +24,7 @@ part 'guardian_exam_results_view.dart';
 part 'member_announcements_view.dart';
 part 'member_hostel_view.dart';
 part 'member_learning_progress_view.dart';
+part 'member_learning_quizzes_view.dart';
 part 'member_learning_view.dart';
 part 'member_library_loans_view.dart';
 part 'member_library_view.dart';
@@ -160,6 +161,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   ({LearningAccess access, bool guardian})? _learningAudience;
   LearningChild? _learningChild;
   PublishedLearningCourse? _learningCourse;
+  final _learningDetail = GlobalKey<_LearningCourseDetailViewState>();
   ({MemberTransportAccess access, bool guardian, bool history})?
   _transportAudience;
   TransportChild? _transportChild;
@@ -256,6 +258,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_transportAudience != null) {
         _transportAudience = null;
       } else if (_learningCourse != null) {
+        if (_learningDetail.currentState?._closeQuizzes() ?? false) return;
         _learningCourse = null;
       } else if (_learningChild != null) {
         _learningChild = null;
@@ -614,6 +617,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     }
     if (course != null) {
       return _LearningCourseDetailView(
+        key: _learningDetail,
         school: school,
         runtime: runtime,
         access: audience.access,

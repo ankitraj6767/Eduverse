@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' show Random;
 
 import 'package:dio/dio.dart';
 
@@ -24,6 +25,7 @@ part 'member_announcements.dart';
 part 'member_hostel.dart';
 part 'member_learning.dart';
 part 'member_learning_progress.dart';
+part 'member_learning_quizzes.dart';
 part 'member_library.dart';
 part 'member_library_loans.dart';
 part 'member_transport.dart';

@@ -7,6 +7,7 @@ class _LearningCourseDetailView extends StatefulWidget {
     required this.access,
     required this.child,
     required this.course,
+    super.key,
   });
 
   final SchoolMembership school;
@@ -22,6 +23,16 @@ class _LearningCourseDetailView extends StatefulWidget {
 
 class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
   CancelToken? _save;
+  bool _showQuizzes = false;
+  final _quizzes = GlobalKey<_CourseQuizzesViewState>();
+
+  bool _closeQuizzes() {
+    if (!_showQuizzes) return false;
+    if (_quizzes.currentState?._back() ?? false) return true;
+    setState(() => _showQuizzes = false);
+    return true;
+  }
+
   int _readCycle = 0;
   LearningCompletionIssue? _error;
 
@@ -117,6 +128,16 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
 
   @override
   Widget build(BuildContext context) {
+    if (_showQuizzes) {
+      return _CourseQuizzesView(
+        key: _quizzes,
+        school: widget.school,
+        runtime: widget.runtime,
+        access: widget.access,
+        course: widget.course,
+        child: widget.child,
+      );
+    }
     if (_save != null) return const _Busy();
     if (_error case final issue?) return _saveFailure(issue);
     final runtime = widget.runtime;
@@ -145,7 +166,7 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
         content: (data, page, first, _) {
           final (detail, progress) = data;
           return _List(
-            count: detail.lessons.length + 4,
+            count: detail.lessons.length + 5,
             item: (context, index) {
               if (index == 0) {
                 final name = detail.verifiedChildName;
@@ -176,7 +197,20 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
                   child: Text(detail.course.summary),
                 );
               }
-              final lesson = detail.lessons[index - 4];
+              if (index == 4) {
+                return Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: OutlinedButton(
+                    onPressed: () => setState(() => _showQuizzes = true),
+                    child: Text(
+                      widget.child == null
+                          ? 'View course quizzes'
+                          : 'View quiz scores',
+                    ),
+                  ),
+                );
+              }
+              final lesson = detail.lessons[index - 5];
               final completedOn = progress.completedOn(lesson);
               final status = completedOn == null
                   ? 'Not completed'
