@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Offline configuration preflight. Never opens a network connection or runs Compose."""
+
+import argparse
+import base64
+import re
+import ssl
+import stat
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+FILES = {
+    "STAGE_SESSION_KEY_FILE": 1000,
+    "STAGE_OIDC_SECRET_FILE": 1000,
+    "STAGE_DB_PASSWORD_FILE": 10001,
+    "STAGE_DB_CA_FILE": 10001,
+}
+KEYS = {
+    "STAGE_SCOPE", "STAGE_WEB_IMAGE", "STAGE_API_IMAGE", "STAGE_WEB_ORIGIN",
+    "STAGE_OIDC_ISSUER", "STAGE_OIDC_CLIENT_ID", "STAGE_OIDC_AUDIENCE",
+    "STAGE_DB_HOST", *FILES,
+}
+IMAGE = re.compile(r"(?P<registry>[a-z0-9.-]+)(?:[:][0-9]{1,5})?/"
+                   r"[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*@sha256:(?P<hash>[0-9a-f]{64})")
+LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+CHECKOUT = Path(__file__).resolve().parents[2]
+
+
+class ConfigurationError(ValueError):
+    """A diagnostic written without displaying operator values."""
+
+
+def fail(name, rule):
+    raise ConfigurationError(f"{name}: {rule}")
+
+
+def config(path):
+    result = {}
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line or line.startswith("#"):
+            continue
+        key, eq, value = line.partition("=")
+        if eq != "=" or key not in KEYS or key in result:
+            fail(f"config line {number}", "unknown, malformed, or repeated setting")
+        if not re.fullmatch(r"[A-Za-z0-9_.:/@-]+", value):
+            fail(key, "expected a nonempty literal; unset values, whitespace, and expansions are rejected")
+        result[key] = value
+    if missing := KEYS.difference(result):
+        fail("config", "missing settings: " + ", ".join(sorted(missing)))
+    return result
+
+
+def fqdn(host):
+    labels = host.split(".")
+    return (len(host) <= 253 and len(labels) > 1 and labels[-1][0:1].isalpha()
+            and labels[-1] not in {"local", "localhost", "test", "invalid", "example"}
+            and all(LABEL.fullmatch(label) for label in labels))
+
+
+def https_url(key, value, allow_path):
+    parsed = urlsplit(value)
+    if (parsed.scheme != "https" or not fqdn(parsed.netloc)
+            or (parsed.path != "" and not allow_path)
+            or (allow_path and parsed.path and
+                not all(re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", segment)
+                        for segment in parsed.path[1:].split("/")))):
+        fail(key, "expected a canonical HTTPS DNS origin or issuer without custom ports or credentials")
+    return parsed.netloc
+
+
+def checked_file(key, value, uid):
+    path = Path(value)
+    try:
+        if (not path.is_absolute() or path.resolve(strict=True) != path
+                or path.is_relative_to(CHECKOUT)):
+            fail(key, "use a canonical absolute non-symlink path outside the checkout")
+        info = path.stat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid
+                or stat.S_IMODE(info.st_mode) != 0o400 or info.st_nlink != 1):
+            fail(key, f"expected a regular mode-0400 file owned by container UID {uid} (unmapped Linux host)")
+        if not 0 < info.st_size <= 131072:
+            fail(key, "unexpected file size")
+        return path, (info.st_dev, info.st_ino)
+    except (OSError, RuntimeError):
+        fail(key, "cannot inspect mounted file")
+
+
+def read_credential(key, file):
+    try:
+        data = file.read_bytes().removesuffix(b"\n")
+    except OSError:
+        fail(key, "cannot read mounted file (run preflight with appropriate host access)")
+    if key == "STAGE_SESSION_KEY_FILE":
+        if (not re.fullmatch(rb"[A-Za-z0-9_-]{43}", data)
+                or base64.urlsafe_b64encode(base64.urlsafe_b64decode(data + b"=")).rstrip(b"=") != data
+                or len(set(data)) < 12):
+            fail(key, "use a freshly generated 32-byte key, encoded as unpadded base64url")
+    elif not re.fullmatch(rb"[!-~]{24,1024}", data) or len(set(data)) < 12:
+        fail(key, "use a unique generated credential, one printable line of 24–1024 bytes")
+    return data
+
+
+def validate(path):
+    env = config(path)
+    if env["STAGE_SCOPE"] != "synthetic-staging-only":
+        fail("STAGE_SCOPE", "only synthetic-staging-only is allowed")
+    for key in ("STAGE_WEB_IMAGE", "STAGE_API_IMAGE"):
+        image = IMAGE.fullmatch(env[key])
+        if (not image or not fqdn(image["registry"])
+                or len(set(image["hash"])) < 8):
+            fail(key, "use a registry-qualified untagged image pinned to a reviewed SHA-256 digest")
+    if env["STAGE_WEB_IMAGE"].split("@")[1] == env["STAGE_API_IMAGE"].split("@")[1]:
+        fail("images", "expected separate reviewed web and API image digests")
+
+    web = https_url("STAGE_WEB_ORIGIN", env["STAGE_WEB_ORIGIN"], allow_path=False)
+    issuer = https_url("STAGE_OIDC_ISSUER", env["STAGE_OIDC_ISSUER"], allow_path=True)
+    database = env["STAGE_DB_HOST"]
+    if not fqdn(database) or len({web, issuer, database}) != 3:
+        fail("hosts", "web, OIDC, and managed DB must use three distinct DNS hostnames")
+    if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", env[key])
+               for key in ("STAGE_OIDC_CLIENT_ID", "STAGE_OIDC_AUDIENCE")):
+        fail("OIDC", "invalid staging client ID or token audience")
+    if env["STAGE_OIDC_CLIENT_ID"] == env["STAGE_OIDC_AUDIENCE"]:
+        fail("OIDC", "the web client and the API audience must be separate")
+
+    files = {key: checked_file(key, env[key], uid) for key, uid in FILES.items()}
+    if len({inode for _, inode in files.values()}) != len(FILES):
+        fail("secret files", "each mount needs its own file")
+    credentials = [read_credential(key, file)
+                   for key, (file, _) in files.items() if key != "STAGE_DB_CA_FILE"]
+    if len(set(credentials)) != len(credentials):
+        fail("secret files", "credentials must not be reused")
+    try:
+        cafile = files["STAGE_DB_CA_FILE"][0]
+        pem = cafile.read_bytes()
+        if not re.fullmatch(rb"(?:\s*-----BEGIN CERTIFICATE-----\r?\n"
+                            rb"[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*)+", pem):
+            fail("STAGE_DB_CA_FILE", "expected a PEM bundle containing certificates only")
+        trust = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        trust.load_verify_locations(cadata=pem.decode("ascii"))
+        if not trust.cert_store_stats()["x509_ca"]:
+            fail("STAGE_DB_CA_FILE", "expected at least one CA certificate")
+    except (OSError, ssl.SSLError):
+        fail("STAGE_DB_CA_FILE", "invalid CA bundle")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--env-file", required=True, type=Path)
+    path = parser.parse_args().env_file
+    try:
+        validate(path)
+    except ConfigurationError as err:
+        print(f"Staging configuration refused: {err}", file=sys.stderr)
+        return 1
+    except ValueError:
+        print("Staging configuration refused: invalid encoding or configuration value", file=sys.stderr)
+        return 1
+    except OSError:
+        print("Staging configuration refused: cannot read env file", file=sys.stderr)
+        return 1
+    print("Synthetic staging inputs passed offline checks. No build, connection, or deployment was made.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

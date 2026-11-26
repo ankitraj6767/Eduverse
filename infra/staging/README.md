@@ -1,0 +1,97 @@
+# Isolated synthetic staging candidate
+
+This is an offline-reviewed template, not a deployed environment. It contains two
+application images only, no test credentials and no hosting or service
+provisioning. Do not merge it with the development Compose file or substitute a
+production account, database, issuer, records, or credentials.
+
+## Before any start
+
+1. **Approve bounds and access.** Identify the owner, hosting destination,
+   region, spend limit, retention, teardown date and private tester access.
+   Use a separate project/network, fully fictional school/student/guardian
+   accounts and records, and authorized registries/services. Do not copy a
+   production database, secret, or OIDC realm. Leave payments, email, SMS,
+   push, blob/scanner callbacks and scheduled publication off. Platform
+   provisioners are deliberately unset; seed fixtures through a separately
+   approved trusted synthetic-data procedure if needed.
+2. **Review both immutable artifacts.** Build and audit both candidate images
+   from the same reviewed revision using the repository Dockerfiles. Publish
+   only to the separately approved registry, then record the verified
+   platform/image digest, provenance and vulnerability review. The guard
+   validates the reference shape; it cannot prove either artifact exists,
+   verify its signature, or trust its contents from a digest alone.
+3. **Approve and configure platform boundaries.** Web maps only to
+   `127.0.0.1:13000`, behind the operator's private HTTPS gateway/allowed
+   testers on a current Docker engine ([28+ fixes older loopback-publishing
+   behavior](https://docs.docker.com/engine/network/port-publishing/)). Allow no browser or host route to the API. Do not route
+   `/actuator` or API through the gateway. Configure validated certificate
+   and canonical Host handling; strip client-supplied forwarding headers,
+   restrict accepted hosts and avoid logging auth headers, cookies, or
+   tokens. The API is reached by the web server on an internal Compose
+   network. The two extra bridges let web/API reach approved dependencies;
+   **they do not deny other traffic.** Before execution, separately enforce
+   default-deny ingress/egress: allow trusted DNS resolution and only the
+   reviewed OIDC discovery/token/JWKS HTTPS destinations for web/API, plus
+   API-only PostgreSQL on port 5432. Deny other destinations, public
+   ingress, and unauthorized lateral traffic. Verify enforcement on the
+   chosen platform, including behavior on IPv6 and Docker-managed firewall
+   chains. This web-only topology does not expose an endpoint for native
+   mobile staging tests.
+4. **Configure real TLS, synthetic-only identity.** Use an approved issuer
+   dedicated to staging, with usable trusted HTTPS discovery/JWKS, unique
+   synthetic subjects and a staging web confidential client. Allow the exact
+   callback `<STAGE_WEB_ORIGIN>/auth/callback`, no wildcards. Require PKCE,
+   validate the intended API audience, and test wrong issuer/audience and
+   cross-school denial. No development IDP, implicit login bypass, or DNS
+   setup is included.
+5. **Approve a dedicated managed PostgreSQL instance and migration plan.**
+   This template connects only as `edu_app` to
+   `eduverse_synthetic_staging` with `sslmode=verify-full`, a verified
+   hostname and the provider's separately approved CA bundle. A trusted
+   one-off migration step must apply and validate versioned migrations on
+   the disposable database before any application start. Independently
+   verify the migration/schema owner is not `edu_app`, and that runtime
+   has only the needed grants with no ownership, no superuser, no role
+   administration, and no RLS bypass. Revoke public schema creation and
+   check tenant-scoped access via actual runtime connections; approve
+   backup, rollback and teardown separately. This file does not run that
+   migration step or supply its account.
+6. **Choose protected secret delivery.** The reference mount configuration
+   targets a dedicated Linux host with unmapped container UIDs and Compose
+   [2.33.1+ for `gw_priority`](https://docs.docker.com/reference/compose-file/services/#gw_priority). Copy `public.env.example` outside the checkout
+   and fill the literals; keep secret contents only in externally managed
+   files. Supply separate regular mode-0400 files owned by UID 1000 for the
+   web session key and client secret and UID 10001 for the DB password and
+   CA bundle. Bind-mounted file ownership matters; Compose does not remap
+   file-backed secret ownership here. Use restricted parent directories
+   and a protected, stable mount. For rootless/user-remapped or remote
+   hosts, map and independently review permissions/mount semantics rather
+   than weakening the guard. Generate the web key from 32 random bytes
+   encoded as unpadded base64url. The app entrypoints load only their own
+   files; the secrets are not in the image, Compose interpolation, or
+   command arguments, but authorized host/process administrators can still
+   access runtime process environments. Review logging and rotation.
+
+## Review without starting anything
+
+Use a local reviewed config file outside source control and the exact
+manifest, no development overlays. The Python guard requires appropriate
+host read access for the secret files, never prints secret values, and
+does not use the network or run containers:
+
+```sh
+python3 infra/staging/guard.py --env-file /approved/path/eduverse.stage.env
+env -i PATH="$PATH" docker compose --env-file /approved/path/eduverse.stage.env \
+  -f infra/staging/compose.yaml config --quiet
+```
+
+The second command is optional when Docker Compose is unavailable; it is
+a config parse, not a build or deployment. Do not substitute `up`,
+`pull`, or any provisioning command as a config check. Revalidate the exact
+artifacts and contents immediately before any future, separately authorized
+rehearsal. Offline checks prove neither live dependency connectivity nor
+deployment readiness. In the approved environment, collect separate proof
+of gateway-only access, container starts/probes, signed login, grants,
+egress denial, backup/restore, rollback, and the applicable
+[release gates](../../docs/RELEASE_GATES.md).

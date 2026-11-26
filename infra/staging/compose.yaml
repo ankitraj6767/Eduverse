@@ -1,0 +1,101 @@
+# Synthetic staging only. Never combine with the development Compose file.
+# Validate with guard.py and complete the approval gates in README.md first.
+name: eduverse-synthetic-staging
+
+services:
+  web:
+    image: ${STAGE_WEB_IMAGE:?Set the reviewed web digest}
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:13000:3000"
+    networks:
+      backend: {}
+      web_oidc_egress:
+        gw_priority: 1
+    tmpfs:
+      - /tmp:mode=1777,size=64m,noexec,nosuid,nodev
+      - /app/.next/cache:uid=1000,gid=1000,mode=0750,size=128m,noexec,nosuid,nodev
+    environment:
+      STAGE_SCOPE: ${STAGE_SCOPE:?Set the synthetic staging scope}
+      EDUVERSE_API_ORIGIN: "http://api:8080"
+      EDUVERSE_WEB_ORIGIN: ${STAGE_WEB_ORIGIN:?Set the approved HTTPS origin}
+      EDUVERSE_OIDC_ISSUER: ${STAGE_OIDC_ISSUER:?Set the approved HTTPS issuer}
+      EDUVERSE_OIDC_CLIENT_ID: ${STAGE_OIDC_CLIENT_ID:?Set the staging OIDC client}
+      EDUVERSE_ALLOW_LOCAL_HTTP: "0"
+    secrets:
+      - web-session-key
+      - web-oidc-secret
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        test "$$STAGE_SCOPE" = synthetic-staging-only
+        test -s /run/secrets/web-session-key
+        test -s /run/secrets/web-oidc-secret
+        EDUVERSE_SESSION_KEY="$$(cat /run/secrets/web-session-key)"
+        EDUVERSE_OIDC_CLIENT_SECRET="$$(cat /run/secrets/web-oidc-secret)"
+        test -n "$$EDUVERSE_SESSION_KEY" && test -n "$$EDUVERSE_OIDC_CLIENT_SECRET"
+        export EDUVERSE_SESSION_KEY EDUVERSE_OIDC_CLIENT_SECRET
+        exec node server.js
+
+  api:
+    image: ${STAGE_API_IMAGE:?Set the reviewed API digest}
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      backend: {}
+      api_dependency_egress:
+        gw_priority: 1
+    stop_grace_period: 45s
+    tmpfs:
+      - /tmp:mode=1777,size=64m,noexec,nosuid,nodev
+    environment:
+      STAGE_SCOPE: ${STAGE_SCOPE:?Set the synthetic staging scope}
+      EDU_HTTP_BIND: "0.0.0.0"
+      EDU_DB_URL: "jdbc:postgresql://${STAGE_DB_HOST:?Set the managed synthetic DB host}:5432/eduverse_synthetic_staging?sslmode=verify-full&sslrootcert=/run/secrets/db-ca"
+      EDU_DB_USER: "edu_app"
+      SPRING_FLYWAY_ENABLED: "false"
+      EDU_OIDC_ISSUER: ${STAGE_OIDC_ISSUER:?Set the approved HTTPS issuer}
+      EDU_OIDC_AUDIENCE: ${STAGE_OIDC_AUDIENCE:?Set the staging token audience}
+      EDU_SCHEDULED_REPORT_RELEASE: "false"
+      EDU_ADMISSIONS_TEST_BLOB_STORE: "false"
+      EDU_PLATFORM_PROVISIONER_SUBJECTS: ""
+      EDU_DOCUMENT_INGEST_SUBJECTS: ""
+      EDU_DOCUMENT_SCANNER_SUBJECTS: ""
+    secrets:
+      - db-password
+      - db-ca
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        test "$$STAGE_SCOPE" = synthetic-staging-only
+        test -s /run/secrets/db-ca && test -r /run/secrets/db-ca
+        test -s /run/secrets/db-password
+        EDU_DB_PASSWORD="$$(cat /run/secrets/db-password)"
+        test -n "$$EDU_DB_PASSWORD"
+        export EDU_DB_PASSWORD
+        exec java -jar /opt/eduverse/school-api.jar
+
+networks:
+  backend:
+    internal: true
+  # These bridges are not egress firewalls. The operator must enforce the
+  # distinct destination allowlists outside Compose before any execution.
+  web_oidc_egress: {}
+  api_dependency_egress: {}
+
+secrets:
+  web-session-key:
+    file: ${STAGE_SESSION_KEY_FILE:?Set the protected key file path}
+  web-oidc-secret:
+    file: ${STAGE_OIDC_SECRET_FILE:?Set the protected client secret file path}
+  db-password:
+    file: ${STAGE_DB_PASSWORD_FILE:?Set the protected DB password file path}
+  db-ca:
+    file: ${STAGE_DB_CA_FILE:?Set the approved DB CA bundle file path}
