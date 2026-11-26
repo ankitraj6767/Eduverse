@@ -20,6 +20,7 @@ part 'family_invoices_view.dart';
 part 'family_recorded_fees_view.dart';
 part 'fee_plans_view.dart';
 part 'guardian_exam_results_view.dart';
+part 'member_learning_view.dart';
 part 'member_library_loans_view.dart';
 part 'member_library_view.dart';
 part 'my_children_view.dart';
@@ -49,6 +50,7 @@ enum _WorkspaceArea {
   myAttendance,
   linkedAttendance,
   library,
+  learning,
 }
 
 class WorkspaceScreen extends ConsumerWidget {
@@ -143,6 +145,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _familyAttendance = GlobalKey<_FamilyAttendanceViewState>();
   ({LibraryCatalogAccess access, bool guardian})? _libraryLoans;
   LibraryLoanChild? _libraryLoanChild;
+  ({LearningAccess access, bool guardian})? _learningAudience;
+  LearningChild? _learningChild;
+  PublishedLearningCourse? _learningCourse;
   final _memberLibrary = GlobalKey<_MemberLibraryViewState>();
   final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
   bool _showInvite = false;
@@ -210,6 +215,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _load();
       } else if (_familyAttendance.currentState?._returnToRange() ?? false) {
         return;
+      } else if (_learningCourse != null) {
+        _learningCourse = null;
+      } else if (_learningChild != null) {
+        _learningChild = null;
+      } else if (_learningAudience != null) {
+        _learningAudience = null;
       } else if (_libraryLoanChild != null) {
         _libraryLoanChild = null;
       } else if (_libraryLoans != null) {
@@ -380,6 +391,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   guardian: true,
                 ),
                 _WorkspaceArea.library => _libraryPage(school),
+                _WorkspaceArea.learning => _learningPage(school),
                 null => _SchoolTools(
                   school: school,
                   students: () =>
@@ -406,11 +418,53 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   linkedAttendance: () =>
                       setState(() => _area = _WorkspaceArea.linkedAttendance),
                   library: () => setState(() => _area = _WorkspaceArea.library),
+                  learning: () =>
+                      setState(() => _area = _WorkspaceArea.learning),
                   calendar: () =>
                       setState(() => _area = _WorkspaceArea.calendar),
                 ),
               },
       ),
+    );
+  }
+
+  Widget _learningPage(SchoolMembership school) {
+    final audience = _learningAudience;
+    final child = _learningChild;
+    final course = _learningCourse;
+    final runtime = widget.runtime;
+    if (audience == null) {
+      return _LearningEntryView(
+        school: school,
+        runtime: runtime,
+        open: (access, {required guardian}) => setState(
+          () => _learningAudience = (access: access, guardian: guardian),
+        ),
+      );
+    }
+    if (audience.guardian && child == null) {
+      return _LearningChildrenView(
+        school: school,
+        runtime: runtime,
+        access: audience.access,
+        select: (child) => setState(() => _learningChild = child),
+      );
+    }
+    if (course != null) {
+      return _LearningCourseDetailView(
+        school: school,
+        runtime: runtime,
+        access: audience.access,
+        child: child,
+        course: course,
+      );
+    }
+    return _LearningCoursesView(
+      school: school,
+      runtime: runtime,
+      access: audience.access,
+      child: child,
+      select: (course) => setState(() => _learningCourse = course),
     );
   }
 

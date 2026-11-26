@@ -17,6 +17,7 @@ class _SchoolTools extends StatelessWidget {
     required this.myAttendance,
     required this.linkedAttendance,
     required this.library,
+    required this.learning,
   });
   final SchoolMembership school;
   final VoidCallback students;
@@ -33,6 +34,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback myAttendance;
   final VoidCallback linkedAttendance;
   final VoidCallback library;
+  final VoidCallback learning;
 
   @override
   Widget build(BuildContext context) {
@@ -144,6 +146,14 @@ class _SchoolTools extends StatelessWidget {
             'Browse titles and active copy counts shared by the school.',
         allowed: true,
         open: library,
+      ),
+      _tool(
+        icon: Icons.menu_book_outlined,
+        label: 'Learning courses',
+        description:
+            'Read published courses for a verified student or linked child.',
+        allowed: true,
+        open: learning,
       ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);

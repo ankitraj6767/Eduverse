@@ -341,6 +341,18 @@ without device time zone conversion. It does not show raw record or borrower
 IDs, staff notes, reserve or return controls, fines, or payment actions.
 Leaving or locking cancels requests and clears the private selection.
 
+### Published learning courses
+
+**Learning courses** first checks the selected school’s private, optional V46
+learning module. **My learning courses** uses the verified student account;
+**Linked learning courses** explicitly chooses a child from verified linked
+children. Course pages and lesson detail recheck the appropriate account link;
+the API enforces the current school-local placement and published revision.
+The app renders summaries and ordered lessons as plain text and does not
+activate links, load media, edit content, or track progress. Archived or
+unavailable courses do not leave cached lessons visible. Leaving scope or
+locking the workspace clears selections and cancels reads.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge
