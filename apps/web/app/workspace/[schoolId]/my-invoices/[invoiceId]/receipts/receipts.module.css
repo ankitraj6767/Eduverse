@@ -1,0 +1,13 @@
+.totals, .receipt {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 1rem;
+  margin: 1rem 0;
+}
+.receipt {
+  border-top: 1px solid var(--line, #dce4ea);
+  padding-top: 1rem;
+}
+.receipt dd, .totals dd { margin: 0.25rem 0 0; overflow-wrap: anywhere; }
+.receipt dt, .totals dt { font-weight: 650; }
+.list { padding: 0; list-style: none; }

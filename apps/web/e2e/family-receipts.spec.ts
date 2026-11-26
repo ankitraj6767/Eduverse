@@ -1,0 +1,78 @@
+import { expect as standardExpect, test, type Page } from '@playwright/test';
+
+const expect = standardExpect.configure({ timeout: 20_000 });
+test.describe.configure({ timeout: 120_000 });
+const school = '/workspace/4b015a56-bceb-48ae-bdcd-536e529ee9e6';
+const foreignSchool = '/workspace/9fcae20e-72b9-49aa-8a9f-df6d53ff84c8';
+const invoiceId = '0e719ba0-bfbd-404c-983c-3849bb98b18c';
+const invoice = school + '/my-invoices/' + invoiceId;
+const path = invoice + '/receipts';
+const trace = 'http://127.0.0.1:8024/health/family-receipts';
+
+async function login(page: Page) {
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+}
+test('linked family explicitly opens receipts, sees exact minor units, local dates, reversals and bounded pagination', async ({ page, context, request }) => {
+  await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await login(page);
+  expect((await request.post(trace, { data: { scenario: 'receipts' } })).ok()).toBeTruthy();
+  try {
+    await page.goto(invoice);
+    const open = page.getByRole('link', { name: 'View recorded fee receipts' });
+    await expect(open).toBeVisible();
+    await open.focus();
+    expect(await (await request.get(trace)).json()).toEqual([]);
+    await open.press('Enter');
+    await expect(page.getByRole('heading', { name: 'Recorded fee receipts' })).toBeVisible();
+    const balance = page.getByRole('region', { name: 'Invoice balance' });
+    await expect(balance.getByText('KWD 1.234', { exact: true })).toBeVisible();
+    await expect(balance.getByText('KWD 0.480', { exact: true })).toBeVisible();
+    await expect(balance.getByText('KWD 0.754', { exact: true })).toBeVisible();
+    const history = page.getByRole('region', { name: 'Receipt history' });
+    await expect(history.getByRole('listitem')).toHaveCount(24);
+    await expect(history.getByText('Reversed', { exact: true })).toBeVisible();
+    await expect(history.locator('time').first()).toHaveAttribute('datetime', '2026-11-26');
+    await expect(history.getByText('Bank transfer', { exact: true }).first()).toBeVisible();
+    expect(await page.content()).not.toContain('do-not-display-receipt-fixture');
+    expect(await page.getByRole('button', { name: /pay|refund|reverse/i }).count()).toBe(0);
+    await page.setViewportSize({ width: 320, height: 780 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    await page.getByRole('link', { name: 'Next receipt page' }).click();
+    await expect(history.getByRole('listitem')).toHaveCount(1);
+    await expect(history.getByRole('link', { name: 'Next receipt page' })).toHaveCount(0);
+    const final = await (await request.get(trace)).json();
+    expect(final).toEqual([{ invoiceId, after: '', limit: 25 }, { invoiceId, after: '93be99a5-2978-4c3a-9d5a-000000000024', limit: 25 }]);
+    expect((await page.goto(path))?.headers()['cache-control']).toContain('no-store');
+    expect((await request.post(trace, { data: { scenario: 'revoked' } })).ok()).toBeTruthy();
+    expect((await page.reload())?.status()).toBe(404);
+    await expect(history).toHaveCount(0);
+  } finally { await request.post(trace, { data: { scenario: 'inactive' } }); }
+});
+
+test('an unlinked, foreign, unissued or anonymous invoice cannot open stored receipts', async ({ page, context, browser, baseURL, request }) => {
+  await page.goto(path);
+  await expect(page).toHaveURL(/\/workspace$/);
+  await login(page);
+  expect((await request.post(trace, { data: { scenario: 'receipts' } })).ok()).toBeTruthy();
+  const guardian = await browser.newContext({ baseURL });
+  try {
+    expect((await page.goto(path))?.status()).toBe(404);
+    await guardian.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+    const view = await guardian.newPage();
+    await login(view);
+    expect((await view.goto(path + '?after=malformed'))?.status()).toBe(404);
+    expect((await view.goto(path.replace(invoiceId, '11e719ba-bfbd-404c-983c-3849bb98b18c')))?.status()).toBe(404);
+    expect((await view.goto(path.replace(school, foreignSchool)))?.status()).toBe(404);
+    expect((await request.post(trace, { data: { scenario: 'unissued' } })).ok()).toBeTruthy();
+    expect((await view.goto(path))?.status()).toBe(404);
+    expect(await (await request.get(trace)).json()).toEqual([]);
+    expect((await request.post(trace, { data: { scenario: 'empty' } })).ok()).toBeTruthy();
+    await view.goto(path);
+    await expect(view.getByText('No receipts have been recorded for this invoice.')).toBeVisible();
+  } finally {
+    await request.post(trace, { data: { scenario: 'inactive' } });
+    await guardian.close();
+  }
+});

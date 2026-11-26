@@ -21,6 +21,7 @@ export default async function FamilyInvoicePage({ params }: { params: Promise<{ 
       <p><strong>Student:</strong> {invoice.studentName}</p>
       <p><strong>Total:</strong> {showMinorAmount(invoice.totalMinor, invoice.currencyMinorDigits, invoice.currency)}</p>
       <p className="hint">No payment is collected on this page.</p>
+      <p><a className="button secondary" href={'/workspace/' + school.id + '/my-invoices/' + invoice.id + '/receipts'}>View recorded fee receipts</a></p>
     </section>
     <InvoiceLines lines={lines} currency={invoice.currency} digits={invoice.currencyMinorDigits} />
   </FamilyInvoiceFrame>;

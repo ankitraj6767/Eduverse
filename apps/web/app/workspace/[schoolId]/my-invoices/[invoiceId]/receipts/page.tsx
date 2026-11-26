@@ -1,0 +1,67 @@
+import type { Metadata } from 'next';
+import { notFound } from 'next/navigation';
+import { academicView, signedSchool } from '../../../../../../lib/academic-view';
+import { schoolIdSchema } from '../../../../../../lib/contracts';
+import { familyReceiptCursor, FAMILY_RECEIPT_PAGE } from '../../../../../../lib/family-receipt-contracts';
+import { familyReceipts } from '../../../../../../lib/family-receipts';
+import { familyInvoice } from '../../../../../../lib/fee-invoices';
+import { showMinorAmount } from '../../../../../../lib/fee-plan-contracts';
+import { RevalidatePrivatePage } from '../../../my-report-cards/print-controls';
+import { FamilyInvoiceFrame } from '../../frame';
+import styles from './receipts.module.css';
+
+export const metadata: Metadata = { title: 'Recorded fee receipts', robots: { index: false, follow: false } };
+export const dynamic = 'force-dynamic';
+
+const methods = { CASH: 'Cash', BANK_TRANSFER: 'Bank transfer', CHEQUE: 'Cheque', OTHER: 'Other' };
+
+export default async function FamilyReceiptsPage({ params, searchParams }: {
+  params: Promise<{ schoolId: string; invoiceId: string }>;
+  searchParams: Promise<{ after?: string | string[] }>;
+}) {
+  const { schoolId, invoiceId } = await params;
+  const id = schoolIdSchema.safeParse(invoiceId);
+  const cursor = familyReceiptCursor.optional().safeParse((await searchParams).after);
+  if (!id.success || !cursor.success) notFound();
+  const { school, token } = await signedSchool(schoolId);
+  const { invoice } = await academicView(familyInvoice(token, school.id, id.data));
+  const { balance, payments } = await academicView(familyReceipts(token, school.id, invoice, cursor.data));
+  const detail = '/workspace/' + school.id + '/my-invoices/' + invoice.id;
+  const path = detail + '/receipts';
+  const visible = payments.slice(0, FAMILY_RECEIPT_PAGE);
+  const next = payments.length > FAMILY_RECEIPT_PAGE ? visible.at(-1)?.id : undefined;
+  const amount = (minor: number) => showMinorAmount(minor, balance.currencyMinorDigits, balance.currency);
+  return <FamilyInvoiceFrame schoolId={school.id} schoolName={school.displayName} title="Recorded fee receipts" detail>
+    <RevalidatePrivatePage />
+    <p><a className="button secondary" href={detail}>Back to invoice {invoice.reference}</a></p>
+    <section className="panel" aria-labelledby="recorded-balance">
+      <h2 id="recorded-balance">Invoice balance</h2>
+      <dl className={styles.totals}>
+        <div><dt>Invoice total</dt><dd>{amount(balance.invoiceMinor)}</dd></div>
+        <div><dt>Recorded payments</dt><dd>{amount(balance.recordedMinor)}</dd></div>
+        <div><dt>Remaining balance</dt><dd>{amount(balance.remainingMinor)}</dd></div>
+      </dl>
+      <p className="hint">This page shows payments recorded by the school. It does not collect payments or issue refunds.</p>
+    </section>
+    <section className="panel" aria-labelledby="receipts">
+      <h2 id="receipts">Receipt history</h2>
+      <p className="hint">Received dates use the school’s local calendar. Reversed receipts no longer count toward the balance; a reversal does not indicate that a refund was issued.</p>
+      {!visible.length && <p>{cursor.data ? 'No more receipts on this page.' : 'No receipts have been recorded for this invoice.'}</p>}
+      {!!visible.length && <ul className={styles.list} role="list">
+        {visible.map((receipt) => <li key={receipt.id}>
+          <dl className={styles.receipt}>
+            <div><dt>Receipt reference</dt><dd>{receipt.receiptReference}</dd></div>
+            <div><dt>Received on</dt><dd><time dateTime={receipt.receivedOn}>{receipt.receivedOn}</time></dd></div>
+            <div><dt>Payment method</dt><dd>{methods[receipt.method]}</dd></div>
+            <div><dt>Amount</dt><dd>{amount(receipt.amountMinor)}</dd></div>
+            <div><dt>Status</dt><dd>{receipt.reversed ? 'Reversed' : 'Recorded'}</dd></div>
+          </dl>
+        </li>)}
+      </ul>}
+      {(cursor.data || next) && <nav className="breadcrumb" aria-label="Receipt pages">
+        {cursor.data && <a href={path}>First receipt page</a>}
+        {next && <a href={path + '?' + new URLSearchParams({ after: next })}>Next receipt page</a>}
+      </nav>}
+    </section>
+  </FamilyInvoiceFrame>;
+}
