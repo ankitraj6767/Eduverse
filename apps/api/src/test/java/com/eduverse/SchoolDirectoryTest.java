@@ -1209,6 +1209,10 @@ class SchoolDirectoryTest {
         byte[] sample="%PDF-1.7\nPurely synthetic offline file fixture.\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
         String internal="/api/v1/internal/schools/"+B;
         String queue=internal+"/admission-document-scan-queue", read=internal+"/admission-documents/"+doc+"/scan-source";
+        mvc.perform(get(root+"/document-content-capability").with(outsider)).andExpect(status().isForbidden());
+        mvc.perform(get(root+"/document-content-capability").with(staff)).andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(true));
+        mvc.perform(get(path+"/availability").with(staff)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.canUpload").value(true)).andExpect(jsonPath("$.canDownload").value(false));
         mvc.perform(get(path).with(staff)).andExpect(status().isNotFound());
         mvc.perform(put(path).with(outsider).contentType(MediaType.APPLICATION_PDF).content(sample)).andExpect(status().isForbidden());
         mvc.perform(put(path).with(staff).contentType(MediaType.IMAGE_PNG).content(sample)).andExpect(status().isUnsupportedMediaType());
@@ -1236,6 +1240,8 @@ class SchoolDirectoryTest {
             .andExpect(content().contentType(MediaType.APPLICATION_PDF)).andExpect(header().string("Cache-Control","no-store"))
             .andExpect(header().string("Content-Disposition","attachment; filename=\"Eduverse-Admission-Document.pdf\""));
         mvc.perform(get(path.replace(B.toString(),A.toString())).with(outsider)).andExpect(status().isForbidden());
+        mvc.perform(get(path+"/availability").with(staff)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.canUpload").value(false)).andExpect(jsonPath("$.canDownload").value(true));
         mvc.perform(get(queue).with(scanner)).andExpect(jsonPath("$.length()").value(0));
         assertThat(app.queryForObject("select count(*) from admission_document_blob",Long.class)).isZero();
         try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
@@ -1254,6 +1260,8 @@ class SchoolDirectoryTest {
         mvc.perform(post(notify).with(scanner).contentType(MediaType.APPLICATION_JSON)
             .content(verdict.formatted("negative-revocation",key,version,digest,"UNSUPPORTED"))).andExpect(status().isNoContent());
         mvc.perform(get(path).with(staff)).andExpect(status().isNotFound());
+        mvc.perform(get(path+"/availability").with(staff)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.state").value("QUARANTINED")).andExpect(jsonPath("$.canDownload").value(false));
     }
 
     @Test

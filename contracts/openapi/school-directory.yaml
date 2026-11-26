@@ -2896,6 +2896,37 @@ paths:
         '403': {description: Trusted scanner identity and role required}
         '404': {description: Exact scan source not found or test storage disabled}
         '503': {description: Integrity or local storage failure}
+  /api/v1/schools/{school}/admission-cases/{caseId}/document-content-capability:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: caseId, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: checkSyntheticAdmissionCaseContentCapability
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact scoped synthetic storage capability, no bytes or keys
+          content:
+            application/json:
+              schema: {type: object, required: [enabled], properties: {enabled: {type: boolean, const: true}}}
+        '403': {description: Staff document scope required}
+        '404': {description: Exact case or document missing or synthetic storage disabled}
+  /api/v1/schools/{school}/admission-cases/{caseId}/documents/{doc}/content/availability:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: caseId, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: doc, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: checkSyntheticAdmissionDocumentActions
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact scoped synthetic storage capability, no bytes or keys
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdmissionContentAvailability'}
+        '403': {description: Staff document scope required}
+        '404': {description: Exact case or document missing or synthetic storage disabled}
 components:
   requestBodies:
     RoleMembership:
@@ -3418,6 +3449,13 @@ components:
       properties:
         state: {type: string, enum: [DRAFT, PUBLISHED, CANCELLED]}
         expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
+    AdmissionContentAvailability:
+      type: object
+      required: [state, canUpload, canDownload]
+      properties:
+        state: {type: string, enum: [PENDING, SCANNING, CLEAN, QUARANTINED]}
+        canUpload: {type: boolean}
+        canDownload: {type: boolean}
     AdmissionContentReceipt:
       type: object
       required: [id, state]

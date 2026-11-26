@@ -38,6 +38,20 @@ class AdmissionContent {
     private final Semaphore slots=new Semaphore(4);
     AdmissionContent(AdmissionContentService contents) { this.contents=contents; }
 
+    @GetMapping("/schools/{school}/admission-cases/{caseId}/document-content-capability")
+    ResponseEntity<AdmissionLocalContentEnabled> capability(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID caseId) {
+        contents.authorizeCase(SchoolDirectory.subject(jwt),school,caseId);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new AdmissionLocalContentEnabled(true));
+    }
+
+    @GetMapping("/schools/{school}/admission-cases/{caseId}/documents/{doc}/content/availability")
+    ResponseEntity<AdmissionContentAvailability> availability(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID caseId,@PathVariable UUID doc) {
+        String actor=SchoolDirectory.subject(jwt);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(contents.available(actor,school,caseId,doc));
+    }
+
     @PutMapping("/schools/{school}/admission-cases/{caseId}/documents/{doc}/content")
     ResponseEntity<BasicDocumentReceipt> upload(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID caseId,
         @PathVariable UUID doc,HttpServletRequest request) throws IOException {
@@ -99,6 +113,8 @@ class AdmissionContent {
     static ResponseStatusException unavailable() { return new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE); }
 }
 
+record AdmissionLocalContentEnabled(boolean enabled) {}
+record AdmissionContentAvailability(String state,boolean canUpload,boolean canDownload) {}
 record BasicDocumentReceipt(UUID id,String state) {}
 record AdmissionBlobRow(UUID caseId,String objectVersion,String sha256,long sizeBytes,String mediaType,byte[] nonce,byte[] ciphertext) {}
 record AdmissionDownloaded(String version,String mediaType,byte[] bytes) {}
@@ -124,6 +140,23 @@ class AdmissionContentService {
         if(supplied.length!=32) throw new IllegalStateException("Synthetic admissions blob key must contain 32 bytes");
         this.key=new SecretKeySpec(supplied,"AES");
         java.util.Arrays.fill(supplied,(byte)0);
+    }
+
+    @Transactional
+    void authorizeCase(String actor,UUID school,UUID caseId) {
+        docs.authorizeStaff(actor,school,caseId);
+    }
+
+    @Transactional
+    AdmissionContentAvailability available(String actor,UUID school,UUID caseId,UUID doc) {
+        docs.authorizeStaff(actor,school,caseId);
+        return query("""
+            select d.state,(d.state='PENDING') as can_upload,
+                (d.state='CLEAN' and exists(select 1 from admission_document_blob b where b.school_id=d.school_id
+                    and b.document_id=d.id and b.object_version=d.object_version)) as can_download
+            from admission_document d where d.school_id=:school and d.case_id=:case and d.id=:doc
+            """,school,doc).param("case",caseId).query(AdmissionContentAvailability.class).optional()
+            .orElseThrow(AdmissionContentService::notFound);
     }
 
     @Transactional
