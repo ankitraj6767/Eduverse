@@ -1,0 +1,510 @@
+import 'dart:async';
+import 'dart:ui' show Size;
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable, TextField;
+
+import 'my_children_test.dart' show activeMember, otherMember;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _memberships = '/api/v1/me/schools';
+const _proof = '/api/v1/schools/$schoolId/my-student';
+const _tasks = '/api/v1/schools/$schoolId/my-student-homework';
+const _taskId = '13fe0681-530d-4175-9752-000000000001';
+const _submission = '$_tasks/$_taskId/submission';
+const _student = {'displayName': 'Synthetic verified student'};
+
+Map<String, Object?> _task(int i, {int? revision}) => {
+  'id': '13fe0681-530d-4175-9752-${i.toString().padLeft(12, '0')}',
+  'classLabel': 'Primary science',
+  'section': 'C',
+  'subjectLabel': 'Biology',
+  'title': 'Seed observation $i',
+  'instructions': '<b>Plain text</b> https://example.test/instructions',
+  'dueOn': '2028-02-29',
+  'submissionRevision': revision,
+};
+
+Map<String, Object?> _answer(int revision, String answer) => {
+  'answer': answer,
+  'revision': revision,
+  'submittedAt': '2028-02-28T09:30:00+05:30',
+};
+
+void main() {
+  late FakeAuth auth;
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(activeMember);
+
+  setUp(() {
+    auth = FakeAuth();
+    session = WorkspaceSession(auth, MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn() async {
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<void> tapInList(
+    WidgetTester tester,
+    String text, [
+    double step = 100,
+  ]) async {
+    final entry = find.text(text).hitTestable();
+    await tester.scrollUntilVisible(
+      entry,
+      step,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> openHomework(
+    WidgetTester tester,
+    DirectoryAdapter adapter,
+  ) async {
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    await tapInList(tester, 'My homework');
+  }
+
+  Future<void> edit(
+    WidgetTester tester,
+    String answer, {
+    String button = 'Write answer',
+  }) async {
+    await tapInList(tester, button);
+    final field = find.byType(TextField).hitTestable();
+    await tester.scrollUntilVisible(
+      field,
+      110,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.enterText(field, answer);
+    await tester.pumpAndSettle();
+  }
+
+  test(
+    'uses proof, protected pagination, own answer GET and exact PUT revisions',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _proof => (200, _student),
+          _tasks =>
+            r.queryParameters['after'] == null
+                ? (200, List.generate(50, (i) => _task(i + 1)))
+                : (200, [_task(51)]),
+          _submission when r.method == 'PUT' => (
+            200,
+            _answer(
+              (r.data['expectedRevision'] as int) + 1,
+              r.data['answer'] as String,
+            ),
+          ),
+          _submission => (200, _answer(1, 'first')),
+          _ => (404, null),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final me = await directory.myStudent(school);
+      final page = await directory.myStudentHomework(school, me);
+      final next = await directory.myStudentHomework(
+        school,
+        me,
+        after: page.next,
+      );
+      expect(next.tasks.single.assignment.title, 'Seed observation 51');
+      expect(next.next, isNull);
+      final item = page.tasks.first;
+      final first = await directory.submitWrittenHomework(
+        school,
+        me,
+        item,
+        ' first ',
+        cancel: CancelToken(),
+      );
+      final existing = await directory.myHomeworkAnswer(school, me, item);
+      final second = await directory.submitWrittenHomework(
+        school,
+        me,
+        item,
+        'revised',
+        replacing: existing,
+        cancel: CancelToken(),
+      );
+      expect(me.displayName, _student['displayName']);
+      expect(first.revision, 1);
+      expect(second.revision, 2);
+      expect(second.answer, 'revised');
+      expect(adapter.requests.map((r) => r.path), [
+        _proof,
+        _tasks,
+        _tasks,
+        _submission,
+        _submission,
+        _submission,
+      ]);
+      expect(adapter.requests[2].queryParameters, {
+        'limit': 50,
+        'after': _task(50)['id'],
+      });
+      expect(adapter.requests[3].data, {
+        'answer': 'first',
+        'expectedRevision': 0,
+      });
+      expect(adapter.requests[5].data, {
+        'answer': 'revised',
+        'expectedRevision': 1,
+      });
+      for (final request in adapter.requests) {
+        expect(request.headers['Authorization'], 'Bearer access-initial');
+        expect(request.headers['Cache-Control'], 'no-store');
+        expect(request.followRedirects, isFalse);
+        if (request.method == 'GET') expect(request.data, isNull);
+      }
+    },
+  );
+
+  test(
+    'did not retry a write on auth, conflict, deadline or server errors',
+    () async {
+      var status = 401;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _proof => (200, _student),
+          _tasks => (200, [_task(1)]),
+          _submission => (status, null),
+          _ => (404, null),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final me = await directory.myStudent(school);
+      final task = (await directory.myStudentHomework(school, me)).tasks.single;
+      for (final (http, kind) in [
+        (401, HomeworkSubmitFailureKind.signInRequired),
+        (409, HomeworkSubmitFailureKind.conflict),
+        (422, HomeworkSubmitFailureKind.deadline),
+        (500, HomeworkSubmitFailureKind.unconfirmed),
+      ]) {
+        status = http;
+        await expectLater(
+          directory.submitWrittenHomework(
+            school,
+            me,
+            task,
+            'attempt',
+            cancel: CancelToken(),
+          ),
+          throwsA(
+            isA<HomeworkSubmitFailure>().having((e) => e.kind, 'kind', kind),
+          ),
+        );
+      }
+      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(4));
+      expect(auth.refreshes, isEmpty);
+    },
+  );
+
+  test('scope and returned revisions fail closed', () async {
+    final adapter = DirectoryAdapter(
+      (r) => switch (r.path) {
+        _proof => (200, _student),
+        _tasks => (200, [_task(1, revision: 3), _task(2)]),
+        _submission => (200, _answer(2, 'unexpected lower or wrong revision')),
+        _ => (404, null),
+      },
+    );
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final me = await directory.myStudent(school);
+    final task = (await directory.myStudentHomework(school, me)).tasks.first;
+    final forbidden = failure(DirectoryFailureKind.forbidden);
+    await expectLater(
+      directory.myStudentHomework(SchoolMembership.fromJson(otherMember), me),
+      forbidden,
+    );
+    await expectLater(
+      directory.myHomeworkAnswer(school, me, task),
+      failure(DirectoryFailureKind.invalidResponse),
+    );
+    await expectLater(
+      directory.submitWrittenHomework(
+        school,
+        me,
+        task,
+        'missing saved version',
+        cancel: CancelToken(),
+      ),
+      throwsA(
+        isA<HomeworkSubmitFailure>().having(
+          (e) => e.kind,
+          'kind',
+          HomeworkSubmitFailureKind.denied,
+        ),
+      ),
+    );
+    session.suspendProtectedReads();
+    await expectLater(directory.myStudentHomework(school, me), forbidden);
+    expect(adapter.requests.map((r) => r.path), [_proof, _tasks, _submission]);
+  });
+
+  testWidgets('non-student never loads homework or editor', (tester) async {
+    final adapter = DirectoryAdapter(
+      (r) => r.path == _memberships ? (200, [activeMember]) : (404, null),
+    );
+    await openHomework(tester, adapter);
+    expect(adapter.requests.map((r) => r.path), [_memberships, _proof]);
+    expect(find.text('Access no longer available'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+  });
+
+  testWidgets('large text: only confirmation sends an answer', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 680);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.45;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final adapter = DirectoryAdapter(
+      (r) => switch (r.path) {
+        _memberships => (200, [activeMember]),
+        _proof => (200, _student),
+        _tasks => (200, [_task(1)]),
+        _submission => (200, _answer(1, 'My own plain answer')),
+        _ => (404, null),
+      },
+    );
+    await openHomework(tester, adapter);
+    await tapInList(tester, 'Seed observation 1');
+    await edit(tester, 'My own plain answer');
+    expect(adapter.requests.where((r) => r.path == _submission), isEmpty);
+    await tapInList(tester, 'Review answer');
+    expect(find.text('Confirm submission'), findsOneWidget);
+    expect(adapter.requests.where((r) => r.path == _submission), isEmpty);
+    await tapInList(tester, 'Submit answer');
+    expect(
+      adapter.requests.where((r) => r.path == _submission).single.method,
+      'PUT',
+    );
+    final success = find.text('Your answer was submitted.').hitTestable();
+    await tester.scrollUntilVisible(success, 100);
+    expect(find.text('My own plain answer'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    '409 reloads existing answer; next explicit edit uses revision and 422 locks it',
+    (tester) async {
+      var puts = 0;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _memberships => (200, [activeMember]),
+          _proof => (200, _student),
+          _tasks => (200, [_task(1)]),
+          _submission when r.method == 'PUT' => (++puts == 1 ? 409 : 422, null),
+          _submission => (200, _answer(7, 'Saved elsewhere')),
+          _ => (404, null),
+        },
+      );
+      await openHomework(tester, adapter);
+      await tapInList(tester, 'Seed observation 1');
+      await edit(tester, 'First attempt');
+      await tapInList(tester, 'Review answer');
+      await tapInList(tester, 'Submit answer');
+      expect(
+        find.textContaining('The answer changed elsewhere'),
+        findsOneWidget,
+      );
+      expect(find.text('Saved elsewhere'), findsOneWidget);
+      expect(
+        adapter.requests
+            .where((r) => r.path == _submission)
+            .map((r) => r.method),
+        ['PUT', 'GET'],
+      );
+      await edit(tester, 'Second explicit attempt', button: 'Revise answer');
+      await tapInList(tester, 'Review answer');
+      await tapInList(tester, 'Submit answer');
+      expect(adapter.requests.last.data['expectedRevision'], 7);
+      expect(
+        find.textContaining('submission deadline has passed'),
+        findsOneWidget,
+      );
+      expect(find.text('Revise answer'), findsNothing);
+      expect(find.text('Second explicit attempt'), findsNothing);
+      expect(puts, 2);
+    },
+  );
+
+  testWidgets(
+    'backgrounding clears draft synchronously and performs no write',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _memberships => (200, [activeMember]),
+          _proof => (200, _student),
+          _tasks => (200, [_task(1)]),
+          _ => (404, null),
+        },
+      );
+      await openHomework(tester, adapter);
+      await tapInList(tester, 'Seed observation 1');
+      await edit(tester, 'private unsent text');
+      final controller = tester
+          .widget<TextField>(find.byType(TextField))
+          .controller!;
+      expect(controller.text, 'private unsent text');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      expect(controller.text, isEmpty);
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('private unsent text'), findsNothing);
+      expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'leaving cancels an in-flight PUT and cannot show late confirmation',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _memberships => (200, [activeMember]),
+          _proof => (200, _student),
+          _tasks => (200, [_task(1)]),
+          _submission => pending.future,
+          _ => (404, null),
+        },
+      );
+      await openHomework(tester, adapter);
+      await tapInList(tester, 'Seed observation 1');
+      await edit(tester, 'draft once');
+      await tapInList(tester, 'Review answer');
+      final submit = find.text('Submit answer').hitTestable();
+      await tester.scrollUntilVisible(submit, 100);
+      await tester.tap(submit);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 30));
+      final request = adapter.requests.last;
+      expect(request.method, 'PUT');
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(request.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, _answer(1, 'draft once')));
+      await tester.pumpAndSettle();
+      expect(find.text('Your answer was submitted.'), findsNothing);
+      expect(find.text('draft once'), findsNothing);
+      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+    },
+  );
+
+  testWidgets('uncertain send closes editing and never replays the answer', (
+    tester,
+  ) async {
+    final adapter = DirectoryAdapter(
+      (r) => switch (r.path) {
+        _memberships => (200, [activeMember]),
+        _proof => (200, _student),
+        _tasks => (200, [_task(1)]),
+        _submission => (500, {'message': 'do not display backend raw error'}),
+        _ => (404, null),
+      },
+    );
+    await openHomework(tester, adapter);
+    await tapInList(tester, 'Seed observation 1');
+    await edit(tester, 'uncertain private answer');
+    await tapInList(tester, 'Review answer');
+    await tapInList(tester, 'Submit answer');
+    expect(
+      find.textContaining('The submission could not be confirmed'),
+      findsOneWidget,
+    );
+    expect(find.text('Write answer'), findsNothing);
+    expect(find.text('uncertain private answer'), findsNothing);
+    expect(find.textContaining('backend raw error'), findsNothing);
+    expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+  });
+
+  testWidgets('signing out clears draft before the form leaves view', (
+    tester,
+  ) async {
+    final adapter = DirectoryAdapter(
+      (r) => switch (r.path) {
+        _memberships => (200, [activeMember]),
+        _proof => (200, _student),
+        _tasks => (200, [_task(1)]),
+        _ => (404, null),
+      },
+    );
+    await openHomework(tester, adapter);
+    await tapInList(tester, 'Seed observation 1');
+    await edit(tester, 'unfinished signout draft');
+    final controller = tester
+        .widget<TextField>(find.byType(TextField))
+        .controller!;
+    expect(controller.text, 'unfinished signout draft');
+    await tester.tap(find.byTooltip('Sign out'));
+    expect(controller.text, isEmpty);
+    await tester.pumpAndSettle();
+    expect(find.text('unfinished signout draft'), findsNothing);
+    expect(find.text('Sign in to your workspace'), findsOneWidget);
+    expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
+  });
+
+  testWidgets(
+    'opening previously submitted work reads the current saved answer',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _memberships => (200, [activeMember]),
+          _proof => (200, _student),
+          _tasks => (200, [_task(1, revision: 5)]),
+          _submission => (200, _answer(6, 'Currently recorded')),
+          _ => (404, null),
+        },
+      );
+      await openHomework(tester, adapter);
+      expect(find.textContaining('Submitted'), findsOneWidget);
+      await tapInList(tester, 'Seed observation 1');
+      expect(find.text('Your submitted answer'), findsOneWidget);
+      expect(find.text('Currently recorded'), findsOneWidget);
+      expect(adapter.requests.last.method, 'GET');
+      expect(find.text('Write answer'), findsNothing);
+      expect(find.text('Revise answer'), findsOneWidget);
+    },
+  );
+}

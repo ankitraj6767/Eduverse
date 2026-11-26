@@ -18,6 +18,7 @@ part 'fee_plans_view.dart';
 part 'my_children_view.dart';
 part 'paged_students.dart';
 part 'school_invite_form.dart';
+part 'student_homework_view.dart';
 part 'student_placements_view.dart';
 part 'workspace_pager.dart';
 
@@ -28,6 +29,7 @@ enum _WorkspaceArea {
   children,
   admissions,
   fees,
+  studentHomework,
 }
 
 class WorkspaceScreen extends ConsumerWidget {
@@ -108,6 +110,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   FamilyAccess? _familyHomework;
   FamilyInvoiceLink? _familyInvoice;
   _ClassTool? _classTool;
+  _StudentWorkSelection? _studentWork;
+  final _submissionForm = GlobalKey<_StudentHomeworkSubmissionViewState>();
   bool _showInvite = false;
   bool _inviteAccepted = false;
   final _inviteForm = GlobalKey<_SchoolInviteFormState>();
@@ -171,6 +175,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _showInvite = false;
         // A sent request may have succeeded even when the form was left.
         _load();
+      } else if (_studentWork != null) {
+        _submissionForm.currentState?._forget();
+        _studentWork = null;
       } else if (_familyInvoice != null) {
         _familyInvoice = null;
       } else if (_familyFees != null) {
@@ -288,6 +295,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.children => _familyPage(school),
                 _WorkspaceArea.admissions => _admissionsPage(school),
                 _WorkspaceArea.fees => _feesPage(school),
+                _WorkspaceArea.studentHomework => _studentHomeworkPage(school),
                 null => _SchoolTools(
                   school: school,
                   students: () =>
@@ -301,9 +309,33 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   admissions: () =>
                       setState(() => _area = _WorkspaceArea.admissions),
                   fees: () => setState(() => _area = _WorkspaceArea.fees),
+                  studentHomework: () =>
+                      setState(() => _area = _WorkspaceArea.studentHomework),
                 ),
               },
       ),
+    );
+  }
+
+  Widget _studentHomeworkPage(SchoolMembership school) {
+    final work = _studentWork;
+    if (work == null) {
+      return _StudentHomeworkView(
+        key: ValueKey(('my-student-homework', school.id)),
+        school: school,
+        runtime: widget.runtime,
+        select: (selection) => setState(() => _studentWork = selection),
+      );
+    }
+    return _StudentHomeworkSubmissionView(
+      key: _submissionForm,
+      school: school,
+      runtime: widget.runtime,
+      selection: work,
+      returnToTasks: () {
+        _submissionForm.currentState?._forget();
+        setState(() => _studentWork = null);
+      },
     );
   }
 

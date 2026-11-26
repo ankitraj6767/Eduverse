@@ -9,6 +9,7 @@ class _SchoolTools extends StatelessWidget {
     required this.children,
     required this.admissions,
     required this.fees,
+    required this.studentHomework,
   });
   final SchoolMembership school;
   final VoidCallback students;
@@ -17,6 +18,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback children;
   final VoidCallback admissions;
   final VoidCallback fees;
+  final VoidCallback studentHomework;
 
   @override
   Widget build(BuildContext context) {
@@ -67,6 +69,14 @@ class _SchoolTools extends StatelessWidget {
           allowed: true,
           open: fees,
         ),
+      _tool(
+        icon: Icons.edit_note_outlined,
+        label: 'My homework',
+        description:
+            'Verify a linked student account to view and submit your own assignments.',
+        allowed: true,
+        open: studentHomework,
+      ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);
   }

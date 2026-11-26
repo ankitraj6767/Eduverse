@@ -13,6 +13,7 @@ part 'family_invoices.dart';
 part 'fee_plans.dart';
 part 'linked_children.dart';
 part 'school_invitation.dart';
+part 'student_homework.dart';
 part 'student_placements.dart';
 
 enum DirectoryFailureKind {
@@ -245,6 +246,7 @@ class SchoolDirectory {
   final Object _familyAuthority = Object();
   final Object _childrenAuthority = Object();
   final Object _placementsAuthority = Object();
+  final Object _ownHomeworkAuthority = Object();
   final Dio _dio;
   final WorkspaceSession _session;
   static const pageSize = 50;

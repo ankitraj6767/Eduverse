@@ -1,0 +1,458 @@
+part of 'workspace_screen.dart';
+
+typedef _StudentWorkSelection = (MyStudentAccess, StudentHomework);
+typedef _VerifiedHomeworkPage = (MyStudentAccess, StudentHomeworkPage);
+
+class _StudentHomeworkView extends StatelessWidget {
+  const _StudentHomeworkView({
+    required this.school,
+    required this.runtime,
+    required this.select,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final ValueChanged<_StudentWorkSelection> select;
+
+  Future<_VerifiedHomeworkPage> _load(
+    StudentHomeworkCursor? after,
+    CancelToken cancel,
+  ) async {
+    final student = await runtime.directory.myStudent(school, cancel: cancel);
+    final page = await runtime.directory.myStudentHomework(
+      school,
+      student,
+      after: after,
+      cancel: cancel,
+    );
+    return (student, page);
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      _WorkspacePager<_VerifiedHomeworkPage, StudentHomeworkCursor>(
+        load: _load,
+        signOut: runtime.session.signOut,
+        errorTitle: 'Student homework could not be loaded',
+        content: (data, page, first, next) {
+          final (student, result) = data;
+          return _List(
+            count: result.tasks.length + 3,
+            item: (context, index) {
+              if (index == 0) {
+                return _Heading(
+                  'My homework',
+                  '${student.displayName} · ${school.displayName}',
+                );
+              }
+              if (index == 1) {
+                return _WorkspacePageStart(
+                  page: page,
+                  first: first,
+                  label: 'Refresh my homework',
+                );
+              }
+              if (index == result.tasks.length + 2) {
+                return _WorkspacePageEnd(
+                  page: page,
+                  empty: result.tasks.isEmpty
+                      ? (page == 1
+                            ? 'No published homework is assigned to you.'
+                            : 'No more homework was found.')
+                      : null,
+                  onNext: result.next == null ? null : () => next(result.next!),
+                );
+              }
+              final task = result.tasks[index - 2];
+              final info = task.assignment;
+              final due = MaterialLocalizations.of(
+                context,
+              ).formatFullDate(info.dueOn);
+              return Card(
+                child: ListTile(
+                  title: Text(info.title),
+                  subtitle: Text(
+                    '${info.subjectLabel} · School due date: $due\n'
+                    '${task.wasSubmitted ? 'Submitted' : 'Not submitted'}',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => select((student, task)),
+                ),
+              );
+            },
+          );
+        },
+      );
+}
+
+class _StudentHomeworkSubmissionView extends StatefulWidget {
+  const _StudentHomeworkSubmissionView({
+    required this.school,
+    required this.runtime,
+    required this.selection,
+    required this.returnToTasks,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final _StudentWorkSelection selection;
+  final VoidCallback returnToTasks;
+
+  @override
+  State<_StudentHomeworkSubmissionView> createState() =>
+      _StudentHomeworkSubmissionViewState();
+}
+
+class _StudentHomeworkSubmissionViewState
+    extends State<_StudentHomeworkSubmissionView> {
+  final _draft = TextEditingController();
+  final _form = GlobalKey<FormState>();
+  late final AppLifecycleListener _lifecycle;
+  late final int _generation;
+  late final int _epoch;
+  CancelToken? _request;
+  StudentHomeworkAnswer? _saved;
+  Object? _readError;
+  String? _status;
+  bool _locked = false;
+  bool _editing = false;
+  bool _confirming = false;
+  bool _deadline = false;
+  bool _unconfirmed = false;
+
+  WorkspaceSession get _session => widget.runtime.session;
+
+  @override
+  void initState() {
+    super.initState();
+    _generation = _session.generation;
+    _epoch = _session.protectedReadEpoch;
+    _session.addListener(_onSession);
+    _lifecycle = AppLifecycleListener(
+      onStateChange: (state) {
+        if (state != AppLifecycleState.resumed) _forget();
+      },
+    );
+    if (widget.selection.$2.wasSubmitted) _read();
+  }
+
+  void _onSession() {
+    if (!_sameSession) _forget();
+  }
+
+  bool get _sameSession =>
+      _session.phase == SessionPhase.signedIn &&
+      _session.generation == _generation &&
+      _session.protectedReadEpoch == _epoch &&
+      !_session.protectedReadsSuspended;
+
+  bool _current(CancelToken token) =>
+      mounted &&
+      !_locked &&
+      _sameSession &&
+      identical(token, _request) &&
+      !token.isCancelled;
+
+  bool get _mayWrite =>
+      !_locked &&
+      _sameSession &&
+      _request == null &&
+      _readError == null &&
+      !_deadline &&
+      !_unconfirmed &&
+      (_saved?.canReplace ?? !widget.selection.$2.wasSubmitted);
+
+  void _forget() {
+    _locked = true;
+    _request?.cancel();
+    _request = null;
+    _saved = null;
+    _draft.clear();
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_onSession);
+    _lifecycle.dispose();
+    _request?.cancel();
+    _draft.dispose();
+    super.dispose();
+  }
+
+  Future<void> _read({bool conflict = false}) async {
+    final (student, task) = widget.selection;
+    _request?.cancel();
+    final request = CancelToken();
+    setState(() {
+      _readError = null;
+      _saved = null;
+      _request = request;
+    });
+    try {
+      final answer = await widget.runtime.directory.myHomeworkAnswer(
+        widget.school,
+        student,
+        task,
+        cancel: request,
+      );
+      if (!_current(request)) return;
+      setState(() {
+        _saved = answer;
+        _request = null;
+        if (conflict) {
+          _status =
+              'The answer changed elsewhere. The latest submitted answer is shown below. Nothing was sent again.';
+        }
+      });
+    } catch (error) {
+      if (!_current(request)) return;
+      setState(() {
+        _readError = error;
+        _request = null;
+      });
+    }
+  }
+
+  void _openEditor() {
+    if (!_mayWrite) return;
+    _draft.text = _saved?.answer ?? '';
+    setState(() {
+      _editing = true;
+      _confirming = false;
+      _status = null;
+    });
+  }
+
+  void _review() {
+    if (!_mayWrite || !_editing || !(_form.currentState?.validate() ?? false)) {
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() => _confirming = true);
+  }
+
+  void _discardEdit() {
+    FocusScope.of(context).unfocus();
+    _draft.clear();
+    setState(() {
+      _editing = false;
+      _confirming = false;
+    });
+  }
+
+  Future<void> _submit() async {
+    if (!_mayWrite ||
+        !_editing ||
+        !_confirming ||
+        !isWrittenHomeworkAnswer(_draft.text)) {
+      return;
+    }
+    final (student, task) = widget.selection;
+    final answer = _draft.text;
+    final request = CancelToken();
+    final previous = _saved;
+    _draft.clear();
+    setState(() {
+      _editing = false;
+      _confirming = false;
+      _request = request;
+      _status = null;
+    });
+    try {
+      final saved = await widget.runtime.directory.submitWrittenHomework(
+        widget.school,
+        student,
+        task,
+        answer,
+        replacing: previous,
+        cancel: request,
+      );
+      if (!_current(request)) return;
+      setState(() {
+        _saved = saved;
+        _request = null;
+        _status = 'Your answer was submitted.';
+      });
+    } on HomeworkSubmitFailure catch (error) {
+      if (!_current(request)) return;
+      if (error.kind == HomeworkSubmitFailureKind.conflict) {
+        await _read(conflict: true);
+        return;
+      }
+      setState(() {
+        _request = null;
+        switch (error.kind) {
+          case HomeworkSubmitFailureKind.deadline:
+            _deadline = true;
+            _status =
+                'The school’s submission deadline has passed. Your edit was not submitted.';
+          case HomeworkSubmitFailureKind.signInRequired:
+            _saved = null;
+            _readError = const DirectoryFailure(
+              DirectoryFailureKind.signInRequired,
+            );
+          case HomeworkSubmitFailureKind.denied:
+            _saved = null;
+            _readError = const DirectoryFailure(DirectoryFailureKind.forbidden);
+          case HomeworkSubmitFailureKind.invalidInput:
+            _status =
+                'The answer was not accepted. Enter a nonblank plain-text answer of up to 4,000 characters.';
+          case HomeworkSubmitFailureKind.unconfirmed:
+          case HomeworkSubmitFailureKind.conflict:
+            _saved = null;
+            _unconfirmed = true;
+            _status =
+                'The submission could not be confirmed. Return to My homework and reopen this task to check before submitting again.';
+        }
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_locked || _request != null) return const _Busy();
+    final error = _readError;
+    if (error != null) {
+      return Semantics(
+        liveRegion: true,
+        child: _ErrorNotice(
+          error,
+          retry: widget.returnToTasks,
+          signOut: _session.signOut,
+          unavailableTitle: 'Submitted answer could not be loaded',
+        ),
+      );
+    }
+    final (student, task) = widget.selection;
+    final info = task.assignment;
+    final locale = MaterialLocalizations.of(context);
+    final due = locale.formatFullDate(info.dueOn);
+    final saved = _saved;
+    final status = _status;
+    return _List(
+      count: 4,
+      item: (_, index) => switch (index) {
+        0 => _Heading(
+          info.title,
+          '${info.subjectLabel} · ${info.classLabel} · Section ${info.section}\n'
+          '${student.displayName} · School calendar due date: $due',
+        ),
+        1 => _homeworkCard('Instructions', info.instructions),
+        2 => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 8,
+          children: [
+            if (status != null)
+              Semantics(liveRegion: true, child: Text(status)),
+            if (saved != null && !_editing)
+              _homeworkCard('Your submitted answer', saved.answer),
+            if (saved != null && !_editing)
+              Text(
+                'Submitted date (device time): '
+                '${locale.formatFullDate(saved.submittedAt.toLocal())}',
+              ),
+            if (saved == null && !_editing && !_unconfirmed && !_deadline)
+              const Text('No submitted answer is recorded for this homework.'),
+          ],
+        ),
+        _ => _actions(saved),
+      },
+    );
+  }
+
+  Widget _actions(StudentHomeworkAnswer? saved) {
+    if (_editing && _confirming) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 12,
+        children: [
+          const _Heading(
+            'Confirm submission',
+            'This sends your written answer to the school. The school checks the deadline when you submit.',
+          ),
+          _homeworkCard('Answer to submit', _draft.text.trim()),
+          FilledButton(
+            onPressed: _mayWrite ? _submit : null,
+            child: const Text('Submit answer'),
+          ),
+          OutlinedButton(
+            onPressed: () => setState(() => _confirming = false),
+            child: const Text('Keep editing'),
+          ),
+        ],
+      );
+    }
+    if (_editing) {
+      return Form(
+        key: _form,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 12,
+          children: [
+            TextFormField(
+              controller: _draft,
+              decoration: const InputDecoration(
+                labelText: 'Written answer',
+                helperText: 'Plain text only. Drafts are not saved.',
+              ),
+              keyboardType: TextInputType.multiline,
+              textInputAction: TextInputAction.newline,
+              minLines: 4,
+              maxLines: 8,
+              maxLength: 4000,
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              autofillHints: null,
+              validator: (value) => isWrittenHomeworkAnswer(value ?? '')
+                  ? null
+                  : 'Enter a nonblank answer of up to 4,000 characters.',
+            ),
+            FilledButton(
+              onPressed: _mayWrite ? _review : null,
+              child: const Text('Review answer'),
+            ),
+            TextButton(
+              onPressed: _discardEdit,
+              child: const Text('Discard draft'),
+            ),
+          ],
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
+      children: [
+        if (_mayWrite)
+          FilledButton(
+            onPressed: _openEditor,
+            child: Text(saved == null ? 'Write answer' : 'Revise answer'),
+          ),
+        OutlinedButton(
+          onPressed: widget.returnToTasks,
+          child: const Text('Return to my homework'),
+        ),
+      ],
+    );
+  }
+
+  Widget _homeworkCard(String label, String value) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(label, style: Theme.of(context).textTheme.titleMedium),
+          ),
+          Text(value),
+        ],
+      ),
+    ),
+  );
+}

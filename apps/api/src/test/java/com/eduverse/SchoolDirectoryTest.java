@@ -1374,9 +1374,9 @@ class SchoolDirectoryTest {
                 insert into school_membership(school_id,subject) values ('%s','homework-tutor'),('%s','homework-family'),('%s','homework-learner');
                 insert into school_role(school_id,id,label) values ('%s','%s','Homework tutor');
                 insert into membership_role values ('%s','homework-tutor','%s');
-                insert into role_permission values ('%s','%s','academics.assignments.manage'),('%s','%s','academics.submissions.read'),
+                insert into role_permission values ('%s','%s','academics.assignments.manage'),('%s','%s','academics.submissions.read'),('%s','%s','academics.submissions.grade'),
                     ('%s','%s','academics.class-staff.manage'),('%s','%s','attendance.read');
-                """.formatted(B,B,B,B,role,B,role,B,role,B,role,B,MANAGER,B,MANAGER));
+                """.formatted(B,B,B,B,role,B,role,B,role,B,role,B,role,B,MANAGER,B,MANAGER));
         }
         try {
             String years=school+"/academic-years";
@@ -1458,6 +1458,27 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$[0].studentName").value("Synthetic Homework Student"))
                 .andExpect(jsonPath("$[0].revision").value(1));
             mvc.perform(get(homework.replace(firstClass,otherClass)+"/"+id+"/submissions").with(tutor)).andExpect(status().isForbidden());
+            String feedback=homework+"/"+id+"/submissions/"+student+"/feedback";
+            String draft=own+"/"+id+"/feedback";
+            String grade="{\"submissionRevision\":1,\"expectedRevision\":0,\"score\":8,\"maxScore\":10,\"comment\":\"Good synthetic work\"}";
+            mvc.perform(put(feedback).with(tutor).contentType(MediaType.APPLICATION_JSON)
+                .content(grade.replace("\"score\":8","\"score\":12"))).andExpect(status().isBadRequest());
+            mvc.perform(put(feedback).with(tutor).contentType(MediaType.APPLICATION_JSON).content(grade))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.published").value(false));
+            mvc.perform(get(draft).with(learner)).andExpect(status().isNotFound());
+            String release="{\"published\":true,\"expectedRevision\":1}";
+            mvc.perform(put(feedback+"/publication").with(tutor).contentType(MediaType.APPLICATION_JSON).content(release))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2));
+            mvc.perform(get(draft).with(learner)).andExpect(status().isOk()).andExpect(jsonPath("$.score").value(8));
+            mvc.perform(get(draft).with(parent)).andExpect(status().isNotFound());
+            mvc.perform(put(submit).with(learner).contentType(MediaType.APPLICATION_JSON)
+                .content(response.replace("expectedRevision\":0","expectedRevision\":1")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2));
+            mvc.perform(get(draft).with(learner)).andExpect(status().isNotFound());
+            mvc.perform(put(feedback+"/publication").with(tutor).contentType(MediaType.APPLICATION_JSON)
+                .content(release.replace("expectedRevision\":1","expectedRevision\":2")))
+                .andExpect(status().isConflict());
+            assertThat(app.queryForObject("select count(*) from homework_feedback",Long.class)).isZero();
             assertThat(app.queryForObject("select count(*) from homework_submission",Long.class)).isZero();
             assertThat(app.queryForObject("select count(*) from class_homework",Long.class)).isZero();
         } finally {

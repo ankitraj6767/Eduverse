@@ -193,6 +193,22 @@ plain-text instructions. It does not open links or show the author, child IDs,
 drafts, or submission actions. Changing school, leaving the screen or locking
 the workspace cancels reads. Refresh hides old rows while checking for updates.
 
+### Student homework and written answers
+
+**My homework** requires an active student linkage verified through
+`GET /api/v1/schools/{schoolId}/my-student` before loading the student's
+own published assignments. The student's submission endpoint reads and
+writes only that student's own answer. Instructions and answers display as
+plain text. Review followed by explicit **Submit answer** issues one PUT
+using revision zero for a first answer, or the last server-reported revision
+for a replacement. A conflict reloads the saved answer for review without
+retrying the write; if the school reports that its local deadline passed,
+the editor closes. An uncertain result must be checked by reopening the
+assignment. No drafts, attachments, author information or generalized
+student data are stored or offered. Navigation, sign-out and backgrounding
+clear the draft and cancel pending requests; a cancelled send may already
+have reached the school.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

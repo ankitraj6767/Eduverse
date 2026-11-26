@@ -1881,6 +1881,92 @@ paths:
               schema: {type: array, items: {$ref: '#/components/schemas/ReviewedHomeworkAnswer'}}
         '403': {description: Submission and class authority required}
         '404': {description: Assignment not found in the selected class}
+  /api/v1/schools/{school}/my-student-homework/{id}/feedback:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readMyReleasedHomeworkFeedback
+      description: Published feedback is visible only on the active student’s current submission revision.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Scoped homework feedback
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HomeworkFeedback'}
+        '404': {description: No current released feedback for this student}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/homework/{id}/submissions/{student}/feedback:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: cls, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readClassHomeworkFeedback
+      description: Requires academics.submissions.read and class authority.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Scoped homework feedback
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HomeworkFeedback'}
+        '403': {description: Submission review and class authority required}
+        '404': {description: No feedback for the selected submission}
+    put:
+      operationId: saveClassHomeworkGrade
+      description: Requires academics.submissions.grade and review authority. Saving feedback leaves it unpublished until explicitly released.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [submissionRevision, expectedRevision, score, maxScore, comment]
+              properties:
+                submissionRevision: {type: integer, minimum: 1, maximum: 9007199254740991}
+                expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
+                score: {type: integer, minimum: 0, maximum: 1000}
+                maxScore: {type: integer, minimum: 1, maximum: 1000}
+                comment: {type: string, maxLength: 2000}
+      responses:
+        '200':
+          description: Scoped homework feedback
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HomeworkFeedback'}
+        '400': {description: Invalid grade or score exceeds maximum}
+        '403': {description: Grading and class authority required}
+        '404': {description: Submission not found in the selected class}
+        '409': {description: Submission or feedback revision changed}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/homework/{id}/submissions/{student}/feedback/publication:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: cls, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: releaseClassHomeworkFeedback
+      description: Releases or withdraws feedback. Release requires the graded submission revision to still be current.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [published, expectedRevision], properties: {published: {type: boolean}, expectedRevision: {type: integer, minimum: 1, maximum: 9007199254740990}}}
+      responses:
+        '200':
+          description: Scoped homework feedback
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HomeworkFeedback'}
+        '403': {description: Grading and class authority required}
+        '404': {description: Feedback not found}
+        '409': {description: Feedback or its submission revision changed}
 components:
   requestBodies:
     RoleMembership:
@@ -1895,6 +1981,17 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    HomeworkFeedback:
+      type: object
+      required: [submissionRevision, score, maxScore, comment, published, revision, gradedAt]
+      properties:
+        submissionRevision: {type: integer, minimum: 1, maximum: 9007199254740991}
+        score: {type: integer, minimum: 0, maximum: 1000}
+        maxScore: {type: integer, minimum: 1, maximum: 1000}
+        comment: {type: string, maxLength: 2000}
+        published: {type: boolean}
+        revision: {type: integer, minimum: 1, maximum: 9007199254740991}
+        gradedAt: {type: string, format: date-time}
     StudentHomework:
       allOf:
         - {$ref: '#/components/schemas/FamilyHomework'}
