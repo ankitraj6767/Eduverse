@@ -2608,6 +2608,7 @@ class SchoolDirectoryTest {
                 .andExpect(status().isConflict());
             verifyTransportScope(school,route,exact,manager,reader);
             verifyTransportSupervisorScope(school,route,manager);
+            verifyTransportTripSnapshots(school,route,exact,manager);
             mvc.perform(put(publication).with(manager).contentType(MediaType.APPLICATION_JSON)
                 .content(release.replace("PUBLISHED","ARCHIVED").replace(":0}",":3}"))).andExpect(status().isOk());
             mvc.perform(get(path).with(reader)).andExpect(status().isNotFound());
@@ -2617,6 +2618,127 @@ class SchoolDirectoryTest {
                 var sql=c.createStatement()) {
                 sql.execute("delete from school_module_setting where school_id='"+B+"' and module_key='transport'");
                 sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission in ('transport.routes.manage','transport.assignments.manage')");
+            }
+        }
+    }
+
+    private void verifyTransportTripSnapshots(String transport,String route,String stop,
+             org.springframework.test.web.servlet.request.RequestPostProcessor manager) throws Exception {
+        String school=transport.substring(0,transport.lastIndexOf("/transport"));
+        var own=jwt().jwt(j->j.subject("fixture-trip-learner"));
+        var guardian=jwt().jwt(j->j.subject("fixture-trip-guardian"));
+        var unscoped=jwt().jwt(j->j.subject("synthetic-transport-supervisor"));
+        UUID year=UUID.randomUUID(), cls=UUID.randomUUID(), learner=UUID.randomUUID();
+        UUID other=UUID.randomUUID(), otherStop=UUID.randomUUID();
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("""
+                insert into role_permission values ('%1$s','%2$s','transport.trips.manage');
+                insert into school_membership(school_id,subject) values ('%1$s','fixture-trip-learner'),('%1$s','fixture-trip-guardian');
+                insert into academic_year(school_id,id,label,starts_on,ends_on) values ('%1$s','%3$s','Synthetic trip year',current_date-4,current_date+80);
+                insert into academic_class(school_id,year_id,id,label,section) values ('%1$s','%3$s','%4$s','Synthetic trip class','A');
+                insert into student(school_id,id,student_number,display_name) values ('%1$s','%5$s','ZZ-TRIP-LEARNER','Synthetic Trip Learner');
+                insert into student_placement(school_id,year_id,student_id,class_id) values ('%1$s','%3$s','%5$s','%4$s');
+                insert into student_account(school_id,student_id,subject) values ('%1$s','%5$s','fixture-trip-learner');
+                insert into guardian_relationship(school_id,student_id,subject) values ('%1$s','%5$s','fixture-trip-guardian');
+                insert into transport_route(school_id,id,code,label,state) values ('%1$s','%6$s','SYN-NEXT','Synthetic reassigned route','PUBLISHED');
+                insert into transport_stop(school_id,route_id,id,position,label,pickup)
+                    values ('%1$s','%6$s','%7$s',1,'Synthetic reassigned stop','09:10');
+                """.formatted(B,MANAGER,year,cls,learner,other,otherStop));
+        }
+        try {
+            var tz=app.queryForObject("select timezone from school where id=?",String.class,B);
+            String today=java.time.LocalDate.now(java.time.ZoneId.of(tz)).toString();
+            mvc.perform(get(school+"/my-transport/trip-window").with(own)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.schoolToday").value(today))
+                .andExpect(jsonPath("$.earliestDay").value(java.time.LocalDate.parse(today).minusDays(31).toString()));
+            mvc.perform(get(school.replace(B.toString(),A.toString())+"/my-transport/trip-window").with(own))
+                .andExpect(status().isForbidden());
+            String assigned=transport+"/students/"+learner+"/assignment";
+            String ownFeed=school+"/my-transport/trips", childFeed=school+"/my-transport/children/"+learner+"/trips";
+            String selection="""
+                {"routeId":"%s","stopId":"%s"}
+                """.formatted(route,stop);
+            String original=id(mvc.perform(post(assigned).with(manager).contentType(MediaType.APPLICATION_JSON).content(selection))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String routeTrips=transport+"/routes/"+route+"/trips", otherTrips=transport+"/routes/"+other+"/trips";
+            String create="""
+                {"serviceOn":"%s","direction":"PICKUP"}
+                """.formatted(today);
+            var record=mvc.perform(post(routeTrips).with(manager).contentType(MediaType.APPLICATION_JSON).content(create))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.state").value("READY")).andReturn();
+            String first=routeTrips+"/"+id(record.getResponse().getContentAsString());
+            mvc.perform(post(routeTrips).with(manager).contentType(MediaType.APPLICATION_JSON).content(create))
+                .andExpect(status().isConflict());
+            mvc.perform(get(first+"/riders").with(unscoped)).andExpect(status().isForbidden());
+            mvc.perform(get(ownFeed).with(own).param("day",today)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            String start="""
+                {"state":"STARTED","expectedRevision":0}
+                """;
+            mvc.perform(put(first+"/state").with(manager).contentType(MediaType.APPLICATION_JSON).content(start)).andExpect(status().isOk());
+            mvc.perform(put(first+"/state").with(manager).contentType(MediaType.APPLICATION_JSON).content(start)).andExpect(status().isConflict());
+            mvc.perform(get(first+"/riders").with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$[0].studentId").value(learner.toString()));
+            mvc.perform(put(first+"/riders/"+learner+"/mark").with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"mark":"BOARDED","expectedRevision":0}
+                    """)).andExpect(status().isOk()).andExpect(jsonPath("$.mark").value("BOARDED"));
+            mvc.perform(put(assigned+"/"+original+"/revoke").with(manager)).andExpect(status().isOk());
+            String newAssignment=id(mvc.perform(post(assigned).with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content(selection.replace(route,other.toString()).replace(stop,otherStop.toString())))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String following=otherTrips+"/"+id(mvc.perform(post(otherTrips).with(manager).contentType(MediaType.APPLICATION_JSON).content(create))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("""
+                    insert into role_permission(school_id,role_id,permission)
+                    select '%1$s',id,'transport.trips.assigned' from school_role where school_id='%1$s' and label='Transport Supervisor';
+                    insert into transport_supervisor_grant(school_id,route_id,subject,id)
+                    values ('%1$s','%2$s','synthetic-transport-supervisor','%3$s');
+                    """.formatted(B,route,UUID.randomUUID()));
+            }
+            mvc.perform(get(transport+"/trip-capabilities").with(unscoped)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.canPlan").value(false)).andExpect(jsonPath("$.schoolToday").value(today));
+            mvc.perform(get(transport+"/trip-routes").with(unscoped)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(route));
+            mvc.perform(get(first+"/riders").with(unscoped)).andExpect(status().isOk());
+            mvc.perform(get(following).with(unscoped)).andExpect(status().isNotFound());
+            mvc.perform(post(routeTrips).with(unscoped).contentType(MediaType.APPLICATION_JSON).content(create))
+                .andExpect(status().isForbidden());
+            mvc.perform(put(following+"/state").with(manager).contentType(MediaType.APPLICATION_JSON).content(start)).andExpect(status().isOk());
+            mvc.perform(get(first+"/riders").with(manager)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].stopLabel").value("Synthetic Stop")).andExpect(jsonPath("$[0].mark").value("BOARDED"));
+            mvc.perform(get(following+"/riders").with(manager)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].stopLabel").value("Synthetic reassigned stop")).andExpect(jsonPath("$[0].mark").value("UNMARKED"));
+            mvc.perform(get(childFeed).with(guardian).param("day",today)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[?(@.stopLabel == 'Synthetic Stop')].scheduledTime").value(org.hamcrest.Matchers.contains("08:05")))
+                .andExpect(jsonPath("$[0].studentId").doesNotExist()).andExpect(jsonPath("$[0].routeId").doesNotExist());
+            mvc.perform(get(childFeed.replace(learner.toString(),UUID.randomUUID().toString())).with(guardian).param("day",today)).andExpect(status().isNotFound());
+            String archive="""
+                {"state":"ARCHIVED","expectedRevision":3}
+                """;
+            mvc.perform(put(transport+"/routes/"+route+"/publication").with(manager).contentType(MediaType.APPLICATION_JSON).content(archive))
+                .andExpect(status().isConflict());
+            String end="""
+                {"state":"ENDED","expectedRevision":1}
+                """;
+            mvc.perform(put(first+"/state").with(manager).contentType(MediaType.APPLICATION_JSON).content(end)).andExpect(status().isOk());
+            mvc.perform(put(following+"/state").with(manager).contentType(MediaType.APPLICATION_JSON).content(end)).andExpect(status().isOk());
+            mvc.perform(put(first+"/riders/"+learner+"/mark").with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"mark":"ABSENT","expectedRevision":1}
+                    """)).andExpect(status().isConflict());
+            mvc.perform(put(assigned+"/"+newAssignment+"/revoke").with(manager)).andExpect(status().isOk());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("update guardian_relationship set revoked_at=now() where school_id='"+B+"' and subject='fixture-trip-guardian'");
+            }
+            mvc.perform(get(childFeed).with(guardian).param("day",today)).andExpect(status().isNotFound());
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission='transport.trips.manage'");
             }
         }
     }
