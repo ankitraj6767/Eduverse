@@ -61,3 +61,37 @@ one return event after retries. The earlier V47 attempt reached service readines
 but timed out; V49 passed in 10.164 seconds. Neither run was the Docker CI
 workflow or a hosted stage deployment. Do not point the fixtures or student
 credential bootstrap at an existing identity realm or database.
+
+## Latest independent transport and browser checks
+
+The optional signed transport API scenario passed with fresh PostgreSQL and five
+genuine Keycloak users on the hardened V54 archive. It proved exact route and
+child boundaries, grant revocation, denied writes, and that reassignment does
+not change a previously recorded stop or mark. This was a signed HTTP test,
+not a mobile-device or full browser-host deployment check.
+
+The full V52 browser attempt on the shared host applied all 52 migrations but
+did not complete within its time limit. Applicant and platform scenarios timed
+out, the auth scenario failed before a detailed reporter record was flushed,
+and registration gave no final result. The earlier single V45 4/4 success must
+not be substituted for current release verification. Repeat a single frozen
+revision on an isolated runner and keep the full result before rollout.
+
+For a local logical recovery rehearsal, an approved Docker-capable runner can
+prestage the [PostgreSQL 17.12 Debian amd64 official image](https://hub.docker.com/layers/library/postgres/17.12-bookworm/images/sha256-c7a16500f728a9c09731e772f228ee7a29615585e8019772f05b620522f62d03)
+at the exact digest shown below. Use a minimal reviewed synthetic fixture
+checkout as your bind source; make it readable by UID 999. Do not mount
+credentials, restore metadata, or any school records.
+
+```sh
+image='docker.io/library/postgres@sha256:c7a16500f728a9c09731e772f228ee7a29615585e8019772f05b620522f62d03'
+docker run --rm --pull=never --network none --read-only \
+  --tmpfs /tmp:rw,mode=1777 --user 999:999 \
+  --mount type=bind,src="$reviewed_synthetic_fixture_checkout",dst=/repo,readonly \
+  -e PG_BINDIR=/usr/lib/postgresql/17/bin --entrypoint /bin/bash "$image" \
+  /repo/scripts/test-recovery.sh
+```
+
+The script previews by default. Do not use the apply flag until that private
+synthetic preview is reviewed. This exact container command has not run on the
+current cloud runner; it lacks Docker and the full PostgreSQL client toolchain.

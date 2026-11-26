@@ -3,10 +3,11 @@ info:
   title: Eduverse formative learning quizzes
   version: 0.1.0
   description: School and class-scoped authoring requires the independent learning.quizzes.manage
-    permission and academics.manage or a current exact class assignment. Learners can submit once
-    per published quiz in a currently accessible published course. Active verified guardians get
-    only the score and total for the exact linked child, never the paper, key or answers. No exam
-    ledger, report card, notification or external data source is used.
+    permission and academics.manage or a current exact class assignment. Learners
+    can submit once per published quiz in a currently accessible published course.
+    Active verified guardians get only the score and total for the exact linked child,
+    never the paper, key or answers. No exam ledger, report card, notification or
+    external data source is used.
 security:
 - bearerAuth: []
 paths:
@@ -186,7 +187,7 @@ paths:
     - $ref: '#/components/parameters/course'
     get:
       operationId: listOwnPublishedQuizzes
-      summary: "List published quizzes for the verified learner\u2019s exact current course"
+      summary: List published quizzes for the verified learner’s exact current course
       parameters:
       - $ref: '#/components/parameters/limit'
       - $ref: '#/components/parameters/after'
@@ -248,8 +249,8 @@ paths:
     - $ref: '#/components/parameters/quiz'
     post:
       operationId: submitOwnQuizAttempt
-      summary: Submit one answer per exact question; identical operation and answers may be retried
-        in any order
+      summary: Submit one answer per exact question; identical operation and answers
+        may be retried in any order
       requestBody:
         required: true
         content:
@@ -269,7 +270,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/LearningQuizScore'
         '200':
-          description: Identical operation ID and answer set replayed without a new attempt
+          description: Identical operation ID and answer set replayed without a new
+            attempt
           headers:
             Cache-Control:
               schema:
@@ -291,7 +293,7 @@ paths:
           $ref: '#/components/responses/Conflict'
     get:
       operationId: readOwnQuizScore
-      summary: "Read the exact learner\u2019s score and total only"
+      summary: Read the exact learner’s score and total only
       responses:
         '200':
           description: Authorized no-store response
@@ -320,7 +322,7 @@ paths:
     - $ref: '#/components/parameters/quiz'
     get:
       operationId: readLinkedChildQuizScore
-      summary: "Read only the exact linked child\u2019s score and total"
+      summary: Read only the exact linked child’s score and total
       responses:
         '200':
           description: Authorized no-store response
@@ -333,6 +335,81 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/LearningQuizScore'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/my-learning/children/{child}/courses/{course}/quiz-scores:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/child'
+    - $ref: '#/components/parameters/course'
+    - $ref: '#/components/parameters/quiz'
+    get:
+      operationId: listLinkedChildQuizScores
+      summary: List only attempted published scores for one exact verified child in
+        one eligible course
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GuardianQuizScore'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      parameters:
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 30
+      - in: query
+        name: after
+        schema:
+          type: string
+          format: uuid
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/learning-courses/{course}/quizzes/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/cls'
+    - $ref: '#/components/parameters/course'
+    get:
+      operationId: readExactClassQuizAuthorCapability
+      summary: Read exact authorized course and class labels without exposing draft
+        questions or answer keys
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffQuizCapability'
         '400':
           $ref: '#/components/responses/Invalid'
         '401':
@@ -462,13 +539,13 @@ components:
             type: string
             minLength: 1
             maxLength: 280
-          description: Ordered single-line plain text with distinct values after trimming and case-insensitive
-            comparison.
+          description: Ordered single-line plain text with distinct values after trimming
+            and case-insensitive comparison.
         correctIndex:
           type: integer
           minimum: 0
           maximum: 5
-          description: "Zero-based index within this exact question\u2019s actual choices."
+          description: Zero-based index within this exact question’s actual choices.
         expectedRevision:
           type: integer
           minimum: 0
@@ -512,13 +589,13 @@ components:
             type: string
             minLength: 1
             maxLength: 280
-          description: Ordered single-line plain text with distinct values after trimming and case-insensitive
-            comparison.
+          description: Ordered single-line plain text with distinct values after trimming
+            and case-insensitive comparison.
         correctIndex:
           type: integer
           minimum: 0
           maximum: 5
-          description: "Zero-based index within this exact question\u2019s actual choices."
+          description: Zero-based index within this exact question’s actual choices.
       additionalProperties: false
     LearnerQuizQuestion:
       type: object
@@ -547,8 +624,8 @@ components:
             type: string
             minLength: 1
             maxLength: 280
-          description: Ordered single-line plain text with distinct values after trimming and case-insensitive
-            comparison.
+          description: Ordered single-line plain text with distinct values after trimming
+            and case-insensitive comparison.
       additionalProperties: false
     StaffQuizPaper:
       type: object
@@ -591,7 +668,7 @@ components:
           type: integer
           minimum: 0
           maximum: 5
-          description: "Zero-based index within this exact question\u2019s actual choices."
+          description: Zero-based index within this exact question’s actual choices.
     SubmitLearningQuiz:
       type: object
       required:
@@ -622,17 +699,63 @@ components:
           minimum: 1
           maximum: 50
       additionalProperties: false
+    GuardianQuizScore:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - title
+      - score
+      - total
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          maxLength: 140
+        score:
+          type: integer
+          minimum: 0
+          maximum: 50
+        total:
+          type: integer
+          minimum: 1
+          maximum: 50
+    StaffQuizCapability:
+      type: object
+      additionalProperties: false
+      required:
+      - courseTitle
+      - courseState
+      - classLabel
+      - section
+      - yearLabel
+      properties:
+        courseTitle:
+          type: string
+        courseState:
+          type: string
+          enum:
+          - DRAFT
+          - PUBLISHED
+        classLabel:
+          type: string
+        section:
+          type: string
+        yearLabel:
+          type: string
   responses:
     Invalid:
-      description: Malformed or out-of-bounds inputs, missing, duplicate or invalid exact question
-        answers.
+      description: Malformed or out-of-bounds inputs, missing, duplicate or invalid
+        exact question answers.
     Unauthenticated:
       description: Missing or invalid authentication.
     Forbidden:
       description: Learning module disabled or staff authoring permission missing.
     NotFound:
-      description: Exact course, quiz, attempt, learner or verified link unavailable within this
-        scope.
+      description: Exact course, quiz, attempt, learner or verified link unavailable
+        within this scope.
     Conflict:
-      description: Stale or frozen revision, empty publication, question limit, or a different operation
-        or payload after an attempt.
+      description: Stale or frozen revision, empty publication, question limit, or
+        a different operation or payload after an attempt.

@@ -37,6 +37,12 @@ class SchoolLearningQuizzes {
     private final LearningQuizService quizzes;
     SchoolLearningQuizzes(LearningQuizService quizzes) { this.quizzes=quizzes; }
 
+    @GetMapping(STAFF+"/capabilities")
+    ResponseEntity<StaffQuizCapability> staffCapability(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID year,@PathVariable UUID cls,@PathVariable UUID course) {
+        return ok(quizzes.staffCapability(SchoolDirectory.subject(jwt),school,year,cls,course));
+    }
+
     @GetMapping(STAFF)
     ResponseEntity<List<LearningQuiz>> staffList(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
         @PathVariable UUID cls,@PathVariable UUID course,@RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,
@@ -94,6 +100,13 @@ class SchoolLearningQuizzes {
         return ok(quizzes.score(SchoolDirectory.subject(jwt),school,null,course,quiz));
     }
 
+    @GetMapping("/my-learning/children/{child}/courses/{course}/quiz-scores")
+    ResponseEntity<List<GuardianQuizScore>> guardianScores(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID child,@PathVariable UUID course,@RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,
+        @RequestParam(required=false) UUID after) {
+        return ok(quizzes.guardianScores(SchoolDirectory.subject(jwt),school,child,course,limit,after));
+    }
+
     @GetMapping(FAMILY)
     ResponseEntity<LearningQuizScore> guardianScore(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
         @PathVariable UUID child,@PathVariable UUID course,@PathVariable UUID quiz) {
@@ -106,11 +119,13 @@ class SchoolLearningQuizzes {
     }
 }
 
+record StaffQuizCapability(String courseTitle,String courseState,String classLabel,String section,String yearLabel) {}
 record LearningQuiz(UUID id,String title,String state,long revision) {}
 record StaffQuizQuestion(UUID id,int position,String prompt,List<String> choices,int correctIndex) {}
 record LearnerQuizQuestion(UUID id,int position,String prompt,List<String> choices) {}
 record StaffQuizPaper(LearningQuiz quiz,List<StaffQuizQuestion> questions) {}
 record LearnerQuizPaper(LearningQuiz quiz,List<LearnerQuizQuestion> questions) {}
+record GuardianQuizScore(UUID id,String title,int score,int total) {}
 record LearningQuizScore(int score,int total) {}
 record QuizSubmissionReceipt(LearningQuizScore summary,boolean created) {}
 record QuizGradingKey(UUID id,int choiceCount,int correctIndex) {}
@@ -286,6 +301,30 @@ class LearningQuizService {
         verifyPlacement(actor,school,course,student);
         return exact(db.sql("select score,total"+ATTEMPT),school,course,quiz).param("student",student)
             .query(LearningQuizScore.class).optional().orElseThrow(LearningQuizService::notFound);
+    }
+
+    @Transactional
+    List<GuardianQuizScore> guardianScores(String actor,UUID school,UUID child,UUID course,int limit,UUID after) {
+        UUID student=memberCourse(actor,school,child,course);
+        var q=course(db.sql("""
+            select q.id,q.title,a.score,a.total from learning_quiz_attempt a
+              join learning_quiz q on q.school_id=a.school_id and q.course_id=a.course_id and q.id=a.quiz_id
+            where a.school_id=:school and a.course_id=:course and a.student_id=:student and q.state='PUBLISHED'
+            """+(after==null?"":" and q.id>:after")+" order by q.id limit :limit"),school,course)
+            .param("student",student).param("limit",limit);
+        if(after!=null) q.param("after",after);
+        return q.query(GuardianQuizScore.class).list();
+    }
+
+    @Transactional
+    StaffQuizCapability staffCapability(String actor,UUID school,UUID year,UUID cls,UUID id) {
+        staffCourse(actor,school,year,cls,id);
+        return course(db.sql("""
+            select c.title as course_title,c.state as course_state,a.label as class_label,a.section,y.label as year_label
+            from learning_course c join academic_class a on a.school_id=c.school_id and a.year_id=c.year_id and a.id=c.class_id
+            join academic_year y on y.school_id=c.school_id and y.id=c.year_id
+            where c.school_id=:school and c.id=:course and c.year_id=:year and c.class_id=:cls
+            """),school,id).param("year",year).param("cls",cls).query(StaffQuizCapability.class).single();
     }
 
     private void staffCourse(String actor,UUID school,UUID year,UUID cls,UUID course) {

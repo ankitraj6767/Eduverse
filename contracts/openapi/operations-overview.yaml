@@ -1,0 +1,230 @@
+openapi: 3.1.0
+info:
+  title: Eduverse school operations overview
+  version: 0.1.0
+  description: >-
+    Default-off, read-only school aggregates. Every request requires an active
+    school membership with effective analytics.overview.read. Each card also
+    needs the existing school-wide read authority described below. No source
+    record, person, classroom, case, copy, route or hostel identifier is returned.
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/schools/{school}/operations/capabilities:
+    parameters:
+      - $ref: '#/components/parameters/School'
+    get:
+      operationId: readSchoolOperationsCapabilities
+      summary: Read aggregate permission availability and school-local attendance boundaries
+      description: No aggregate counts are returned. Disabled or unauthorized requests return 403.
+      responses:
+        '200':
+          description: Authorized analytics capability
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationsCapability'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/schools/{school}/operations/overview:
+    parameters:
+      - $ref: '#/components/parameters/School'
+    get:
+      operationId: readSchoolOperationsOverview
+      summary: Read independently permission-gated aggregate cards
+      parameters:
+        - name: day
+          in: query
+          description: >-
+            School-local attendance day. Defaults to schoolToday. Allowed range
+            is schoolToday minus 30 days through schoolToday inclusive. Only the
+            attendance card uses this historical date; other cards are current.
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Authorized school overview with explicit nulls for hidden cards
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationsOverview'
+        '400':
+          description: Malformed input or attendance day outside the permitted window.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    School:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  headers:
+    NoStore:
+      schema:
+        type: string
+        const: no-store
+  responses:
+    Unauthenticated:
+      description: Missing or invalid authentication.
+    Forbidden:
+      description: Analytics is disabled, the school or membership is inactive, or the effective overview permission is absent.
+  schemas:
+    LocalDay:
+      type: string
+      format: date
+    Count:
+      type: integer
+      format: int64
+      minimum: 0
+    OperationsCapability:
+      type: object
+      additionalProperties: false
+      required: [enabled, schoolToday, earliestAttendanceDay, timezone]
+      properties:
+        enabled:
+          type: boolean
+          const: true
+        schoolToday:
+          $ref: '#/components/schemas/LocalDay'
+        earliestAttendanceDay:
+          $ref: '#/components/schemas/LocalDay'
+        timezone:
+          type: string
+          description: The school's configured timezone.
+    OperationsOverview:
+      type: object
+      additionalProperties: false
+      required: [schoolToday, earliestAttendanceDay, attendanceDay, timezone, learners, attendance, admissions, libraryInventory, circulation, transport, hostel]
+      properties:
+        schoolToday:
+          $ref: '#/components/schemas/LocalDay'
+        earliestAttendanceDay:
+          $ref: '#/components/schemas/LocalDay'
+        attendanceDay:
+          $ref: '#/components/schemas/LocalDay'
+        timezone:
+          type: string
+        learners:
+          description: Requires both students.read and academics.read.
+          oneOf:
+            - $ref: '#/components/schemas/Learners'
+            - type: 'null'
+        attendance:
+          description: Requires explicit attendance.read and school-wide academics.read or academics.manage. Exact class access alone is insufficient.
+          oneOf:
+            - $ref: '#/components/schemas/Attendance'
+            - type: 'null'
+        admissions:
+          description: Requires admissions.read.
+          oneOf:
+            - $ref: '#/components/schemas/Admissions'
+            - type: 'null'
+        libraryInventory:
+          description: Requires library.read or library.manage; does not inherit circulation permission.
+          oneOf:
+            - $ref: '#/components/schemas/LibraryInventory'
+            - type: 'null'
+        circulation:
+          description: Requires library.loans.read or library.loans.manage; does not inherit inventory permission.
+          oneOf:
+            - $ref: '#/components/schemas/Circulation'
+            - type: 'null'
+        transport:
+          description: Requires school-wide transport.routes.read or transport.routes.manage; does not inherit exact route grants.
+          oneOf:
+            - $ref: '#/components/schemas/Transport'
+            - type: 'null'
+        hostel:
+          description: Requires hostel.inventory.read; manage-only permission is not enough.
+          oneOf:
+            - $ref: '#/components/schemas/Hostel'
+            - type: 'null'
+    Learners:
+      type: object
+      additionalProperties: false
+      required: [rostered, placedToday]
+      properties:
+        rostered:
+          $ref: '#/components/schemas/Count'
+          description: Current student directory rows, including unplaced learners.
+        placedToday:
+          $ref: '#/components/schemas/Count'
+          description: Distinct students with a placement in an academic year covering schoolToday.
+    Attendance:
+      type: object
+      additionalProperties: false
+      required: [marked, present, late, absent, excused]
+      description: Counts of recorded attendance marks, not distinct students or estimates for unmarked students.
+      properties:
+        marked:
+          $ref: '#/components/schemas/Count'
+        present:
+          $ref: '#/components/schemas/Count'
+        late:
+          $ref: '#/components/schemas/Count'
+        absent:
+          $ref: '#/components/schemas/Count'
+        excused:
+          $ref: '#/components/schemas/Count'
+    Admissions:
+      type: object
+      additionalProperties: false
+      required: [cases]
+      properties:
+        cases:
+          $ref: '#/components/schemas/Count'
+          description: All current case records across stages.
+    LibraryInventory:
+      type: object
+      additionalProperties: false
+      required: [publishedTitles, physicalCopies]
+      properties:
+        publishedTitles:
+          $ref: '#/components/schemas/Count'
+        physicalCopies:
+          $ref: '#/components/schemas/Count'
+          description: Active physical copies of published titles, including copies on loan.
+    Circulation:
+      type: object
+      additionalProperties: false
+      required: [openLoans, overdueToday]
+      properties:
+        openLoans:
+          $ref: '#/components/schemas/Count'
+        overdueToday:
+          $ref: '#/components/schemas/Count'
+          description: Loans not yet returned and due before schoolToday, not those due today.
+    Transport:
+      type: object
+      additionalProperties: false
+      required: [publishedRoutes]
+      properties:
+        publishedRoutes:
+          $ref: '#/components/schemas/Count'
+    Hostel:
+      type: object
+      additionalProperties: false
+      required: [activeBeds]
+      properties:
+        activeBeds:
+          $ref: '#/components/schemas/Count'
+          description: Inventory beds active within an active room and building, not occupancy or availability.

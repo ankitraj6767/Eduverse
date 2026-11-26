@@ -98,6 +98,10 @@ class LearningQuizAccessTest {
         mvc.perform(get(STAFF)).andExpect(status().isUnauthorized());
         request(get(STAFF),AUTHOR,null).andExpect(status().isForbidden());
         execute("insert into school_module_setting(school_id,module_key,enabled,revision) values ('"+SCHOOL+"','learning',true,1)");
+        request(get(STAFF+"/capabilities"),AUTHOR,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.courseTitle").isString()).andExpect(jsonPath("$.classLabel").isString())
+            .andExpect(jsonPath("$.questions").doesNotExist());
+        request(get(STAFF+"/capabilities"),LIMITED,null).andExpect(status().isForbidden());
         request(get(STAFF),LIMITED,null).andExpect(status().isForbidden());
         request(get(STAFF.replace(CLASS.toString(),OTHER_CLASS.toString())),AUTHOR,null).andExpect(status().isForbidden());
         request(get(STAFF.replace(CLASS.toString(),OTHER_CLASS.toString())),ADMIN,null).andExpect(status().isNotFound());
@@ -131,6 +135,8 @@ class LearningQuizAccessTest {
 
         String attempt=member+"/attempt", one=answer(first,1), two=answer(second,1);
         String family=ROOT+"/my-learning/children/"+STUDENT+"/courses/"+COURSE+"/quizzes/"+quiz+"/score";
+        String familyList=ROOT+"/my-learning/children/"+STUDENT+"/courses/"+COURSE+"/quiz-scores";
+        assertThat(parse(request(get(familyList),GUARDIAN,null).andExpect(status().isOk())).size()).isZero();
         request(get(family),GUARDIAN,null).andExpect(status().isNotFound());
         UUID operation=UUID.randomUUID();
         request(post(attempt),GUARDIAN,submission(operation,one,two)).andExpect(status().isNotFound());
@@ -143,12 +149,19 @@ class LearningQuizAccessTest {
         request(post(attempt),STUDENT_ACTOR,submission(operation,one,answer(second,0))).andExpect(status().isConflict());
         request(post(attempt),STUDENT_ACTOR,submission(UUID.randomUUID(),one,two)).andExpect(status().isConflict());
 
+        JsonNode listed=parse(request(get(familyList),GUARDIAN,null).andExpect(status().isOk()));
+        assertThat(listed.size()).isEqualTo(1);
+        assertThat(listed.get(0).get("id").asText()).isEqualTo(quiz.toString());
+        assertThat(listed.get(0).has("correctIndex")).isFalse();
+        assertThat(listed.get(0).has("questions")).isFalse();
+        assertThat(parse(request(get(familyList).param("after",quiz.toString()),GUARDIAN,null).andExpect(status().isOk())).size()).isZero();
         JsonNode score=parse(request(get(family),GUARDIAN,null).andExpect(status().isOk()));
         assertThat(score.size()).isEqualTo(2);
         assertThat(score.get("score").intValue()).isEqualTo(1);
         assertThat(score.get("total").intValue()).isEqualTo(2);
         request(get(family.replace(STUDENT.toString(),OTHER_STUDENT.toString())),GUARDIAN,null).andExpect(status().isNotFound());
         execute("update guardian_relationship set revoked_at=clock_timestamp() where school_id='"+SCHOOL+"' and subject='"+GUARDIAN+"'");
+        request(get(familyList),GUARDIAN,null).andExpect(status().isNotFound());
         request(get(family),GUARDIAN,null).andExpect(status().isNotFound());
         execute("delete from class_staff where school_id='"+SCHOOL+"' and subject='"+AUTHOR+"'");
         request(get(staff),AUTHOR,null).andExpect(status().isForbidden());
