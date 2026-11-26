@@ -55,6 +55,16 @@ class SchoolLearning {
         @PathVariable UUID cls,@PathVariable UUID course,@Valid @RequestBody NewLearningLesson body) {
         return result(HttpStatus.CREATED,learning.append(SchoolDirectory.subject(jwt),school,year,cls,course,body));
     }
+    @PutMapping(STAFF+"/{course}/draft")
+    ResponseEntity<LearningCourse> editCourse(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+        @PathVariable UUID cls,@PathVariable UUID course,@Valid @RequestBody EditLearningCourse body) {
+        return result(HttpStatus.OK,learning.editCourse(SchoolDirectory.subject(jwt),school,year,cls,course,body));
+    }
+    @PutMapping(STAFF+"/{course}/lessons/{lesson}")
+    ResponseEntity<LearningLesson> editLesson(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+        @PathVariable UUID cls,@PathVariable UUID course,@PathVariable UUID lesson,@Valid @RequestBody NewLearningLesson body) {
+        return result(HttpStatus.OK,learning.editLesson(SchoolDirectory.subject(jwt),school,year,cls,course,lesson,body));
+    }
     @PutMapping(STAFF+"/{course}/publication")
     ResponseEntity<LearningCourse> release(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
         @PathVariable UUID cls,@PathVariable UUID course,@Valid @RequestBody LearningPublication body) {
@@ -83,6 +93,8 @@ record LearningCourse(UUID id,UUID subjectId,String subjectLabel,String title,St
 record LearningCourseDetail(LearningCourse course,List<LearningLesson> lessons) {}
 record LearningLesson(UUID id,int position,String title,String body) {}
 record NewLearningCourse(@NotNull UUID subjectId,@NotBlank @Size(max=140) String title,@NotBlank @Size(max=1200) String summary) {}
+record EditLearningCourse(@NotBlank @Size(max=140) String title,@NotBlank @Size(max=1200) String summary,
+                          @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
 record NewLearningLesson(@NotBlank @Size(max=140) String title,@NotBlank @Size(max=18000) String body,
                          @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
 enum LearningTransition { PUBLISHED, ARCHIVED }
@@ -170,10 +182,7 @@ class SchoolLearningService {
     }
     @Transactional
     LearningLesson append(String actor,UUID school,UUID year,UUID cls,UUID course,NewLearningLesson body) {
-        access(actor,school,year,cls,true);
-        var current=find(school,year,cls,course,true,true);
-        schools.require(actor,school,MANAGE);
-        if(!current.state().equals("DRAFT")||current.revision()!=body.expectedRevision()) throw conflict();
+        requireDraft(actor,school,year,cls,course,body.expectedRevision());
         int position=db.sql("select coalesce(max(position),0)+1 from learning_lesson where school_id=:school and course_id=:id")
             .param("school",school).param("id",course).query(Integer.class).single();
         if(position>200) throw conflict();
@@ -184,16 +193,49 @@ class SchoolLearningService {
             values(:school,:course,:id,:position,:title,:body)
             """).param("school",school).param("course",course).param("id",lesson).param("position",position)
             .param("title",saved.title()).param("body",saved.body()).update();
-        db.sql("update learning_course set revision=revision+1 where school_id=:school and id=:course")
-            .param("school",school).param("course",course).update();
+        bump(school,course);
         audit(actor,school,course,lesson,"learning.lesson.created");
         return saved;
+    }
+    @Transactional
+    LearningCourse editCourse(String actor,UUID school,UUID year,UUID cls,UUID course,EditLearningCourse body) {
+        requireDraft(actor,school,year,cls,course,body.expectedRevision());
+        db.sql("""
+            update learning_course set title=:title,summary=:summary,revision=revision+1
+            where school_id=:school and id=:course
+            """).param("school",school).param("course",course).param("title",text(body.title(),false))
+            .param("summary",text(body.summary(),true)).update();
+        audit(actor,school,cls,course,"learning.course.updated");
+        return find(school,year,cls,course,true,false);
+    }
+    @Transactional
+    LearningLesson editLesson(String actor,UUID school,UUID year,UUID cls,UUID course,UUID lesson,NewLearningLesson body) {
+        requireDraft(actor,school,year,cls,course,body.expectedRevision());
+        var updated=db.sql("""
+            update learning_lesson set title=:title,body=:body where school_id=:school and course_id=:course and id=:lesson
+            returning id,position,title,body
+            """).param("school",school).param("course",course).param("lesson",lesson)
+            .param("title",text(body.title(),false)).param("body",text(body.body(),true))
+            .query(LearningLesson.class).optional().orElseThrow(SchoolLearningService::notFound);
+        bump(school,course);
+        audit(actor,school,course,lesson,"learning.lesson.updated");
+        return updated;
+    }
+    private void requireDraft(String actor,UUID school,UUID year,UUID cls,UUID course,long expected) {
+        access(actor,school,year,cls,true);
+        var current=find(school,year,cls,course,true,true);
+        access(actor,school,year,cls,true);
+        if(!current.state().equals("DRAFT")||current.revision()!=expected) throw conflict();
+    }
+    private void bump(UUID school,UUID course) {
+        db.sql("update learning_course set revision=revision+1 where school_id=:school and id=:course")
+            .param("school",school).param("course",course).update();
     }
     @Transactional
     LearningCourse transition(String actor,UUID school,UUID year,UUID cls,UUID course,LearningPublication body) {
         access(actor,school,year,cls,true);
         var current=find(school,year,cls,course,true,true);
-        schools.require(actor,school,MANAGE);
+        access(actor,school,year,cls,true);
         if(current.revision()!=body.expectedRevision()) throw conflict();
         boolean publishing=body.state()==LearningTransition.PUBLISHED;
         if(publishing?!current.state().equals("DRAFT"):!current.state().equals("PUBLISHED")) throw conflict();
@@ -243,7 +285,7 @@ class SchoolLearningService {
         if(child!=null) query.param("child",child);
         return query;
     }
-    private void scope(UUID school) {
+    void scope(UUID school) {
         schools.scope(school);
         SchoolModuleService.lock(db,school,"learning",true);
         if(!enabled(school)) throw forbidden();

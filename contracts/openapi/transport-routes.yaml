@@ -1,0 +1,539 @@
+openapi: 3.1.0
+info:
+  title: Eduverse school transport route plans
+  version: 0.1.0
+  description: Optional, default-off private route planning for authorized staff.
+    Stores no student assignments, personal routes, vehicle positions or live GPS.
+paths:
+  /api/v1/schools/{school}/transport/route-capabilities:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readTransportRouteCapabilities
+      summary: Read route permissions and school-local time zone
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransportRouteCapabilities'
+        '400':
+          description: Invalid input or time
+        '401':
+          description: Missing authentication
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact route or stop not visible
+  /api/v1/schools/{school}/transport/routes:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: listTransportRoutes
+      summary: List visible private transport routes
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TransportRoute'
+        '400':
+          description: Invalid input or time
+        '401':
+          description: Missing authentication
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact route or stop not visible
+      parameters:
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 40
+      - in: query
+        name: after
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: createTransportRoute
+      summary: Create a private route draft
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransportRoute'
+        '400':
+          description: Invalid input or time
+        '401':
+          description: Missing authentication
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact route or stop not visible
+        '409':
+          description: Stale revision, duplicate code or frozen route
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewTransportRoute'
+  /api/v1/schools/{school}/transport/routes/{route}:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - in: path
+      name: route
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readTransportRoute
+      summary: Read an exact authorized route’s ordered stops
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransportRouteDetail'
+        '400':
+          description: Invalid input or time
+        '401':
+          description: Missing authentication
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact route or stop not visible
+  /api/v1/schools/{school}/transport/routes/{route}/draft:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - in: path
+      name: route
+      required: true
+      schema:
+        type: string
+        format: uuid
+    put:
+      operationId: renameDraftTransportRoute
+      summary: Rename an exact route draft revision
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransportRoute'
+        '400':
+          description: Invalid input or time
+        '401':
+          description: Missing authentication
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact route or stop not visible
+        '409':
+          description: Stale revision, duplicate code or frozen route
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RenameTransportRoute'
+  /api/v1/schools/{school}/transport/routes/{route}/stops:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - in: path
+      name: route
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      operationId: appendTransportRouteStop
+      summary: Append a scheduled stop to an exact route draft revision
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransportStop'
+        '400':
+          description: Invalid input or time
+        '401':
+          description: Missing authentication
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact route or stop not visible
+        '409':
+          description: Stale revision, duplicate code or frozen route
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveTransportStop'
+  /api/v1/schools/{school}/transport/routes/{route}/stops/{stop}:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - in: path
+      name: route
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - in: path
+      name: stop
+      required: true
+      schema:
+        type: string
+        format: uuid
+    put:
+      operationId: editTransportRouteStop
+      summary: Edit one exact draft stop without changing its order
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransportStop'
+        '400':
+          description: Invalid input or time
+        '401':
+          description: Missing authentication
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact route or stop not visible
+        '409':
+          description: Stale revision, duplicate code or frozen route
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveTransportStop'
+  /api/v1/schools/{school}/transport/routes/{route}/publication:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - in: path
+      name: route
+      required: true
+      schema:
+        type: string
+        format: uuid
+    put:
+      operationId: transitionTransportRoute
+      summary: Publish a non-empty draft or archive the exact published revision
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransportRoute'
+        '400':
+          description: Invalid input or time
+        '401':
+          description: Missing authentication
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact route or stop not visible
+        '409':
+          description: Stale revision, duplicate code or frozen route
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransportPublication'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    TransportRoute:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - code
+      - label
+      - state
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          pattern: ^[A-Z0-9][A-Z0-9_-]{0,29}$
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        state:
+          type: string
+          enum:
+          - DRAFT
+          - PUBLISHED
+          - ARCHIVED
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+    TransportStop:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - position
+      - label
+      - pickup
+      - dropOff
+      properties:
+        id:
+          type: string
+          format: uuid
+        position:
+          type: integer
+          minimum: 1
+          maximum: 80
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        pickup:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+        dropOff:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+    TransportRouteDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - route
+      - stops
+      properties:
+        route:
+          $ref: '#/components/schemas/TransportRoute'
+        stops:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransportStop'
+    TransportRouteCapabilities:
+      type: object
+      additionalProperties: false
+      required:
+      - canRead
+      - canManage
+      - timezone
+      properties:
+        canRead:
+          type: boolean
+        canManage:
+          type: boolean
+        timezone:
+          type: string
+          description: IANA timezone of local schedule times
+    NewTransportRoute:
+      type: object
+      additionalProperties: false
+      required:
+      - code
+      - label
+      properties:
+        code:
+          type: string
+          pattern: ^[A-Za-z0-9][A-Za-z0-9_-]{0,29}$
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+    RenameTransportRoute:
+      type: object
+      additionalProperties: false
+      required:
+      - label
+      - expectedRevision
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+    SaveTransportStop:
+      type: object
+      additionalProperties: false
+      required:
+      - label
+      - expectedRevision
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        pickup:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+        dropOff:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+      anyOf:
+      - required:
+        - pickup
+        properties:
+          pickup:
+            type: string
+      - required:
+        - dropOff
+        properties:
+          dropOff:
+            type: string
+    TransportPublication:
+      type: object
+      additionalProperties: false
+      required:
+      - state
+      - expectedRevision
+      properties:
+        state:
+          type: string
+          enum:
+          - PUBLISHED
+          - ARCHIVED
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990

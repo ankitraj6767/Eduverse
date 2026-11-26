@@ -2460,30 +2460,103 @@ class SchoolDirectoryTest {
     }
 
     @Test
+    void transportRoutePlansStayPrivateAndFreezePublishedSchedules() throws Exception {
+        var manager=jwt().jwt(j->j.subject("academics-manager"));
+        var reader=jwt().jwt(j->j.subject("transport-route-reader"));
+        var elsewhere=jwt().jwt(j->j.subject("writer"));
+        String school="/api/v1/schools/"+B+"/transport", routes=school+"/routes";
+        mvc.perform(get(routes).with(manager)).andExpect(status().isForbidden());
+        UUID role=UUID.randomUUID();
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("""
+                insert into role_permission values ('%1$s','%2$s','transport.routes.manage');
+                insert into school_module_setting(school_id,module_key,enabled,revision) values ('%1$s','transport',true,1);
+                insert into school_membership(school_id,subject) values ('%1$s','transport-route-reader');
+                insert into school_role(school_id,id,label) values ('%1$s','%3$s','Synthetic Transport Reader');
+                insert into role_permission values ('%1$s','%3$s','transport.routes.read');
+                insert into membership_role values ('%1$s','transport-route-reader','%3$s');
+                """.formatted(B,MANAGER,role));
+        }
+        try {
+            mvc.perform(get(school+"/route-capabilities").with(reader)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.canManage").value(false)).andExpect(jsonPath("$.timezone").isString());
+            mvc.perform(get(routes).with(elsewhere)).andExpect(status().isForbidden());
+            mvc.perform(get(routes.replace(B.toString(),A.toString())).with(manager)).andExpect(status().isForbidden());
+            String create="{\"code\":\"test-bus42\",\"label\":\"Synthetic Bus Route\"}";
+            mvc.perform(post(routes).with(reader).contentType(MediaType.APPLICATION_JSON).content(create)).andExpect(status().isForbidden());
+            String route=id(mvc.perform(post(routes).with(manager).contentType(MediaType.APPLICATION_JSON).content(create))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.code").value("TEST-BUS42"))
+                .andReturn().getResponse().getContentAsString());
+            mvc.perform(post(routes).with(manager).contentType(MediaType.APPLICATION_JSON).content(create.replace("test-bus42","TEST-BUS42")))
+                .andExpect(status().isConflict());
+            String path=routes+"/"+route, publication=path+"/publication", stops=path+"/stops";
+            mvc.perform(get(path).with(reader)).andExpect(status().isNotFound());
+            mvc.perform(get(routes).with(reader)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            String release="{\"state\":\"PUBLISHED\",\"expectedRevision\":0}";
+            mvc.perform(put(publication).with(manager).contentType(MediaType.APPLICATION_JSON).content(release))
+                .andExpect(status().isConflict());
+            String stop="{\"label\":\"Synthetic Stop\",\"pickup\":\"07:45\",\"expectedRevision\":0}";
+            mvc.perform(post(stops).with(manager).contentType(MediaType.APPLICATION_JSON).content(stop.replace("07:45","24:00")))
+                .andExpect(status().isBadRequest());
+            String exact=id(mvc.perform(post(stops).with(manager).contentType(MediaType.APPLICATION_JSON).content(stop))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.position").value(1))
+                .andReturn().getResponse().getContentAsString());
+            mvc.perform(post(stops).with(manager).contentType(MediaType.APPLICATION_JSON).content(stop))
+                .andExpect(status().isConflict());
+            mvc.perform(put(stops+"/"+exact).with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content(stop.replace("07:45","08:05").replace(":0}",":1}")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.pickup").value("08:05"));
+            mvc.perform(put(publication).with(manager).contentType(MediaType.APPLICATION_JSON).content(release.replace(":0}",":2}")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(3));
+            mvc.perform(get(path).with(reader)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.stops[0].pickup").value("08:05")).andExpect(jsonPath("$.stops[0].studentId").doesNotExist())
+                .andExpect(jsonPath("$.stops[0].coordinates").doesNotExist());
+            mvc.perform(post(stops).with(manager).contentType(MediaType.APPLICATION_JSON).content(stop.replace(":0}",":3}")))
+                .andExpect(status().isConflict());
+            mvc.perform(put(publication).with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content(release.replace("PUBLISHED","ARCHIVED").replace(":0}",":3}"))).andExpect(status().isOk());
+            mvc.perform(get(path).with(reader)).andExpect(status().isNotFound());
+            mvc.perform(get(path).with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.route.state").value("ARCHIVED"));
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("delete from school_module_setting where school_id='"+B+"' and module_key='transport'");
+                sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission='transport.routes.manage'");
+            }
+        }
+    }
+
+    @Test
     void learningCoursesKeepDraftsAndOtherCohortsPrivate() throws Exception {
         var manager=jwt().jwt(j->j.subject("academics-manager"));
         var own=jwt().jwt(j->j.subject("learning-learner"));
         var guardian=jwt().jwt(j->j.subject("learning-guardian"));
+        var teacher=jwt().jwt(j->j.subject("learning-teacher"));
         var outsider=jwt().jwt(j->j.subject("writer"));
         String school="/api/v1/schools/"+B, years=school+"/academic-years", mine=school+"/my-learning/courses";
         mvc.perform(get(mine).with(own)).andExpect(status().isForbidden());
         UUID year=UUID.randomUUID(), cls=UUID.randomUUID(), other=UUID.randomUUID(),
-            subject=UUID.randomUUID(), student=UUID.randomUUID();
+            subject=UUID.randomUUID(), student=UUID.randomUUID(), authorRole=UUID.randomUUID();
         try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
             var sql=c.createStatement()) {
             sql.execute("""
                 insert into role_permission values ('%1$s','%2$s','learning.courses.read'),('%1$s','%2$s','learning.courses.manage');
                 insert into school_module_setting(school_id,module_key,enabled,revision) values ('%1$s','learning',true,1);
-                insert into school_membership(school_id,subject) values ('%1$s','learning-learner'),('%1$s','learning-guardian');
+                insert into school_membership(school_id,subject) values ('%1$s','learning-learner'),('%1$s','learning-guardian'),('%1$s','learning-teacher');
                 insert into academic_year(school_id,id,label,starts_on,ends_on) values ('%1$s','%3$s','Synthetic learning year',current_date-5,current_date+90);
                 insert into academic_class(school_id,year_id,id,label,section) values
                   ('%1$s','%3$s','%4$s','Synthetic learning cohort','A'), ('%1$s','%3$s','%5$s','Synthetic other cohort','B');
+                insert into school_role(school_id,id,label) values ('%1$s','%8$s','Synthetic Learning Author');
+                insert into role_permission values ('%1$s','%8$s','learning.courses.manage');
+                insert into membership_role(school_id,subject,role_id) values ('%1$s','learning-teacher','%8$s');
+                insert into class_staff values ('%1$s','%3$s','%4$s','learning-teacher',false);
                 insert into academic_subject(school_id,year_id,id,code,label) values ('%1$s','%3$s','%6$s','LMS01','Synthetic learning subject');
                 insert into student(school_id,id,student_number,display_name) values ('%1$s','%7$s','ZZ-LEARNING-STUDENT','Synthetic Learning Learner');
                 insert into student_placement(school_id,year_id,student_id,class_id) values ('%1$s','%3$s','%7$s','%4$s');
                 insert into student_account(school_id,student_id,subject) values ('%1$s','%7$s','learning-learner');
                 insert into guardian_relationship(school_id,student_id,subject) values ('%1$s','%7$s','learning-guardian');
-                """.formatted(B,MANAGER,year,cls,other,subject,student));
+                """.formatted(B,MANAGER,year,cls,other,subject,student,authorRole));
         }
         try {
             mvc.perform(get(school+"/my-learning/capabilities").with(own)).andExpect(status().isOk())
@@ -2502,9 +2575,10 @@ class SchoolDirectoryTest {
                 {"subjectId":"%s","title":"Synthetic course","summary":"School-scoped plain text"}
                 """.formatted(subject);
             mvc.perform(post(base).with(own).contentType(MediaType.APPLICATION_JSON).content(create)).andExpect(status().isForbidden());
+            mvc.perform(post(otherBase).with(teacher).contentType(MediaType.APPLICATION_JSON).content(create)).andExpect(status().isForbidden());
             mvc.perform(post(base).with(manager).contentType(MediaType.APPLICATION_JSON).content(create.replace(subject.toString(),UUID.randomUUID().toString())))
                 .andExpect(status().isNotFound());
-            String id=id(mvc.perform(post(base).with(manager).contentType(MediaType.APPLICATION_JSON).content(create))
+            String id=id(mvc.perform(post(base).with(teacher).contentType(MediaType.APPLICATION_JSON).content(create))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.state").value("DRAFT")).andReturn().getResponse().getContentAsString());
             mvc.perform(get(base+"/"+id).with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.lessons.length()").value(0));
             mvc.perform(get(otherBase+"/"+id).with(manager)).andExpect(status().isNotFound());
@@ -2516,21 +2590,54 @@ class SchoolDirectoryTest {
             mvc.perform(put(release).with(manager).contentType(MediaType.APPLICATION_JSON).content("{\"state\":\"PUBLISHED\",\"expectedRevision\":0}"))
                 .andExpect(status().isConflict());
             String lesson="{\"title\":\"Synthetic Lesson\",\"body\":\"Observe and record.\",\"expectedRevision\":0}";
-            mvc.perform(post(base+"/"+id+"/lessons").with(manager).contentType(MediaType.APPLICATION_JSON).content(lesson))
-                .andExpect(status().isCreated()).andExpect(jsonPath("$.position").value(1));
+            String lessonId=id(mvc.perform(post(base+"/"+id+"/lessons").with(manager).contentType(MediaType.APPLICATION_JSON).content(lesson))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.position").value(1)).andReturn().getResponse().getContentAsString());
             mvc.perform(post(base+"/"+id+"/lessons").with(manager).contentType(MediaType.APPLICATION_JSON).content(lesson))
                 .andExpect(status().isConflict());
-            mvc.perform(put(release).with(manager).contentType(MediaType.APPLICATION_JSON).content("{\"state\":\"PUBLISHED\",\"expectedRevision\":1}"))
+            String draft="{\"title\":\"Edited Course\",\"summary\":\"Revised draft.\",\"expectedRevision\":1}";
+            mvc.perform(put(base+"/"+id+"/draft").with(teacher).contentType(MediaType.APPLICATION_JSON).content(draft))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2));
+            mvc.perform(put(base+"/"+id+"/draft").with(manager).contentType(MediaType.APPLICATION_JSON).content(draft))
+                .andExpect(status().isConflict());
+            String edit=lesson.replace("Synthetic Lesson","Revised Lesson").replace(":0",":2");
+            mvc.perform(put(base+"/"+id+"/lessons/"+lessonId).with(manager).contentType(MediaType.APPLICATION_JSON).content(edit))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.title").value("Revised Lesson"))
+                .andExpect(jsonPath("$.position").value(1));
+            mvc.perform(put(release).with(manager).contentType(MediaType.APPLICATION_JSON).content("{\"state\":\"PUBLISHED\",\"expectedRevision\":3}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("PUBLISHED"));
             mvc.perform(get(mine+"/"+id).with(own)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
                 .andExpect(jsonPath("$.lessons[0].body").value("Observe and record."));
             mvc.perform(get(child).with(guardian)).andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(id));
+            String progress=mine+"/"+id+"/progress", childProgress=child+"/"+id+"/progress";
+            String completion=mine+"/"+id+"/lessons/"+lessonId+"/completion";
+            mvc.perform(get(progress).with(own)).andExpect(status().isOk()).andExpect(jsonPath("$.lessonCount").value(1))
+                .andExpect(jsonPath("$.completed.length()").value(0));
+            mvc.perform(put(completion).with(guardian)).andExpect(status().isNotFound());
+            mvc.perform(put(completion.replace(lessonId,UUID.randomUUID().toString())).with(own)).andExpect(status().isNotFound());
+            var first=mvc.perform(put(completion).with(own)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.lessonId").value(lessonId)).andExpect(jsonPath("$.studentId").doesNotExist())
+                .andReturn().getResponse().getContentAsString();
+            mvc.perform(put(completion).with(own)).andExpect(status().isOk()).andExpect(content().json(first));
+            mvc.perform(get(childProgress).with(guardian)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.completed[0].lessonId").value(lessonId));
+            mvc.perform(get(childProgress.replace(student.toString(),UUID.randomUUID().toString())).with(guardian)).andExpect(status().isNotFound());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement();
+                var rows=sql.executeQuery("select count(*) from audit_event where action='learning.lesson.completed' and resource_id='"+lessonId+"'")) {
+                rows.next(); assertThat(rows.getLong(1)).isEqualTo(1);
+                sql.execute("update guardian_relationship set revoked_at=now() where school_id='"+B+"' and subject='learning-guardian'");
+            }
+            mvc.perform(get(childProgress).with(guardian)).andExpect(status().isNotFound());
             mvc.perform(get(mine).with(guardian)).andExpect(status().isNotFound());
-            mvc.perform(post(base+"/"+id+"/lessons").with(manager).contentType(MediaType.APPLICATION_JSON).content(lesson.replace(":0",":2")))
+            mvc.perform(post(base+"/"+id+"/lessons").with(manager).contentType(MediaType.APPLICATION_JSON).content(lesson.replace(":0",":4")))
                 .andExpect(status().isConflict());
-            mvc.perform(put(release).with(manager).contentType(MediaType.APPLICATION_JSON).content("{\"state\":\"ARCHIVED\",\"expectedRevision\":2}"))
+            mvc.perform(put(base+"/"+id+"/lessons/"+lessonId).with(manager).contentType(MediaType.APPLICATION_JSON).content(edit.replace(":2",":4")))
+                .andExpect(status().isConflict());
+            mvc.perform(put(release).with(manager).contentType(MediaType.APPLICATION_JSON).content("{\"state\":\"ARCHIVED\",\"expectedRevision\":4}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("ARCHIVED"));
             mvc.perform(get(mine+"/"+id).with(own)).andExpect(status().isNotFound());
+            mvc.perform(get(progress).with(own)).andExpect(status().isNotFound());
+            mvc.perform(put(completion).with(own)).andExpect(status().isNotFound());
             mvc.perform(get(child+"/"+id).with(guardian)).andExpect(status().isNotFound());
         } finally {
             try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
