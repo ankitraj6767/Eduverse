@@ -4,10 +4,13 @@ import { notFound, redirect } from 'next/navigation';
 import { AUDIT_EVENTS_READ } from '../../../lib/school-audit-contracts';
 import { ApiError, DIRECTORY_LIMIT, memberships, students } from '../../../lib/api';
 import { sessionToken } from '../../../lib/auth';
+import { memberLearningEnabled } from '../../../lib/member-learning-api';
 import { memberLibraryAvailable } from '../../../lib/member-library-api';
 import { LIBRARY_MANAGE, LIBRARY_READ } from '../../../lib/staff-library-contracts';
 import { libraryLoanCapabilities } from '../../../lib/library-circulation-api';
 import { LIBRARY_LOANS_MANAGE, LIBRARY_LOANS_READ } from '../../../lib/library-circulation-contracts';
+import { schoolLearningCapability } from '../../../lib/learning-staff-api';
+import { LEARNING_MANAGE, LEARNING_READ } from '../../../lib/learning-staff-contracts';
 import { ownStudent } from '../../../lib/student-homework-api';
 import { assignedClasses } from '../../../lib/assigned-class-api';
 import { linkedChildren } from '../../../lib/guardian-api';
@@ -51,7 +54,10 @@ export default async function Directory({ params, searchParams }: {
     linkedChildren(token, school.id, undefined, 1).then((items) => items.length > 0).catch(() => false),
     ownStudent(token, school.id).then(() => true).catch(() => false),
   ]);
+  const hasMemberLearning = (hasChildren || hasOwnStudent) && await memberLearningEnabled(token, school.id).catch(() => false);
   const hasExamCalendar = (hasChildren || hasOwnStudent) && await personalExamsAvailable(token, school.id);
+  const hasStaffLearning = [LEARNING_READ, LEARNING_MANAGE].some((grant) => school.permissions.includes(grant)) &&
+    await schoolLearningCapability(token, school.id).then((caps) => caps.canRead).catch(() => false);
   const hasHomework = [HOMEWORK_READ, HOMEWORK_MANAGE].some((key) => school.permissions.includes(key));
   const hasMarks = [EXAMS_MANAGE, ...MARK_GRANTS].some((key) => school.permissions.includes(key));
   const hasStaffExams = [EXAMS_READ, EXAMS_MANAGE].some((key) => school.permissions.includes(key));
@@ -76,6 +82,7 @@ export default async function Directory({ params, searchParams }: {
         {hasLibraryCatalog && <a className="button secondary" href={base + '/my-library'}>School library catalog <span aria-hidden="true">→</span></a>}
         <a className="button secondary" href={base + '/my-calendar'}>My school calendar <span aria-hidden="true">→</span></a>
         {[FEES_READ, FEES_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/fees'}>Fee plans <span aria-hidden="true">→</span></Link>}
+        {hasMemberLearning && <a className="button secondary" href={base + '/my-learning'}>School learning <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-attendance'}>My attendance <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-report-cards'}>My report cards <span aria-hidden="true">→</span></a>}
         {hasChildren && <Link className="button secondary" href={base + '/my-children'}>My children <span aria-hidden="true">→</span></Link>}
@@ -92,6 +99,7 @@ export default async function Directory({ params, searchParams }: {
         {hasReportTemplates && <Link className="button secondary" href={base + '/report-card-templates'} prefetch={false}>Report card templates <span aria-hidden="true">→</span></Link>}
         {hasReportCards && <Link className="button secondary" href={base + '/report-cards'} prefetch={false}>
           {hasReportDrafts ? 'Report card drafts' : 'Report card review'} <span aria-hidden="true">→</span></Link>}
+        {hasStaffLearning && <Link className="button secondary" href={base + '/learning-courses'} prefetch={false}>Class learning courses <span aria-hidden="true">→</span></Link>}
         {hasHomework && <Link className="button secondary" href={base + '/homework'}>Class homework <span aria-hidden="true">→</span></Link>}
         {hasAssignedClasses && <Link className="button secondary" href={base + '/my-classes'}>My classes <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(ACADEMICS_READ) && <Link className="button secondary" href={base + '/curriculum'}>Curriculum <span aria-hidden="true">→</span></Link>}

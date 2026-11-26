@@ -1,0 +1,6 @@
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; }
+.courses { list-style: none; padding: 0; margin: 1rem 0; }
+.course, .lessons li { border-block-start: 1px solid var(--line, #dce4ea); overflow-wrap: anywhere; padding-block: 1rem; }
+.course h3, .lessons h4 { margin: 0.3rem 0; }
+.lessons { padding-inline-start: 1.55rem; }
+.plain { white-space: pre-wrap; overflow-wrap: anywhere; max-inline-size: 78ch; }

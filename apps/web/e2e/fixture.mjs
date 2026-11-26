@@ -22,6 +22,11 @@ const instructorClasses = [
   label, section: 'A', attendanceAvailable, canMarkAttendance,
 }));
 const instructorCalls = [];
+const learningDisabledSchool = 'e348dc0f-d58f-4d73-9b43-d4631545e7ac';
+const fixtureLearningSubject = '129cdbe0-5564-4bac-9d6c-6a22553901c1';
+const fixtureReadCourse = '72b8b149-3073-454b-8a17-5de23691e56d';
+const fixtureLearningMutations = [];
+const fixtureLearningRecords = new Map();
 const homeworkReader = 'c39b7dea-600e-4094-93e4-1be402f6bba9';
 const homeworkRead = 'academics.assignments.read';
 const homeworkManage = 'academics.assignments.manage';
@@ -383,6 +388,20 @@ memberLibraryRows.push(...[
   ['Archived', 'ARCHIVED', school],
   ['Other School', 'PUBLISHED', foreign],
 ].map(([tag, state, schoolId]) => ({ ...memberLibraryRows[0], title: 'Synthetic ' + (state === 'PUBLISHED' ? '' : 'Hidden ') + tag, state, schoolId })));
+let memberLearningMode = null;
+const memberLearningCalls = [];
+const learningFixtureId = (n) => '3aac953d-f0d0-4d26-b7f4-' + String(n).padStart(12, '0');
+const learningFixtureCourses = Array.from({ length: 25 }, (_, i) => ({
+  id: learningFixtureId(i+1), title: 'Guardian course ' + String(i+1).padStart(2, '0'), subjectId: learningFixtureId(95),
+  subjectLabel: 'Fixture science', summary: 'Only published material for the exact current placement.', state: 'PUBLISHED',
+  revision: 3, staffNote: 'private-staff-only-fixture-learning',
+}));
+const fixtureOwnLearning = { ...learningFixtureCourses[0], id: learningFixtureId(40), title: 'Own synthetic course' };
+const fixtureMemberLessons = [
+  { id: learningFixtureId(96), position: 1, title: 'First synthetic lesson',
+    body: '<em>Plain literal</em>\nNext line with https://example.test/ not auto-linked.', internal: 'private-staff-only-fixture-learning' },
+  { id: learningFixtureId(97), position: 2, title: 'Second synthetic lesson', body: 'Plain material.' },
+];
 let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
@@ -472,6 +491,10 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
+  if (path.pathname === '/health/staff-learning') return json(200, {
+    mutations:fixtureLearningMutations,
+    broadInstructorReads:instructorCalls.filter((entry)=>/\/academic-years(?:\/[0-9a-f-]+\/classes)?$/.test(entry)),
+  });
   if (path.pathname === '/health/staff-circulation') return json(200, circulationFixtureLog);
   if (path.pathname === '/health/school-audit') return json(200, schoolAuditCalls);
   if (path.pathname === '/health/student-homework-feedback') {
@@ -553,6 +576,33 @@ const requestHandler = async (request, response) => {
     const prefix = search.toLowerCase();
     return json(200, memberLibraryRows.filter((row) => row.state === 'PUBLISHED' && row.schoolId === tenant &&
       row.cursor > after && (!prefix || [row.title, row.author, row.isbn].some((item) => item?.toLowerCase().startsWith(prefix)))).slice(0, limit));
+  }
+  if (path.pathname === '/health/member-learning') {
+    if (request.method === 'GET') return json(200, memberLearningCalls);
+    if (request.method !== 'POST') return json(405, {});
+    const { mode, reset } = JSON.parse(await read(request));
+    if (![null, 'normal', 'unplaced', 'inactive', 'broken', 'revoked'].includes(mode)) return json(400, {});
+    memberLearningMode = mode;
+    if (reset) memberLearningCalls.length = 0;
+    return json(200, { mode });
+  }
+  const memberLearningRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-learning\/(capabilities|(?:children\/([0-9a-f-]+)\/)?courses(?:\/([0-9a-f-]+))?)$/);
+  if (memberLearningRoute && memberLearningMode !== null) {
+    const [, tenant, mode, child, course] = memberLearningRoute;
+    if (request.method !== 'GET') return json(405, {});
+    const bearer = request.headers.authorization;
+    if (mode === 'capabilities') return tenant === school && [familyAccessToken, studentToken, accessToken].some((token) => bearer === 'Bearer ' + token) ?
+      json(200, { enabled: memberLearningMode !== 'inactive' }) : json(403, {});
+    const limit = Number(path.searchParams.get('limit') || '30'), after = path.searchParams.get('after') || '';
+    memberLearningCalls.push({ child: child ?? null, course: course ?? null, after, limit });
+    if (tenant !== school || memberLearningMode === 'inactive') return json(403, {});
+    if (memberLearningMode === 'revoked' || (child ? bearer !== 'Bearer ' + familyAccessToken || child !== fixtureStudentId || !familyReportLinked :
+      bearer !== 'Bearer ' + studentToken || !studentFixtureAccountActive)) return json(404, {});
+    const rows = memberLearningMode === 'unplaced' ? [] : child ? learningFixtureCourses : [fixtureOwnLearning];
+    if (!course) return json(200, rows.filter(({ id }) => id > after).slice(0, limit));
+    const found = rows.find(({ id }) => id === course);
+    return found ? json(200, { course: found, lessons: memberLearningMode === 'broken' ?
+      [fixtureMemberLessons[1], fixtureMemberLessons[0]] : fixtureMemberLessons }) : json(404, {});
   }
   if (path.pathname === '/health/my-calendar') return json(200, personalCalendarCalls);
   if (path.pathname === '/health/calendar-events') return json(200, { states: calendarChanges, creates: calendarCreates,
@@ -996,9 +1046,10 @@ const requestHandler = async (request, response) => {
     { id: libraryManageSchool, slug: 'fixture-library-manage', displayName: 'Fixture Library Manager School', permissions: ['library.manage'] },
     { id: libraryReadSchool, slug: 'fixture-library-read', displayName: 'Fixture Library Reader School', permissions: ['library.read'] },
     { id: libraryDisabledSchool, slug: 'fixture-library-disabled', displayName: 'Fixture Disabled Library School', permissions: ['library.manage'] },
+    { id: learningDisabledSchool, slug:'fixture-learning-disabled', displayName:'Fixture Disabled Learning', permissions:['learning.courses.manage'] },
     { id: guardianSchool, slug: 'cedar-guardians', displayName: 'Cedar Guardian School', permissions: [] },
-    { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [calendarManage, draftPermission, homeworkManage, marksEnter] },
-    { id: homeworkReader, slug: 'fixture-homework-read', displayName: 'Fixture Homework Reader School', permissions: [homeworkRead, submissionRead] },
+    { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [calendarManage, draftPermission, homeworkManage, marksEnter, 'learning.courses.manage'] },
+    { id: homeworkReader, slug: 'fixture-homework-read', displayName: 'Fixture Homework Reader School', permissions: [homeworkRead, submissionRead, 'learning.courses.read'] },
     { id: examReadSchool, slug: 'fixture-exam-read', displayName: 'Fixture Exam Reader School', permissions: [examRead] },
     { id: examManageSchool, slug: 'fixture-exam-manage', displayName: 'Fixture Exam Manager School', permissions: [examManage] },
     { id: disabledExamSchool, slug: 'fixture-exam-disabled', displayName: 'Fixture Exams Disabled School', permissions: ['academics.read', examManage] },
@@ -1119,6 +1170,66 @@ const requestHandler = async (request, response) => {
       return json(200, copy);
     }
     return json(405, {});
+  }
+  const staffLearningCap = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/learning-capabilities$/);
+  if (staffLearningCap) {
+    const tenant=staffLearningCap[1];
+    if (![instructorSchool,homeworkReader].includes(tenant) || request.method!=='GET') return json(403,{});
+    return json(200,{canRead:true,canManage:tenant===instructorSchool});
+  }
+  const staffLearning = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/(learning-courses|learning-options)(?:\/([0-9a-f-]+)(?:\/(lessons|publication))?)?$/);
+  if (staffLearning) {
+    const [,,yearId,classId,resource,courseId,op]=staffLearning;
+    const tenant=staffLearning[1];
+    const group=instructorClasses.find((row)=>row.yearId===yearId&&row.classId===classId);
+    if (![instructorSchool,homeworkReader].includes(tenant)||!group) return json(403,{});
+    const mayManage=tenant===instructorSchool;
+    const subject={id:fixtureLearningSubject,code:'SCI',label:'Fixture Science'};
+    if (resource==='learning-options'&&request.method==='GET')
+      return json(200,{canManage:mayManage,subjects:mayManage?[subject]:[],classLabel:group.label,section:group.section,yearLabel:group.yearLabel});
+    const key=tenant+':'+yearId+':'+classId;
+    if (!fixtureLearningRecords.has(key)) fixtureLearningRecords.set(key,new Map());
+    const rows=fixtureLearningRecords.get(key);
+    if (!mayManage && !rows.size) rows.set(fixtureReadCourse,{
+      course:{id:fixtureReadCourse,subjectId:subject.id,subjectLabel:subject.label,title:'Fixture published science',
+        summary:'Already available to class readers.',state:'PUBLISHED',revision:2},
+      lessons:[{id:'17796f40-1ccc-49ee-b139-c466b5af732e',position:1,title:'Fixture reading',body:'A private published reading.'}],
+    });
+    const found=rows.get(courseId);
+    const safeCourse=({course})=>({...course,staffSubject:'never-expose-learning-staff'});
+    if (request.method==='GET'&&!courseId) {
+      const after=path.searchParams.get('after')||'',limit=Number(path.searchParams.get('limit')||'30');
+      return json(200,[...rows.values()].filter(({course})=>course.id>after&&(mayManage||course.state==='PUBLISHED'))
+        .sort((a,b)=>a.course.id.localeCompare(b.course.id)).slice(0,limit).map(safeCourse));
+    }
+    if (request.method==='GET'&&courseId&&!op)
+      return found&&(mayManage||found.course.state==='PUBLISHED')?json(200,{course:safeCourse(found),lessons:found.lessons}):json(404,{});
+    if (!mayManage) return json(403,{});
+    if (request.method==='POST'&&!courseId) {
+      const input=JSON.parse(await read(request));
+      if (input.subjectId!==subject.id) return json(404,{});
+      const draft={course:{...input,id:crypto.randomUUID(),subjectLabel:subject.label,state:'DRAFT',revision:0},lessons:[]};
+      rows.set(draft.course.id,draft);
+      return json(201,safeCourse(draft));
+    }
+    if (!found) return json(404,{});
+    if (request.method==='POST'&&op==='lessons') {
+      const input=JSON.parse(await read(request));
+      if (found.course.revision!==input.expectedRevision||found.course.state!=='DRAFT') return json(409,{});
+      const lesson={id:crypto.randomUUID(),position:found.lessons.length+1,title:input.title,body:input.body};
+      found.lessons.push(lesson);found.course.revision++;
+      return json(201,lesson);
+    }
+    if (request.method==='PUT'&&op==='publication') {
+      const {state,expectedRevision}=JSON.parse(await read(request));
+      if (expectedRevision!==found.course.revision) return json(409,{});
+      if (state==='PUBLISHED'?(found.course.state!=='DRAFT'||!found.lessons.length):(state!=='ARCHIVED'||found.course.state!=='PUBLISHED'))
+        return json(409,{});
+      fixtureLearningMutations.push({courseId,state,expectedRevision});
+      found.course.state=state;found.course.revision++;
+      return json(200,safeCourse(found));
+    }
+    return json(405,{});
   }
   const schoolAuditRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/audit-events$/);
   if (schoolAuditRoute) {

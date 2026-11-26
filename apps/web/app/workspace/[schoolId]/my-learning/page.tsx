@@ -1,0 +1,94 @@
+import type { Metadata } from 'next';
+import { notFound } from 'next/navigation';
+import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { linkedChildren } from '../../../../lib/guardian-api';
+import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
+import {
+  memberLearningEnabled, optionalLearningRelation, readMemberLearningCourse, readMemberLearningCourses,
+} from '../../../../lib/member-learning-api';
+import { MEMBER_LEARNING_PAGE, memberLearningQuery, memberLearningUrl, type MemberLearningQuery } from '../../../../lib/member-learning-contracts';
+import { ownStudent } from '../../../../lib/student-homework-api';
+import { HomeworkFrame } from '../homework/frame';
+import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
+import styles from './learning.module.css';
+
+export const metadata: Metadata = { title: 'School learning', robots: { index: false, follow: false } };
+export const dynamic = 'force-dynamic';
+
+function Pages({ first, next, label }: { first?: string; next?: string; label: string }) {
+  return first || next ? <nav className="pagination" aria-label={label}>
+    {first && <a className="button secondary" href={first}>First page</a>}
+    {next && <a className="button secondary" href={next}>Next page</a>}
+  </nav> : null;
+}
+
+export default async function MemberLearning({ params, searchParams }: {
+  params: Promise<{ schoolId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const input = memberLearningQuery.safeParse(await searchParams);
+  if (!input.success) notFound();
+  const { school, token } = await signedSchool((await params).schoolId);
+  if (!await academicView(memberLearningEnabled(token, school.id))) notFound();
+  const { view, child, childAfter, after, course } = input.data;
+  const [own, links] = await academicView(Promise.all([
+    view !== 'children' ? optionalLearningRelation(ownStudent(token, school.id)) : null,
+    view !== 'self' ? optionalLearningRelation(linkedChildren(token, school.id, childAfter, view === 'children' ? CHILD_PAGE_SIZE + 1 : 1)) : null,
+  ]));
+  if ((!view && !own && !links?.length) || (view === 'self' && !own) || (view === 'children' && links === null)) notFound();
+  const children = links?.slice(0, CHILD_PAGE_SIZE) ?? [];
+  const lastChild = children.at(-1);
+  const selected = child ? children.find((row) => row.studentId === child) : undefined;
+  if (child && !selected) notFound();
+  const canRead = view === 'self' || Boolean(selected);
+  const rows = canRead && !course ? await academicView(readMemberLearningCourses(token, school.id, { child, after })) : [];
+  const detail = canRead && course ? await academicView(readMemberLearningCourse(token, school.id, course, child)) : null;
+  const visible = rows.slice(0, MEMBER_LEARNING_PAGE);
+  const last = visible.at(-1);
+  const route = (choice: MemberLearningQuery = {}) => memberLearningUrl(school.id, choice);
+
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="School learning">
+    <RevalidatePrivatePage />
+    <p className="lead">Read published course materials for the learner’s current class. There are no assignments, progress tracking, or media in this portal.</p>
+    {!view && <section className="panel" aria-labelledby="learning-owner">
+      <h2 id="learning-owner">Choose whose courses to view</h2>
+      <p className={styles.actions}>
+        {own && <a className="button" href={route({ view: 'self' })}>View my courses</a>}
+        {!!links?.length && <a className="button secondary" href={route({ view: 'children' })}>Choose a linked child</a>}
+      </p>
+    </section>}
+    {view === 'children' && !selected && <section className="panel" aria-labelledby="learning-picker">
+      <h2 id="learning-picker">Choose a linked child</h2>
+      <p><a href={route()}>Back to learning choices</a></p>
+      {children.length ? <ul className="academic-list">{children.map((row) => <li key={row.studentId}>
+        <strong>{row.displayName}</strong>
+        <a className="button secondary" href={route({ view, child: row.studentId, childAfter })}
+          aria-label={'View courses for ' + row.displayName}>View courses</a>
+      </li>)}</ul> : <p>No linked children are available on this page.</p>}
+      <Pages label="Linked child pages" first={childAfter && route({ view })}
+        next={links && links.length > CHILD_PAGE_SIZE && lastChild ? route({ view, childAfter: lastChild.studentId }) : undefined} />
+    </section>}
+    {canRead && !detail && <section className="panel" aria-labelledby="learning-courses">
+      <h2 id="learning-courses">{selected ? 'Courses for ' + selected.displayName : 'My courses'}</h2>
+      <p><a href={view === 'children' ? route({ view, childAfter }) : route()}>
+        {view === 'children' ? 'Choose another linked child' : 'Back to learning choices'}
+      </a></p>
+      {visible.length ? <ul className={styles.courses} role="list">{visible.map((row) => <li className={styles.course} key={row.id}>
+        <p className="eyebrow">{row.subjectLabel}</p><h3>{row.title}</h3><p className={styles.plain}>{row.summary}</p>
+        <a className="button secondary" href={route({ view, child, childAfter, after, course: row.id })}
+          aria-label={'Read course ' + row.title}>Read course</a>
+      </li>)}</ul> : <p>{after ? 'No more courses are available on this page.' : 'No published courses are available for the current class placement.'}</p>}
+      <Pages label="Course pages" first={after && route({ view, child, childAfter })}
+        next={rows.length > MEMBER_LEARNING_PAGE && last ? route({ view, child, childAfter, after: last.id }) : undefined} />
+    </section>}
+    {detail && <section className="panel" aria-labelledby="learning-detail">
+      <p><a href={route({ view, child, childAfter, after })}>Back to courses</a></p>
+      <p className="eyebrow">{detail.course.subjectLabel}</p>
+      <h2 id="learning-detail">{detail.course.title}</h2>
+      <p className={styles.plain}>{detail.course.summary}</p>
+      <h3>Lessons</h3>
+      {detail.lessons.length ? <ol className={styles.lessons} aria-label="Ordered lessons">
+        {detail.lessons.map((item) => <li value={item.position} key={item.id}><h4>{item.title}</h4><p className={styles.plain}>{item.body}</p></li>)}
+      </ol> : <p>No lessons are available for this course.</p>}
+    </section>}
+  </HomeworkFrame>;
+}
