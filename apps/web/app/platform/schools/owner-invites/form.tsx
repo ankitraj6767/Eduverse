@@ -7,6 +7,7 @@ import styles from '../platform.module.css';
 const subscribe = () => () => {};
 const hydratedSnapshot = () => true;
 const serverSnapshot = () => false;
+const focusOnMount = (element: HTMLElement | null) => { element?.focus(); };
 
 export function RotateOwnerForm() {
   const hydrated = useSyncExternalStore(subscribe, hydratedSnapshot, serverSnapshot);
@@ -19,22 +20,18 @@ export function RotateOwnerForm() {
     setExpiration(result.invitation.expiresAt);
     setCode(result.invitation.token);
     setRevealed(false);
-    requestAnimationFrame(() => document.getElementById('rotation-complete')?.focus());
     return { kind: 'idle' };
   }, { kind: 'idle' });
 
   if (expiration) return <section className={'panel ' + styles.panel} aria-labelledby="rotation-complete">
-    <h2 id="rotation-complete" tabIndex={-1}>New owner code created</h2>
+    <h2 id="rotation-complete" tabIndex={-1} ref={focusOnMount}>New owner code created</h2>
     <p className="success" role="status">Any earlier unused owner code is now invalid. No existing owner was replaced and no email was sent.</p>
     <p className="hint">Share this code privately with the intended owner. It can be redeemed only with the matching verified account.</p>
     <p className="hint">Expires <time dateTime={expiration}>{new Date(expiration).toUTCString()}</time>. Reloading, leaving or permanently hiding it removes it from this screen without revoking it.</p>
     {code ? revealed ? <div className={styles.fields}>
-      <div><label htmlFor="rotated-owner-code">Private replacement owner code</label><input id="rotated-owner-code" value={code} readOnly autoComplete="off" spellCheck={false} /></div>
+      <div><label htmlFor="rotated-owner-code">Private replacement owner code</label><input id="rotated-owner-code" ref={focusOnMount} value={code} readOnly autoComplete="off" spellCheck={false} /></div>
       <div><button type="button" className="button secondary" onClick={() => { setCode(undefined); setRevealed(false); }}>Hide replacement code permanently</button></div>
-    </div> : <div className={styles.actions}><button type="button" className="button secondary" onClick={() => {
-      setRevealed(true);
-      requestAnimationFrame(() => document.getElementById('rotated-owner-code')?.focus());
-    }}>Reveal replacement code once</button></div> :
+    </div> : <div className={styles.actions}><button type="button" className="button secondary" onClick={() => setRevealed(true)}>Reveal replacement code once</button></div> :
       <p className="hint" role="status">The replacement code is no longer visible.</p>}
     {!code && <div className={styles.actions}><button className="button" type="button" onClick={() => setExpiration(undefined)}>Back to owner codes</button></div>}
   </section>;

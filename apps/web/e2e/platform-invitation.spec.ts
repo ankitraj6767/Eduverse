@@ -40,6 +40,7 @@ test('pending owner-code rotation requires confirmation and cannot replace a cla
   await expect(credential).toHaveCount(0);
   await page.getByRole('button', { name: 'Reveal replacement code once' }).click();
   await expect(credential).toHaveValue(code);
+  await expect(credential).toBeFocused();
   expect(page.url()).not.toContain(code);
   await page.getByRole('button', { name: 'Hide replacement code permanently' }).click();
   await expect(credential).toHaveCount(0);

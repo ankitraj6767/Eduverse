@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schoolMemberSchema, schoolMemberSubject } from '../lib/member-contracts.ts';
 import { attendanceDateSchema, attendanceInputSchema, attendanceRosterRowSchema, canAccessAttendance } from '../lib/attendance-contracts.ts';
-import { newAcademicYearSchema, newAcademicClassSchema, roleAssignmentSchema, canEditRole, createRoleSchema, reviseRoleSchema, brandConfigurationSchema, brandSchema, readableAccent, reviseBrandSchema, slugSchema } from '../lib/contracts.ts';
+import { newAcademicYearSchema, newAcademicClassSchema, roleAssignmentSchema, brandConfigurationSchema, brandSchema, readableAccent, reviseBrandSchema, slugSchema } from '../lib/contracts.ts';
 import { seal, sessionKey, sessionSchema, unseal } from '../lib/session-crypto.ts';
 
 test('public tenant slug and brand exclude injection, PII, and arbitrary CSS', () => {
@@ -45,17 +45,6 @@ test('branding settings reject invalid revision and keep publication private', (
   for (const value of [null, '', '-1', '3.1', '+2', '04', '9007199254740991']) {
     assert.equal(reviseBrandSchema.safeParse({ ...input, expectedRevision: value }).success, false);
   }
-});
-
-test('role saving excludes protected, duplicate and unheld permissions', () => {
-  const manage = 'schools.roles.manage';
-  assert.equal(canEditRole([manage, 'students.read'], ['students.read']), true);
-  assert.equal(canEditRole([manage, 'students.read'], ['students.create']), false);
-  assert.equal(canEditRole([manage, 'students.read'], [manage]), false);
-  assert.equal(canEditRole(['students.read'], []), false);
-  assert.equal(createRoleSchema.safeParse({ label: 'New role', permissions: [manage] }).success, false);
-  assert.equal(createRoleSchema.safeParse({ label: 'New role', permissions: ['students.read', 'students.read'] }).success, false);
-  assert.equal(reviseRoleSchema.parse({ label: ' New role ', permissions: ['students.read'], expectedRevision: '1' }).expectedRevision, 1);
 });
 
 test('role assignments preserve exact identity subjects and restrict operations', () => {

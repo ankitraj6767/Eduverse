@@ -102,8 +102,8 @@ test('role catalog restricts management, supports revision-safe edits and handle
   await expect(page.getByRole('link', { name: 'School roles' })).toHaveCount(0);
   expect((await page.goto(summit + '/roles'))?.status()).toBe(404);
   await page.goto('/workspace/343b14d5-3481-46e7-9c0c-3b00ec53d29c/roles');
-  await expect(page.getByLabel('View student records')).toBeVisible();
-  await expect(page.getByLabel('Create student records')).toHaveCount(0);
+  await expect(page.getByLabel('View school student records')).toBeVisible();
+  await expect(page.getByLabel('Register students')).toHaveCount(0);
   await expect(page.getByLabel('Configure school branding')).toHaveCount(0);
 
   await page.goto(orchard);
@@ -121,12 +121,12 @@ test('role catalog restricts management, supports revision-safe edits and handle
   await create.getByRole('button', { name: 'Create role' }).click();
   await expect(create.getByRole('alert')).toContainText('already exists');
   await create.getByLabel('Role name').fill('Directory Assistant');
-  await create.getByLabel('View student records').check();
+  await create.getByLabel('View school student records').check();
   await create.getByRole('button', { name: 'Create role' }).click();
   await expect(create.getByRole('status')).toHaveText('Role created.');
   await page.getByRole('link', { name: 'Edit Directory Assistant' }).click();
   const editor = page.getByRole('form', { name: 'Role details' });
-  await expect(editor.getByLabel('View student records')).toBeChecked();
+  await expect(editor.getByLabel('View school student records')).toBeChecked();
   const second = await context.newPage();
   await second.goto(page.url());
   const staleEditor = second.getByRole('form', { name: 'Role details' });
@@ -135,7 +135,7 @@ test('role catalog restricts management, supports revision-safe edits and handle
   await editor.getByRole('button', { name: 'Save role' }).click();
   await expect(editor.getByRole('alert')).toContainText('already exists');
   await editor.getByLabel('Role name').fill('Trusted Directory Assistant');
-  await editor.getByLabel('Create student records').check();
+  await editor.getByLabel('Register students').check();
   await editor.getByRole('button', { name: 'Save role' }).click();
   await expect(editor.getByRole('status')).toHaveText('Role updated.');
 
@@ -146,7 +146,7 @@ test('role catalog restricts management, supports revision-safe edits and handle
   await expect(staleEditor.getByRole('button', { name: 'Save role' })).toBeDisabled();
   await staleEditor.getByRole('button', { name: 'Reload latest role' }).click();
   await expect(staleEditor.getByLabel('Role name')).toHaveValue('Trusted Directory Assistant');
-  await expect(staleEditor.getByLabel('Create student records')).toBeChecked();
+  await expect(staleEditor.getByLabel('Register students')).toBeChecked();
   await second.getByRole('link', { name: 'School roles', exact: true }).click();
   await expect(second.getByRole('link', { name: 'Edit Trusted Directory Assistant' })).toBeVisible();
 });

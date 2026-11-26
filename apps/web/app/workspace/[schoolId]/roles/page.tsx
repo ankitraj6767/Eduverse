@@ -4,7 +4,9 @@ import { notFound, redirect } from 'next/navigation';
 import { activeSchoolMembers, ApiError, memberships, roles } from '../../../../lib/api';
 import { sessionToken } from '../../../../lib/auth';
 import { MEMBER_PAGE_SIZE, schoolMemberSubject } from '../../../../lib/member-contracts';
-import { canEditRole, ROLE_MANAGE_PERMISSION, rolePermissionLabel, schoolIdSchema } from '../../../../lib/contracts';
+import { ROLE_MANAGE_PERMISSION, schoolIdSchema } from '../../../../lib/contracts';
+import { roleCapabilities } from '../../../../lib/role-capabilities-api';
+import { canEditRole } from '../../../../lib/role-capabilities';
 import { EduverseMark } from '../../../mark';
 import { RoleForm } from './form';
 import { RoleAssignment } from './assignment';
@@ -20,11 +22,12 @@ export default async function SchoolRoles({ params, searchParams }: {
       (memberAfter !== undefined && (!edit || !schoolMemberSubject.safeParse(memberAfter).success))) notFound();
   const token = await sessionToken();
   if (!token) redirect('/workspace');
-  const { school, entries } = await (async () => {
+  const { school, entries, catalog } = await (async () => {
     try {
       const school = (await memberships(token)).find((item) => item.id === id.data);
       if (!school?.permissions.includes(ROLE_MANAGE_PERMISSION)) notFound();
-      return { school, entries: await roles(token, school.id) };
+      const [entries, catalog] = await Promise.all([roles(token, school.id), roleCapabilities(token, school.id)]);
+      return { school, entries, catalog };
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) redirect('/workspace');
       if (error instanceof ApiError && (error.status === 403 || error.status === 404)) notFound();
@@ -32,7 +35,9 @@ export default async function SchoolRoles({ params, searchParams }: {
     }
   })();
   const role = entries.find((item) => item.id === edit);
-  if (edit && (!role || !canEditRole(school.permissions, role.permissions))) notFound();
+  const editable = (permissions: string[]) => canEditRole(school.permissions, catalog, permissions);
+  if (edit && (!role || !editable(role.permissions))) notFound();
+  const labels = new Map<string, string>([[ROLE_MANAGE_PERMISSION, 'Manage school roles'], ...catalog.map(({ key, label }): [string, string] => [key, label])]);
   const rolesPath = '/workspace/' + school.id + '/roles';
   const members = role ? await activeSchoolMembers(token, school.id, memberAfter).catch((error: unknown) => {
     if (error instanceof ApiError && error.status === 401) redirect('/workspace');
@@ -59,16 +64,16 @@ export default async function SchoolRoles({ params, searchParams }: {
           {entries.length ? <ul className="role-list">{entries.map((item) => <li key={item.id}>
             <div><strong>{item.label}</strong>
               {item.permissions.length ? <ul aria-label="Included permissions" className="permission-list">
-                {item.permissions.map((key) => <li key={key}>{rolePermissionLabel(key)}</li>)}
+                {item.permissions.map((key) => <li key={key}>{labels.get(key) ?? key}</li>)}
               </ul> : <p className="hint">No permissions in this role.</p>}
-              {!canEditRole(school.permissions, item.permissions) && <p className="hint">{item.permissions.includes(ROLE_MANAGE_PERMISSION) ?
-                'Protected administrator role' : 'Requires permissions you don’t hold'}</p>}
+              {!editable(item.permissions) && <p className="hint">{item.permissions.includes(ROLE_MANAGE_PERMISSION) ?
+                'Protected administrator role' : 'Includes permissions not available for you to delegate'}</p>}
             </div>
-            {canEditRole(school.permissions, item.permissions) && <Link className="button secondary" aria-label={'Edit ' + item.label} href={rolesPath + '?' + new URLSearchParams({ edit: item.id })}>Edit</Link>}
+            {editable(item.permissions) && <Link className="button secondary" aria-label={'Edit ' + item.label} href={rolesPath + '?' + new URLSearchParams({ edit: item.id })}>Edit</Link>}
           </li>)}</ul> : <p className="hint">No roles are listed for this school yet.</p>}
           {entries.length === 200 && <p className="hint">Showing the first 200 roles.</p>}
         </section>}
-        <RoleForm key={role?.id ?? 'new-role'} schoolId={school.id} effective={school.permissions} role={role} />
+        <RoleForm key={role?.id ?? 'new-role'} schoolId={school.id} catalog={catalog} role={role} />
         {role && (members?.length ? <RoleAssignment key={JSON.stringify([role.id, memberAfter])} schoolId={school.id}
           roleId={role.id} roleLabel={role.label} subjects={members.slice(0, MEMBER_PAGE_SIZE).map(({ subject }) => subject)} />
           : <section className="panel role-assignment"><h2>Change role access</h2><p className="hint">

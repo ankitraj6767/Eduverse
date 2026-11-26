@@ -67,7 +67,23 @@ const fixtureInvoiceId = '35f545da-a4d1-4238-89e9-52d772b95ec2';
 const familyAccessToken = 'synthetic-family-fixture-bearer';
 const fixtureCurrencies = [{code: 'INR', currencyMinorDigits: 2}, {code: 'JPY', currencyMinorDigits: 0}, {code: 'KWD', currencyMinorDigits: 3}];
 const management = 'schools.roles.manage';
-const delegation = ['students.read', 'students.create', 'schools.brand.configure', 'academics.read', 'academics.manage'];
+const roleCatalog = [
+  ['academics.read', 'Academics', 'View school academic records'],
+  ['academics.manage', 'Academics', 'Configure curriculum and placements'],
+  ['attendance.read', 'Attendance', 'View school-wide attendance'],
+  ['attendance.manage', 'Attendance', 'Mark school-wide attendance'],
+  ['fees.read', 'Fees', 'View school fees and invoices'],
+  ['fees.manage', 'Fees', 'Configure school fee plans'],
+  ['fees.issue', 'Fees', 'Prepare and issue school fee invoices'],
+  ['schools.brand.configure', 'School administration', 'Configure school branding'],
+  ['students.read', 'Students and families', 'View school student records'],
+  ['students.create', 'Students and families', 'Register students'],
+  ['students.update', 'Students and families', 'Edit student display names'],
+  ['students.guardians.manage', 'Students and families', 'Manage verified guardian access'],
+].map(([key, groupName, label]) => ({ key, groupName, label }));
+const delegation = roleCatalog.map(({ key }) => key);
+const limitedDelegation = ['students.read', 'academics.read'];
+let invoiceCapabilityVisible = true;
 const protectedRole = '9759de50-def7-4033-96e7-a07655b789f9';
 const seedRoles = [
   { id: protectedRole, label: 'Administrator', permissions: [management, ...delegation], revision: 0 },
@@ -118,6 +134,12 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/platform-invitation') return json(200, { previousUnusedCodeActive, requests: rotationRequests });
   if (path.pathname === '/health/assigned-class-requests') return json(200, instructorCalls);
   if (path.pathname === '/health/role-assignments') return json(200, { active: [...assignments], requests: assignmentRequests, memberRequests });
+  if (path.pathname === '/health/role-capabilities' && request.method === 'POST') {
+    const query = JSON.parse(await read(request));
+    if (typeof query.invoiceCapabilityVisible !== 'boolean') return json(400, {});
+    invoiceCapabilityVisible = query.invoiceCapabilityVisible;
+    return json(200, { invoiceCapabilityVisible });
+  }
   if (path.pathname === '/.well-known/openid-configuration') return json(200, {
     issuer, authorization_endpoint: issuer + '/authorize', token_endpoint: issuer + '/token',
     jwks_uri: issuer + '/jwks', end_session_endpoint: issuer + '/end-session',
@@ -546,6 +568,14 @@ const requestHandler = async (request, response) => {
     response.end();
     return;
   }
+  const roleCapabilityPath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/role-capabilities$/);
+  if (roleCapabilityPath) {
+    const [, tenant] = roleCapabilityPath;
+    if (tenant !== school && tenant !== limited) return json(403, {});
+    if (request.method !== 'GET') return json(405, {});
+    return json(200, roleCatalog.filter(({ key }) => tenant === limited
+      ? limitedDelegation.includes(key) : key !== 'fees.issue' || invoiceCapabilityVisible));
+  }
   const rolePath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/roles(?:\/([0-9a-f-]+))?$/);
   if (rolePath) {
     const [, tenant, roleId] = rolePath;
@@ -554,7 +584,7 @@ const requestHandler = async (request, response) => {
     if (request.method === 'GET' && !roleId) return json(200, [...roleRecords.values()].sort((a, b) => a.label.localeCompare(b.label)));
     if (!((request.method === 'POST' && !roleId) || (request.method === 'PUT' && roleId))) return json(405, {});
     const { label, permissions, expectedRevision } = JSON.parse(await read(request));
-    if (!label || !Array.isArray(permissions) || permissions.some((p) => !delegation.includes(p)) || new Set(permissions).size !== permissions.length) return json(400, {});
+    if (!label || !Array.isArray(permissions) || permissions.length > 32 || permissions.some((p) => !delegation.includes(p)) || new Set(permissions).size !== permissions.length) return json(400, {});
     const previous = roleId && roleRecords.get(roleId);
     if (roleId && !previous) return json(404, {});
     if (previous?.permissions.includes(management)) return json(403, {});

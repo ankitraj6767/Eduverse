@@ -4,7 +4,9 @@ import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
 import { ApiError, changeRoleAssignment, createRole, memberships, reviseRole, roles } from '../../../../lib/api';
 import { appOrigin, sessionToken } from '../../../../lib/auth';
-import { canEditRole, createRoleSchema, reviseRoleSchema, roleAssignmentSchema, ROLE_MANAGE_PERMISSION, schoolIdSchema } from '../../../../lib/contracts';
+import { createRoleSchema, reviseRoleSchema, roleAssignmentSchema, ROLE_MANAGE_PERMISSION, schoolIdSchema } from '../../../../lib/contracts';
+import { roleCapabilities } from '../../../../lib/role-capabilities-api';
+import { canEditRole, catalogAllowsPermissions } from '../../../../lib/role-capabilities';
 
 export type RoleSaveState = {
   kind: 'idle' | 'error' | 'conflict' | 'success';
@@ -32,12 +34,13 @@ export async function saveRole(rawSchoolId: string, rawRoleId: string | undefine
 
   try {
     const school = (await memberships(token)).find(({ id }) => id === schoolId.data);
-    if (!school?.permissions.includes(ROLE_MANAGE_PERMISSION) ||
-        !requested.data.permissions.every((key) => school.permissions.includes(key))) return denied;
+    if (!school?.permissions.includes(ROLE_MANAGE_PERMISSION)) return denied;
+    const catalog = await roleCapabilities(token, schoolId.data);
+    if (!catalogAllowsPermissions(catalog, requested.data.permissions)) return denied;
     let saved: Awaited<ReturnType<typeof reviseRole>>;
     if (roleId && revised?.success) {
       const current = (await roles(token, schoolId.data)).find(({ id }) => id === roleId.data);
-      if (!current || !canEditRole(school.permissions, current.permissions)) return denied;
+      if (!current || !canEditRole(school.permissions, catalog, current.permissions)) return denied;
       if (current.revision !== revised.data.expectedRevision) return conflict;
       try {
         saved = await reviseRole(token, schoolId.data, roleId.data, revised.data);
@@ -81,9 +84,10 @@ export async function assignSchoolRole(rawSchoolId: string, rawRoleId: string, f
   try {
     const school = (await memberships(token)).find(({ id }) => id === schoolId.data);
     if (!school?.permissions.includes(ROLE_MANAGE_PERMISSION)) return denied;
-    const role = (await roles(token, schoolId.data)).find(({ id }) => id === roleId.data);
+    const [entries, catalog] = await Promise.all([roles(token, schoolId.data), roleCapabilities(token, schoolId.data)]);
+    const role = entries.find(({ id }) => id === roleId.data);
     if (!role) return unavailable;
-    if (!canEditRole(school.permissions, role.permissions)) return denied;
+    if (!canEditRole(school.permissions, catalog, role.permissions)) return denied;
 
     await changeRoleAssignment(token, schoolId.data, roleId.data, input.data);
     revalidatePath('/workspace');

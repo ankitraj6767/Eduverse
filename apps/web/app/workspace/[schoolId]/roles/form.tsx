@@ -2,16 +2,17 @@
 
 import { useActionState, useState } from 'react';
 import type { z } from 'zod';
-import { DELEGABLE_PERMISSIONS, type roleSchema } from '../../../../lib/contracts';
+import { MAX_ROLE_PERMISSIONS, type roleSchema } from '../../../../lib/contracts';
+import { groupRoleCapabilities, type RoleCapability } from '../../../../lib/role-capabilities';
 import { saveRole, type RoleSaveState } from './actions';
 
 type Role = z.infer<typeof roleSchema>;
 
-export function RoleForm({ schoolId, effective, role }: { schoolId: string; effective: string[]; role?: Role }) {
+export function RoleForm({ schoolId, catalog, role }: { schoolId: string; catalog: RoleCapability[]; role?: Role }) {
   const [label, setLabel] = useState(role?.label ?? '');
   const [selected, setSelected] = useState(role?.permissions ?? []);
   const [revision, setRevision] = useState(role?.revision);
-  const allowed = Object.entries(DELEGABLE_PERMISSIONS).filter(([key]) => effective.includes(key));
+  const groups = groupRoleCapabilities(catalog);
   const [state, action, pending] = useActionState<RoleSaveState, FormData>(async (_state, form) => {
     const result = await saveRole(schoolId, role?.id, form);
     if (result.saved) {
@@ -29,16 +30,24 @@ export function RoleForm({ schoolId, effective, role }: { schoolId: string; effe
         <label htmlFor="role-name">Role name</label>
         <input id="role-name" name="label" maxLength={100} autoComplete="off" required value={label} onChange={(e) => setLabel(e.target.value)} />
       </div>
-      <fieldset className="role-options">
+      <fieldset className="role-options" aria-describedby="role-permission-count">
         <legend>Included permissions</legend>
-        <p className="hint">{allowed.length ? 'Only permissions you hold can be added to a role.' : 'Your account has no permissions it can add to this role.'}</p>
-        {allowed.map(([key, description]) => <label key={key} className="role-checkbox">
-          <input type="checkbox" name="permissions" value={key} checked={selected.includes(key)} onChange={(e) => {
-            const checked = e.target.checked;
-            setSelected((old) => checked ? [...old, key] : old.filter((item) => item !== key));
-          }} />
-          {description}
-        </label>)}
+        <p className="hint">{groups.length ? 'Choose from the permissions you can delegate for this school.' : 'No permissions are available for you to delegate in this school.'}</p>
+        <p id="role-permission-count" className="hint" aria-live="polite">{selected.length} of {MAX_ROLE_PERMISSIONS} permissions selected</p>
+        {groups.map(([group, permissions]) => <fieldset key={group} className="role-options">
+          <legend>{group}</legend>
+          {permissions.map(({ key, label }) => <label key={key} className="role-checkbox">
+            <input type="checkbox" name="permissions" value={key} checked={selected.includes(key)}
+              disabled={!selected.includes(key) && selected.length >= MAX_ROLE_PERMISSIONS} onChange={(event) => {
+                const checked = event.target.checked;
+                setSelected((old) => {
+                  if (!checked) return old.filter((item) => item !== key);
+                  return old.length < MAX_ROLE_PERMISSIONS && !old.includes(key) ? [...old, key] : old;
+                });
+              }} />
+            {label}
+          </label>)}
+        </fieldset>)}
       </fieldset>
     </fieldset>
     <div className="branding-buttons">
