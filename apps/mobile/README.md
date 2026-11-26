@@ -172,3 +172,20 @@ screenshots, private Recents snapshots, foreground transitions, capture
 behavior, and browser login/logout on actual supported Android and iOS devices.
 Flutter tests simulate the native acknowledgements; they do not verify what
 the operating system captures.
+
+### Assigned class timetable
+
+In **My classes**, open an assigned class and choose **Weekly timetable**.
+Select a term to see the recurring schedule grouped by weekday. Each period
+shows the subject, hours, and a room only when one is available. Hours are
+shown exactly as school-local 24-hour times; the app does not convert them to
+the device time zone.
+
+The client only reads the assigned class's
+`/api/v1/schools/{schoolId}/academic-years/{yearId}/classes/{classId}/timetable-terms`
+and `/terms/{termId}/timetable` endpoints. Assignment and term handles are bound
+to the selected school, class, and session/privacy epoch. The backend checks
+authorization again for both reads. Refreshing a timetable rechecks access.
+The app hides revoked results, cancels
+outstanding requests on navigation/background, and never displays teacher
+identifiers or edits the schedule.

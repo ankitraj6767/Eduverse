@@ -87,6 +87,7 @@ class _AcademicBrowse<T> extends StatefulWidget {
     required this.load,
     required this.signOut,
     required this.row,
+    this.refreshLabel,
     super.key,
   });
 
@@ -96,6 +97,7 @@ class _AcademicBrowse<T> extends StatefulWidget {
   final Future<List<T>> Function(CancelToken) load;
   final VoidCallback signOut;
   final Widget Function(BuildContext, T) row;
+  final String? refreshLabel;
 
   @override
   State<_AcademicBrowse<T>> createState() => _AcademicBrowseState<T>();
@@ -103,7 +105,7 @@ class _AcademicBrowse<T> extends StatefulWidget {
 
 class _AcademicBrowseState<T> extends State<_AcademicBrowse<T>> {
   CancelToken? _request;
-  late Future<List<T>> _records;
+  late Future<(List<T>?, Object?)> _records;
 
   @override
   void initState() {
@@ -114,7 +116,12 @@ class _AcademicBrowseState<T> extends State<_AcademicBrowse<T>> {
   void _reload() {
     _request?.cancel();
     final token = _request = CancelToken();
-    _records = widget.load(token);
+    // Observe even fast failures before the next frame binds FutureBuilder.
+    _records = Future<List<T>>.sync(() => widget.load(token))
+        .then<(List<T>?, Object?)>(
+          (records) => (records, null),
+          onError: (Object error, StackTrace _) => (null, error),
+        );
   }
 
   @override
@@ -130,20 +137,32 @@ class _AcademicBrowseState<T> extends State<_AcademicBrowse<T>> {
       if (snapshot.connectionState != ConnectionState.done) {
         return const _Busy();
       }
-      if (snapshot.hasError) {
+      final (records, error) = snapshot.requireData;
+      if (error != null) {
         return _ErrorNotice(
-          snapshot.error,
+          error,
           retry: () => setState(_reload),
           signOut: widget.signOut,
         );
       }
-      final records = snapshot.data ?? [];
+      final rows = records!;
+      final refreshLabel = widget.refreshLabel;
+      final headerCount = refreshLabel == null ? 1 : 2;
       return _List(
-        count: records.isEmpty ? 2 : records.length + 1,
+        count: headerCount + (rows.isEmpty ? 1 : rows.length),
         item: (context, i) {
           if (i == 0) return _Heading(widget.title, widget.subtitle);
-          if (records.isEmpty) return Text(widget.empty);
-          return widget.row(context, records[i - 1]);
+          if (i == 1 && refreshLabel != null) {
+            return Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: OutlinedButton(
+                onPressed: () => setState(_reload),
+                child: Text(refreshLabel),
+              ),
+            );
+          }
+          if (rows.isEmpty) return Text(widget.empty);
+          return widget.row(context, rows[i - headerCount]);
         },
       );
     },

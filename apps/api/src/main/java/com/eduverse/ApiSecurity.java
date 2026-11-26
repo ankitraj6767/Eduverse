@@ -17,7 +17,8 @@ class ApiSecurity {
             .csrf(csrf -> csrf.disable())
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(a -> a
-                .requestMatchers(HttpMethod.GET, "/actuator/health", "/api/v1/public/schools/*").permitAll()
+                .requestMatchers(HttpMethod.GET, "/actuator/health", "/api/v1/public/schools/*",
+                    "/api/v1/public/schools/*/admission-forms", "/api/v1/public/schools/*/admission-forms/*").permitAll()
                 .requestMatchers("/api/v1/**").authenticated()
                 .anyRequest().denyAll())
             .oauth2ResourceServer(s -> s.jwt(Customizer.withDefaults()))

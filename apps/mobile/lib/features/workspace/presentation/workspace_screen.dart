@@ -10,6 +10,7 @@ import '../data/workspace_providers.dart';
 part 'academic_browse.dart';
 part 'admissions_view.dart';
 part 'assigned_classes_view.dart';
+part 'assigned_timetable_view.dart';
 part 'class_attendance_view.dart';
 part 'my_children_view.dart';
 part 'paged_students.dart';
@@ -86,6 +87,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   AcademicYear? _year;
   AcademicClass? _course;
   AssignedClass? _assigned;
+  bool _showTimetable = false;
+  AssignedTimetableTerm? _timetableTerm;
   AdmissionCaseLink? _admission;
   _ClassTool? _classTool;
   bool _showInvite = false;
@@ -116,6 +119,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       setState(() => _assigned = record);
 
   void _selectClassTool(_ClassTool tool) => setState(() => _classTool = tool);
+
+  void _openAssignedTimetable() => setState(() => _showTimetable = true);
+
+  void _selectAssignedTerm(AssignedTimetableTerm term) =>
+      setState(() => _timetableTerm = term);
 
   void _openInvitation() => setState(() {
     _showInvite = true;
@@ -148,6 +156,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _load();
       } else if (_admission != null) {
         _admission = null;
+      } else if (_timetableTerm != null) {
+        _timetableTerm = null;
+      } else if (_showTimetable) {
+        _showTimetable = false;
       } else if (_classTool != null) {
         _classTool = null;
       } else if (_assigned != null) {

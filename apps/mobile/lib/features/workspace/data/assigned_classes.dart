@@ -6,7 +6,8 @@ class AssignedClass {
   const AssignedClass._(
     this._authority,
     this._schoolId,
-    this._sessionGeneration, {
+    this._sessionGeneration,
+    this._privacyEpoch, {
     required this.yearId,
     required this.yearLabel,
     required this.startsOn,
@@ -21,6 +22,7 @@ class AssignedClass {
   final Object _authority;
   final String _schoolId;
   final int _sessionGeneration;
+  final int _privacyEpoch;
   final String yearId;
   final String yearLabel;
   final DateTime startsOn;
@@ -35,6 +37,7 @@ class AssignedClass {
     Object authority,
     String schoolId,
     int generation,
+    int privacyEpoch,
     Map<String, Object?> json,
   ) {
     final starts = _date(json, 'startsOn');
@@ -51,6 +54,7 @@ class AssignedClass {
       authority,
       schoolId,
       generation,
+      privacyEpoch,
       yearId: _id(json, 'yearId'),
       yearLabel: _field(json, 'yearLabel', 100),
       startsOn: starts,
@@ -70,6 +74,7 @@ extension AssignedClassDirectory on SchoolDirectory {
     CancelToken? cancel,
   }) async {
     final generation = _session.generation;
+    final epoch = _session.protectedReadEpoch;
     final records = await _get(
       '/api/v1/schools/${school.id}/my-classes',
       cancel: cancel,
@@ -77,6 +82,7 @@ extension AssignedClassDirectory on SchoolDirectory {
         _assignmentAuthority,
         school.id,
         generation,
+        epoch,
         item,
       ),
     );
@@ -94,7 +100,8 @@ extension AssignedClassDirectory on SchoolDirectory {
   String _assignedPath(SchoolMembership school, AssignedClass assigned) {
     if (!identical(assigned._authority, _assignmentAuthority) ||
         assigned._schoolId != school.id ||
-        assigned._sessionGeneration != _session.generation) {
+        assigned._sessionGeneration != _session.generation ||
+        assigned._privacyEpoch != _session.protectedReadEpoch) {
       throw _forbidden;
     }
     return '/api/v1/schools/${school.id}/academic-years/${assigned.yearId}/classes/${assigned.classId}';

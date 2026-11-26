@@ -23,6 +23,7 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         ),
       );
     }
+    if (_showTimetable) return _assignedTimetablePage(school, assigned);
     return switch (_classTool) {
       _ClassTool.roster => _PagedStudents(
         key: ValueKey((
@@ -72,6 +73,7 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         attendanceAvailable: assigned.attendanceAvailable,
         attendanceDeniedMessage: 'Attendance is disabled for this class.',
         open: _selectClassTool,
+        openTimetable: _openAssignedTimetable,
       ),
     };
   }

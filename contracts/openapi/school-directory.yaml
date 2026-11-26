@@ -1212,6 +1212,141 @@ paths:
         '403': {description: Trusted scanner identity required}
         '404': {description: Document not found}
         '409': {description: Object identity or conflicting event payload rejected}
+  /api/v1/schools/{school}/admission-forms:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listSchoolAdmissionForms
+      description: Requires admissions.configure.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Configured forms
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/ManagedPublicForm'}}
+        '403': {description: Admission configuration permission required}
+    post:
+      operationId: createSchoolAdmissionForm
+      description: Requires admissions.configure. Forms are immutable except for visibility and start closed.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NewPublicForm'}
+      responses:
+        '201':
+          description: Created closed form
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ManagedPublicForm'}
+        '400': {description: Invalid questions}
+        '404': {description: Pipeline not found}
+        '409': {description: Form key already exists}
+  /api/v1/schools/{school}/admission-forms/{form}/publication:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: form, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: changeAdmissionFormPublication
+      description: Requires admissions.configure. The school must also have public branding enabled.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [enabled, expectedRevision], properties: {enabled: {type: boolean}, expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}}}
+      responses:
+        '200':
+          description: Updated form publication
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ManagedPublicForm'}
+        '404': {description: Form not found}
+        '409': {description: Stale publication revision}
+  /api/v1/public/schools/{slug}/admission-forms:
+    parameters:
+      - {in: path, name: slug, required: true, schema: {type: string, maxLength: 63}}
+    get:
+      operationId: listPublishedAdmissionForms
+      description: Only schools with published public branding expose open forms.
+      responses:
+        '200':
+          description: Open forms without internal identifiers
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/PublishedFormSummary'}}
+        '404': {description: Public school not found}
+  /api/v1/public/schools/{slug}/admission-forms/{key}:
+    parameters:
+      - {in: path, name: slug, required: true, schema: {type: string, maxLength: 63}}
+      - {in: path, name: key, required: true, schema: {type: string, maxLength: 48}}
+    get:
+      operationId: readPublishedAdmissionForm
+      description: Anonymous read of an open form at a published school.
+      responses:
+        '200':
+          description: Public question definitions
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublishedPublicForm'}
+        '404': {description: Published form not found}
+  /api/v1/public/schools/{slug}/admission-forms/{key}/applications:
+    parameters:
+      - {in: path, name: slug, required: true, schema: {type: string, maxLength: 63}}
+      - {in: path, name: key, required: true, schema: {type: string, maxLength: 48}}
+    post:
+      operationId: submitSchoolApplication
+      description: Requires an authenticated account with a verified email. Only one application is accepted per account and form.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [applicantName, answers], properties: {applicantName: {type: string, minLength: 1, maxLength: 160}, answers: {type: object, maxProperties: 8, additionalProperties: {type: string, minLength: 1, maxLength: 60}}}}
+      responses:
+        '200':
+          description: New or existing private receipt
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApplicantReceipt'}
+        '400': {description: Answers do not match the published choices}
+        '401': {description: Authentication required}
+        '403': {description: Verified email required}
+        '404': {description: Published form not found}
+  /api/v1/public/schools/{slug}/admission-forms/{key}/my-application:
+    parameters:
+      - {in: path, name: slug, required: true, schema: {type: string, maxLength: 63}}
+      - {in: path, name: key, required: true, schema: {type: string, maxLength: 48}}
+    get:
+      operationId: getMySchoolApplication
+      description: Returns only the current account’s existing receipt, even after the form closes.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Private receipt
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApplicantReceipt'}
+        '401': {description: Authentication required}
+        '404': {description: No matching application}
+  /api/v1/schools/{school}/admission-cases/{caseId}/form-answers:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: caseId, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readAdmissionCaseFormAnswers
+      description: Requires admissions.read. Returns submitted selected options without account identifiers.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Applicant answers
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/AdmissionAnswer'}}
+        '403': {description: Admissions read permission required}
+        '404': {description: No application answers for this case}
 components:
   requestBodies:
     RoleMembership:
@@ -1226,6 +1361,57 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    AdmissionAnswer:
+      type: object
+      required: [label, selected]
+      properties:
+        label: {type: string, maxLength: 100}
+        selected: {type: string, maxLength: 60}
+    ApplicantReceipt:
+      type: object
+      required: [reference, outcome, submittedAt]
+      properties:
+        reference: {type: string, maxLength: 40}
+        outcome: {type: string, enum: [OPEN, ADMITTED, REJECTED, WITHDRAWN]}
+        submittedAt: {type: string, format: date-time}
+    AdmissionQuestion:
+      type: object
+      required: [key, label, required, options]
+      properties:
+        key: {type: string, pattern: '^[a-z][a-z0-9-]{0,23}$'}
+        label: {type: string, minLength: 1, maxLength: 100}
+        required: {type: boolean}
+        options: {type: array, minItems: 2, maxItems: 10, uniqueItems: true, items: {type: string, minLength: 1, maxLength: 60}}
+    PublishedFormSummary:
+      type: object
+      required: [formKey, title]
+      properties:
+        formKey: {type: string, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+        title: {type: string, minLength: 1, maxLength: 100}
+    PublishedPublicForm:
+      allOf:
+        - {$ref: '#/components/schemas/PublishedFormSummary'}
+        - type: object
+          required: [guidance, questions]
+          properties:
+            guidance: {type: string, maxLength: 600}
+            questions: {type: array, maxItems: 8, items: {$ref: '#/components/schemas/AdmissionQuestion'}}
+    NewPublicForm:
+      allOf:
+        - {$ref: '#/components/schemas/PublishedPublicForm'}
+        - type: object
+          required: [pipelineId]
+          properties:
+            pipelineId: {type: string, format: uuid}
+    ManagedPublicForm:
+      allOf:
+        - {$ref: '#/components/schemas/NewPublicForm'}
+        - type: object
+          required: [id, enabled, revision]
+          properties:
+            id: {type: string, format: uuid}
+            enabled: {type: boolean}
+            revision: {type: integer, minimum: 0, maximum: 9007199254740991}
     AdmissionDocument:
       type: object
       required: [id, label, state]

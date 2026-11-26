@@ -5,6 +5,7 @@ import '../auth/workspace_session.dart';
 
 part 'admissions_cases.dart';
 part 'assigned_classes.dart';
+part 'assigned_timetable.dart';
 part 'class_attendance.dart';
 part 'linked_children.dart';
 part 'school_invitation.dart';

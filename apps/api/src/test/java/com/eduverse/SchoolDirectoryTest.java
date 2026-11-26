@@ -1069,6 +1069,89 @@ class SchoolDirectoryTest {
         assertThat(app.queryForObject("select count(*) from admission_document",Long.class)).isZero();
     }
 
+    @Test
+    void publicAdmissionsProjectionsArePublishedScopedAndApplicantOwned() throws Exception {
+        var config=jwt().jwt(j->j.subject("writer"));
+        var unverified=jwt().jwt(j->j.subject("applicant-qa").claim("email","applicant@example.test").claim("email_verified",false));
+        var applicant=jwt().jwt(j->j.subject("applicant-qa").claim("email","applicant@example.test").claim("email_verified",true));
+        var someone=jwt().jwt(j->j.subject("other-applicant").claim("email","other@example.test").claim("email_verified",true));
+        String root="/api/v1/schools/"+A, manage=root+"/admission-forms";
+        String catalog="/api/v1/public/schools/cedar-school/admission-forms", form=catalog+"/grade-five";
+        String graph="""
+            {"label":"Public intake pilot","stages":[
+               {"key":"open","label":"New","entryPoint":true,"outcome":"OPEN"},
+               {"key":"done","label":"Approved","entryPoint":false,"outcome":"ADMITTED"}],
+             "transitions":[{"fromStage":"open","toStage":"done"}]}
+            """;
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("""
+                insert into role_permission values ('%s','%s','admissions.configure'),('%s','%s','admissions.read')
+                """.formatted(A,ROLE,A,ROLE));
+        }
+        try {
+            String pipeline=id(mvc.perform(post(root+"/admission-pipelines").with(config).contentType(MediaType.APPLICATION_JSON)
+                .content(graph)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String def="""
+                {"pipelineId":"%s","formKey":"grade-five","title":"Grade 5 admissions",
+                 "guidance":"Select your preferred program.",
+                 "questions":[{"key":"program","label":"Program","required":true,"options":["Day","Boarding"]}]}
+                """.formatted(pipeline);
+            String key=id(mvc.perform(post(manage).with(config).contentType(MediaType.APPLICATION_JSON)
+                .content(def)).andExpect(status().isCreated()).andExpect(jsonPath("$.enabled").value(false))
+                .andReturn().getResponse().getContentAsString());
+            mvc.perform(get(form)).andExpect(status().isNotFound());
+            mvc.perform(get(catalog)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            String publish=manage+"/"+key+"/publication";
+            mvc.perform(put(publish).with(config).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":true,\"expectedRevision\":0}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.revision").value(1));
+            mvc.perform(put(publish).with(config).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":true,\"expectedRevision\":0}")).andExpect(status().isConflict());
+            mvc.perform(get(catalog)).andExpect(status().isOk()).andExpect(jsonPath("$[0].formKey").value("grade-five"));
+            mvc.perform(get(form)).andExpect(status().isOk()).andExpect(jsonPath("$.pipelineId").doesNotExist());
+            mvc.perform(get(form.replace("cedar-school","willow-school"))).andExpect(status().isNotFound());
+            String submission="{\"applicantName\":\"Synthetic Application\",\"answers\":{\"program\":\"Day\"}}";
+            mvc.perform(post(form+"/applications").contentType(MediaType.APPLICATION_JSON).content(submission))
+                .andExpect(status().isUnauthorized());
+            mvc.perform(post(form+"/applications").with(unverified).contentType(MediaType.APPLICATION_JSON).content(submission))
+                .andExpect(status().isForbidden());
+            mvc.perform(post(form+"/applications").with(applicant).contentType(MediaType.APPLICATION_JSON)
+                .content(submission.replace("Day","Unknown"))).andExpect(status().isBadRequest());
+            var json=new com.fasterxml.jackson.databind.ObjectMapper().readTree(
+                mvc.perform(post(form+"/applications").with(applicant).contentType(MediaType.APPLICATION_JSON)
+                    .content(submission)).andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("OPEN"))
+                    .andReturn().getResponse().getContentAsString());
+            String reference=json.get("reference").asText();
+            assertThat(reference).startsWith("APP-");
+            mvc.perform(post(form+"/applications").with(applicant).contentType(MediaType.APPLICATION_JSON)
+                .content(submission.replace("Synthetic Application","Second Attempt")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.reference").value(reference));
+            mvc.perform(get(form+"/my-application").with(someone)).andExpect(status().isNotFound());
+            mvc.perform(get(root+"/admission-cases").with(applicant)).andExpect(status().isForbidden());
+            String data=mvc.perform(get(root+"/admission-cases").with(config)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].applicantName").value("Synthetic Application"))
+                .andExpect(jsonPath("$.length()").value(1)).andReturn().getResponse().getContentAsString();
+            String caseId=new com.fasterxml.jackson.databind.ObjectMapper().readTree(data).get(0).get("id").asText();
+            mvc.perform(get(root+"/admission-cases/"+caseId+"/form-answers").with(config))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].selected").value("Day"));
+            mvc.perform(put(publish).with(config).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":false,\"expectedRevision\":1}")).andExpect(status().isOk());
+            mvc.perform(get(form)).andExpect(status().isNotFound());
+            mvc.perform(get(form+"/my-application").with(applicant)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.reference").value(reference));
+            assertThat(app.queryForObject("select count(*) from public_admission_submission",Long.class)).isZero();
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("delete from role_permission where school_id='"+A+"' and role_id='"+ROLE
+                    +"' and permission in ('admissions.configure','admissions.read')");
+            }
+        }
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }

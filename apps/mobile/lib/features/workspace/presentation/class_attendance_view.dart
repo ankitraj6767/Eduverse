@@ -9,6 +9,7 @@ class _ClassTools extends StatelessWidget {
     required this.rosterAvailable,
     required this.attendanceAvailable,
     required this.open,
+    this.openTimetable,
     this.attendanceDeniedMessage = 'Access not assigned to your account.',
   });
   final String title;
@@ -17,10 +18,11 @@ class _ClassTools extends StatelessWidget {
   final bool attendanceAvailable;
   final String attendanceDeniedMessage;
   final ValueChanged<_ClassTool> open;
+  final VoidCallback? openTimetable;
 
   @override
   Widget build(BuildContext context) => _List(
-    count: 3,
+    count: openTimetable == null ? 3 : 4,
     item: (_, i) => switch (i) {
       0 => _Heading(title, 'Section: $section'),
       1 => _option(
@@ -30,13 +32,22 @@ class _ClassTools extends StatelessWidget {
         rosterAvailable,
         _ClassTool.roster,
       ),
-      _ => _option(
+      2 => _option(
         Icons.fact_check_outlined,
         'Class attendance',
         'Check recorded marks for a date.',
         attendanceAvailable,
         _ClassTool.attendance,
         denied: attendanceDeniedMessage,
+      ),
+      _ => Card(
+        child: ListTile(
+          leading: const Icon(Icons.calendar_month_outlined),
+          title: const Text('Weekly timetable'),
+          subtitle: const Text('See scheduled periods in school local time.'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: openTimetable,
+        ),
       ),
     },
   );
