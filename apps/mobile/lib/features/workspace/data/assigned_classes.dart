@@ -1,0 +1,132 @@
+part of 'school_directory.dart';
+
+/// A scoped selection minted only from the authenticated member's assignment
+/// list, not from URLs, free text, or membership-wide role claims.
+class AssignedClass {
+  const AssignedClass._(
+    this._authority,
+    this._schoolId,
+    this._sessionGeneration, {
+    required this.yearId,
+    required this.yearLabel,
+    required this.startsOn,
+    required this.endsOn,
+    required this.classId,
+    required this.label,
+    required this.section,
+    required this.attendanceAvailable,
+    required this.canMarkAttendance,
+  });
+
+  final Object _authority;
+  final String _schoolId;
+  final int _sessionGeneration;
+  final String yearId;
+  final String yearLabel;
+  final DateTime startsOn;
+  final DateTime endsOn;
+  final String classId;
+  final String label;
+  final String section;
+  final bool attendanceAvailable;
+  final bool canMarkAttendance;
+
+  static AssignedClass _parse(
+    Object authority,
+    String schoolId,
+    int generation,
+    Map<String, Object?> json,
+  ) {
+    final starts = _date(json, 'startsOn');
+    final ends = _date(json, 'endsOn');
+    final attendance = json['attendanceAvailable'];
+    final marking = json['canMarkAttendance'];
+    if (ends.isBefore(starts) ||
+        attendance is! bool ||
+        marking is! bool ||
+        (marking && !attendance)) {
+      throw _invalid;
+    }
+    return AssignedClass._(
+      authority,
+      schoolId,
+      generation,
+      yearId: _id(json, 'yearId'),
+      yearLabel: _field(json, 'yearLabel', 100),
+      startsOn: starts,
+      endsOn: ends,
+      classId: _id(json, 'classId'),
+      label: _field(json, 'label', 100),
+      section: _field(json, 'section', 80),
+      attendanceAvailable: attendance,
+      canMarkAttendance: marking,
+    );
+  }
+}
+
+extension AssignedClassDirectory on SchoolDirectory {
+  Future<List<AssignedClass>> myClasses(
+    SchoolMembership school, {
+    CancelToken? cancel,
+  }) async {
+    final generation = _session.generation;
+    final records = await _get(
+      '/api/v1/schools/${school.id}/my-classes',
+      cancel: cancel,
+      parse: (item) => AssignedClass._parse(
+        _assignmentAuthority,
+        school.id,
+        generation,
+        item,
+      ),
+    );
+    if (records.length > 400) throw _invalid;
+    final scope = <(String, String)>{};
+    final years = <String, (String, DateTime, DateTime)>{};
+    for (final record in records) {
+      if (!scope.add((record.yearId, record.classId))) throw _invalid;
+      final year = (record.yearLabel, record.startsOn, record.endsOn);
+      if (years.putIfAbsent(record.yearId, () => year) != year) throw _invalid;
+    }
+    return records;
+  }
+
+  String _assignedPath(SchoolMembership school, AssignedClass assigned) {
+    if (!identical(assigned._authority, _assignmentAuthority) ||
+        assigned._schoolId != school.id ||
+        assigned._sessionGeneration != _session.generation) {
+      throw _forbidden;
+    }
+    return '/api/v1/schools/${school.id}/academic-years/${assigned.yearId}/classes/${assigned.classId}';
+  }
+
+  Future<StudentPage> assignedClassRoster(
+    SchoolMembership school,
+    AssignedClass assigned, {
+    String? after,
+    CancelToken? cancel,
+  }) async {
+    final path = _assignedPath(school, assigned);
+    return _studentPage('$path/students', after: after, cancel: cancel);
+  }
+
+  Future<AttendancePage> assignedClassAttendance(
+    SchoolMembership school,
+    AssignedClass assigned,
+    DateTime date, {
+    String? after,
+    CancelToken? cancel,
+  }) async {
+    if (!assigned.attendanceAvailable) throw _forbidden;
+    final path = _assignedPath(school, assigned);
+    return _readClassAttendance(
+      this,
+      path,
+      assigned.startsOn,
+      assigned.endsOn,
+      date,
+      after: after,
+      cancel: cancel,
+    );
+  }
+}

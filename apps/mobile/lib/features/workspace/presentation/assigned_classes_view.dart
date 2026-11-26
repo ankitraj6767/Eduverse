@@ -1,0 +1,78 @@
+part of 'workspace_screen.dart';
+
+extension _AssignedClassesRoutes on _SchoolPickerState {
+  Widget _assignedPage(SchoolMembership school) {
+    final assigned = _assigned;
+    final runtime = widget.runtime;
+    if (assigned == null) {
+      return _AcademicBrowse<AssignedClass>(
+        key: ValueKey(('assigned-classes', school.id)),
+        title: 'My classes',
+        subtitle: school.displayName,
+        empty: 'No classes are assigned to your account at this school.',
+        load: (cancel) => runtime.directory.myClasses(school, cancel: cancel),
+        signOut: runtime.session.signOut,
+        row: (_, record) => Card(
+          child: ListTile(
+            leading: const Icon(Icons.class_outlined),
+            title: Text(record.label),
+            subtitle: Text('${record.yearLabel} · Section: ${record.section}'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _selectAssigned(record),
+          ),
+        ),
+      );
+    }
+    return switch (_classTool) {
+      _ClassTool.roster => _PagedStudents(
+        key: ValueKey((
+          'assigned-roster',
+          school.id,
+          assigned.yearId,
+          assigned.classId,
+        )),
+        title: assigned.label,
+        subtitle:
+            'Section: ${assigned.section} · ${assigned.yearLabel} · Class roster',
+        empty: 'No students are placed in this class.',
+        unavailableTitle: 'Class roster unavailable',
+        signOut: runtime.session.signOut,
+        load: (after, cancel) => runtime.directory.assignedClassRoster(
+          school,
+          assigned,
+          after: after,
+          cancel: cancel,
+        ),
+      ),
+      _ClassTool.attendance => _ClassAttendanceView(
+        key: ValueKey((
+          'assigned-attendance',
+          school.id,
+          assigned.yearId,
+          assigned.classId,
+        )),
+        title: assigned.label,
+        section: assigned.section,
+        startsOn: assigned.startsOn,
+        endsOn: assigned.endsOn,
+        session: runtime.session,
+        load: (date, after, cancel) =>
+            runtime.directory.assignedClassAttendance(
+              school,
+              assigned,
+              date,
+              after: after,
+              cancel: cancel,
+            ),
+      ),
+      null => _ClassTools(
+        title: assigned.label,
+        section: assigned.section,
+        rosterAvailable: true,
+        attendanceAvailable: assigned.attendanceAvailable,
+        attendanceDeniedMessage: 'Attendance is disabled for this class.',
+        open: _selectClassTool,
+      ),
+    };
+  }
+}

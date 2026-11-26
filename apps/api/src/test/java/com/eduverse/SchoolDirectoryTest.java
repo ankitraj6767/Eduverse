@@ -693,6 +693,61 @@ class SchoolDirectoryTest {
         }
     }
 
+    @Test
+    void admissionPipelineIsConfigurableValidatedAndTenantOwned() throws Exception {
+        var manager=jwt().jwt(j->j.subject("academics-manager"));
+        var other=jwt().jwt(j->j.subject("writer"));
+        String path="/api/v1/schools/"+B+"/admission-pipelines";
+        String definition="""
+            {"label":"Synthetic enrollment pipeline","stages":[
+               {"key":"enquiry","label":"Initial questions","entryPoint":true,"outcome":"OPEN"},
+               {"key":"meeting","label":"Meet the family","entryPoint":false,"outcome":"OPEN"},
+               {"key":"accepted","label":"Offer approved","entryPoint":false,"outcome":"ADMITTED"},
+               {"key":"rejected","label":"Not eligible","entryPoint":false,"outcome":"REJECTED"}],
+             "transitions":[
+               {"fromStage":"enquiry","toStage":"meeting"},
+               {"fromStage":"meeting","toStage":"enquiry"},
+               {"fromStage":"meeting","toStage":"accepted"},
+               {"fromStage":"meeting","toStage":"rejected"}]}
+            """;
+        mvc.perform(post(path).with(manager).contentType(MediaType.APPLICATION_JSON).content(definition))
+            .andExpect(status().isForbidden());
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var s=c.createStatement()) {
+            s.execute("""
+                insert into role_permission values
+                ('%s','%s','admissions.configure'),('%s','%s','admissions.read')
+                """.formatted(B,MANAGER,A,ROLE));
+        }
+        try {
+            var invalid=definition.replace("{\"fromStage\":\"meeting\",\"toStage\":\"rejected\"}",
+                "{\"fromStage\":\"accepted\",\"toStage\":\"rejected\"}");
+            mvc.perform(post(path).with(manager).contentType(MediaType.APPLICATION_JSON).content(invalid))
+                .andExpect(status().isBadRequest());
+            mvc.perform(post(path).with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content(definition.replace("\"key\":\"rejected\"","\"key\":\"meeting\"")))
+                .andExpect(status().isBadRequest());
+            String id=id(mvc.perform(post(path).with(manager).contentType(MediaType.APPLICATION_JSON).content(definition))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.stages[0].label").value("Initial questions"))
+                .andExpect(jsonPath("$.transitions.length()").value(4)).andReturn().getResponse().getContentAsString());
+            mvc.perform(get(path+"/"+id).with(manager)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.stages[2].outcome").value("ADMITTED"));
+            mvc.perform(get(path).with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+            mvc.perform(get(path.replace(B.toString(),A.toString())+"/"+id).with(other)).andExpect(status().isNotFound());
+            mvc.perform(post(path.replace(B.toString(),A.toString())).with(other).contentType(MediaType.APPLICATION_JSON)
+                .content(definition)).andExpect(status().isForbidden());
+            assertThat(app.queryForObject("select count(*) from admission_pipeline",Long.class)).isZero();
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var s=c.createStatement()) {
+                s.execute("delete from role_permission where school_id in ('"+A+"','"+B+"')"
+                    +" and permission in ('admissions.configure','admissions.read')");
+            }
+        }
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }

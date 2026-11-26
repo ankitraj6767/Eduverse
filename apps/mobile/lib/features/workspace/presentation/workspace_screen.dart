@@ -8,11 +8,12 @@ import '../data/school_directory.dart';
 import '../data/workspace_providers.dart';
 
 part 'academic_browse.dart';
+part 'assigned_classes_view.dart';
 part 'class_attendance_view.dart';
 part 'paged_students.dart';
 part 'school_invite_form.dart';
 
-enum _WorkspaceArea { students, academics }
+enum _WorkspaceArea { students, academics, assigned }
 
 class WorkspaceScreen extends ConsumerWidget {
   const WorkspaceScreen({super.key});
@@ -82,6 +83,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   _WorkspaceArea? _area;
   AcademicYear? _year;
   AcademicClass? _course;
+  AssignedClass? _assigned;
   _ClassTool? _classTool;
   bool _showInvite = false;
   bool _inviteAccepted = false;
@@ -106,6 +108,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     _request?.cancel();
     super.dispose();
   }
+
+  void _selectAssigned(AssignedClass record) =>
+      setState(() => _assigned = record);
+
+  void _selectClassTool(_ClassTool tool) => setState(() => _classTool = tool);
 
   void _openInvitation() => setState(() {
     _showInvite = true;
@@ -138,6 +145,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _load();
       } else if (_classTool != null) {
         _classTool = null;
+      } else if (_assigned != null) {
+        _assigned = null;
       } else if (_course != null) {
         _course = null;
       } else if (_year != null) {
@@ -217,7 +226,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                             candidate.canReadStudents ||
                                     candidate.canReadAcademics
                                 ? 'Open available school tools'
-                                : 'No school tools assigned',
+                                : 'Check your assigned classes',
                           ),
                           trailing: const Icon(Icons.chevron_right),
                           onTap: () => setState(() => _school = candidate),
@@ -242,12 +251,15 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   ),
                 ),
                 _WorkspaceArea.academics => _academicPage(school),
+                _WorkspaceArea.assigned => _assignedPage(school),
                 null => _SchoolTools(
                   school: school,
                   students: () =>
                       setState(() => _area = _WorkspaceArea.students),
                   academics: () =>
                       setState(() => _area = _WorkspaceArea.academics),
+                  assigned: () =>
+                      setState(() => _area = _WorkspaceArea.assigned),
                 ),
               },
       ),
@@ -277,15 +289,26 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         ),
         _ClassTool.attendance => _ClassAttendanceView(
           key: ValueKey(('attendance', school.id, year.id, course.id)),
-          school: school,
-          year: year,
-          course: course,
-          runtime: runtime,
+          title: course.label,
+          section: course.section,
+          startsOn: year.startsOn,
+          endsOn: year.endsOn,
+          session: runtime.session,
+          load: (date, after, cancel) => runtime.directory.classAttendance(
+            school,
+            year,
+            course,
+            date,
+            after: after,
+            cancel: cancel,
+          ),
         ),
         null => _ClassTools(
-          school: school,
-          course: course,
-          open: (tool) => setState(() => _classTool = tool),
+          title: course.label,
+          section: course.section,
+          rosterAvailable: school.canReadRosters,
+          attendanceAvailable: school.canReadClassAttendance,
+          open: _selectClassTool,
         ),
       };
     }

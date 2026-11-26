@@ -4,32 +4,39 @@ enum _ClassTool { roster, attendance }
 
 class _ClassTools extends StatelessWidget {
   const _ClassTools({
-    required this.school,
-    required this.course,
+    required this.title,
+    required this.section,
+    required this.rosterAvailable,
+    required this.attendanceAvailable,
     required this.open,
+    this.attendanceDeniedMessage = 'Access not assigned to your account.',
   });
-  final SchoolMembership school;
-  final AcademicClass course;
+  final String title;
+  final String section;
+  final bool rosterAvailable;
+  final bool attendanceAvailable;
+  final String attendanceDeniedMessage;
   final ValueChanged<_ClassTool> open;
 
   @override
   Widget build(BuildContext context) => _List(
     count: 3,
     item: (_, i) => switch (i) {
-      0 => _Heading(course.label, 'Section: ${course.section}'),
+      0 => _Heading(title, 'Section: $section'),
       1 => _option(
         Icons.people_outline,
         'Class roster',
         'Browse students in this class.',
-        school.canReadRosters,
+        rosterAvailable,
         _ClassTool.roster,
       ),
       _ => _option(
         Icons.fact_check_outlined,
         'Class attendance',
         'Check recorded marks for a date.',
-        school.canReadClassAttendance,
+        attendanceAvailable,
         _ClassTool.attendance,
+        denied: attendanceDeniedMessage,
       ),
     },
   );
@@ -39,13 +46,14 @@ class _ClassTools extends StatelessWidget {
     String name,
     String detail,
     bool allowed,
-    _ClassTool tool,
-  ) => Card(
+    _ClassTool tool, {
+    String denied = 'Access not assigned to your account.',
+  }) => Card(
     child: ListTile(
       enabled: allowed,
       leading: Icon(allowed ? icon : Icons.lock_outline),
       title: Text(name),
-      subtitle: Text(allowed ? detail : 'Access not assigned to your account.'),
+      subtitle: Text(allowed ? detail : denied),
       trailing: allowed ? const Icon(Icons.chevron_right) : null,
       onTap: allowed ? () => open(tool) : null,
     ),
@@ -54,17 +62,21 @@ class _ClassTools extends StatelessWidget {
 
 class _ClassAttendanceView extends StatefulWidget {
   const _ClassAttendanceView({
-    required this.school,
-    required this.year,
-    required this.course,
-    required this.runtime,
+    required this.title,
+    required this.section,
+    required this.startsOn,
+    required this.endsOn,
+    required this.session,
+    required this.load,
     super.key,
   });
 
-  final SchoolMembership school;
-  final AcademicYear year;
-  final AcademicClass course;
-  final WorkspaceRuntime runtime;
+  final String title;
+  final String section;
+  final DateTime startsOn;
+  final DateTime endsOn;
+  final WorkspaceSession session;
+  final Future<AttendancePage> Function(DateTime, String?, CancelToken) load;
 
   @override
   State<_ClassAttendanceView> createState() => _ClassAttendanceViewState();
@@ -97,8 +109,8 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
       DateTime(value.year, value.month, value.day);
 
   Future<void> _chooseDate() async {
-    final first = _localDate(widget.year.startsOn);
-    final last = _localDate(widget.year.endsOn);
+    final first = _localDate(widget.startsOn);
+    final last = _localDate(widget.endsOn);
     final now = _localDate(DateTime.now());
     final initial = now.isBefore(first)
         ? first
@@ -127,25 +139,18 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     final date = _date;
     if (_request != null || date == null) return;
     final request = CancelToken();
-    final generation = widget.runtime.session.generation;
+    final generation = widget.session.generation;
     bool isCurrent() =>
         mounted &&
         !request.isCancelled &&
         identical(request, _request) &&
-        generation == widget.runtime.session.generation;
+        generation == widget.session.generation;
     setState(() {
       _request = request;
       _error = null;
     });
     try {
-      final page = await widget.runtime.directory.classAttendance(
-        widget.school,
-        widget.year,
-        widget.course,
-        date,
-        after: _cursor,
-        cancel: request,
-      );
+      final page = await widget.load(date, _cursor, request);
       if (!isCurrent()) return;
       if (page.entries.any(
         (entry) =>
@@ -193,8 +198,8 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
       item: (_, i) {
         if (i == 0) {
           return _Heading(
-            widget.course.label,
-            'Section: ${widget.course.section} · Class attendance',
+            widget.title,
+            'Section: ${widget.section} · Class attendance',
           );
         }
         if (i == 1) {
@@ -293,7 +298,7 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     final kind = error is DirectoryFailure
         ? error.kind
         : DirectoryFailureKind.unavailable;
-    final session = widget.runtime.session;
+    final session = widget.session;
     final (message, action, label) = switch (kind) {
       DirectoryFailureKind.invalidDate => (
         'This date is not available for this academic year.',

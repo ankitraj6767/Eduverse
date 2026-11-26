@@ -69,35 +69,55 @@ extension ClassAttendanceDirectory on SchoolDirectory {
         !_matchesClass(school, year, course)) {
       throw _forbidden;
     }
-    final day = DateTime.utc(date.year, date.month, date.day);
-    if (day.isBefore(year.startsOn) || day.isAfter(year.endsOn)) {
-      throw _invalidDate;
-    }
-    if (after != null && !_studentNumber.hasMatch(after)) throw _invalid;
-    final datePath =
-        "${day.year.toString().padLeft(4, '0')}-"
-        "${day.month.toString().padLeft(2, '0')}-"
-        "${day.day.toString().padLeft(2, '0')}";
-    final entries = await _get(
-      '/api/v1/schools/${school.id}/academic-years/${year.id}/classes/${course.id}/attendance/$datePath/roster',
-      query: {'limit': SchoolDirectory.pageSize, 'after': ?after},
+    return _readClassAttendance(
+      this,
+      '/api/v1/schools/${school.id}/academic-years/${year.id}/classes/${course.id}',
+      year.startsOn,
+      year.endsOn,
+      date,
+      after: after,
       cancel: cancel,
-      badRequest: _invalidDate,
-      parse: AttendanceEntry._parse,
-    );
-    if (entries.length > SchoolDirectory.pageSize ||
-        entries.any((entry) => entry.studentNumber == after) ||
-        entries.map((entry) => entry.studentId).toSet().length !=
-            entries.length ||
-        entries.map((entry) => entry.studentNumber).toSet().length !=
-            entries.length) {
-      throw _invalid;
-    }
-    return AttendancePage(
-      entries,
-      entries.length == SchoolDirectory.pageSize
-          ? entries.last.studentNumber
-          : null,
     );
   }
+}
+
+Future<AttendancePage> _readClassAttendance(
+  SchoolDirectory directory,
+  String path,
+  DateTime startsOn,
+  DateTime endsOn,
+  DateTime date, {
+  String? after,
+  CancelToken? cancel,
+}) async {
+  final day = DateTime.utc(date.year, date.month, date.day);
+  if (day.isBefore(startsOn) || day.isAfter(endsOn)) {
+    throw _invalidDate;
+  }
+  if (after != null && !_studentNumber.hasMatch(after)) throw _invalid;
+  final datePath =
+      "${day.year.toString().padLeft(4, '0')}-"
+      "${day.month.toString().padLeft(2, '0')}-"
+      "${day.day.toString().padLeft(2, '0')}";
+  final entries = await directory._get(
+    '$path/attendance/$datePath/roster',
+    query: {'limit': SchoolDirectory.pageSize, 'after': ?after},
+    cancel: cancel,
+    badRequest: _invalidDate,
+    parse: AttendanceEntry._parse,
+  );
+  if (entries.length > SchoolDirectory.pageSize ||
+      entries.any((entry) => entry.studentNumber == after) ||
+      entries.map((entry) => entry.studentId).toSet().length !=
+          entries.length ||
+      entries.map((entry) => entry.studentNumber).toSet().length !=
+          entries.length) {
+    throw _invalid;
+  }
+  return AttendancePage(
+    entries,
+    entries.length == SchoolDirectory.pageSize
+        ? entries.last.studentNumber
+        : null,
+  );
 }

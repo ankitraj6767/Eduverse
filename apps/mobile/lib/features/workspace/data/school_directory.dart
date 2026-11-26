@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 import '../../schools/domain/school_brand.dart';
 import '../auth/workspace_session.dart';
 
+part 'assigned_classes.dart';
 part 'class_attendance.dart';
 part 'school_invitation.dart';
 
@@ -182,7 +183,8 @@ bool _matchesClass(
     course._yearId == year.id;
 
 class SchoolDirectory {
-  const SchoolDirectory(this._dio, this._session);
+  SchoolDirectory(this._dio, this._session);
+  final Object _assignmentAuthority = Object();
   final Dio _dio;
   final WorkspaceSession _session;
   static const pageSize = 50;

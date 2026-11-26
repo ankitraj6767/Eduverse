@@ -5,14 +5,16 @@ class _SchoolTools extends StatelessWidget {
     required this.school,
     required this.students,
     required this.academics,
+    required this.assigned,
   });
   final SchoolMembership school;
   final VoidCallback students;
   final VoidCallback academics;
+  final VoidCallback assigned;
 
   @override
   Widget build(BuildContext context) => _List(
-    count: 3,
+    count: 4,
     item: (_, i) => switch (i) {
       0 => _Heading(school.displayName, 'School tools · Read only'),
       1 => _tool(
@@ -22,12 +24,19 @@ class _SchoolTools extends StatelessWidget {
         allowed: school.canReadStudents,
         open: students,
       ),
-      _ => _tool(
+      2 => _tool(
         icon: Icons.calendar_month_outlined,
         label: 'Academic years and classes',
         description: 'Browse academic years, classes and sections.',
         allowed: school.canReadAcademics,
         open: academics,
+      ),
+      _ => _tool(
+        icon: Icons.badge_outlined,
+        label: 'My classes',
+        description: 'Open classes assigned to your account.',
+        allowed: true,
+        open: assigned,
       ),
     },
   );

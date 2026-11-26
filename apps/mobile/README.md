@@ -98,3 +98,19 @@ Only the validated school UUID is in the API path; the code is sent in the
 HTTPS POST body and is not logged, stored, or automatically retried. Drafts are
 cleared when leaving or backgrounding the form. If the result is unconfirmed,
 check your schools before attempting to redeem again.
+
+### My classes for assigned staff
+
+After opening a school, choose **My classes**. This reads
+`GET /api/v1/schools/{schoolId}/my-classes` and only shows assignments for the
+signed-in active member. Staff can open an assigned class's paginated roster
+without school-wide academic or student read permissions. The attendance tool
+is available only when that assignment's response enables it and the current
+API authorization still permits the requested class and date.
+
+Assignment IDs come only from the authenticated response. The roster and
+attendance calls are scoped to its exact school, year and class; no student
+directory or school-wide academics access is inferred. The app cancels work and
+drops rows if the user changes school/class, backgrounds the workspace, or
+signs out. Attendance remains read-only, even if the assignment may mark
+attendance in another client.
