@@ -67,6 +67,14 @@ let guardianLinked = true;
 let guardianInvitePending = false;
 const admissionConfigurator = '7dca3aac-9850-4a0f-a905-623427775c4c';
 const admissionReader = '9ae40675-e6bd-4fb5-a38e-e69230ebd6c2';
+const admissionDocumentsManager = 'b5333090-d26c-486e-9da3-9bcb53df42b1';
+const fixtureCleanDoc = '96237f5a-792b-4d4d-84bc-905d01621061';
+const fixtureQuarantinedDoc = 'df3fcbbb-4da8-4b05-8ec0-6b7f68dadb22';
+const fixtureDocumentBytes = Buffer.from('%PDF-1.4\nSynthetic test bytes, not a real document.\n%%EOF\n');
+const fixtureSyntheticDocs = new Map([
+  [fixtureCleanDoc, { id: fixtureCleanDoc, label: 'Clean PDF fixture', state: 'CLEAN' }],
+  [fixtureQuarantinedDoc, { id: fixtureQuarantinedDoc, label: 'Quarantined fixture', state: 'QUARANTINED' }],
+]);
 const seedFormPipeline = {id: '2bdcd10a-e69a-4f52-8987-fb5f4d91e211', label: 'Fixture Intake Pipeline', createdAt: '2026-11-26T08:00:00Z',
   stages: [{key: 'received', label: 'Received', entryPoint: true, outcome: 'OPEN'},
     {key: 'approved', label: 'Approved', entryPoint: false, outcome: 'ADMITTED'}],
@@ -735,6 +743,7 @@ const requestHandler = async (request, response) => {
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
     { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },
+    { id: admissionDocumentsManager, slug: 'fixture-admissions-docs', displayName: 'Fixture Synthetic Admissions', permissions: ['admissions.read','admissions.documents.manage'] },
     { id: feesReader, slug: 'fixture-fees-read', displayName: 'Fixture Fees Reader School', permissions: ['fees.read'] },
     { id: guardianSchool, slug: 'cedar-guardians', displayName: 'Cedar Guardian School', permissions: [] },
     { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [calendarManage, draftPermission, homeworkManage, marksEnter] },
@@ -961,10 +970,46 @@ const requestHandler = async (request, response) => {
     }
     return json(405, {});
   }
+  const admissionDocumentRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/admission-cases\/([0-9a-f-]+)\/(document-content-capability|document-intents|documents)(?:\/([0-9a-f-]+)\/content(?:\/(availability))?)?$/);
+  if (admissionDocumentRoute) {
+    const [, tenant, id, operation, docId, availability] = admissionDocumentRoute;
+    if (tenant !== admissionDocumentsManager) return json(403, {});
+    if (id !== staffCaseId) return json(404, {});
+    if (request.method === 'GET' && operation === 'document-content-capability') return json(200, { enabled: true });
+    if (request.method === 'GET' && operation === 'documents' && !docId) {
+      const after = path.searchParams.get('after') || '';
+      const limit = Number(path.searchParams.get('limit') || '50');
+      return json(200, [...fixtureSyntheticDocs.values()].filter((doc) => doc.id > after)
+        .sort((a, b) => a.id.localeCompare(b.id)).slice(0, limit));
+    }
+    if (request.method === 'POST' && operation === 'document-intents') {
+      const { label } = JSON.parse(await read(request));
+      const doc = { id: crypto.randomUUID(), label, state: 'PENDING' };
+      fixtureSyntheticDocs.set(doc.id, doc);
+      return json(201, { id: doc.id, state: doc.state, objectKey: 'must-not-be-exposed' });
+    }
+    const doc = fixtureSyntheticDocs.get(docId);
+    if (!doc) return json(404, {});
+    if (request.method === 'GET' && availability) {
+      return json(200, { state: doc.state, canUpload: doc.state === 'PENDING', canDownload: doc.state === 'CLEAN' });
+    }
+    if (request.method === 'PUT' && !availability) {
+      if (doc.state !== 'PENDING') return json(409, {});
+      if (request.headers['content-type'] !== 'application/pdf' || !(await read(request)).startsWith('%PDF-')) return json(415, {});
+      doc.state = 'SCANNING';
+      return json(201, { id: doc.id, state: doc.state });
+    }
+    if (request.method === 'GET' && !availability && doc.state === 'CLEAN') {
+      response.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': fixtureDocumentBytes.length,
+        'Content-Disposition': 'inline; filename="ignore-source-filename.pdf"', 'X-Fixture-Private': 'never forward' });
+      return response.end(fixtureDocumentBytes);
+    }
+    return json(404, {});
+  }
   const caseProjection = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/admission-cases\/([0-9a-f-]+)\/(history|form-answers)$/);
   if (caseProjection) {
     const [, tenant, id, kind] = caseProjection;
-    if (tenant !== admissionReader || request.method !== 'GET') return json(403, {});
+    if (![admissionReader, admissionDocumentsManager].includes(tenant) || request.method !== 'GET') return json(403, {});
     if (!fixtureCases.some((item) => item.id === id)) return json(404, {});
     if (kind === 'history') return json(200, [{revision: 0, previousStage: null, nextStage: 'received', occurredAt: '2026-11-26T08:00:00Z'}]);
     if (id !== submissionCaseId) return json(404, {});
@@ -973,9 +1018,9 @@ const requestHandler = async (request, response) => {
   const admissionRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/(admission-pipelines|admission-cases)(?:\/([0-9a-f-]+))?$/);
   if (admissionRoute) {
     const [, tenant, resource, id] = admissionRoute;
-    if (tenant !== admissionConfigurator && tenant !== admissionReader) return json(403, {});
+    if (![admissionConfigurator, admissionReader, admissionDocumentsManager].includes(tenant)) return json(403, {});
     if (resource === 'admission-cases') {
-      if (tenant !== admissionReader || request.method !== 'GET') return json(403, {});
+      if (![admissionReader, admissionDocumentsManager].includes(tenant) || request.method !== 'GET') return json(403, {});
       if (!id) return json(200, fixtureCases);
       const item = fixtureCases.find((record) => record.id === id);
       return item ? json(200, item) : json(404, {});
@@ -984,7 +1029,7 @@ const requestHandler = async (request, response) => {
       return json(200, tenant === admissionConfigurator ? [...fixturePipelines.values()].map(({ id, label, createdAt }) => ({ id, label, createdAt })) : []);
     }
     if (request.method === 'GET' && id) {
-      if (tenant === admissionReader && id === readerPipeline.id) return json(200, readerPipeline);
+      if ([admissionReader, admissionDocumentsManager].includes(tenant) && id === readerPipeline.id) return json(200, readerPipeline);
       if (tenant !== admissionConfigurator || !fixturePipelines.has(id)) return json(404, {});
       return json(200, fixturePipelines.get(id));
     }

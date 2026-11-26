@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
+import { hasSyntheticDocuments } from '../../../../../lib/admission-document-content-api';
 import { CASE_PAGE, enrollment, history, loadCase, pipeline } from '../../../../../lib/admissions';
 import { outcomeLabels } from '../../../../../lib/admission-contracts';
 import { schoolIdSchema } from '../../../../../lib/contracts';
@@ -24,10 +25,11 @@ export default async function AdmissionCasePage({params, searchParams}: {
   const record = await loadCase(token, school.id, id.data).catch(onAdmissionError);
   const user = new Set(school.permissions);
   const approved = record.outcome === 'ADMITTED';
-  const [workflow, events, enrolled, answers] = await Promise.all([
+  const [workflow, events, enrolled, answers, syntheticDocumentsEnabled] = await Promise.all([
     pipeline(token, school.id, record.pipelineId), history(token, school.id, record.id, after),
     approved && user.has('students.read') ? enrollment(token, school.id, record.id) : null,
     staffFormAnswers(token, school.id, record.id),
+    user.has('admissions.documents.manage') ? hasSyntheticDocuments(token, school.id, record.id).catch(() => false) : false,
   ]).catch(onAdmissionError);
   const targets = new Set(workflow.transitions.filter((move) => move.fromStage === record.stageKey).map((move) => move.toStage));
   const stages = workflow.stages.filter((stage) => targets.has(stage.key) && (stage.outcome === 'OPEN' || user.has('admissions.decide')))
@@ -48,6 +50,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
         <section className="panel" aria-labelledby="case-stage">
           <h2 id="case-stage">Current stage</h2><p><strong>{record.stageLabel}</strong> · {outcomeLabels[record.outcome]}</p>
           <p>Pipeline: <Link href={url + '/pipelines/' + workflow.id}>{workflow.label}</Link></p>
+          {syntheticDocumentsEnabled && <p><Link href={href + '/test-documents'} prefetch={false}>Synthetic document testing</Link></p>}
           {enrolled && <p>Enrolled as <Link href={'/workspace/' + school.id + '/students/' + enrolled.studentId}>{enrolled.studentNumber}</Link>.</p>}
         </section>
         {user.has('admissions.transition') && stages.length > 0 &&

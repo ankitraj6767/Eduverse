@@ -1,0 +1,43 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { syntheticDocumentAvailability, syntheticDocuments } from '../../../../../../../lib/admission-document-content-api';
+import { DOCUMENT_PAGE_SIZE, documentStates } from '../../../../../../../lib/admission-document-content-contracts';
+import { schoolIdSchema } from '../../../../../../../lib/contracts';
+import { onAdmissionError } from '../../../access';
+import { syntheticCase } from '../access';
+import { SyntheticUploadForm } from './upload-form';
+
+export const metadata: Metadata = {title: 'Synthetic document slot', robots: {index: false, follow: false}};
+export default async function SyntheticSlotPage({ params, searchParams }: {
+  params: Promise<{schoolId: string; caseId: string; docId: string}>;
+  searchParams: Promise<{after?: string | string[]}>;
+}) {
+  const { schoolId, caseId, docId } = await params;
+  const { after } = await searchParams;
+  const id = schoolIdSchema.safeParse(docId);
+  const cursor = schoolIdSchema.optional().safeParse(after);
+  if (!id.success || !cursor.success) notFound();
+  const access = await syntheticCase(schoolId, caseId);
+  const [availability, documents] = await Promise.all([
+    syntheticDocumentAvailability(access.token, access.school.id, access.caseId, id.data),
+    syntheticDocuments(access.token, access.school.id, access.caseId, cursor.data),
+  ]).catch(onAdmissionError);
+  const label = documents.slice(0, DOCUMENT_PAGE_SIZE).find((row) => row.id === id.data)?.label;
+  const suffix = cursor.data ? '?after=' + cursor.data : '';
+  const slotUrl = access.documentsUrl + '/' + id.data;
+  return <main id="content" tabIndex={-1} className="workspace-main">
+    <nav className="breadcrumb" aria-label="Breadcrumb"><Link prefetch={false} href={access.documentsUrl + suffix}>Synthetic admission documents</Link></nav>
+    <p className="eyebrow">Staff only · Synthetic testing</p><h1>{label ?? 'Synthetic document slot'}</h1>
+    <p><strong>Test files only.</strong> Do not use real admissions documents or personal information.</p>
+    <section className="panel" aria-labelledby="document-slot-status">
+      <h2 id="document-slot-status">{documentStates[availability.state]}</h2>
+      <p className="hint">Exact slot: <code className="[overflow-wrap:anywhere]">{id.data}</code></p>
+      {availability.canUpload && <SyntheticUploadForm url={slotUrl + '/content'} docId={id.data} />}
+      {availability.canDownload ?
+        <p><a className="button primary" href={slotUrl + '/content'}>Download exact clean test file</a></p> :
+        <p className="hint">Only content with a current clean verdict can be downloaded. No previews or public links are provided.</p>}
+      <p><a href={slotUrl + suffix}>Refresh slot status</a></p>
+    </section>
+  </main>;
+}

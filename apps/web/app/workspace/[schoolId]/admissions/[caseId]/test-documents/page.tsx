@@ -1,0 +1,47 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { syntheticDocuments } from '../../../../../../lib/admission-document-content-api';
+import { DOCUMENT_PAGE_SIZE, documentStates } from '../../../../../../lib/admission-document-content-contracts';
+import { schoolIdSchema } from '../../../../../../lib/contracts';
+import { onAdmissionError } from '../../access';
+import { syntheticCase } from './access';
+import { SyntheticSlotForm } from './slot-form';
+
+export const metadata: Metadata = {title: 'Synthetic admission documents', robots: {index: false, follow: false}};
+export default async function SyntheticDocumentsPage({ params, searchParams }: {
+  params: Promise<{schoolId: string; caseId: string}>;
+  searchParams: Promise<{after?: string | string[]}>;
+}) {
+  const { schoolId, caseId } = await params;
+  const cursor = schoolIdSchema.optional().safeParse((await searchParams).after);
+  if (!cursor.success) notFound();
+  const after = cursor.data;
+  const access = await syntheticCase(schoolId, caseId);
+  const documents = await syntheticDocuments(access.token, access.school.id, access.caseId, after)
+    .catch(onAdmissionError);
+  const rows = documents.slice(0, DOCUMENT_PAGE_SIZE);
+  return <main id="content" tabIndex={-1} className="workspace-main">
+    <nav className="breadcrumb" aria-label="Breadcrumb"><Link prefetch={false} href={access.caseUrl}>Admission case</Link></nav>
+    <p className="eyebrow">Staff only · Synthetic testing</p><h1>Synthetic admission documents</h1>
+    <p><strong>Test files only.</strong> Never add actual applications, identification, student records, or other personal information here.</p>
+    <div className="academic-layout">
+      <section className="panel" aria-labelledby="test-document-slots">
+        <h2 id="test-document-slots">Document slots</h2>
+        {rows.length ? <ul className="academic-list">{rows.map((row) => <li key={row.id}>
+          <div><Link prefetch={false} href={access.documentsUrl + '/' + row.id + (after ? '?after=' + after : '')}>{row.label}</Link>
+            <p className="hint">{documentStates[row.state]}</p></div>
+        </li>)}</ul> : <p>No document slots on this page.</p>}
+        {(after || documents.length > DOCUMENT_PAGE_SIZE) && <nav aria-label="Document pages" className="workspace-tools">
+          {after && <Link href={access.documentsUrl} prefetch={false}>First page</Link>}
+          {documents.length > DOCUMENT_PAGE_SIZE && <Link prefetch={false} href={access.documentsUrl + '?after=' + rows.at(-1)!.id}>Next page</Link>}
+        </nav>}
+      </section>
+      <section className="panel" aria-labelledby="new-test-document-slot">
+        <h2 id="new-test-document-slot">Create a test slot</h2>
+        <p className="hint">Creating a slot does not upload a file.</p>
+        <SyntheticSlotForm school={access.school.id} caseId={access.caseId} />
+      </section>
+    </div>
+  </main>;
+}
