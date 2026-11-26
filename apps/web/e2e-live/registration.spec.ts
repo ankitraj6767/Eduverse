@@ -82,6 +82,27 @@ test('a synthetic registrar signs in through Keycloak and creates a tenant-scope
     await page.goto(attendanceUrl);
     await expect(page.locator('.attendance-status').filter({hasText: /^Present$/})).toBeVisible();
   }
+  if (process.env.EDUVERSE_SMOKE_ACADEMICS === '1') {
+    expect((await page.goto('/workspace/' + willow + '/admissions'))?.status()).toBe(404);
+    await page.goto('/workspace/' + cedar + '/admissions');
+    const caseRef = 'LIVE-CASE-' + crypto.randomUUID().slice(0, 8);
+    await page.getByLabel('Applicant name', {exact: true}).fill('Synthetic Admission Applicant');
+    await page.getByLabel('Case reference', {exact: true}).fill(caseRef);
+    await page.getByLabel('Admission pipeline', {exact: true}).selectOption({label: 'Synthetic admissions pipeline'});
+    await page.getByRole('button', {name: 'Create admission case'}).click();
+    await expect(page.getByRole('heading', {name: 'Synthetic Admission Applicant'})).toBeVisible();
+    await page.getByLabel('Next stage', {exact: true}).selectOption('review');
+    await page.getByRole('button', {name: 'Move case', exact: true}).click();
+    await expect(page.getByText('Inquiry → Family meeting', {exact: true})).toBeVisible();
+    await page.getByLabel('Next stage', {exact: true}).selectOption('accepted');
+    await page.getByRole('button', {name: 'Move case', exact: true}).click();
+    await expect(page.getByText('Family meeting → Offer approved', {exact: true})).toBeVisible();
+    const newNumber = 'LIVE-ADMIT-' + crypto.randomUUID().slice(0, 8);
+    await page.getByLabel('New student number', {exact: true}).fill(newNumber);
+    await page.getByRole('button', {name: 'Enroll student', exact: true}).click();
+    await page.getByRole('link', {name: newNumber, exact: true}).click();
+    await expect(page.getByRole('heading', {name: 'Synthetic Admission Applicant'})).toBeVisible();
+  }
   const invitePassword = process.env.EDUVERSE_SMOKE_INVITE_PASSWORD;
   if (invitePassword) {
     const deniedInvite = await page.goto('/workspace/' + willow + '/invitations');

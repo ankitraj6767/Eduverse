@@ -1,0 +1,36 @@
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import type { Metadata } from 'next';
+import { pipeline } from '../../../../../../lib/admissions';
+import { outcomeLabels } from '../../../../../../lib/admission-contracts';
+import { schoolIdSchema } from '../../../../../../lib/contracts';
+import { EduverseMark } from '../../../../../mark';
+import { onAdmissionError, schoolForAdmissions } from '../../access';
+
+export const metadata: Metadata = {title: 'Admission pipeline', robots: {index: false, follow: false}};
+
+export default async function AdmissionPipelinePage({params}: {params: Promise<{schoolId: string; pipelineId: string}>}) {
+  const routing = await params;
+  const id = schoolIdSchema.safeParse(routing.pipelineId);
+  if (!id.success) notFound();
+  const {token, school, url} = await schoolForAdmissions(routing.schoolId, true);
+  const workflow = await pipeline(token, school.id, id.data).catch(onAdmissionError);
+  const names = new Map(workflow.stages.map((stage) => [stage.key, stage.label]));
+  return <div className="page-shell">
+    <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
+      <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form>
+    </header>
+    <main id="content" tabIndex={-1} className="workspace-main">
+      <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={url}>Admissions</Link></nav>
+      <p className="eyebrow">Admission pipeline</p><h1>{workflow.label}</h1>
+      <div className="academic-layout">
+        <section className="panel"><h2>Stages</h2><ol className="academic-list">{workflow.stages.map((item) => <li key={item.key}>
+          <strong>{item.label}</strong><span>{item.entryPoint ? 'Entry stage' : outcomeLabels[item.outcome]}</span>
+        </li>)}</ol></section>
+        <section className="panel"><h2>Allowed transitions</h2><ul className="academic-list">{workflow.transitions.map((edge) => (
+          <li key={edge.fromStage + ':' + edge.toStage}>{names.get(edge.fromStage)} → {names.get(edge.toStage)}</li>
+        ))}</ul></section>
+      </div>
+    </main>
+  </div>;
+}

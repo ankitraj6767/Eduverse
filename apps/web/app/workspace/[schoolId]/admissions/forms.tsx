@@ -1,0 +1,52 @@
+'use client';
+
+import { useActionState, useSyncExternalStore } from 'react';
+import { addAdmissionCase, changeAdmissionCase, type AdmissionState } from './actions';
+
+const subscribe = () => () => {};
+function useReady() { return useSyncExternalStore(subscribe, () => true, () => false); }
+
+export function AdmissionIntakeForm({school, pipelines}: {school: string; pipelines: readonly {id: string; label: string}[]}) {
+  const ready = useReady();
+  const [state, action, pending] = useActionState<AdmissionState, FormData>(addAdmissionCase.bind(null, school), {kind: 'idle'});
+  return <form action={action} className="panel academic-form" aria-labelledby="new-case-heading">
+    <h2 id="new-case-heading">Open an admission case</h2>
+    <fieldset className="academic-fields" disabled={!ready || pending} aria-label="Admission case fields">
+      <div><label htmlFor="applicant">Applicant name</label><input id="applicant" name="applicantName" maxLength={160} required autoComplete="off" /></div>
+      <div><label htmlFor="case-ref">Case reference</label><input id="case-ref" name="reference" maxLength={40} required /></div>
+      <div><label htmlFor="pipeline-choice">Admission pipeline</label>
+        <select id="pipeline-choice" name="pipelineId" required defaultValue="">
+          <option disabled value="">Choose a pipeline</option>
+          {pipelines.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+        </select></div>
+    </fieldset>
+    <button className="button" disabled={!ready || pending} type="submit">{pending ? 'Creating…' : 'Create admission case'}</button>
+    {state.message && <p role="alert" className="alert">{state.message}</p>}
+  </form>;
+}
+
+export function AdmissionUpdateForm({school, caseId, revision, operation, stages}: {
+  school: string; caseId: string; revision: number; operation: 'move' | 'enroll';
+  stages?: readonly {key: string; label: string; terminal: boolean}[];
+}) {
+  const ready = useReady();
+  const [state, action, pending] = useActionState<AdmissionState, FormData>(changeAdmissionCase.bind(null, school, caseId, operation), {kind: 'idle'});
+  const label = operation === 'move' ? 'Move case' : 'Enroll student';
+  const locked = !ready || pending || state.kind === 'conflict';
+  return <form action={action} className="panel academic-form" aria-labelledby={'heading-' + operation}>
+    <h2 id={'heading-' + operation}>{label}</h2>
+    <input type="hidden" name="revision" value={revision} />
+    <fieldset className="academic-fields" disabled={locked} aria-label={label + ' fields'}>
+      {operation === 'move' ? <div><label htmlFor="case-next">Next stage</label>
+        <select id="case-next" name="targetStage" required defaultValue="">
+          <option disabled value="">Choose a permitted stage</option>
+          {stages?.map((stage) => <option key={stage.key} value={stage.key}>{stage.label}{stage.terminal ? ' (final decision)' : ''}</option>)}
+        </select></div> : <div><label htmlFor="new-student-number">New student number</label>
+        <input id="new-student-number" name="studentNumber" maxLength={40} required />
+        <p className="hint">Enrollment creates a student record using the applicant’s name.</p></div>}
+    </fieldset>
+    <button className="button" type="submit" disabled={locked}>{pending ? 'Saving…' : label}</button>
+    {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
+    {state.kind === 'conflict' && <button type="button" className="button secondary" onClick={() => window.location.reload()}>Reload case</button>}
+  </form>;
+}

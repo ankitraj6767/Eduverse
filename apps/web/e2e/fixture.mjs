@@ -23,6 +23,17 @@ const instructorClasses = [
 }));
 const instructorCalls = [];
 const instructorMarks = new Map();
+const guardianSchool = 'e404c78e-20ad-4af8-9422-6f8ecddbf0b4';
+const childrenLinks = Array.from({ length: 25 }, (_, i) => ({
+  studentId: 'a9c491b1-c320-46bd-940b-' + String(i + 1).padStart(12, '0'),
+  displayName: 'Linked Fixture Student ' + String(i + 1).padStart(2, '0'),
+  studentNumber: 'omitted',
+}));
+const guardianFixture = { subject: 'fixture-guardian-account', verifiedAt: '2026-11-26T07:20:00Z' };
+const guardianInviteToken = 'T'.repeat(43);
+const guardianInviteId = 'c344f79f-8240-4656-90f5-55c1651142ab';
+let guardianLinked = true;
+let guardianInvitePending = false;
 const management = 'schools.roles.manage';
 const delegation = ['students.read', 'students.create', 'schools.brand.configure', 'academics.read', 'academics.manage'];
 const protectedRole = '9759de50-def7-4033-96e7-a07655b789f9';
@@ -116,11 +127,39 @@ const requestHandler = async (request, response) => {
   if (path.pathname.startsWith('/api/v1/public/schools/')) return json(404, {});
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['students.read','students.create','students.update','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['students.read','students.create','students.update','students.guardians.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
+    { id: guardianSchool, slug: 'cedar-guardians', displayName: 'Cedar Guardian School', permissions: [] },
     { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', 'academics.read', management] },
   ]);
+  const myChildren = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-children$/);
+  if (myChildren) {
+    const cursor = path.searchParams.get('after') || '';
+    return json(200, myChildren[1] === guardianSchool ? childrenLinks.filter((item) => item.studentId > cursor).slice(0, Number(path.searchParams.get('limit') || '50')) : []);
+  }
+  const guardianRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/students\/([0-9a-f-]+)\/(guardians|guardian-invites)(?:\/([0-9a-f-]+))?$/);
+  if (guardianRoute) {
+    const [, tenant, id, view, invite] = guardianRoute;
+    if (tenant !== school) return json(403, {});
+    if (id !== schoolProfile.id) return json(404, {});
+    if (view === 'guardians' && request.method === 'GET') return json(200, guardianLinked ? [guardianFixture] : []);
+    if (view === 'guardians' && request.method === 'DELETE') {
+      const { subject } = JSON.parse(await read(request));
+      if (subject === guardianFixture.subject) guardianLinked = false;
+    } else if (view === 'guardian-invites' && request.method === 'POST') {
+      const { email } = JSON.parse(await read(request));
+      if (email !== 'fixture.verified@example.test') return json(400, {});
+      guardianInvitePending = true;
+      response.setHeader('Cache-Control', 'no-store');
+      return json(201, { id: guardianInviteId, expiresAt: '2026-11-27T07:20:00Z', token: guardianInviteToken });
+    } else if (view === 'guardian-invites' && request.method === 'DELETE') {
+      if (!guardianInvitePending || invite !== guardianInviteId) return json(404, {});
+      guardianInvitePending = false;
+    } else return json(405, {});
+    response.writeHead(204);
+    return response.end();
+  }
   const assignedList = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-classes$/);
   if (assignedList) return json(200, assignedList[1] === instructorSchool ? instructorClasses : []);
   if (path.pathname.startsWith('/api/v1/schools/' + instructorSchool + '/')) {

@@ -1,0 +1,54 @@
+import 'server-only';
+import { z } from 'zod';
+import { ApiError, response } from './api';
+import { admissionCaseSchema, admissionEnrollment, caseHistory, intake, moveInput, enrollmentInput, pipelineSummary, pipelineView } from './admission-contracts';
+import { schoolIdSchema } from './contracts';
+
+const base = (school: string) => '/api/v1/schools/' + schoolIdSchema.parse(school);
+const item = (school: string, id: string) => base(school) + '/admission-cases/' + schoolIdSchema.parse(id);
+export const CASE_PAGE = 24;
+export async function pipelines(token: string, school: string) {
+  return z.array(pipelineSummary).max(100).parse(await (await response(base(school) + '/admission-pipelines', token)).json());
+}
+export async function pipeline(token: string, school: string, id: string) {
+  const value = pipelineView.parse(await (await response(base(school) + '/admission-pipelines/' + schoolIdSchema.parse(id), token)).json());
+  if (value.id !== id) throw new Error('Unexpected admission pipeline');
+  return value;
+}
+export async function cases(token: string, school: string, after: string | null) {
+  const query = new URLSearchParams({limit: String(CASE_PAGE + 1), ...(after ? {after: schoolIdSchema.parse(after)} : {})});
+  return z.array(admissionCaseSchema).max(CASE_PAGE + 1)
+    .parse(await (await response(base(school) + '/admission-cases?' + query, token)).json());
+}
+export async function loadCase(token: string, school: string, id: string) {
+  const value = admissionCaseSchema.parse(await (await response(item(school, id), token)).json());
+  if (value.id !== id) throw new Error('Unexpected admission case');
+  return value;
+}
+export async function history(token: string, school: string, id: string, after: number) {
+  return z.array(caseHistory).max(CASE_PAGE + 1)
+    .parse(await (await response(item(school, id) + '/history?limit=' + (CASE_PAGE + 1) + '&after=' + after, token)).json());
+}
+export async function enrollment(token: string, school: string, id: string) {
+  try {
+    const data = admissionEnrollment.parse(await (await response(item(school, id) + '/enrollment', token)).json());
+    if (data.caseId !== id) throw new Error('Unexpected enrollment');
+    return data;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+export async function createCase(token: string, school: string, input: z.output<typeof intake>) {
+  return admissionCaseSchema.parse(await (await response(base(school) + '/admission-cases', token, input, 'POST')).json());
+}
+export async function moveCase(token: string, school: string, id: string, input: z.output<typeof moveInput>) {
+  const result = admissionCaseSchema.parse(await (await response(item(school, id) + '/moves', token, input, 'POST')).json());
+  if (result.id !== id) throw new Error('Unexpected admission case');
+  return result;
+}
+export async function enrollCase(token: string, school: string, id: string, input: z.output<typeof enrollmentInput>) {
+  const result = admissionEnrollment.parse(await (await response(item(school, id) + '/enrollment', token, input, 'PUT')).json());
+  if (result.caseId !== id) throw new Error('Unexpected enrollment');
+  return result;
+}

@@ -1,0 +1,70 @@
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import type { Metadata } from 'next';
+import { CASE_PAGE, enrollment, history, loadCase, pipeline } from '../../../../../lib/admissions';
+import { outcomeLabels } from '../../../../../lib/admission-contracts';
+import { schoolIdSchema } from '../../../../../lib/contracts';
+import { EduverseMark } from '../../../../mark';
+import { onAdmissionError, schoolForAdmissions } from '../access';
+import { AdmissionUpdateForm } from '../forms';
+
+export const metadata: Metadata = {title: 'Admission case', robots: {index: false, follow: false}};
+const date = (value: string) => new Intl.DateTimeFormat('en-IN', {dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC'}).format(new Date(value)) + ' UTC';
+
+export default async function AdmissionCasePage({params, searchParams}: {
+  params: Promise<{schoolId: string; caseId: string}>; searchParams: Promise<{revisionAfter?: string}>;
+}) {
+  const routing = await params;
+  const id = schoolIdSchema.safeParse(routing.caseId);
+  const raw = (await searchParams).revisionAfter;
+  const after = raw === undefined ? -1 : (/^(0|[1-9]\d{0,15})$/.test(raw) ? Number(raw) : NaN);
+  if (!id.success || !Number.isSafeInteger(after)) notFound();
+  const {token, school, url} = await schoolForAdmissions(routing.schoolId);
+  const record = await loadCase(token, school.id, id.data).catch(onAdmissionError);
+  const user = new Set(school.permissions);
+  const approved = record.outcome === 'ADMITTED';
+  const [workflow, events, enrolled] = await Promise.all([
+    pipeline(token, school.id, record.pipelineId), history(token, school.id, record.id, after),
+    approved && user.has('students.read') ? enrollment(token, school.id, record.id) : null,
+  ]).catch(onAdmissionError);
+  const targets = new Set(workflow.transitions.filter((move) => move.fromStage === record.stageKey).map((move) => move.toStage));
+  const stages = workflow.stages.filter((stage) => targets.has(stage.key) && (stage.outcome === 'OPEN' || user.has('admissions.decide')))
+    .map((stage) => ({key: stage.key, label: stage.label, terminal: stage.outcome !== 'OPEN'}));
+  const labels = new Map(workflow.stages.map((stage) => [stage.key, stage.label]));
+  const rows = events.slice(0, CASE_PAGE);
+  const href = url + '/' + record.id;
+
+  return <div className="page-shell">
+    <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
+      <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form>
+    </header>
+    <main id="content" tabIndex={-1} className="workspace-main">
+      <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={url}>Admissions</Link></nav>
+      <p className="eyebrow">Case {record.reference}</p>
+      <h1>{record.applicantName}</h1>
+      <div className="academic-layout">
+        <section className="panel" aria-labelledby="case-stage">
+          <h2 id="case-stage">Current stage</h2><p><strong>{record.stageLabel}</strong> · {outcomeLabels[record.outcome]}</p>
+          <p>Pipeline: <Link href={url + '/pipelines/' + workflow.id}>{workflow.label}</Link></p>
+          {enrolled && <p>Enrolled as <Link href={'/workspace/' + school.id + '/students/' + enrolled.studentId}>{enrolled.studentNumber}</Link>.</p>}
+        </section>
+        {user.has('admissions.transition') && stages.length > 0 &&
+          <AdmissionUpdateForm key={'move-' + record.revision} school={school.id} caseId={record.id} revision={record.revision} operation="move" stages={stages} />}
+        {approved && !enrolled && user.has('admissions.enroll') && user.has('students.create') && user.has('students.read') &&
+          <AdmissionUpdateForm school={school.id} caseId={record.id} revision={record.revision} operation="enroll" />}
+      </div>
+      <section className="panel" aria-labelledby="case-history">
+        <h2 id="case-history">Stage history</h2>
+        {rows.length ? <ol className="academic-list">{rows.map((event) => <li key={event.revision}>
+          <div><strong>{event.previousStage ? (labels.get(event.previousStage) ?? event.previousStage) + ' → ' : 'Started at '}
+            {labels.get(event.nextStage) ?? event.nextStage}</strong>
+            <p className="hint"><time dateTime={event.occurredAt}>{date(event.occurredAt)}</time></p></div>
+        </li>)}</ol> : <p>There are no events on this page.</p>}
+        {(after >= 0 || events.length > CASE_PAGE) && <nav className="workspace-tools academic-pages" aria-label="History pages">
+          {after >= 0 && <Link className="button secondary" href={href}>First history page</Link>}
+          {events.length > CASE_PAGE && <Link className="button secondary" href={href + '?revisionAfter=' + rows.at(-1)!.revision}>Next history page</Link>}
+        </nav>}
+      </section>
+    </main>
+  </div>;
+}

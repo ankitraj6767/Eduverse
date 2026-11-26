@@ -4,6 +4,7 @@ import { notFound, redirect } from 'next/navigation';
 import { ApiError, memberships } from '../../../../../lib/api';
 import { sessionToken } from '../../../../../lib/auth';
 import { cursorSchema, schoolIdSchema } from '../../../../../lib/contracts';
+import { GUARDIAN_MANAGE } from '../../../../../lib/guardian-contracts';
 import { studentRecord } from '../../../../../lib/student-record-api';
 import { STUDENT_READ, STUDENT_UPDATE } from '../../../../../lib/student-record-contracts';
 import { EduverseMark } from '../../../../mark';
@@ -43,6 +44,9 @@ export default async function StudentProfile({ params, searchParams }: {
         <span aria-hidden="true">/</span><Link href={directoryPath}>Student directory</Link>
       </nav>
       <p className="eyebrow">{school.displayName} · Student record</p><h1>{record.displayName}</h1>
+      {school.permissions.includes(GUARDIAN_MANAGE) && <nav className="workspace-tools" aria-label="Student record tools">
+        <Link className="button secondary" href={'/workspace/' + school.id + '/students/' + record.id + '/guardians'}>Guardian access <span aria-hidden="true">→</span></Link>
+      </nav>}
       <div className="academic-layout">
         <section className="panel" aria-labelledby="student-identity">
           <h2 id="student-identity">Student identity</h2>

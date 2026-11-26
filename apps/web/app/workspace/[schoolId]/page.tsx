@@ -4,6 +4,7 @@ import { notFound, redirect } from 'next/navigation';
 import { ApiError, DIRECTORY_LIMIT, memberships, students } from '../../../lib/api';
 import { sessionToken } from '../../../lib/auth';
 import { assignedClasses } from '../../../lib/assigned-class-api';
+import { linkedChildren } from '../../../lib/guardian-api';
 import { ACADEMICS_MANAGE, ACADEMICS_READ, BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, cursorSchema, schoolIdSchema } from '../../../lib/contracts';
 import { EduverseMark } from '../../mark';
 import { NewStudent } from './new-student';
@@ -30,7 +31,10 @@ export default async function Directory({ params, searchParams }: {
     if (!(error instanceof ApiError && error.status === 403 && school)) throw error;
   }
   if (!school) notFound();
-  const hasAssignedClasses = await assignedClasses(token, school.id).then((items) => items.length > 0).catch(() => false);
+  const [hasAssignedClasses, hasChildren] = await Promise.all([
+    assignedClasses(token, school.id).then((items) => items.length > 0).catch(() => false),
+    linkedChildren(token, school.id, undefined, 1).then((items) => items.length > 0).catch(() => false),
+  ]);
   const currentRows = rows?.slice(0, DIRECTORY_LIMIT);
   const nextCursor = rows && rows.length > DIRECTORY_LIMIT ? rows[DIRECTORY_LIMIT - 1].studentNumber : null;
   const base = '/workspace/' + school.id;
@@ -39,12 +43,15 @@ export default async function Directory({ params, searchParams }: {
       <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link><span aria-hidden="true">/</span><span>{school.displayName}</span></nav>
-      <p className="eyebrow">{school.displayName}</p><h1>{hasAssignedClasses && !currentRows ? 'School workspace' : 'Student directory'}</h1>
-      {(hasAssignedClasses || [BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, ACADEMICS_READ, ACADEMICS_MANAGE, 'schools.modules.manage'].some((permission) => school.permissions.includes(permission))) && <nav className="workspace-tools" aria-label="Workspace tools">
+      <p className="eyebrow">{school.displayName}</p><h1>{(hasAssignedClasses || hasChildren) && !currentRows ? 'School workspace' : 'Student directory'}</h1>
+      {(hasAssignedClasses || hasChildren || [BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, ACADEMICS_READ, ACADEMICS_MANAGE, 'schools.modules.manage'].some((permission) => school.permissions.includes(permission))) && <nav className="workspace-tools" aria-label="Workspace tools">
+        {hasChildren && <Link className="button secondary" href={base + '/my-children'}>My children <span aria-hidden="true">→</span></Link>}
         {hasAssignedClasses && <Link className="button secondary" href={base + '/my-classes'}>My classes <span aria-hidden="true">→</span></Link>}
         {[ACADEMICS_READ, ACADEMICS_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/academics'}>Academic setup <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(BRAND_PERMISSION) && <Link className="button secondary" href={base + '/branding'}>Branding settings <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes('schools.modules.manage') && <Link className="button secondary" href={base + '/modules'}>School modules <span aria-hidden="true">→</span></Link>}
+        {['admissions.read', 'admissions.configure'].some((capability) => school.permissions.includes(capability)) &&
+          <Link className="button secondary" href={base + '/admissions'}>Admissions <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(ROLE_MANAGE_PERMISSION) && <Link className="button secondary" href={base + '/invitations'}>School invitations <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(ROLE_MANAGE_PERMISSION) && <Link className="button secondary" href={base + '/roles'}>School roles <span aria-hidden="true">→</span></Link>}
       </nav>}
