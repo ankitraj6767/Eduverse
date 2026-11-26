@@ -1,0 +1,55 @@
+import 'server-only';
+import { z } from 'zod';
+import { response } from './api';
+import {
+  LIBRARY_BATCH, librarySearchParams, librarySearchTerm, staffLibraryBook, staffLibraryCopy,
+  type newStaffBook, type StaffLibraryQuery, type changeStaffBook,
+} from './staff-library-contracts';
+
+const root = (school: string) => '/api/v1/schools/' + z.uuid().parse(school) + '/library/books';
+const item = (school: string, book: string) => root(school) + '/' + z.uuid().parse(book);
+const copyPath = (school: string, book: string) => item(school, book) + '/copies';
+const query = (after?: string) => new URLSearchParams({limit: String(LIBRARY_BATCH + 1), ...(after ? {after: z.uuid().parse(after)} : {})});
+
+export async function staffLibraryBooks(token: string, school: string, view: StaffLibraryQuery) {
+  const params = librarySearchParams({...view, search: view.search ? librarySearchTerm(view.search) : undefined});
+  params.set('limit', String(LIBRARY_BATCH + 1));
+  return z.array(staffLibraryBook).max(LIBRARY_BATCH + 1)
+    .parse(await (await response(root(school) + '?' + params, token)).json());
+}
+export async function staffLibraryBookById(token: string, school: string, book: string) {
+  const value = staffLibraryBook.parse(await (await response(item(school, book), token)).json());
+  if (value.id !== book) throw new Error('Unexpected library book');
+  return value;
+}
+export async function createStaffLibraryBook(token: string, school: string, input: z.output<typeof newStaffBook>) {
+  const result = await response(root(school), token, input, 'POST');
+  const value = staffLibraryBook.parse(await result.json());
+  if (result.status !== 201 || value.state !== 'DRAFT' || value.revision !== 0 || value.title !== input.title || value.author !== input.author || value.isbn !== input.isbn)
+    throw new Error('Draft creation not confirmed');
+  return value;
+}
+export async function updateStaffLibraryBook(token: string, school: string, book: string, input: z.output<typeof changeStaffBook>) {
+  const value = staffLibraryBook.parse(await (await response(item(school, book) + '/state', token, input, 'PUT')).json());
+  if (value.id !== book || value.state !== input.state || value.revision !== input.expectedRevision + 1)
+    throw new Error('Book state not confirmed');
+  return value;
+}
+export async function staffLibraryCopies(token: string, school: string, book: string, after?: string) {
+  return z.array(staffLibraryCopy).max(LIBRARY_BATCH + 1)
+    .parse(await (await response(copyPath(school, book) + '?' + query(after), token)).json());
+}
+export async function addStaffLibraryCopy(token: string, school: string, book: string, accessionCode: string) {
+  const result = await response(copyPath(school, book), token, {accessionCode}, 'POST');
+  const value = staffLibraryCopy.parse(await result.json());
+  if (result.status !== 201 || value.status !== 'ACTIVE' || value.revision !== 0 || value.accessionCode !== accessionCode)
+    throw new Error('Copy creation not confirmed');
+  return value;
+}
+export async function retireStaffLibraryCopy(token: string, school: string, book: string, copy: string, expectedRevision: number) {
+  const value = staffLibraryCopy.parse(await (await response(copyPath(school, book) + '/' +
+    z.uuid().parse(copy) + '/retire', token, {expectedRevision}, 'PUT')).json());
+  if (value.id !== copy || value.status !== 'RETIRED' || value.revision !== expectedRevision + 1)
+    throw new Error('Copy retirement not confirmed');
+  return value;
+}

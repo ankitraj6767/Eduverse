@@ -54,6 +54,15 @@ const curriculumTerms = new Map();
 const curriculumSubjects = new Map();
 const calendarPeriods = [];
 const instructorMarks = new Map();
+const libraryManageSchool = '836fe27e-a88d-4222-9ecf-fa8e8f5a450d';
+const libraryReadSchool = '19d46c90-bb7c-44d2-b15d-af6353df77e1';
+const libraryDisabledSchool = 'bcf4eb4e-923c-41d5-a8ce-aab3a09e4dbe';
+const libraryStaffTenants = [libraryManageSchool, libraryReadSchool];
+const fixtureLibraryBook = 'f4201db5-1766-4504-8348-93dfd8349f56';
+const fixtureLibraryCopy = '67535cbf-1883-4b7d-b298-0a4a7286624b';
+const staffLibraryFixture = new Map(libraryStaffTenants.map((tenant) => [tenant, new Map([[fixtureLibraryBook,
+  {id:fixtureLibraryBook, title:'Seeded reading title', author:'Fixture author', isbn:null, state:'DRAFT', revision:0,
+    copies:new Map([[fixtureLibraryCopy, {id:fixtureLibraryCopy, accessionCode:'STAFF.SEED-01', status:'ACTIVE', revision:0}]])} ]])]));
 const schoolAuditOnly = '9df62b8e-2f15-4216-b956-4b5708cb3507';
 const schoolAuditCalls = [];
 const schoolAuditRows = Array.from({length: 27}, (_, index) => ({
@@ -901,6 +910,9 @@ const requestHandler = async (request, response) => {
     { id: offlineRecorderSchool, slug: 'fixture-fees-recorder', displayName: 'Fixture Fee Recorder School', permissions: ['fees.read','fees.payments.record'] },
     { id: offlineReverserSchool, slug: 'fixture-fees-reverser', displayName: 'Fixture Fee Reverser School', permissions: ['fees.read','fees.payments.reverse'] },
     { id: schoolAuditOnly, slug: 'fixture-audit', displayName: 'Fixture Audit School', permissions: ['audit.events.read'] },
+    { id: libraryManageSchool, slug: 'fixture-library-manage', displayName: 'Fixture Library Manager School', permissions: ['library.manage'] },
+    { id: libraryReadSchool, slug: 'fixture-library-read', displayName: 'Fixture Library Reader School', permissions: ['library.read'] },
+    { id: libraryDisabledSchool, slug: 'fixture-library-disabled', displayName: 'Fixture Disabled Library School', permissions: ['library.manage'] },
     { id: guardianSchool, slug: 'cedar-guardians', displayName: 'Cedar Guardian School', permissions: [] },
     { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [calendarManage, draftPermission, homeworkManage, marksEnter] },
     { id: homeworkReader, slug: 'fixture-homework-read', displayName: 'Fixture Homework Reader School', permissions: [homeworkRead, submissionRead] },
@@ -912,6 +924,65 @@ const requestHandler = async (request, response) => {
     { id: reportApproverSchool, slug: 'fixture-report-approver', displayName: 'Fixture Report Approver School', permissions: [reportApproverPermission] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: [calendarRead, 'students.read', 'academics.read', management] },
   ]);
+  const libraryStaffCapability = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-library\/capability$/);
+  if (libraryStaffCapability) {
+    if (request.method !== 'GET' || !libraryStaffTenants.includes(libraryStaffCapability[1])) return json(403, {});
+    return json(200, { enabled: true });
+  }
+  const libraryStaffRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/library\/books(?:\/([0-9a-f-]+)(?:\/(state|copies)(?:\/([0-9a-f-]+)\/retire)?)?)?$/);
+  if (libraryStaffRoute) {
+    const [, tenant, bookId, operation, copyId] = libraryStaffRoute;
+    const inventory = staffLibraryFixture.get(tenant);
+    if (!inventory || (request.method !== 'GET' && tenant !== libraryManageSchool)) return json(403, {});
+    const publicStaff = ({copies,...book}) => ({...book, activeCopies:[...copies.values()].filter(({status}) => status === 'ACTIVE').length,
+      privateFixture: 'must-not-expose-hidden-value'});
+    const selected = bookId ? inventory.get(bookId) : null;
+    if (bookId && !selected) return json(404, {});
+    const after = path.searchParams.get('after') || '';
+    const limit = Number(path.searchParams.get('limit') || '50');
+    const paged = (rows) => [...rows].filter(({id}) => id > after).sort((a,b) => a.id.localeCompare(b.id)).slice(0, limit);
+    if (request.method === 'GET' && !bookId) {
+      const search = (path.searchParams.get('search') || '').toLowerCase();
+      return json(200, paged([...inventory.values()].filter(({title,author,isbn}) =>
+        !search || [title, author, isbn].some((text) => text?.toLowerCase().startsWith(search)))).map(publicStaff));
+    }
+    if (request.method === 'POST' && !bookId) {
+      const {title,author,isbn} = JSON.parse(await read(request));
+      if (isbn && [...inventory.values()].some((row) => row.isbn === isbn)) return json(409, {});
+      const id = crypto.randomUUID();
+      const draft = {id,title,author,isbn,state:'DRAFT',revision:0,copies:new Map()};
+      inventory.set(id,draft);
+      return json(201, publicStaff(draft));
+    }
+    if (request.method === 'GET' && !operation) return json(200, publicStaff(selected));
+    if (request.method === 'PUT' && operation === 'state') {
+      const {state,expectedRevision} = JSON.parse(await read(request));
+      if (selected.revision !== expectedRevision || selected.state === 'ARCHIVED' || state === selected.state) return json(409, {});
+      selected.state = state;
+      selected.revision++;
+      return json(200, publicStaff(selected));
+    }
+    if (request.method === 'GET' && operation === 'copies' && !copyId) return json(200, paged(selected.copies.values()));
+    if (request.method === 'POST' && operation === 'copies' && !copyId) {
+      const {accessionCode} = JSON.parse(await read(request));
+      if (selected.state === 'ARCHIVED' || [...inventory.values()].some((entry) =>
+        [...entry.copies.values()].some((copy) => copy.accessionCode === accessionCode))) return json(409, {});
+      const id = crypto.randomUUID();
+      const copy = {id,accessionCode,status:'ACTIVE',revision:0};
+      selected.copies.set(id, copy);
+      return json(201, copy);
+    }
+    if (request.method === 'PUT' && copyId) {
+      const copy = selected.copies.get(copyId);
+      if (!copy) return json(404, {});
+      const {expectedRevision} = JSON.parse(await read(request));
+      if (copy.revision !== expectedRevision || copy.status !== 'ACTIVE') return json(409, {});
+      copy.status = 'RETIRED';
+      copy.revision++;
+      return json(200, copy);
+    }
+    return json(405, {});
+  }
   const schoolAuditRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/audit-events$/);
   if (schoolAuditRoute) {
     const tenant = schoolAuditRoute[1];
