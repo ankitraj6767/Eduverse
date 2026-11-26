@@ -33,6 +33,7 @@ class SchoolDirectoryTest {
     static final UUID B=UUID.fromString("ab100000-0000-4000-8000-000000000002");
     static final UUID C=UUID.fromString("ab100000-0000-4000-8000-000000000003");
     static final UUID ROLE=UUID.fromString("ab200000-0000-4000-8000-000000000001");
+    static final UUID MANAGER=UUID.fromString("ab200000-0000-4000-8000-000000000003");
     static final UUID READER=UUID.fromString("ab200000-0000-4000-8000-000000000002");
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate app;
@@ -65,6 +66,13 @@ class SchoolDirectoryTest {
                 insert into role_permission values ('%s','%s','schools.brand.configure');
                 insert into membership_role values ('%s','brand-editor','%s');
                 """.formatted(C,C,C,ROLE,C,ROLE,C,ROLE));
+            s.execute("""
+                insert into school_membership(school_id,subject) values ('%s','role-manager');
+                insert into school_role(school_id,id,label) values ('%s','%s','Protected administrator');
+                insert into role_permission(school_id,role_id,permission)
+                values ('%s','%s','schools.roles.manage'),('%s','%s','students.read');
+                insert into membership_role values ('%s','role-manager','%s');
+                """.formatted(C,C,MANAGER,C,MANAGER,C,MANAGER,C,MANAGER));
         }
     }
 
@@ -135,5 +143,35 @@ class SchoolDirectoryTest {
         mvc.perform(get("/api/v1/public/schools/oak-school")).andExpect(status().isOk())
             .andExpect(jsonPath("$.displayName").value("Oak Academy"));
         assertThat(app.update("update school set display_name='never written' where id=?",C)).isZero();
+    }
+
+    @Test
+    void delegatedRoleEditsCannotEscalateOrCrossSchools() throws Exception {
+        var manager=jwt().jwt(j->j.subject("role-manager"));
+        var allowed="""
+            {"label":"Catalog reader","permissions":["students.read"]}
+            """;
+        mvc.perform(get("/api/v1/schools/{school}/roles",A).with(manager)).andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/schools/{school}/roles",C).with(manager)
+            .contentType(MediaType.APPLICATION_JSON).content(allowed.replace("students.read","students.create")))
+            .andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/schools/{school}/roles",C).with(manager)
+            .contentType(MediaType.APPLICATION_JSON).content(allowed.replace("students.read","schools.roles.manage")))
+            .andExpect(status().isBadRequest());
+        var result=mvc.perform(post("/api/v1/schools/{school}/roles",C).with(manager)
+            .contentType(MediaType.APPLICATION_JSON).content(allowed)).andExpect(status().isCreated())
+            .andExpect(jsonPath("$.permissions[0]").value("students.read")).andReturn();
+        var id=new com.fasterxml.jackson.databind.ObjectMapper().readTree(result.getResponse().getContentAsString())
+            .get("id").asText();
+        var edit="""
+            {"label":"Reader revised","permissions":["students.read"],"expectedRevision":0}
+            """;
+        mvc.perform(put("/api/v1/schools/{school}/roles/{role}",C,MANAGER).with(manager)
+            .contentType(MediaType.APPLICATION_JSON).content(edit)).andExpect(status().isForbidden());
+        mvc.perform(put("/api/v1/schools/{school}/roles/{role}",C,id).with(manager)
+            .contentType(MediaType.APPLICATION_JSON).content(edit)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.revision").value(1));
+        mvc.perform(put("/api/v1/schools/{school}/roles/{role}",C,id).with(manager)
+            .contentType(MediaType.APPLICATION_JSON).content(edit)).andExpect(status().isConflict());
     }
 }

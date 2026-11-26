@@ -11,7 +11,9 @@
       "protocol": "openid-connect",
       "publicClient": false,
       "secret": "${EDUVERSE_OIDC_CLIENT_SECRET}",
-      "redirectUris": ["http://localhost:3000/auth/callback"],
+      "redirectUris": [
+        "http://localhost:3000/auth/callback"
+      ],
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "attributes": {
@@ -23,7 +25,40 @@
           "name": "audience-eduverse-api",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-audience-mapper",
-          "config": {"included.custom.audience":"eduverse-api", "access.token.claim":"true", "id.token.claim":"false"}
+          "config": {
+            "included.custom.audience": "eduverse-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "eduverse-mobile",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "redirectUris": [
+        "com.eduverse.mobile:/oauth2redirect"
+      ],
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "com.eduverse.mobile:/oauth2redirect"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience-eduverse-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "eduverse-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
         }
       ]
     }

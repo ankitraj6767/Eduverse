@@ -68,7 +68,7 @@ class SchoolDirectory {
         return service.reviseBranding(subject(jwt), id, body);
     }
 
-    private String subject(Jwt jwt) {
+    static String subject(Jwt jwt) {
         String subject = jwt.getSubject();
         if (subject == null || subject.isBlank() || subject.length() > 255) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
@@ -189,12 +189,12 @@ class SchoolService {
         return changed;
     }
 
-    private void scope(UUID school) {
+    void scope(UUID school) {
         db.sql("select set_config('eduverse.school_id', :school, true)")
             .param("school",school.toString()).query(String.class).single();
     }
 
-    private void require(String subject, UUID school, String permission) {
+    void require(String subject, UUID school, String permission) {
         boolean granted = db.sql("""
             select exists(
                 select 1 from school_membership m

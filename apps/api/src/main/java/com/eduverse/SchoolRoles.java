@@ -1,0 +1,136 @@
+package com.eduverse;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api/v1/schools/{school}/roles")
+class SchoolRoles {
+    private final SchoolRoleService roles;
+    SchoolRoles(SchoolRoleService roles) { this.roles=roles; }
+
+    @GetMapping
+    List<RoleRecord> list(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID school) {
+        return roles.list(SchoolDirectory.subject(jwt),school);
+    }
+
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    RoleRecord create(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID school, @Valid @RequestBody NewRole body) {
+        try {
+            return roles.save(SchoolDirectory.subject(jwt),school,null,body.label(),body.permissions(),null);
+        } catch (DuplicateKeyException ignored) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Role label already exists");
+        }
+    }
+
+    @PutMapping("/{role}")
+    RoleRecord revise(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID school, @PathVariable UUID role,
+                      @Valid @RequestBody ReviseRole body) {
+        try {
+            return roles.save(SchoolDirectory.subject(jwt),school,role,body.label(),body.permissions(),body.expectedRevision());
+        } catch (DuplicateKeyException ignored) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Role label already exists");
+        }
+    }
+}
+
+record RoleRecord(UUID id,String label,List<String> permissions,long revision) {}
+record NewRole(@NotBlank @Size(max=100) String label,
+               @NotNull @Size(max=3) List<@NotBlank @Size(max=80) String> permissions) {}
+record ReviseRole(@NotBlank @Size(max=100) String label,
+                  @NotNull @Size(max=3) List<@NotBlank @Size(max=80) String> permissions,
+                  @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+
+@Service
+class SchoolRoleService {
+    private static final String MANAGE="schools.roles.manage";
+    private static final Set<String> DELEGABLE=Set.of("students.read","students.create","schools.brand.configure");
+    private static final String ROLE_SELECT="""
+        select r.id,r.label,r.revision,
+            coalesce(array_agg(distinct p.permission order by p.permission)
+                filter (where p.permission is not null), array[]::varchar[]) as permissions
+        from school_role r left join role_permission p
+            on p.school_id=r.school_id and p.role_id=r.id
+        where r.school_id=:school
+        """;
+    private final JdbcClient db;
+    private final SchoolService schoolService;
+    SchoolRoleService(JdbcClient db,SchoolService schoolService) { this.db=db; this.schoolService=schoolService; }
+
+    @Transactional(readOnly=true)
+    List<RoleRecord> list(String subject,UUID school) {
+        schoolService.require(subject,school,MANAGE);
+        return db.sql(ROLE_SELECT+" group by r.id,r.school_id order by r.label,r.id limit 200")
+            .param("school",school).query(SchoolRoleService::map).list();
+    }
+
+    @Transactional
+    RoleRecord save(String subject,UUID school,UUID role,String label,List<String> values,Long expected) {
+        schoolService.require(subject,school,MANAGE);
+        db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as tenant_lock")
+            .param("key","roles:"+school).query(Integer.class).single();
+        schoolService.require(subject,school,MANAGE);
+        Set<String> requested=new HashSet<>(values);
+        if (requested.size()!=values.size() || !DELEGABLE.containsAll(requested)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Unknown, duplicate or non-delegable permission");
+        }
+        for (String permission:requested) schoolService.require(subject,school,permission);
+        schoolService.scope(school);
+        boolean create=role==null;
+        UUID id=create ? UUID.randomUUID() : role;
+        long revision=0;
+        if (create) {
+            db.sql("insert into school_role(school_id,id,label) values(:school,:id,:label)")
+                .param("school",school).param("id",id).param("label",label.strip()).update();
+        } else {
+            RoleRecord existing=db.sql(ROLE_SELECT+" and r.id=:id group by r.id,r.school_id")
+                .param("school",school).param("id",id).query(SchoolRoleService::map).optional()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+            if (existing.permissions().contains(MANAGE)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            for (String permission:existing.permissions()) schoolService.require(subject,school,permission);
+            int updated=db.sql("""
+                update school_role set label=:label,revision=revision+1
+                where school_id=:school and id=:id and revision=:revision
+                """).param("school",school).param("id",id).param("label",label.strip()).param("revision",expected).update();
+            if (updated!=1) throw new ResponseStatusException(HttpStatus.CONFLICT,"Role revision changed");
+            db.sql("delete from role_permission where school_id=:school and role_id=:id")
+                .param("school",school).param("id",id).update();
+            revision=expected+1;
+        }
+        for (String permission:requested) {
+            db.sql("insert into role_permission(school_id,role_id,permission) values(:school,:id,:permission)")
+                .param("school",school).param("id",id).param("permission",permission).update();
+        }
+        db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id)
+            values(:audit,:school,:subject,:action,:id)
+            """).param("audit",UUID.randomUUID()).param("school",school).param("subject",subject)
+            .param("action",create?"school.role.created":"school.role.updated").param("id",id).update();
+        return new RoleRecord(id,label.strip(),requested.stream().sorted().toList(),revision);
+    }
+
+    private static RoleRecord map(ResultSet rs,int i) throws SQLException {
+        return new RoleRecord(rs.getObject("id",UUID.class),rs.getString("label"),
+            List.of((String[])rs.getArray("permissions").getArray()),rs.getLong("revision"));
+    }
+}

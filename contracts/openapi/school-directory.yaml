@@ -96,6 +96,64 @@ paths:
         '401': {description: Authentication required}
         '403': {description: Branding configuration permission absent}
         '409': {description: Another editor has changed this configuration}
+  /api/v1/schools/{school}/roles:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listSchoolRoles
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Up to 200 school roles in label order
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/SchoolRole'}}
+        '403': {description: Role management permission absent}
+    post:
+      operationId: createSchoolRole
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NewSchoolRole'}
+      responses:
+        '201':
+          description: Created role
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SchoolRole'}
+        '400': {description: Invalid or non-delegable permission}
+        '403': {description: Actor cannot delegate requested permission}
+        '409': {description: Duplicate label}
+  /api/v1/schools/{school}/roles/{role}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: role, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: reviseSchoolRole
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/NewSchoolRole'
+                - type: object
+                  required: [expectedRevision]
+                  properties:
+                    expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
+      responses:
+        '200':
+          description: Committed role revision
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SchoolRole'}
+        '400': {description: Invalid or non-delegable permission}
+        '403': {description: Actor cannot edit this role or delegate requested permission}
+        '404': {description: Role not found in this school}
+        '409': {description: Stale revision or duplicate label}
 components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
@@ -149,3 +207,22 @@ components:
         locale: {type: string, minLength: 1, maxLength: 35}
         publicEnabled: {type: boolean}
         expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
+
+    SchoolRole:
+      type: object
+      required: [id, label, permissions, revision]
+      properties:
+        id: {type: string, format: uuid}
+        label: {type: string}
+        permissions: {type: array, items: {type: string}}
+        revision: {type: integer, minimum: 0, maximum: 9007199254740991}
+    NewSchoolRole:
+      type: object
+      required: [label, permissions]
+      properties:
+        label: {type: string, minLength: 1, maxLength: 100}
+        permissions:
+          type: array
+          maxItems: 3
+          uniqueItems: true
+          items: {type: string, enum: [students.read, students.create, schools.brand.configure]}
