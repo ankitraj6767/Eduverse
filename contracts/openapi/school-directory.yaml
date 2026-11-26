@@ -409,7 +409,7 @@ paths:
     post:
       operationId: redeemSchoolMemberInvite
       security: [{bearerAuth: []}]
-      description: Requires a verified identity email matching the invitation. Grants school membership and, for a guardian-specific invitation, one student relationship. No role is granted.
+      description: Requires a verified identity email matching the invitation. Grants school membership. Guardian invitations also activate one student relationship. Only a separately issued platform owner invitation grants the initial protected owner role.
       requestBody:
         required: true
         content:
@@ -876,6 +876,51 @@ paths:
         '404': {description: Admission case not found in this school}
         '409': {description: Case changed, student number is taken, or case already enrolled under another number}
         '422': {description: Application is not currently approved}
+  /api/v1/platform/schools:
+    post:
+      operationId: provisionPrivateSchool
+      description: Requires both an allowlisted OIDC subject and the trusted realm provisioning role. The operator does not gain school membership.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slug, displayName, brandColor, timezone, locale, ownerEmail]
+              properties:
+                slug: {type: string, maxLength: 63, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+                displayName: {type: string, minLength: 1, maxLength: 160}
+                brandColor: {type: string, pattern: '^#[0-9A-Fa-f]{6}$'}
+                timezone: {type: string, maxLength: 64}
+                locale: {type: string, maxLength: 35}
+                ownerEmail: {type: string, format: email, maxLength: 254}
+      responses:
+        '201':
+          description: New private school and a one-time owner invitation. Treat the code as a credential.
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, slug, displayName, publicEnabled, ownerInvitation]
+                properties:
+                  id: {type: string, format: uuid}
+                  slug: {type: string}
+                  displayName: {type: string}
+                  publicEnabled: {type: boolean, const: false}
+                  ownerInvitation:
+                    type: object
+                    required: [id, expiresAt, token]
+                    properties:
+                      id: {type: string, format: uuid}
+                      expiresAt: {type: string, format: date-time}
+                      token: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+        '400': {description: Invalid school configuration or owner email}
+        '401': {description: Authentication required}
+        '403': {description: Platform operator authorization required}
+        '409': {description: School slug already in use}
 components:
   requestBodies:
     RoleMembership:

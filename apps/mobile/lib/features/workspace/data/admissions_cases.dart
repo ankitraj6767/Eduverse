@@ -1,0 +1,300 @@
+part of 'school_directory.dart';
+
+enum AdmissionOutcome {
+  open('Not decided'),
+  admitted('Admitted'),
+  rejected('Rejected'),
+  withdrawn('Withdrawn');
+
+  const AdmissionOutcome(this.label);
+  final String label;
+}
+
+typedef _AdmissionsScope = (
+  Object authority,
+  String school,
+  int account,
+  int foreground,
+);
+final _admissionStageKey = RegExp(r'^[a-z][a-z0-9-]{0,23}$');
+final _admissionReference = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$');
+final _admissionTimestamp = RegExp(
+  r'^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})'
+  r'(?::([0-9]{2})(?:\.[0-9]{1,9})?)?(?:Z|[+-]([0-9]{2}):([0-9]{2}))$',
+);
+
+DateTime _admissionsTime(Map<String, Object?> json) {
+  final raw = _field(json, 'occurredAt', 48);
+  final matched = _admissionTimestamp.firstMatch(raw);
+  if (matched == null) throw _invalid;
+  int part(int index) => int.tryParse(matched[index] ?? '') ?? 0;
+  final date = DateTime.utc(part(1), part(2), part(3));
+  final time = DateTime.tryParse(raw);
+  if (time == null ||
+      date.year != part(1) ||
+      date.month != part(2) ||
+      date.day != part(3) ||
+      part(4) > 23 ||
+      part(5) > 59 ||
+      part(6) > 59 ||
+      part(7) > 18 ||
+      part(8) > 59 ||
+      (part(7) == 18 && part(8) != 0)) {
+    throw _invalid;
+  }
+  return time;
+}
+
+const _maxRevision = 9007199254740991;
+
+int _admissionsRevision(Map<String, Object?> json) {
+  final value = json['revision'];
+  if (value is! int || value < 0 || value > _maxRevision) throw _invalid;
+  return value;
+}
+
+String _stageKey(Map<String, Object?> json, String field) {
+  final key = _field(json, field, 24);
+  if (!_admissionStageKey.hasMatch(key)) throw _invalid;
+  return key;
+}
+
+class AdmissionCaseLink {
+  const AdmissionCaseLink._(
+    this._scope,
+    this._id,
+    this._pipelineId,
+    this._revision,
+  );
+
+  final _AdmissionsScope _scope;
+  final String _id;
+  final String _pipelineId;
+  final int _revision;
+}
+
+class AdmissionCase {
+  const AdmissionCase._(
+    this.link,
+    this.reference,
+    this.applicantName,
+    this.stageLabel,
+    this.outcome,
+  );
+
+  final AdmissionCaseLink link;
+  final String reference;
+  final String applicantName;
+  final String stageLabel;
+  final AdmissionOutcome outcome;
+
+  static AdmissionCase _parse(
+    _AdmissionsScope scope,
+    Map<String, Object?> json,
+  ) {
+    final reference = _field(json, 'reference', 40);
+    if (!_admissionReference.hasMatch(reference)) throw _invalid;
+    _stageKey(json, 'stageKey');
+    final outcome = switch (json['outcome']) {
+      'OPEN' => AdmissionOutcome.open,
+      'ADMITTED' => AdmissionOutcome.admitted,
+      'REJECTED' => AdmissionOutcome.rejected,
+      'WITHDRAWN' => AdmissionOutcome.withdrawn,
+      _ => throw _invalid,
+    };
+    return AdmissionCase._(
+      AdmissionCaseLink._(
+        scope,
+        _id(json),
+        _id(json, 'pipelineId'),
+        _admissionsRevision(json),
+      ),
+      reference,
+      _field(json, 'applicantName', 160),
+      _field(json, 'stageLabel', 100),
+      outcome,
+    );
+  }
+}
+
+class AdmissionCaseCursor {
+  const AdmissionCaseCursor._(this._scope, this._lastId);
+  final _AdmissionsScope _scope;
+  final String _lastId;
+}
+
+class AdmissionCasesPage {
+  const AdmissionCasesPage(this.cases, this.next);
+  final List<AdmissionCase> cases;
+  final AdmissionCaseCursor? next;
+}
+
+class AdmissionHistoryRecord {
+  const AdmissionHistoryRecord._(
+    this._revision,
+    this.previousStage,
+    this.nextStage,
+    this.occurredAt,
+  );
+  final int _revision;
+  final String? previousStage;
+  final String nextStage;
+  final DateTime occurredAt;
+
+  static AdmissionHistoryRecord _parse(Map<String, Object?> json) {
+    final revision = _admissionsRevision(json);
+    if (!json.containsKey('previousStage')) throw _invalid;
+    final previous = json['previousStage'] == null
+        ? null
+        : _stageKey(json, 'previousStage');
+    if ((revision == 0) != (previous == null)) throw _invalid;
+    return AdmissionHistoryRecord._(
+      revision,
+      previous,
+      _stageKey(json, 'nextStage'),
+      _admissionsTime(json),
+    );
+  }
+}
+
+class AdmissionHistoryCursor {
+  const AdmissionHistoryCursor._(this._scope, this._id, this._revision);
+  final _AdmissionsScope _scope;
+  final String _id;
+  final int _revision;
+}
+
+class AdmissionHistoryPage {
+  const AdmissionHistoryPage(this.records, this.next);
+  final List<AdmissionHistoryRecord> records;
+  final AdmissionHistoryCursor? next;
+}
+
+extension AdmissionsDirectory on SchoolDirectory {
+  _AdmissionsScope _admissionScope(SchoolMembership school) {
+    if (!school.canReadAdmissions) throw _forbidden;
+    return (
+      _admissionsAuthority,
+      school.id,
+      _session.generation,
+      _session.protectedReadEpoch,
+    );
+  }
+
+  String _admissionCasePath(SchoolMembership school, AdmissionCaseLink link) {
+    if (link._scope != _admissionScope(school)) throw _forbidden;
+    return '/api/v1/schools/${school.id}/admission-cases/${link._id}';
+  }
+
+  Future<AdmissionCasesPage> admissionCases(
+    SchoolMembership school, {
+    AdmissionCaseCursor? after,
+    CancelToken? cancel,
+  }) async {
+    final scope = _admissionScope(school);
+    if (after != null && after._scope != scope) throw _forbidden;
+    final rows = await _get(
+      '/api/v1/schools/${school.id}/admission-cases',
+      query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._lastId},
+      cancel: cancel,
+      parse: (json) => AdmissionCase._parse(scope, json),
+    );
+    if (rows.length > SchoolDirectory.pageSize) throw _invalid;
+    var previous = after?._lastId;
+    for (final row in rows) {
+      final id = row.link._id;
+      if (previous != null && id.compareTo(previous) <= 0) throw _invalid;
+      previous = id;
+    }
+    return AdmissionCasesPage(
+      rows,
+      rows.length == SchoolDirectory.pageSize
+          ? AdmissionCaseCursor._(scope, rows.last.link._id)
+          : null,
+    );
+  }
+
+  Future<AdmissionCase> readAdmissionCase(
+    SchoolMembership school,
+    AdmissionCaseLink link, {
+    CancelToken? cancel,
+  }) async {
+    return _getObject(
+      _admissionCasePath(school, link),
+      cancel: cancel,
+      parse: (json) {
+        final result = AdmissionCase._parse(link._scope, json);
+        if (result.link._id != link._id ||
+            result.link._pipelineId != link._pipelineId ||
+            result.link._revision < link._revision) {
+          throw _invalid;
+        }
+        return result;
+      },
+    );
+  }
+
+  Future<AdmissionHistoryPage> admissionHistory(
+    SchoolMembership school,
+    AdmissionCaseLink link, {
+    AdmissionHistoryCursor? after,
+    CancelToken? cancel,
+  }) async {
+    final path = _admissionCasePath(school, link);
+    if (after != null &&
+        (after._scope != link._scope || after._id != link._id)) {
+      throw _forbidden;
+    }
+    final records = await _get(
+      '$path/history',
+      query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._revision},
+      cancel: cancel,
+      parse: AdmissionHistoryRecord._parse,
+    );
+    if (records.length > SchoolDirectory.pageSize) throw _invalid;
+    var previous = after?._revision ?? -1;
+    for (final record in records) {
+      if (record._revision <= previous) throw _invalid;
+      previous = record._revision;
+    }
+    return AdmissionHistoryPage(
+      records,
+      records.length == SchoolDirectory.pageSize
+          ? AdmissionHistoryCursor._(
+              link._scope,
+              link._id,
+              records.last._revision,
+            )
+          : null,
+    );
+  }
+
+  Future<Map<String, String>> admissionStageLabels(
+    SchoolMembership school,
+    AdmissionCaseLink link, {
+    CancelToken? cancel,
+  }) async {
+    _admissionCasePath(school, link);
+    return _getObject(
+      '/api/v1/schools/${school.id}/admission-pipelines/${link._pipelineId}',
+      cancel: cancel,
+      parse: (json) {
+        final stages = json['stages'];
+        if (_id(json) != link._pipelineId ||
+            stages is! List ||
+            stages.length < 2 ||
+            stages.length > 24) {
+          throw _invalid;
+        }
+        final labels = <String, String>{};
+        for (final stage in stages) {
+          if (stage is! Map<String, Object?>) throw _invalid;
+          final key = _stageKey(stage, 'key');
+          if (labels.containsKey(key)) throw _invalid;
+          labels[key] = _field(stage, 'label', 100);
+        }
+        return Map<String, String>.unmodifiable(labels);
+      },
+    );
+  }
+}

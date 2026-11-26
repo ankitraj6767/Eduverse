@@ -63,7 +63,7 @@ record InviteRecipient(@NotBlank @Email @Size(max=254) String email) {
 record RedeemInvite(@NotBlank @Pattern(regexp="[A-Za-z0-9_-]{43}") String token) {
     @Override public String toString() { return "RedeemInvite[token=REDACTED]"; }
 }
-record EnrollmentInvite(UUID id,UUID guardianStudentId) {}
+record EnrollmentInvite(UUID id,UUID guardianStudentId,UUID bootstrapOwnerRoleId) {}
 record IssuedInvite(UUID id,OffsetDateTime expiresAt,String token) {
     @Override public String toString() { return "IssuedInvite[id="+id+", expiresAt="+expiresAt+", token=REDACTED]"; }
 }
@@ -79,7 +79,7 @@ class SchoolInvitationService {
     @Transactional
     IssuedInvite issue(String actor,UUID school,String email) {
         schools.require(actor,school,"schools.roles.manage");
-        return create(actor,school,email,null);
+        return create(actor,school,email,null,null);
     }
 
     @Transactional
@@ -89,10 +89,14 @@ class SchoolInvitationService {
         boolean exists=db.sql("select exists(select 1 from student where school_id=:school and id=:student)")
             .param("school",school).param("student",student).query(Boolean.class).single();
         if (!exists) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        return create(actor,school,email,student);
+        return create(actor,school,email,student,null);
     }
 
-    private IssuedInvite create(String actor,UUID school,String email,UUID guardianStudent) {
+    IssuedInvite issueInitialOwner(String actor,UUID school,UUID role,String email) {
+        return create(actor,school,email,null,role);
+    }
+
+    private IssuedInvite create(String actor,UUID school,String email,UUID guardianStudent,UUID ownerRole) {
         schools.scope(school);
         String recipient=normalizedEmail(email);
         byte[] bytes=new byte[32];
@@ -100,11 +104,12 @@ class SchoolInvitationService {
         String token=Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
         UUID invite=UUID.randomUUID();
         OffsetDateTime expiry=db.sql("""
-            insert into school_member_invite(school_id,id,email,token_hash,guardian_student_id)
-            values(:school,:id,:email,:hash,:guardian) returning expires_at
+            insert into school_member_invite(school_id,id,email,token_hash,guardian_student_id,bootstrap_owner_role_id)
+            values(:school,:id,:email,:hash,:guardian,:owner) returning expires_at
             """).param("school",school).param("id",invite).param("email",recipient).param("hash",digest(token))
-            .param("guardian",guardianStudent).query(OffsetDateTime.class).single();
-        audit(actor,school,invite,guardianStudent==null?"school.invite.issued":"school.guardian-invite.issued",null);
+            .param("guardian",guardianStudent).param("owner",ownerRole).query(OffsetDateTime.class).single();
+        audit(actor,school,invite,ownerRole!=null?"platform.owner-invite.issued":
+            guardianStudent==null?"school.invite.issued":"school.guardian-invite.issued",null);
         return new IssuedInvite(invite,expiry,token);
     }
 
@@ -124,7 +129,8 @@ class SchoolInvitationService {
         schools.scope(school);
         var sql="""
             update school_member_invite set revoked_at=now()
-            where school_id=:school and id=:id and revoked_at is null and redeemed_at is null and expires_at>now()
+            where school_id=:school and id=:id and bootstrap_owner_role_id is null
+                and revoked_at is null and redeemed_at is null and expires_at>now()
             """;
         var query=db.sql(sql+(student==null?" and guardian_student_id is null":" and guardian_student_id=:student"))
             .param("school",school).param("id",invite);
@@ -137,12 +143,12 @@ class SchoolInvitationService {
     void redeem(String subject,UUID school,String email,String token) {
         schools.scope(school);
         EnrollmentInvite invitation=db.sql("""
-            update school_member_invite i set redeemed_at=now()
+            update school_member_invite i set redeemed_at=now(), redeemed_subject=:subject
             where i.school_id=:school and i.token_hash=:hash and i.email=:email
                   and i.expires_at>now() and i.redeemed_at is null and i.revoked_at is null
                   and exists (select 1 from school where id=:school and active)
-            returning i.id,i.guardian_student_id
-            """).param("school",school).param("hash",digest(token)).param("email",normalizedEmail(email))
+            returning i.id,i.guardian_student_id,i.bootstrap_owner_role_id
+            """).param("school",school).param("hash",digest(token)).param("email",normalizedEmail(email)).param("subject",subject)
             .query(EnrollmentInvite.class).optional().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
         db.sql("select set_config('eduverse.enrollment_subject',:subject,true)")
             .param("subject",subject).query(String.class).single();
@@ -155,8 +161,18 @@ class SchoolInvitationService {
                 .param("school",school).param("subject",subject).query(Boolean.class).single();
             if (!active) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         }
+        if (invitation.bootstrapOwnerRoleId()!=null) grantInitialOwner(subject,school,invitation);
         if (invitation.guardianStudentId()!=null) linkGuardian(subject,school,invitation.guardianStudentId());
         audit(subject,school,invitation.id(),"school.invite.redeemed",subject);
+    }
+
+    private void grantInitialOwner(String subject,UUID school,EnrollmentInvite invite) {
+        db.sql("select set_config('eduverse.enrollment_invite_id',:id,true)").param("id",invite.id().toString())
+            .query(String.class).single();
+        db.sql("""
+            insert into membership_role(school_id,subject,role_id) values(:school,:subject,:role)
+            """).param("school",school).param("subject",subject).param("role",invite.bootstrapOwnerRoleId()).update();
+        audit(subject,school,invite.bootstrapOwnerRoleId(),"platform.owner.bootstrap-redeemed",subject);
     }
 
     private void linkGuardian(String subject,UUID school,UUID student) {

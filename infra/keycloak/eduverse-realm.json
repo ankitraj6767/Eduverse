@@ -4,6 +4,7 @@
   "registrationAllowed": false,
   "accessTokenLifespan": 300,
   "bruteForceProtected": true,
+  "roles": {"realm": [{"name": "eduverse-platform-admin", "description": "Operator role; not assigned to school users by default"}]},
   "clients": [
     {
       "clientId": "eduverse-web",

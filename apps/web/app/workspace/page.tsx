@@ -28,7 +28,7 @@ export default async function Workspace({ searchParams }: { searchParams: Promis
         {schools.length === 0 ? <div className="panel"><h2>No schools are linked yet</h2><p>Ask your school administrator to add your account.</p></div>
           : <ul className="card-grid">{schools.map((school) => <li key={school.id}><Link className="school-card" href={'/workspace/' + school.id}><span className="eyebrow">School workspace</span><strong>{school.displayName}</strong><span>Open workspace <span aria-hidden="true">→</span></span></Link></li>)}</ul>}
       </>}
-      {schools && query.joined === '1' && <p role="status" className="success">Open your school below. Your administrator assigns access separately.</p>}
+      {schools && query.joined === '1' && <p role="status" className="success">Open your school below. What you can see depends on your school access.</p>}
       <p><Link href="/join-school">Join a school with an invitation</Link></p>
     </main>
   </div>;

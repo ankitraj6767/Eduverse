@@ -25,7 +25,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@SpringBootTest
+@SpringBootTest(properties="EDU_PLATFORM_PROVISIONER_SUBJECTS=synthetic-provisioner")
 @AutoConfigureMockMvc
 @Import(SchoolDirectoryTest.TestJwt.class)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
@@ -843,6 +843,50 @@ class SchoolDirectoryTest {
                     +"' and permission like 'admissions.%'");
             }
         }
+    }
+
+    @Test
+    void platformProvisioningIsDoubleGatedPrivateAndBindsOwnerToVerifiedEmail() throws Exception {
+        var roles=java.util.Map.of("roles",java.util.List.of("eduverse-platform-admin"));
+        var operator=jwt().jwt(j->j.subject("synthetic-provisioner").claim("realm_access",roles));
+        var onlyRole=jwt().jwt(j->j.subject("unlisted").claim("realm_access",roles));
+        var onlyAllowlisted=jwt().jwt(j->j.subject("synthetic-provisioner"));
+        var owner=jwt().jwt(j->j.subject("new-school-owner").claim("email","owner@example.test").claim("email_verified",true));
+        var wrong=jwt().jwt(j->j.subject("wrong-school-owner").claim("email","wrong@example.test").claim("email_verified",true));
+        String provisioning="/api/v1/platform/schools";
+        String input="""
+            {"slug":"synthetic-new-school","displayName":"Synthetic New School","brandColor":"#0A224F",
+             "locale":"en-IN","timezone":"Asia/Kolkata","ownerEmail":"owner@example.test"}
+            """;
+        mvc.perform(post(provisioning).with(onlyRole).contentType(MediaType.APPLICATION_JSON).content(input))
+            .andExpect(status().isForbidden());
+        mvc.perform(post(provisioning).with(onlyAllowlisted).contentType(MediaType.APPLICATION_JSON).content(input))
+            .andExpect(status().isForbidden());
+        String body=mvc.perform(post(provisioning).with(operator).contentType(MediaType.APPLICATION_JSON).content(input))
+            .andExpect(status().isCreated()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.publicEnabled").value(false))
+            .andReturn().getResponse().getContentAsString();
+        var json=new com.fasterxml.jackson.databind.ObjectMapper().readTree(body);
+        String created=json.get("id").asText();
+        String base="/api/v1/schools/"+created;
+        var token=json.get("ownerInvitation").get("token").asText();
+        String claim="{\"token\":\""+token+"\"}";
+        mvc.perform(post(provisioning).with(operator).contentType(MediaType.APPLICATION_JSON).content(input))
+            .andExpect(status().isConflict());
+        mvc.perform(get("/api/v1/public/schools/synthetic-new-school")).andExpect(status().isNotFound());
+        mvc.perform(get(base+"/branding").with(operator)).andExpect(status().isForbidden());
+        mvc.perform(post(base+"/member-invites/redeem").with(wrong)
+            .contentType(MediaType.APPLICATION_JSON).content(claim)).andExpect(status().isNotFound());
+        mvc.perform(post(base+"/member-invites/redeem").with(owner)
+            .contentType(MediaType.APPLICATION_JSON).content(claim)).andExpect(status().isNoContent());
+        mvc.perform(post(base+"/member-invites/redeem").with(owner)
+            .contentType(MediaType.APPLICATION_JSON).content(claim)).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/me/schools").with(owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(created))
+            .andExpect(jsonPath("$[0].permissions[?(@ == 'schools.roles.manage')]").isNotEmpty());
+        mvc.perform(get(base+"/branding").with(owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.displayName").value("Synthetic New School"));
+        mvc.perform(get(base.replace(created,B.toString())+"/branding").with(owner)).andExpect(status().isForbidden());
     }
 
     private static String id(String json) throws Exception {

@@ -8,13 +8,14 @@ import '../data/school_directory.dart';
 import '../data/workspace_providers.dart';
 
 part 'academic_browse.dart';
+part 'admissions_view.dart';
 part 'assigned_classes_view.dart';
 part 'class_attendance_view.dart';
 part 'my_children_view.dart';
 part 'paged_students.dart';
 part 'school_invite_form.dart';
 
-enum _WorkspaceArea { students, academics, assigned, children }
+enum _WorkspaceArea { students, academics, assigned, children, admissions }
 
 class WorkspaceScreen extends ConsumerWidget {
   const WorkspaceScreen({super.key});
@@ -85,6 +86,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   AcademicYear? _year;
   AcademicClass? _course;
   AssignedClass? _assigned;
+  AdmissionCaseLink? _admission;
   _ClassTool? _classTool;
   bool _showInvite = false;
   bool _inviteAccepted = false;
@@ -144,6 +146,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _showInvite = false;
         // A sent request may have succeeded even when the form was left.
         _load();
+      } else if (_admission != null) {
+        _admission = null;
       } else if (_classTool != null) {
         _classTool = null;
       } else if (_assigned != null) {
@@ -225,7 +229,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                           title: Text(candidate.displayName),
                           subtitle: Text(
                             candidate.canReadStudents ||
-                                    candidate.canReadAcademics
+                                    candidate.canReadAcademics ||
+                                    candidate.canReadAdmissions
                                 ? 'Open available school tools'
                                 : 'Open your personal school tools',
                           ),
@@ -258,6 +263,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.admissions => _admissionsPage(school),
                 null => _SchoolTools(
                   school: school,
                   students: () =>
@@ -268,9 +274,29 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.assigned),
                   children: () =>
                       setState(() => _area = _WorkspaceArea.children),
+                  admissions: () =>
+                      setState(() => _area = _WorkspaceArea.admissions),
                 ),
               },
       ),
+    );
+  }
+
+  Widget _admissionsPage(SchoolMembership school) {
+    final selected = _admission;
+    if (selected == null) {
+      return _AdmissionCasesView(
+        key: ValueKey(('admission-cases', school.id)),
+        school: school,
+        runtime: widget.runtime,
+        select: (item) => setState(() => _admission = item),
+      );
+    }
+    return _AdmissionDetailView(
+      key: ObjectKey(selected),
+      school: school,
+      runtime: widget.runtime,
+      selection: selected,
     );
   }
 

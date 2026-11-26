@@ -128,3 +128,19 @@ The server checks active membership and non-revoked links on each call. Moving
 to the next page or refreshing replaces the last page rather than accumulating
 names, and access errors clear the page. Switching school, backgrounding, or
 signing out cancels outstanding reads and removes private rows.
+
+### Admissions cases (read only)
+
+Staff with `admissions.read` can open **Admissions cases** within a school.
+The list and details show the case reference, applicant name, configured stage
+and decision. Case history uses readable names from the selected case's
+configured pipeline and shows timestamps in the device time zone. An
+admission decision does not confirm enrollment.
+
+The app only reads the school-scoped `/api/v1/schools/{schoolId}/admission-cases`,
+`/admission-cases/{caseId}`, `/admission-cases/{caseId}/history`, and the
+matching `/admission-pipelines/{pipelineId}` endpoints. List and history pages
+load 50 records at a time. Case links and cursors are bound to the school,
+session and privacy epoch. Leaving or backgrounding the workspace cancels
+requests and removes private rows. No case creation, editing, public
+application, or enrollment actions are available in this screen.

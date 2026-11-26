@@ -2,12 +2,12 @@
 
 Eduverse is a configurable school management SaaS. This repository is under development and is not deployed. Read the [implementation tracker](docs/IMPLEMENTATION_TRACKER.md) for verified scope.
 
-## Initial directory slice
+## Verified scope so far
 
-- Public school branding from a persistent PostgreSQL record.
-- Tenant-aware school membership and dynamic permission lookup backed by database grants.
-- Authenticated student creation and paginated listing, with database row-level security and an audit record for creation.
-- [OpenAPI contract](contracts/openapi/school-directory.yaml).
+- PostgreSQL tenant isolation, Keycloak sign-in, configurable branding and per-school module settings.
+- Web staff directory, school roles, invitations, guardian relationships, academic placement, attendance, and initial admissions from case intake to student enrollment.
+- Flutter public school lookup, private school invitation redemption, and permission-gated roster, family and admissions views. Mobile sign-in is debug-only until native callback and device release gates pass.
+- [OpenAPI contract](contracts/openapi/school-directory.yaml) and [deployment gates](docs/DEPLOYMENT.md).
 
 ## Run locally
 
@@ -33,4 +33,8 @@ Never use real student data in this setup. See [testing](docs/TESTING.md), [arch
 
 ### Web and mobile
 
-See [web workspace setup](apps/web/README.md) and [Flutter setup](apps/mobile/README.md). The web client has a public school page and a staff student directory behind Keycloak sign-in. The first mobile slice looks up public schools and applies live tenant branding. Protected mobile operations are not yet implemented.
+See [web workspace setup](apps/web/README.md) and [Flutter setup](apps/mobile/README.md). Do not treat the local realm configuration or demo fixtures as production infrastructure.
+
+### Optional local tenant provisioning
+
+The private operator API is disabled unless `EDU_PLATFORM_PROVISIONER_SUBJECTS` contains the exact trusted OIDC subject, and the operator’s access token independently includes the Keycloak realm role `eduverse-platform-admin`. Grant that role only to separate verified operating accounts and use synthetic subjects locally. `POST /api/v1/platform/schools` creates an unpublished tenant and returns a single 24-hour owner code, bound to the verified owner email. The operator receives no school access. No email is sent and the response must never be logged or cached. Use the normal private join page to redeem it. Recovering an expired owner code and replacing an existing owner are not yet available.

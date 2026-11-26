@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 import '../../schools/domain/school_brand.dart';
 import '../auth/workspace_session.dart';
 
+part 'admissions_cases.dart';
 part 'assigned_classes.dart';
 part 'class_attendance.dart';
 part 'linked_children.dart';
@@ -55,6 +56,7 @@ class SchoolMembership {
   final String displayName;
   final Set<String> permissions;
 
+  bool get canReadAdmissions => permissions.contains('admissions.read');
   bool get canReadStudents => permissions.contains('students.read');
   bool get canReadAcademics => permissions.contains('academics.read');
   bool get canReadRosters => canReadAcademics && canReadStudents;
@@ -186,6 +188,7 @@ bool _matchesClass(
 class SchoolDirectory {
   SchoolDirectory(this._dio, this._session);
   final Object _assignmentAuthority = Object();
+  final Object _admissionsAuthority = Object();
   final Object _childrenAuthority = Object();
   final Dio _dio;
   final WorkspaceSession _session;
@@ -301,6 +304,41 @@ class SchoolDirectory {
     CancelToken? cancel,
     DirectoryFailure? badRequest,
     required T Function(Map<String, Object?>) parse,
+  }) => _read(
+    path,
+    query: query,
+    cancel: cancel,
+    badRequest: badRequest,
+    parse: (data) {
+      if (data is! List) throw _invalid;
+      return List<T>.unmodifiable(
+        data.map((item) {
+          if (item is! Map<String, Object?>) throw _invalid;
+          return parse(item);
+        }),
+      );
+    },
+  );
+
+  Future<T> _getObject<T>(
+    String path, {
+    CancelToken? cancel,
+    required T Function(Map<String, Object?>) parse,
+  }) => _read(
+    path,
+    cancel: cancel,
+    parse: (data) {
+      if (data is! Map<String, Object?>) throw _invalid;
+      return parse(data);
+    },
+  );
+
+  Future<T> _read<T>(
+    String path, {
+    Map<String, Object>? query,
+    CancelToken? cancel,
+    DirectoryFailure? badRequest,
+    required T Function(Object?) parse,
   }) async {
     AccessLease? rejected;
     for (var attempt = 0; attempt < 2; attempt++) {
@@ -331,14 +369,7 @@ class SchoolDirectory {
         );
         if (!_session.isCurrent(lease)) throw _signedOut;
         if (cancel?.isCancelled ?? false) throw _unavailable;
-        final data = response.data;
-        if (data is! List) throw _invalid;
-        return List<T>.unmodifiable(
-          data.map((item) {
-            if (item is! Map<String, Object?>) throw _invalid;
-            return parse(item);
-          }),
-        );
+        return parse(response.data);
       } on DioException catch (error) {
         if (!_session.isCurrent(lease)) throw _signedOut;
         final status = error.response?.statusCode;
