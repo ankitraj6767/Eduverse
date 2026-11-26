@@ -54,6 +54,14 @@ const curriculumTerms = new Map();
 const curriculumSubjects = new Map();
 const calendarPeriods = [];
 const instructorMarks = new Map();
+const schoolAuditOnly = '9df62b8e-2f15-4216-b956-4b5708cb3507';
+const schoolAuditCalls = [];
+const schoolAuditRows = Array.from({length: 27}, (_, index) => ({
+  cursor: 'opaque_audit_' + String(index).padStart(2, '0'),
+  action: index === 25 ? 'fees.payment.offline-recorded' : 'calendar.event.published',
+  occurredAt: '2026-11-26T09:' + String(40 - index).padStart(2, '0') + ':00.001Z',
+  actorSubject: 'must-not-show-audit-actor', resourceId: 'must-not-show-audit-resource', studentId: 'must-not-show-audit-student',
+}));
 const guardianSchool = 'e404c78e-20ad-4af8-9422-6f8ecddbf0b4';
 const childrenLinks = Array.from({ length: 25 }, (_, i) => ({
   studentId: 'a9c491b1-c320-46bd-940b-' + String(i + 1).padStart(12, '0'),
@@ -421,6 +429,7 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
+  if (path.pathname === '/health/school-audit') return json(200, schoolAuditCalls);
   if (path.pathname === '/health/student-homework-feedback') {
     if (request.method === 'POST') {
       const {mode} = JSON.parse(await read(request));
@@ -891,6 +900,7 @@ const requestHandler = async (request, response) => {
     { id: feesReader, slug: 'fixture-fees-read', displayName: 'Fixture Fees Reader School', permissions: ['fees.read'] },
     { id: offlineRecorderSchool, slug: 'fixture-fees-recorder', displayName: 'Fixture Fee Recorder School', permissions: ['fees.read','fees.payments.record'] },
     { id: offlineReverserSchool, slug: 'fixture-fees-reverser', displayName: 'Fixture Fee Reverser School', permissions: ['fees.read','fees.payments.reverse'] },
+    { id: schoolAuditOnly, slug: 'fixture-audit', displayName: 'Fixture Audit School', permissions: ['audit.events.read'] },
     { id: guardianSchool, slug: 'cedar-guardians', displayName: 'Cedar Guardian School', permissions: [] },
     { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [calendarManage, draftPermission, homeworkManage, marksEnter] },
     { id: homeworkReader, slug: 'fixture-homework-read', displayName: 'Fixture Homework Reader School', permissions: [homeworkRead, submissionRead] },
@@ -902,6 +912,21 @@ const requestHandler = async (request, response) => {
     { id: reportApproverSchool, slug: 'fixture-report-approver', displayName: 'Fixture Report Approver School', permissions: [reportApproverPermission] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: [calendarRead, 'students.read', 'academics.read', management] },
   ]);
+  const schoolAuditRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/audit-events$/);
+  if (schoolAuditRoute) {
+    const tenant = schoolAuditRoute[1];
+    const from = path.searchParams.get('from'), to = path.searchParams.get('to');
+    const prefix = path.searchParams.get('prefix'), after = path.searchParams.get('after');
+    const limit = Number(path.searchParams.get('limit') || '50');
+    schoolAuditCalls.push({tenant, method: request.method, from, to, prefix, after, limit});
+    if (tenant !== schoolAuditOnly) return json(403, {});
+    if (request.method !== 'GET') return json(405, {});
+    const index = after === null ? -1 : schoolAuditRows.findIndex((row) => row.cursor === after);
+    if (after && index < 0) return json(400, {});
+    return json(200, schoolAuditRows.slice(index + 1)
+      .filter((row) => Date.parse(row.occurredAt) >= Date.parse(from) && Date.parse(row.occurredAt) < Date.parse(to) &&
+        (!prefix || row.action.startsWith(prefix))).slice(0, limit));
+  }
   const gradingScaleRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/exam-grading-scales(?:\/([0-9a-f-]+))?$/);
   if (gradingScaleRoute) {
     const [, tenant, id] = gradingScaleRoute;

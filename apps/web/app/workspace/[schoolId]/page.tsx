@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
+import { AUDIT_EVENTS_READ } from '../../../lib/school-audit-contracts';
 import { ApiError, DIRECTORY_LIMIT, memberships, students } from '../../../lib/api';
 import { sessionToken } from '../../../lib/auth';
 import { ownStudent } from '../../../lib/student-homework-api';
@@ -89,6 +90,7 @@ export default async function Directory({ params, searchParams }: {
         {school.permissions.includes('schools.modules.manage') && <Link className="button secondary" href={base + '/modules'}>School modules <span aria-hidden="true">→</span></Link>}
         {['admissions.read', 'admissions.configure'].some((capability) => school.permissions.includes(capability)) &&
           <Link className="button secondary" href={base + '/admissions'}>Admissions <span aria-hidden="true">→</span></Link>}
+        {school.permissions.includes(AUDIT_EVENTS_READ) && <Link className="button secondary" href={base + '/audit-events'} prefetch={false}>School audit timeline <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(ROLE_MANAGE_PERMISSION) && <Link className="button secondary" href={base + '/invitations'}>School invitations <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(ROLE_MANAGE_PERMISSION) && <Link className="button secondary" href={base + '/roles'}>School roles <span aria-hidden="true">→</span></Link>}
       </nav>

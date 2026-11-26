@@ -2416,6 +2416,49 @@ class SchoolDirectoryTest {
         }
     }
 
+    @Test
+    void minimalAuditTimelineIsAuthorizedRedactedAndTenantForced() throws Exception {
+        var reader=jwt().jwt(j->j.subject("writer"));
+        var outsider=jwt().jwt(j->j.subject("other"));
+        String origin="/api/v1/schools/"+A+"/audit-events";
+        String query="?from=2025-04-01T00:00:00Z&to=2025-04-03T00:00:00Z&prefix=qa.audit";
+        mvc.perform(get(origin+query).with(reader)).andExpect(status().isForbidden());
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var s=c.createStatement()) {
+            s.execute("insert into role_permission values ('"+A+"','"+ROLE+"','audit.events.read')");
+            s.execute("""
+                insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id,occurred_at) values
+                ('fd42df7d-e5e7-4a93-aa3b-7cdd0eb14430','%1$s','synthetic-code-a','qa.audit.created','fd42df7d-e5e7-4a93-aa3b-7cdd0eb14431',null,'2025-04-01 08:15:00+00'),
+                ('fd42df7d-e5e7-4a93-aa3b-7cdd0eb14432','%1$s','synthetic-code-b','qa.audit.updated','fd42df7d-e5e7-4a93-aa3b-7cdd0eb14433','fd42df7d-e5e7-4a93-aa3b-7cdd0eb14434','2025-04-02 08:15:00+00'),
+                ('fd42df7d-e5e7-4a93-aa3b-7cdd0eb14435','%2$s','outside-code','qa.audit.other','fd42df7d-e5e7-4a93-aa3b-7cdd0eb14436',null,'2025-04-02 12:00:00+00')
+                """.formatted(A,B));
+        }
+        try {
+            var result=mvc.perform(get(origin+query+"&limit=1").with(reader)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$[0].action").value("qa.audit.updated"))
+                .andExpect(jsonPath("$[0].actorSubject").doesNotExist()).andExpect(jsonPath("$[0].targetResourceId").doesNotExist())
+                .andExpect(jsonPath("$[0].schoolId").doesNotExist()).andReturn().getResponse().getContentAsString();
+            String cursor=new com.fasterxml.jackson.databind.ObjectMapper().readTree(result).get(0).get("cursor").asText();
+            mvc.perform(get(origin+query).with(reader).param("after",cursor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].action").value("qa.audit.created"));
+            mvc.perform(get(origin+query).with(reader).param("after","invalid--token")).andExpect(status().isBadRequest());
+            mvc.perform(get(origin+"?from=2025-01-01T00:00:00Z&to=2025-04-03T00:00:00Z").with(reader))
+                .andExpect(status().isBadRequest());
+            mvc.perform(get(origin+query).with(outsider)).andExpect(status().isForbidden());
+            mvc.perform(get(origin.replace(A.toString(),B.toString())+query).with(reader)).andExpect(status().isForbidden());
+            assertThat(app.queryForObject("select count(id) from audit_event",Long.class)).isZero();
+            org.assertj.core.api.Assertions.assertThatThrownBy(()->app.queryForList("select actor_subject from audit_event"))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var s=c.createStatement()) {
+                s.execute("delete from role_permission where school_id='"+A+"' and role_id='"+ROLE+"' and permission='audit.events.read'");
+            }
+        }
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }

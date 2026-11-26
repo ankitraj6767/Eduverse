@@ -1,0 +1,57 @@
+import { z } from 'zod';
+
+export const AUDIT_EVENTS_READ = 'audit.events.read';
+export const AUDIT_EVENT_PAGE = 24;
+const MAX_WINDOW = 31 * 86_400_000;
+export const auditPrefixes = [
+  {value: 'academic.', label: 'Academics and classroom activity'},
+  {value: 'admissions.', label: 'Admissions'},
+  {value: 'calendar.', label: 'Calendar'},
+  {value: 'exams.', label: 'Exams'},
+  {value: 'fees.', label: 'Fees'},
+  {value: 'reports.cards.', label: 'Report cards'},
+  {value: 'school.', label: 'School access and configuration'},
+] as const;
+const knownPrefixes = z.enum(auditPrefixes.map(({value}) => value));
+const safeCursor = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const wallTime = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(Z|[+-](?:0\d|1[0-8]):[0-5]\d)$/;
+export function validAuditBound(value: string) {
+  const parsed = wallTime.exec(value);
+  if (!parsed || !z.iso.date().safeParse(parsed[1]).success || parsed[1].startsWith('0000-') || parsed[2] === '-00:00')
+    return false;
+  return (!/^[+-]18:(?!00$)/.test(parsed[2]) && Number.isFinite(Date.parse(value)));
+}
+const bound = z.string().max(25).refine(validAuditBound);
+export const auditWindowSchema = z.strictObject({
+  from: bound, to: bound,
+  prefix: z.union([knownPrefixes, z.literal('')]).transform((v) => v || undefined).optional(),
+  after: safeCursor.optional(),
+}).refine(({from, to}) => {
+  const span = Date.parse(to) - Date.parse(from);
+  return span > 0 && span <= MAX_WINDOW;
+});
+export type AuditWindow = z.output<typeof auditWindowSchema>;
+const actionCode = z.string().max(128)
+  .regex(/^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*){1,8}$/);
+export const schoolAuditPageSchema = z.array(z.object({
+  cursor: safeCursor,
+  action: actionCode,
+  occurredAt: z.iso.datetime({ offset: true }),
+})).max(AUDIT_EVENT_PAGE + 1)
+  .refine((rows) => new Set(rows.map(({cursor}) => cursor)).size === rows.length);
+
+export function auditWindowParams(view: AuditWindow) {
+  return new URLSearchParams({
+    from: view.from, to: view.to, ...(view.prefix ? {prefix: view.prefix} : {}), ...(view.after ? {after: view.after} : {}),
+  });
+}
+export function defaultAuditBounds(now: Date) {
+  const end = Math.ceil(now.getTime() / 1000) * 1000;
+  const utc = (time: number) => new Date(time).toISOString().replace('.000Z', 'Z');
+  return {from: utc(end - 7 * 86_400_000), to: utc(end)};
+}
+export function auditTimeLabel(occurredAt: string) {
+  // Spring supplies UTC. Preserve sub-second precision when it does.
+  if (occurredAt.endsWith('Z')) return occurredAt.slice(0, -1).replace('T', ' ') + ' UTC';
+  return new Date(occurredAt).toISOString().slice(0, -1).replace('T', ' ') + ' UTC';
+}

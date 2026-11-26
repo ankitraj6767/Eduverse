@@ -3114,6 +3114,27 @@ paths:
         '400': {description: Date invalid or not in the writable academic window}
         '403': {description: Class marking capability not available}
         '404': {description: Exact class not found}
+  /api/v1/schools/{school}/audit-events:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readSchoolAuditTimeline
+      description: Minimal scoped school activity history. No staff identities, learner details, artifact URLs, or resource IDs are included.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: from, required: true, schema: {type: string, format: date-time}}
+        - {in: query, name: to, required: true, schema: {type: string, format: date-time}}
+        - {in: query, name: prefix, schema: {type: string, pattern: '^[a-z][a-z0-9.-]{0,39}$'}}
+        - {in: query, name: after, schema: {type: string, maxLength: 128}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Private descending audit page across a window of at most 31 days
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/SchoolAuditEntry'}}
+        '400': {description: Invalid bounds, cursor or prefix}
+        '403': {description: Exact school audit grant required}
 components:
   requestBodies:
     RoleMembership:
@@ -3981,6 +4002,13 @@ components:
     AttendanceStatus:
       type: string
       enum: [PRESENT, ABSENT, LATE, EXCUSED]
+    SchoolAuditEntry:
+      type: object
+      required: [cursor, action, occurredAt]
+      properties:
+        cursor: {type: string, maxLength: 128}
+        action: {type: string, maxLength: 80}
+        occurredAt: {type: string, format: date-time}
     AttendanceBatchInput:
       type: object
       required: [marks]
