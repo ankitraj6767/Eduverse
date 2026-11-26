@@ -26,7 +26,10 @@ export default async function StaffInvoicePage({ params }: { params: Promise<{ s
       return null;
     })) : null;
   return <FeeFrame schoolName={school.displayName} schoolId={school.id} title={invoice.reference} detail>
-    <nav className="workspace-tools" aria-label="Invoice navigation"><Link className="button secondary" href={base}>Back to invoices</Link></nav>
+    <nav className="workspace-tools" aria-label="Invoice navigation">
+      <Link className="button secondary" href={base}>Back to invoices</Link>
+      {invoice.state === 'ISSUED' && <Link className="button secondary" prefetch={false} href={base + '/' + invoice.id + '/recorded-payments'}>Recorded payments</Link>}
+    </nav>
     <div className="academic-layout">
       <section className="panel" aria-labelledby="invoice-summary">
         <h2 id="invoice-summary">Invoice summary</h2>

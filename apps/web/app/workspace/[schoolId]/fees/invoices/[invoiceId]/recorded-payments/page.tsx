@@ -1,0 +1,66 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { academicView } from '../../../../../../../lib/academic-view';
+import { schoolIdSchema } from '../../../../../../../lib/contracts';
+import { showMinorAmount } from '../../../../../../../lib/fee-plan-contracts';
+import { RECORDED_PAYMENT_PAGE, recordedFeeMethodLabels } from '../../../../../../../lib/recorded-fee-payment-contracts';
+import { staffRecordedFeeLedger } from '../../../../../../../lib/recorded-fee-payments';
+import { FeeFrame } from '../../../frame';
+import { offlineLedgerAccess } from './access';
+import { RecordFeeForm } from './record-form';
+import { ReverseFeeForm } from './reverse-form';
+
+export const metadata: Metadata = { title: 'Recorded fee payments', robots: { index: false, follow: false } };
+export default async function OfflinePaymentLedger({params, searchParams}: {
+  params: Promise<{schoolId: string; invoiceId: string}>;
+  searchParams: Promise<{after?: string | string[]}>;
+}) {
+  const {schoolId, invoiceId} = await params;
+  const cursor = schoolIdSchema.optional().safeParse((await searchParams).after);
+  if (!cursor.success) notFound();
+  const access = await offlineLedgerAccess(schoolId, invoiceId);
+  const { token, school, invoice, invoiceUrl, ledgerUrl, canRecord, canReverse } = access;
+  const { balance, payments } = await academicView(staffRecordedFeeLedger(token, school.id, invoice.id, cursor.data));
+  if (balance.currency !== invoice.currency || balance.currencyMinorDigits !== invoice.currencyMinorDigits ||
+      balance.invoiceMinor !== access.totalMinor) throw new Error('Ledger does not match the exact issued invoice');
+  const rows = payments.slice(0, RECORDED_PAYMENT_PAGE);
+  const amount = (value: number) => showMinorAmount(value, balance.currencyMinorDigits, balance.currency);
+  return <FeeFrame schoolName={school.displayName} schoolId={school.id} title="Recorded fee payments" detail>
+    <nav className="workspace-tools" aria-label="Ledger navigation">
+      <Link prefetch={false} className="button secondary" href={invoiceUrl}>Back to {invoice.reference}</Link>
+      <a className="button secondary" href={ledgerUrl + (cursor.data ? '?after=' + cursor.data : '')}>Refresh ledger</a>
+    </nav>
+    <p className="hint">Private offline ledger for {invoice.reference}. This page records money already received elsewhere. It cannot charge, transfer, or refund money. Never enter bank account or card details.</p>
+    <div className="academic-layout">
+      <section className="panel" aria-labelledby="fee-balance">
+        <h2 id="fee-balance">Invoice balance</h2>
+        <dl className="academic-list">
+          <div><dt>Invoice total</dt><dd>{amount(balance.invoiceMinor)}</dd></div>
+          <div><dt>Currently recorded</dt><dd>{amount(balance.recordedMinor)}</dd></div>
+          <div><dt>Remaining balance</dt><dd>{amount(balance.remainingMinor)}</dd></div>
+        </dl>
+      </section>
+      {canRecord && <section className="panel" aria-labelledby="record-offline">
+        <h2 id="record-offline">Record money already received</h2>
+        <p className="hint">Use the actual received date in the school’s time zone, not the date you record it.</p>
+        <RecordFeeForm key={invoice.id} school={school.id} invoice={invoice.id} currency={invoice.currency} digits={invoice.currencyMinorDigits} />
+      </section>}
+    </div>
+    <section className="panel attendance-roster" aria-labelledby="receipts">
+      <h2 id="receipts">Recorded receipts</h2>
+      {rows.length ? <ul className="academic-list">{rows.map((entry) => <li key={entry.id}>
+        <div className="min-w-0">
+          <h3 className="break-all">{entry.receiptReference}</h3>
+          <p>{amount(entry.amountMinor)} · {recordedFeeMethodLabels[entry.method]} · Received <time dateTime={entry.receivedOn}>{entry.receivedOn}</time></p>
+          {entry.reversed ? <p>Reversed in the ledger. No refund sent.</p> : canReverse &&
+            <ReverseFeeForm school={school.id} invoice={invoice.id} payment={entry.id} />}
+        </div>
+      </li>)}</ul> : <p>No recorded receipts on this page.</p>}
+      {(cursor.data || payments.length > RECORDED_PAYMENT_PAGE) && <nav className="workspace-tools" aria-label="Ledger pages">
+        {cursor.data && <Link prefetch={false} href={ledgerUrl}>First receipt page</Link>}
+        {payments.length > RECORDED_PAYMENT_PAGE && <Link prefetch={false} href={ledgerUrl + '?after=' + rows.at(-1)!.id}>Next receipt page</Link>}
+      </nav>}
+    </section>
+  </FeeFrame>;
+}

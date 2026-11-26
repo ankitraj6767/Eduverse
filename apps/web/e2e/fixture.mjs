@@ -95,6 +95,20 @@ const feePlanForInvoices = {plan: { id: 'bb837545-7105-4d4b-a545-68c045886174', 
   lines: [{label: 'Fixture tuition', amountMinor: 1234, dueOn: '2025-07-01'}], totalMinor: 1234};
 const fixtureFeePlans = new Map([[feePlanForInvoices.plan.id, feePlanForInvoices]]);
 const fixtureInvoiceRecords = new Map();
+const offlineFeeInvoiceId = '67267979-9a9d-4362-b4c1-57851f3078ad';
+const offlineDraftInvoiceId = '547c408c-1f24-415d-8b0d-cc8ecc2f9bb8';
+const offlineRecorderSchool = '49efa843-4d15-469f-9706-ebccc9aaf2c4';
+const offlineReverserSchool = '8c40a1ba-c080-4b98-956d-ab474389934c';
+const offlineFixtureTenants = new Set([school, feesReader, offlineRecorderSchool, offlineReverserSchool]);
+const offlineFixtureOperations = new Map();
+const offlineFixtureReversals = new Map();
+const offlineFixturePayments = new Map();
+const makeOfflineFixtureInvoice = (id) => ({ invoice: {
+  id, planId: feePlanForInvoices.plan.id, studentId: 'f4140406-c255-4030-832e-9e09760a5dbc', reference: 'OFFLINE-FIXTURE-01',
+  state: id === offlineFeeInvoiceId ? 'ISSUED' : 'DRAFT', currency: 'KWD', currencyMinorDigits: 3,
+  createdAt: '2026-11-26T08:00:00Z', issuedAt: id === offlineFeeInvoiceId ? '2026-11-26T08:05:00Z' : null,
+  revision: id === offlineFeeInvoiceId ? 1 : 0,
+}, lines: feePlanForInvoices.lines, totalMinor: 1234 });
 const fixtureStudentId = 'f4140406-c255-4030-832e-9e09760a5dbc';
 const fixtureInvoiceId = '35f545da-a4d1-4238-89e9-52d772b95ec2';
 const familyAccessToken = 'synthetic-family-fixture-bearer';
@@ -776,12 +790,14 @@ const requestHandler = async (request, response) => {
   }
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [reportTemplateConfigure, calendarRead, calendarManage, draftPermission, reportApproverPermission, reportPublishPermission, 'fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', correctionsRequest, correctionsDecide, homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [reportTemplateConfigure, calendarRead, calendarManage, draftPermission, reportApproverPermission, reportPublishPermission, 'fees.manage','fees.read','fees.issue','fees.payments.record','fees.payments.reverse','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', correctionsRequest, correctionsDecide, homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
     { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },
     { id: admissionDocumentsManager, slug: 'fixture-admissions-docs', displayName: 'Fixture Synthetic Admissions', permissions: ['admissions.read','admissions.documents.manage'] },
     { id: feesReader, slug: 'fixture-fees-read', displayName: 'Fixture Fees Reader School', permissions: ['fees.read'] },
+    { id: offlineRecorderSchool, slug: 'fixture-fees-recorder', displayName: 'Fixture Fee Recorder School', permissions: ['fees.read','fees.payments.record'] },
+    { id: offlineReverserSchool, slug: 'fixture-fees-reverser', displayName: 'Fixture Fee Reverser School', permissions: ['fees.read','fees.payments.reverse'] },
     { id: guardianSchool, slug: 'cedar-guardians', displayName: 'Cedar Guardian School', permissions: [] },
     { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [calendarManage, draftPermission, homeworkManage, marksEnter] },
     { id: homeworkReader, slug: 'fixture-homework-read', displayName: 'Fixture Homework Reader School', permissions: [homeworkRead, submissionRead] },
@@ -936,10 +952,60 @@ const requestHandler = async (request, response) => {
     fixtureInvoiceRecords.set(value.invoice.id, value);
     return json(200, value);
   }
+  const offlineFeeRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/fee-invoices\/([0-9a-f-]+)\/recorded-payments(?:\/([0-9a-f-]+)\/reverse)?$/);
+  if (offlineFeeRoute) {
+    const [, tenant, id, paymentId] = offlineFeeRoute;
+    if (!offlineFixtureTenants.has(tenant)) return json(403, {});
+    if (id !== offlineFeeInvoiceId) return json(404, {});
+    const rows = offlineFixturePayments.get(tenant) ?? new Map();
+    const recordedMinor = [...rows.values()].filter((row) => !row.reversed).reduce((sum, row) => sum + row.amountMinor, 0);
+    if (request.method === 'GET' && !paymentId) {
+      const after = path.searchParams.get('after') || '';
+      const limit = Number(path.searchParams.get('limit') || '50');
+      return json(200, {balance: {currency: 'KWD', currencyMinorDigits: 3, invoiceMinor: 1234,
+        recordedMinor, remainingMinor: 1234 - recordedMinor},
+        payments: [...rows.values()].filter((row) => row.id > after).sort((a, b) => a.id.localeCompare(b.id)).slice(0, limit)});
+    }
+    if (request.method === 'POST' && !paymentId) {
+      if (tenant !== school && tenant !== offlineRecorderSchool) return json(403, {});
+      const {operationId, method, amountMinor, receivedOn} = JSON.parse(await read(request));
+      if (receivedOn !== '2026-11-26') return json(400, {});
+      const op = tenant + ':' + operationId;
+      const saved = offlineFixtureOperations.get(op);
+      if (saved) {
+        if (saved.method !== method || saved.amountMinor !== amountMinor || saved.receivedOn !== receivedOn) return json(409, {});
+        return json(200, rows.get(saved.id));
+      }
+      if (amountMinor > 1234 - recordedMinor) return json(409, {});
+      const receiptId = crypto.randomUUID();
+      const receipt = {id: receiptId, receiptReference: 'RCPT-' + receiptId.replaceAll('-', '').toUpperCase(),
+        method, amountMinor, receivedOn, createdAt: '2026-11-26T09:00:00Z', reversed: false, reversedAt: null,
+        privateFixtureField: 'must-not-leak-account-value'};
+      offlineFixtureOperations.set(op, receipt);
+      rows.set(receiptId, receipt);
+      offlineFixturePayments.set(tenant, rows);
+      // Simulate a saved operation whose first response was lost.
+      return amountMinor === 501 ? json(503, {}) : json(201, receipt);
+    }
+    if (request.method === 'PUT' && paymentId) {
+      if (tenant !== school && tenant !== offlineReverserSchool) return json(403, {});
+      const row = rows.get(paymentId);
+      if (!row) return json(404, {});
+      const {reason} = JSON.parse(await read(request));
+      if (row.reversed) return offlineFixtureReversals.get(paymentId) === reason ? json(200, row) : json(409, {});
+      const reversed = {...row, reversed: true, reversedAt: '2026-11-26T09:03:00Z'};
+      rows.set(paymentId, reversed);
+      offlineFixtureReversals.set(paymentId, reason);
+      return json(200, reversed);
+    }
+    return json(405, {});
+  }
   const staffInvoicesRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/fee-invoices(?:\/([0-9a-f-]+)(\/issue)?)?$/);
   if (staffInvoicesRoute) {
     const [, tenant, id, issuance] = staffInvoicesRoute;
-    if (tenant !== school && tenant !== feesReader) return json(403, {});
+    if (!offlineFixtureTenants.has(tenant)) return json(403, {});
+    if (request.method === 'GET' && !issuance && [offlineFeeInvoiceId, offlineDraftInvoiceId].includes(id))
+      return json(200, makeOfflineFixtureInvoice(id));
     const rows = tenant === school ? fixtureInvoiceRecords : new Map();
     if (request.method === 'GET' && !id) return json(200, [...rows.values()].map(({invoice}) => invoice));
     if (request.method === 'GET' && id && !issuance) return rows.has(id) ? json(200, rows.get(id)) : json(404, {});
