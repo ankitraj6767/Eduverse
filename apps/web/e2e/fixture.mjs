@@ -349,6 +349,19 @@ const studentAssignments = [
     instructions: 'Write a short answer.', subjectLabel: 'Reading', classLabel: 'Grade 1', section: 'A', dueOn: '2000-01-01' },
 ];
 const studentAnswers = new Map();
+let memberLibraryEnabled = null;
+const memberLibraryCalls = [];
+const memberLibraryRows = Array.from({ length: 25 }, (_, i) => ({
+  cursor: '77f319f7-0dc6-4608-adab-09' + String(i + 1).padStart(10, '0'),
+  title: 'Synthetic Library Volume ' + String(i + 1).padStart(2, '0'), author: i === 0 ? '<em>Local author</em>' : null,
+  isbn: i === 0 ? '9781234567897' : null, activeCopies: i === 0 ? 2 : 0, schoolId: school, state: 'PUBLISHED',
+  accessionCode: 'fixture-COPY-STAFF-ONLY',
+}));
+memberLibraryRows.push(...[
+  ['Draft', 'DRAFT', school],
+  ['Archived', 'ARCHIVED', school],
+  ['Other School', 'PUBLISHED', foreign],
+].map(([tag, state, schoolId]) => ({ ...memberLibraryRows[0], title: 'Synthetic ' + (state === 'PUBLISHED' ? '' : 'Hidden ') + tag, state, schoolId })));
 let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
@@ -472,6 +485,29 @@ const requestHandler = async (request, response) => {
     if (typeof changes.closed === 'boolean') batchFixtureClosed = changes.closed;
     if (typeof changes.approval === 'boolean') batchFixtureRequiresApproval = changes.approval;
     return json(200, { ok: true });
+  }
+  if (path.pathname === '/health/member-library') {
+    if (request.method === 'GET') return json(200, memberLibraryCalls);
+    if (request.method !== 'POST') return json(405, {});
+    const updates = JSON.parse(await read(request));
+    if (updates.reset) memberLibraryCalls.length = 0;
+    if (updates.enabled === null || typeof updates.enabled === 'boolean') memberLibraryEnabled = updates.enabled;
+    return json(200, { enabled: memberLibraryEnabled });
+  }
+  const memberLibrary = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-library(?:\/(capability))?$/);
+  if (memberLibrary && memberLibraryEnabled !== null) {
+    const [, tenant, capability] = memberLibrary;
+    if (request.method !== 'GET') return json(405, {});
+    const bearer = request.headers.authorization;
+    if (tenant !== school || !memberLibraryEnabled || ![accessToken, familyAccessToken, studentToken].some((token) => bearer === 'Bearer ' + token))
+      return json(403, {});
+    if (capability) return json(200, { enabled: true });
+    const search = path.searchParams.get('search') || '', after = path.searchParams.get('after') || '';
+    const limit = Number(path.searchParams.get('limit') || '50');
+    memberLibraryCalls.push({ search, after, limit });
+    const prefix = search.toLowerCase();
+    return json(200, memberLibraryRows.filter((row) => row.state === 'PUBLISHED' && row.schoolId === tenant &&
+      row.cursor > after && (!prefix || [row.title, row.author, row.isbn].some((item) => item?.toLowerCase().startsWith(prefix)))).slice(0, limit));
   }
   if (path.pathname === '/health/my-calendar') return json(200, personalCalendarCalls);
   if (path.pathname === '/health/calendar-events') return json(200, { states: calendarChanges, creates: calendarCreates,

@@ -78,9 +78,9 @@ class SchoolLibrary {
     private static <T> ResponseEntity<T> ok(T body) { return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body); }
     private static <T> ResponseEntity<T> created(T body) { return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore()).body(body); }
 }
-record StaffLibraryBook(UUID id,String title,String author,String isbn,String state,long revision,long activeCopies) {}
+record StaffLibraryBook(UUID id,String title,String author,String isbn,String state,long revision,long activeCopies,long availableCopies) {}
 record LibraryCatalogAvailable(boolean enabled) {}
-record MemberLibraryBook(UUID cursor,String title,String author,String isbn,long activeCopies) {}
+record MemberLibraryBook(UUID cursor,String title,String author,String isbn,long activeCopies,long availableCopies) {}
 record LibraryCopy(UUID id,String accessionCode,String status,long revision) {}
 record NewLibraryBook(@NotBlank @Size(max=180) String title,@Size(max=160) String author,@Size(max=24) String isbn) {}
 record LibraryBookState(@NotBlank @Pattern(regexp="DRAFT|PUBLISHED|ARCHIVED") String state,
@@ -94,7 +94,10 @@ class SchoolLibraryService {
     private static final String MANAGE="library.manage";
     private static final String STAFF_FIELDS="b.id,b.title,b.author,b.isbn,b.state,b.revision";
     private static final String COUNT="""
-        (select count(*) from library_copy c where c.school_id=b.school_id and c.book_id=b.id and c.status='ACTIVE') as active_copies
+        (select count(*) from library_copy c where c.school_id=b.school_id and c.book_id=b.id and c.status='ACTIVE') as active_copies,
+        (select count(*) from library_copy c where c.school_id=b.school_id and c.book_id=b.id and c.status='ACTIVE'
+            and not exists(select 1 from library_loan loans where loans.school_id=c.school_id and loans.copy_id=c.id
+                and loans.returned_at is null)) as available_copies
         """;
     private final JdbcClient db;
     private final SchoolService schools;
@@ -157,7 +160,11 @@ class SchoolLibraryService {
     @Transactional
     StaffLibraryBook change(String actor,UUID school,UUID id,LibraryBookState input) {
         access(actor,school,true);
-        book(school,id,false);
+        key("select state from library_book where school_id=:school and id=:book for update",school,id).query(String.class)
+            .optional().orElseThrow(SchoolLibraryService::notFound);
+        if(input.state().equals("ARCHIVED")&&key("""
+            select exists(select 1 from library_loan where school_id=:school and book_id=:book and returned_at is null)
+            """,school,id).query(Boolean.class).single()) throw conflict();
         int changed=key("""
             update library_book set state=:state,revision=revision+1
             where school_id=:school and id=:book and revision=:expected and state<>'ARCHIVED' and state<>:state
@@ -197,7 +204,11 @@ class SchoolLibraryService {
     @Transactional
     LibraryCopy retire(String actor,UUID school,UUID book,UUID copy,RetireLibraryCopy input) {
         access(actor,school,true);
-        singleCopy(school,book,copy);
+        key("select status from library_copy where school_id=:school and book_id=:book and id=:copy for update",school,book)
+            .param("copy",copy).query(String.class).optional().orElseThrow(SchoolLibraryService::notFound);
+        if(db.sql("""
+            select exists(select 1 from library_loan where school_id=:school and copy_id=:copy and returned_at is null)
+            """).param("school",school).param("copy",copy).query(Boolean.class).single()) throw conflict();
         int changed=key("""
             update library_copy set status='RETIRED',revision=revision+1
             where school_id=:school and book_id=:book and id=:copy and status='ACTIVE' and revision=:expected

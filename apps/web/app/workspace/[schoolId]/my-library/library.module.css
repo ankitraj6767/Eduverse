@@ -1,0 +1,21 @@
+.search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 0.6rem;
+  align-items: end;
+}
+.search label { grid-column: 1 / -1; }
+.search input { min-inline-size: 0; inline-size: 100%; }
+.search a { justify-self: start; }
+.books { list-style: none; padding: 0; margin: 1rem 0; }
+.book { border-block-start: 1px solid var(--line, #dce4ea); padding-block: 0.9rem; }
+.book h3, .book dd, .query { overflow-wrap: anywhere; }
+.book h3 { margin: 0 0 0.5rem; }
+.book dl { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; margin: 0; }
+.book dt { font-size: 0.9em; font-weight: 650; }
+.book dd { margin: 0.25rem 0 0; }
+.book dl > div { min-inline-size: 0; }
+@media (max-width: 42rem) {
+  .search { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+  .search button { justify-self: start; }
+}

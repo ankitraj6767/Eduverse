@@ -1,0 +1,234 @@
+package com.eduverse;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api/v1/schools/{school}")
+class SchoolLibraryLoans {
+    private final SchoolLibraryLoanService loans;
+    SchoolLibraryLoans(SchoolLibraryLoanService loans) { this.loans=loans; }
+    @GetMapping("/library/loans")
+    ResponseEntity<List<StaffLibraryLoan>> staff(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
+        return privateBody(loans.staff(SchoolDirectory.subject(jwt),school,limit,after));
+    }
+    @GetMapping("/library/loans/{loan}")
+    ResponseEntity<StaffLibraryLoan> exact(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID loan) {
+        return privateBody(loans.exact(SchoolDirectory.subject(jwt),school,loan));
+    }
+    @GetMapping("/library/borrowers")
+    ResponseEntity<List<LibraryBorrower>> eligible(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after,
+        @RequestParam(required=false) @Size(max=80) String search) {
+        return privateBody(loans.borrowers(SchoolDirectory.subject(jwt),school,limit,after,search));
+    }
+    @PostMapping("/library/books/{book}/copies/{copy}/loans")
+    ResponseEntity<StaffLibraryLoan> issue(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID book,
+        @PathVariable UUID copy,@Valid @RequestBody IssueLibraryLoan request) {
+        var result=loans.issue(SchoolDirectory.subject(jwt),school,book,copy,request);
+        return ResponseEntity.status(result.created()?HttpStatus.CREATED:HttpStatus.OK).cacheControl(CacheControl.noStore()).body(result.loan());
+    }
+    @PutMapping("/library/loans/{loan}/return")
+    ResponseEntity<StaffLibraryLoan> markReturn(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID loan) {
+        return privateBody(loans.markReturn(SchoolDirectory.subject(jwt),school,loan));
+    }
+    @GetMapping("/my-library/loans")
+    ResponseEntity<List<MemberLibraryLoan>> mine(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
+        return privateBody(loans.member(SchoolDirectory.subject(jwt),school,null,limit,after));
+    }
+    @GetMapping("/my-library/loans/children/{child}")
+    ResponseEntity<List<MemberLibraryLoan>> child(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID child,
+        @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
+        return privateBody(loans.member(SchoolDirectory.subject(jwt),school,child,limit,after));
+    }
+    private static <T> ResponseEntity<T> privateBody(T body) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
+    }
+}
+record IssueLibraryLoan(@NotNull UUID operationId,@NotNull UUID studentId,@NotNull LocalDate dueOn) {}
+record StaffLibraryLoan(UUID id,UUID bookId,UUID copyId,UUID studentId,String title,String accessionCode,
+                        String studentName,LocalDate issuedOn,LocalDate dueOn,LocalDate returnedOn) {}
+record MemberLibraryLoan(UUID cursor,String title,String author,LocalDate issuedOn,LocalDate dueOn,LocalDate returnedOn) {}
+record LibraryBorrower(UUID studentId,String studentName) {}
+record LibraryLoanResult(StaffLibraryLoan loan,boolean created) {}
+record ExistingLoanOperation(UUID id,UUID bookId,UUID copyId,UUID studentId,LocalDate dueOn) {}
+
+@Service
+class SchoolLibraryLoanService {
+    private static final String MANAGE="library.loans.manage";
+    private static final String STAFF="""
+        select l.id,l.book_id,l.copy_id,l.student_id,b.title,c.accession_code,s.display_name as student_name,
+            l.issued_on,l.due_on,l.returned_on
+        from library_loan l join library_book b on b.school_id=l.school_id and b.id=l.book_id
+        join library_copy c on c.school_id=l.school_id and c.book_id=l.book_id and c.id=l.copy_id
+        join student s on s.school_id=l.school_id and s.id=l.student_id where l.school_id=:school
+        """;
+    private static final String ELIGIBLE="""
+        exists(select 1 from student_placement p join academic_year y on y.school_id=p.school_id and y.id=p.year_id
+            where p.school_id=s.school_id and p.student_id=s.id and :today between y.starts_on and y.ends_on)
+        """;
+    private final JdbcClient db;
+    private final SchoolService schools;
+    SchoolLibraryLoanService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
+
+    @Transactional
+    List<StaffLibraryLoan> staff(String actor,UUID school,int limit,UUID after) {
+        staffAccess(actor,school,false);
+        return page(STAFF,"l.id",school,limit,after).query(StaffLibraryLoan.class).list();
+    }
+
+    @Transactional
+    StaffLibraryLoan exact(String actor,UUID school,UUID loan) {
+        staffAccess(actor,school,false);
+        return staffLoan(school,loan);
+    }
+
+    @Transactional
+    List<LibraryBorrower> borrowers(String actor,UUID school,int limit,UUID after,String search) {
+        staffAccess(actor,school,true);
+        String normalized=search==null?"":search.strip();
+        if(normalized.codePoints().anyMatch(ch->Character.isISOControl(ch)||Character.getType(ch)==Character.FORMAT))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        var sql=page("""
+            select s.id as student_id,s.display_name as student_name from student s
+            where s.school_id=:school and
+            """+ELIGIBLE+(normalized.isEmpty()?"":" and starts_with(lower(s.display_name),lower(:name))"),
+            "s.id",school,limit,after).param("today",today(school));
+        if(!normalized.isEmpty()) sql.param("name",normalized);
+        return sql.query(LibraryBorrower.class).list();
+    }
+
+    @Transactional
+    LibraryLoanResult issue(String actor,UUID school,UUID book,UUID copy,IssueLibraryLoan input) {
+        staffAccess(actor,school,true);
+        String bookState=db.sql("select state from library_book where school_id=:school and id=:book for share")
+            .param("school",school).param("book",book).query(String.class).optional().orElseThrow(SchoolLibraryLoanService::notFound);
+        String copyStatus=lockCopy(school,book,copy);
+        schools.require(actor,school,MANAGE);
+        db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as library_issue")
+            .param("key","eduverse:library-issue:"+school+":"+input.operationId()).query(Integer.class).single();
+        var prior=db.sql("""
+            select id,book_id,copy_id,student_id,due_on from library_loan where school_id=:school and operation_id=:operation
+            """).param("school",school).param("operation",input.operationId()).query(ExistingLoanOperation.class).optional();
+        if(prior.isPresent()) {
+            var old=prior.get();
+            if(!old.bookId().equals(book)||!old.copyId().equals(copy)||!old.studentId().equals(input.studentId())
+                ||!old.dueOn().equals(input.dueOn())) throw conflict();
+            return new LibraryLoanResult(staffLoan(school,old.id()),false);
+        }
+        if(!bookState.equals("PUBLISHED")||!copyStatus.equals("ACTIVE")) throw conflict();
+        LocalDate date=today(school);
+        if(input.dueOn().isBefore(date)||input.dueOn().isAfter(date.plusDays(365)))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        boolean eligible=db.sql("select exists(select 1 from student s where s.school_id=:school and s.id=:student and "+ELIGIBLE+")")
+            .param("school",school).param("student",input.studentId()).param("today",date).query(Boolean.class).single();
+        if(!eligible) throw notFound();
+        UUID loan=UUID.randomUUID();
+        int created=db.sql("""
+            insert into library_loan(school_id,id,book_id,copy_id,student_id,operation_id,issued_on,due_on)
+            values(:school,:id,:book,:copy,:student,:operation,:day,:due) on conflict do nothing
+            """).param("school",school).param("id",loan).param("book",book).param("copy",copy).param("student",input.studentId())
+            .param("operation",input.operationId()).param("day",date).param("due",input.dueOn()).update();
+        if(created!=1) throw conflict();
+        audit(actor,school,loan,input.studentId(),"library.loan.issued");
+        return new LibraryLoanResult(staffLoan(school,loan),true);
+    }
+
+    @Transactional
+    StaffLibraryLoan markReturn(String actor,UUID school,UUID loan) {
+        staffAccess(actor,school,true);
+        var initial=staffLoan(school,loan);
+        lockCopy(school,initial.bookId(),initial.copyId());
+        schools.require(actor,school,MANAGE);
+        int changed=db.sql("""
+            update library_loan set returned_on=:today,returned_at=now()
+            where school_id=:school and id=:loan and returned_at is null
+            """).param("school",school).param("loan",loan).param("today",today(school)).update();
+        if(changed==1) audit(actor,school,loan,initial.studentId(),"library.loan.returned");
+        return staffLoan(school,loan);
+    }
+
+    @Transactional
+    List<MemberLibraryLoan> member(String actor,UUID school,UUID child,int limit,UUID after) {
+        schools.scope(school);
+        SchoolModuleService.lock(db,school,"library",true);
+        boolean module=db.sql("""
+            select coalesce(setting.enabled,c.default_enabled) from school_module_catalog c
+            left join school_module_setting setting on setting.school_id=:school and setting.module_key=c.module_key
+            where c.module_key='library'
+            """).param("school",school).query(Boolean.class).single();
+        if(!module) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        String relation=child==null?"student_account":"guardian_relationship";
+        String linked="""
+            from
+            """+relation+"""
+             link join school_membership m on m.school_id=link.school_id and m.subject=link.subject and m.active
+             join school s on s.id=link.school_id and s.active
+             where link.school_id=:school and link.subject=:actor and link.revoked_at is null
+            """+(child==null?"":" and link.student_id=:child");
+        var grant=db.sql("select link.student_id "+linked).param("school",school).param("actor",actor);
+        if(child!=null) grant.param("child",child);
+        UUID student=grant.query(UUID.class).optional().orElseThrow(SchoolLibraryLoanService::notFound);
+        var query=page("""
+            select l.id as cursor,b.title,b.author,l.issued_on,l.due_on,l.returned_on
+            from library_loan l join library_book b on b.school_id=l.school_id and b.id=l.book_id
+            where l.school_id=:school and l.student_id=:student and exists(select 1
+            """+linked+" and link.student_id=l.student_id)", "l.id",school,limit,after).param("student",student).param("actor",actor);
+        if(child!=null) query.param("child",child);
+        return query.query(MemberLibraryLoan.class).list();
+    }
+
+    private StaffLibraryLoan staffLoan(UUID school,UUID loan) {
+        return db.sql(STAFF+" and l.id=:loan").param("school",school).param("loan",loan)
+            .query(StaffLibraryLoan.class).optional().orElseThrow(SchoolLibraryLoanService::notFound);
+    }
+    private String lockCopy(UUID school,UUID book,UUID copy) {
+        return db.sql("""
+            select status from library_copy where school_id=:school and book_id=:book and id=:copy for update
+            """).param("school",school).param("book",book).param("copy",copy).query(String.class).optional()
+            .orElseThrow(SchoolLibraryLoanService::notFound);
+    }
+    private LocalDate today(UUID school) {
+        String timezone=db.sql("select timezone from school where id=:school and active").param("school",school)
+            .query(String.class).optional().orElseThrow(SchoolLibraryLoanService::notFound);
+        return LocalDate.now(ZoneId.of(timezone));
+    }
+    private JdbcClient.StatementSpec page(String sql,String key,UUID school,int limit,UUID after) {
+        var query=db.sql(sql+(after==null?"":" and "+key+">:after")+" order by "+key+" limit :limit")
+            .param("school",school).param("limit",limit);
+        if(after!=null) query.param("after",after);
+        return query;
+    }
+    private void staffAccess(String actor,UUID school,boolean write) {
+        schools.scope(school);
+        SchoolModuleService.lock(db,school,"library",true);
+        if(write) schools.require(actor,school,MANAGE);
+        else if(!schools.hasPermission(actor,school,MANAGE)&&!schools.hasPermission(actor,school,"library.loans.read"))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    }
+    private void audit(String actor,UUID school,UUID loan,UUID student,String action) {
+        db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
+            values(:audit,:school,:actor,:action,:loan,:student)
+            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor).param("action",action)
+            .param("loan",loan).param("student",student).update();
+    }
+    private static ResponseStatusException conflict() { return new ResponseStatusException(HttpStatus.CONFLICT); }
+    private static ResponseStatusException notFound() { return new ResponseStatusException(HttpStatus.NOT_FOUND); }
+}

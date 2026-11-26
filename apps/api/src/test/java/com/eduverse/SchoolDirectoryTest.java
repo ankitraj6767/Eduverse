@@ -2509,6 +2509,7 @@ class SchoolDirectoryTest {
             mvc.perform(get(catalog).with(member).param("after",book)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(0));
             mvc.perform(get(copies).with(member)).andExpect(status().isForbidden());
+            verifyLibraryLoanLifecycle(school,book,first,librarian,member);
             mvc.perform(put(copies+"/"+first+"/retire").with(librarian).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"expectedRevision\":0}")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("RETIRED"));
             mvc.perform(get(catalog).with(member)).andExpect(status().isOk()).andExpect(jsonPath("$[0].activeCopies").value(1));
@@ -2535,6 +2536,103 @@ class SchoolDirectoryTest {
                 System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
                 var sql=c.createStatement()) {sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER
                     +"' and permission in ('library.read','library.manage','schools.modules.manage')");}
+        }
+    }
+
+    private void verifyLibraryLoanLifecycle(String school,String book,String copy,
+            org.springframework.test.web.servlet.request.RequestPostProcessor staff,
+            org.springframework.test.web.servlet.request.RequestPostProcessor ordinary) throws Exception {
+        String loans=school+"/library/loans";
+        var self=jwt().jwt(j->j.subject("library-student-self"));
+        var parent=jwt().jwt(j->j.subject("library-student-guardian"));
+        mvc.perform(get(loans).with(staff)).andExpect(status().isForbidden());
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("""
+                insert into role_permission values ('%1$s','%2$s','library.loans.read'),('%1$s','%2$s','library.loans.manage');
+                insert into school_membership(school_id,subject) values ('%1$s','library-student-self'),('%1$s','library-student-guardian');
+                """.formatted(B,MANAGER));
+        }
+        try {
+            String timezone=app.queryForObject("select timezone from school where id=?",String.class,B);
+            var day=java.time.LocalDate.now(java.time.ZoneId.of(timezone));
+            String years=school+"/academic-years";
+            String year=id(mvc.perform(post(years).with(staff).contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"label":"Synthetic library circulation year","startsOn":"%s","endsOn":"%s"}
+                    """.formatted(day.minusDays(5),day.plusDays(90))))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String cls=id(mvc.perform(post(years+"/"+year+"/classes").with(staff).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"label\":\"Synthetic library cohort\",\"section\":\"L\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String student=id(mvc.perform(post(school+"/students").with(staff).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"studentNumber\":\"ZZ-LIBRARY-CIRCULATION\",\"displayName\":\"Synthetic Library Borrower\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            mvc.perform(put(years+"/"+year+"/students/"+student+"/placement").with(staff).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"classId\":\""+cls+"\"}")).andExpect(status().isOk());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("""
+                    insert into student_account(school_id,student_id,subject) values ('%1$s','%2$s','library-student-self');
+                    insert into guardian_relationship(school_id,student_id,subject) values ('%1$s','%2$s','library-student-guardian');
+                    """.formatted(B,UUID.fromString(student)));
+            }
+            mvc.perform(get(school+"/library/borrowers").with(staff).param("search","Synthetic Library Borrower")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].studentId").value(student))
+                .andExpect(jsonPath("$[0].studentNumber").doesNotExist());
+            String catalog=school+"/my-library";
+            String form=school+"/library/books/"+book+"/copies/"+copy;
+            String operation=UUID.randomUUID().toString();
+            String request="""
+                {"operationId":"%s","studentId":"%s","dueOn":"%s"}
+                """.formatted(operation,student,day.plusDays(14));
+            mvc.perform(post(form+"/loans").with(ordinary).contentType(MediaType.APPLICATION_JSON).content(request)).andExpect(status().isForbidden());
+            mvc.perform(post(form+"/loans").with(staff).contentType(MediaType.APPLICATION_JSON)
+                .content(request.replace(day.plusDays(14).toString(),day.minusDays(1).toString()))).andExpect(status().isBadRequest());
+            String loan=id(mvc.perform(post(form+"/loans").with(staff).contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.studentName").value("Synthetic Library Borrower"))
+                .andExpect(jsonPath("$.operationId").doesNotExist()).andReturn().getResponse().getContentAsString());
+            mvc.perform(post(form+"/loans").with(staff).contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(loan));
+            mvc.perform(post(form+"/loans").with(staff).contentType(MediaType.APPLICATION_JSON)
+                .content(request.replace(operation,UUID.randomUUID().toString()))).andExpect(status().isConflict());
+            mvc.perform(get(catalog).with(ordinary)).andExpect(status().isOk()).andExpect(jsonPath("$[0].activeCopies").value(2))
+                .andExpect(jsonPath("$[0].availableCopies").value(1));
+            mvc.perform(put(form+"/retire").with(staff).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"expectedRevision\":0}")).andExpect(status().isConflict());
+            mvc.perform(put(school+"/library/books/"+book+"/state").with(staff).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"state\":\"ARCHIVED\",\"expectedRevision\":1}")).andExpect(status().isConflict());
+            String own=catalog+"/loans", child=own+"/children/"+student;
+            mvc.perform(get(own).with(ordinary)).andExpect(status().isNotFound());
+            mvc.perform(get(own).with(self)).andExpect(status().isOk()).andExpect(jsonPath("$[0].cursor").value(loan))
+                .andExpect(jsonPath("$[0].dueOn").value(day.plusDays(14).toString())).andExpect(jsonPath("$[0].studentId").doesNotExist())
+                .andExpect(jsonPath("$[0].accessionCode").doesNotExist());
+            mvc.perform(get(child).with(parent)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.length()").value(1));
+            mvc.perform(get(child.replace(student,UUID.randomUUID().toString())).with(parent)).andExpect(status().isNotFound());
+            mvc.perform(put(loans+"/"+loan+"/return").with(ordinary)).andExpect(status().isForbidden());
+            mvc.perform(put(loans+"/"+loan+"/return").with(staff)).andExpect(status().isOk()).andExpect(jsonPath("$.returnedOn").value(day.toString()));
+            mvc.perform(put(loans+"/"+loan+"/return").with(staff)).andExpect(status().isOk()).andExpect(jsonPath("$.returnedOn").value(day.toString()));
+            mvc.perform(get(catalog).with(ordinary)).andExpect(status().isOk()).andExpect(jsonPath("$[0].availableCopies").value(2));
+            mvc.perform(get(child).with(parent)).andExpect(status().isOk()).andExpect(jsonPath("$[0].returnedOn").value(day.toString()));
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("update guardian_relationship set revoked_at=now() where school_id='"+B+"' and subject='library-student-guardian'");
+                try(var count=sql.executeQuery("select count(*) from audit_event where action='library.loan.returned' and resource_id='"+loan+"'")) {
+                    count.next(); assertThat(count.getLong(1)).isEqualTo(1);
+                }
+            }
+            mvc.perform(get(child).with(parent)).andExpect(status().isNotFound());
+            mvc.perform(get(own).with(self)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+            assertThat(app.queryForObject("select count(*) from library_loan",Long.class)).isZero();
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER
+                    +"' and permission in ('library.loans.read','library.loans.manage')");}
         }
     }
 

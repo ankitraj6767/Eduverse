@@ -3318,6 +3318,153 @@ paths:
         '403': {description: Not authorized or library module disabled}
         '404': {description: Resource absent in permitted scope}
         '409': {description: Existing canonical identifier, stale revision, or terminal state}
+  /api/v1/schools/{school}/library/loans:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listStaffLibraryLoans
+      description: Lists circulation events for authorized school staff.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact private circulation resource or list
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/StaffLibraryLoan'}}
+        '400': {description: Invalid query, date or payload}
+        '403': {description: No circulation permission or module disabled}
+        '404': {description: Resource or active link not in allowed scope}
+        '409': {description: Requested copy is not lendable or operation details conflict}
+  /api/v1/schools/{school}/library/loans/{loan}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: loan, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readStaffLibraryLoan
+      description: Reads one exact scoped circulation record.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact private circulation resource or list
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffLibraryLoan'}
+        '400': {description: Invalid query, date or payload}
+        '403': {description: No circulation permission or module disabled}
+        '404': {description: Resource or active link not in allowed scope}
+        '409': {description: Requested copy is not lendable or operation details conflict}
+  /api/v1/schools/{school}/library/borrowers:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listEligibleLibraryBorrowers
+      description: Lending officers see minimal labels for students placed in a current academic year.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: search, schema: {type: string, maxLength: 80}}
+      responses:
+        '200':
+          description: Exact private circulation resource or list
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/LibraryBorrower'}}
+        '400': {description: Invalid query, date or payload}
+        '403': {description: No circulation permission or module disabled}
+        '404': {description: Resource or active link not in allowed scope}
+        '409': {description: Requested copy is not lendable or operation details conflict}
+  /api/v1/schools/{school}/library/books/{book}/copies/{copy}/loans:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: book, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: copy, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: issuePhysicalLibraryLoan
+      description: Lends one published active exact copy to an eligible learner. At most one open loan per copy, independent of operation replay.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/IssueLibraryLoan'}
+      responses:
+        '201':
+          description: Exact private circulation resource or list
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffLibraryLoan'}
+        '200':
+          description: Existing exact idempotency replay
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffLibraryLoan'}
+        '400': {description: Invalid query, date or payload}
+        '403': {description: No circulation permission or module disabled}
+        '404': {description: Resource or active link not in allowed scope}
+        '409': {description: Requested copy is not lendable or operation details conflict}
+  /api/v1/schools/{school}/library/loans/{loan}/return:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: loan, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: markPhysicalLibraryReturn
+      description: Idempotently records an already received physical return in the school local calendar.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact private circulation resource or list
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffLibraryLoan'}
+        '400': {description: Invalid query, date or payload}
+        '403': {description: No circulation permission or module disabled}
+        '404': {description: Resource or active link not in allowed scope}
+        '409': {description: Requested copy is not lendable or operation details conflict}
+  /api/v1/schools/{school}/my-library/loans:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listMyLibraryLoans
+      description: Verified student account sees only its own loan history.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact private circulation resource or list
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/MemberLibraryLoan'}}
+        '400': {description: Invalid query, date or payload}
+        '403': {description: No circulation permission or module disabled}
+        '404': {description: Resource or active link not in allowed scope}
+        '409': {description: Requested copy is not lendable or operation details conflict}
+  /api/v1/schools/{school}/my-library/loans/children/{child}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: child, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listLinkedChildLibraryLoans
+      description: Active guardian sees only the exact currently linked child loan history.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact private circulation resource or list
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/MemberLibraryLoan'}}
+        '400': {description: Invalid query, date or payload}
+        '403': {description: No circulation permission or module disabled}
+        '404': {description: Resource or active link not in allowed scope}
+        '409': {description: Requested copy is not lendable or operation details conflict}
 components:
   requestBodies:
     RoleMembership:
@@ -4185,6 +4332,43 @@ components:
     AttendanceStatus:
       type: string
       enum: [PRESENT, ABSENT, LATE, EXCUSED]
+    IssueLibraryLoan:
+      type: object
+      required: [operationId, studentId, dueOn]
+      properties:
+        operationId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid}
+        dueOn: {type: string, format: date}
+    StaffLibraryLoan:
+      type: object
+      required: [id, bookId, copyId, studentId, title, accessionCode, studentName, issuedOn, dueOn]
+      properties:
+        id: {type: string, format: uuid}
+        bookId: {type: string, format: uuid}
+        copyId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid}
+        title: {type: string}
+        accessionCode: {type: string}
+        studentName: {type: string}
+        issuedOn: {type: string, format: date}
+        dueOn: {type: string, format: date}
+        returnedOn: {type: [string, 'null'], format: date}
+    MemberLibraryLoan:
+      type: object
+      required: [cursor, title, issuedOn, dueOn]
+      properties:
+        cursor: {type: string, format: uuid}
+        title: {type: string}
+        author: {type: [string, 'null']}
+        issuedOn: {type: string, format: date}
+        dueOn: {type: string, format: date}
+        returnedOn: {type: [string, 'null'], format: date}
+    LibraryBorrower:
+      type: object
+      required: [studentId, studentName]
+      properties:
+        studentId: {type: string, format: uuid}
+        studentName: {type: string}
     LibraryCatalogAvailable:
       type: object
       required: [enabled]
@@ -4214,6 +4398,7 @@ components:
         state: {type: string, enum: [DRAFT, PUBLISHED, ARCHIVED]}
         revision: {type: integer, minimum: 0, maximum: 9007199254740991}
         activeCopies: {type: integer, minimum: 0}
+        availableCopies: {type: integer, minimum: 0, description: Active copies without an open loan}
     MemberLibraryBook:
       type: object
       required: [cursor, title, activeCopies]
@@ -4223,6 +4408,7 @@ components:
         author: {type: [string, 'null'], maxLength: 160}
         isbn: {type: [string, 'null'], pattern: '^97[89][0-9]{10}$'}
         activeCopies: {type: integer, minimum: 0}
+        availableCopies: {type: integer, minimum: 0, description: Active copies without an open loan}
     AddLibraryCopy:
       type: object
       required: [accessionCode]
