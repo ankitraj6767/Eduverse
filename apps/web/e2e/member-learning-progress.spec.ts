@@ -1,0 +1,88 @@
+import { expect as standardExpect, test, type Page } from '@playwright/test';
+
+const expect = standardExpect.configure({ timeout: 20_000 });
+test.describe.configure({ timeout: 120_000 });
+const school = '/workspace/4b015a56-bceb-48ae-bdcd-536e529ee9e6';
+const child = 'f4140406-c255-4030-832e-9e09760a5dbc';
+const base = school + '/my-learning';
+const course = (n: number) => '3aac953d-f0d0-4d26-b7f4-' + String(n).padStart(12, '0');
+const own = base + '?view=self&course=' + course(40);
+const chosen = base + '?view=children&child=' + child + '&course=' + course(1);
+const controls = 'http://127.0.0.1:8024/health/learning-completion';
+const learning = 'http://127.0.0.1:8024/health/member-learning';
+async function login(page: Page) {
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+}
+
+test('student does not see optimistic completion and can safely retry an unconfirmed commit', async ({ page, context, request }) => {
+  await context.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await login(page);
+  await request.post(learning, { data: { mode: 'normal' } });
+  await request.post(controls, { data: { mode: 'commit-lost', reset: true } });
+  try {
+    await page.goto(own);
+    const row = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'First synthetic lesson' }) });
+    const mark = row.getByRole('button', { name: 'Mark First synthetic lesson complete' });
+    await expect(page.getByText('0 of 2 lessons completed.')).toBeVisible();
+    await mark.click();
+    await expect(row.getByRole('alert')).toContainText('Completion could not be confirmed');
+    await expect(page.getByText('0 of 2 lessons completed.')).toBeVisible();
+    expect((await (await request.get(controls)).json()).saved).toHaveLength(1);
+    await request.post(controls, { data: { mode: 'hold' } });
+    await mark.click();
+    await expect(mark).toBeDisabled();
+    await expect(mark).toHaveText('Saving…');
+    await expect(page.getByText('0 of 2 lessons completed.')).toBeVisible();
+    await expect.poll(async () => (await (await request.get(controls)).json()).waiting).toBe(true);
+    await request.post(controls, { data: { mode: 'normal', release: true } });
+    await expect(row.getByRole('status')).toHaveText('Lesson completion saved.');
+    await expect(row.locator('time')).toHaveAttribute('datetime', '2026-11-26');
+    await expect(page.getByText('1 of 2 lessons completed.')).toBeVisible();
+    await expect(mark).toHaveCount(0);
+    const trace = await (await request.get(controls)).json();
+    expect(trace.calls).toEqual([{ lessonId: course(96), courseId: course(40) }, { lessonId: course(96), courseId: course(40) }]);
+    expect(trace.saved).toEqual([{ lessonId: course(96), completedOn: '2026-11-26' }]);
+    await page.reload();
+    await expect(row.locator('time')).toHaveText('2026-11-26');
+    await expect(page.getByText('1 of 2 lessons completed.')).toBeVisible();
+
+    const other = page.getByRole('button', { name: 'Mark Second synthetic lesson complete' });
+    await request.post(controls, { data: { mode: 'denied-put' } });
+    await other.click();
+    await expect(page.getByRole('main').getByRole('alert')).toContainText('This lesson is no longer available');
+    await expect(page.getByText('2 of 2 lessons completed.')).toHaveCount(0);
+  } finally {
+    await request.post(controls, { data: { mode: 'normal', reset: true, release: true } });
+    await request.post(learning, { data: { mode: null } });
+  }
+});
+
+test('guardian sees exact child history read-only; unavailable or invalid progress never looks like zero', async ({ page, context, request }) => {
+  await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await login(page);
+  await request.post(learning, { data: { mode: 'normal' } });
+  await request.post(controls, { data: { mode: 'normal', reset: true } });
+  try {
+    await page.goto(chosen);
+    await expect(page.getByText('1 of 2 lessons completed.')).toBeVisible();
+    await expect(page.locator('time[datetime="2026-11-25"]')).toHaveCount(1);
+    await expect(page.getByRole('button', { name: /^Mark .* complete$/ })).toHaveCount(0);
+    expect((await page.goto(own))?.status()).toBe(404);
+    for (const mode of ['unavailable', 'wrong-lesson']) {
+      await request.post(controls, { data: { mode } });
+      await page.goto(chosen);
+      await expect(page.getByText('Lesson completion is unavailable right now.', { exact: false })).toBeVisible();
+      await expect(page.getByText(/of 2 lessons completed/)).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^Mark .* complete$/ })).toHaveCount(0);
+    }
+    await request.post(controls, { data: { mode: 'revoked' } });
+    expect((await page.reload())?.status()).toBe(404);
+    await expect(page.getByText('First synthetic lesson')).toHaveCount(0);
+    expect((await (await request.get(controls)).json()).calls).toEqual([]);
+  } finally {
+    await request.post(controls, { data: { mode: 'normal', reset: true } });
+    await request.post(learning, { data: { mode: null } });
+  }
+});

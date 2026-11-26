@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {response} from './api';
 import {
   LEARNING_PAGE, learningCapabilitySchema, learningCourseSchema, learningDetailSchema, learningLessonSchema, learningOptionsSchema, learningScope,
-  type LearningScope,type appendLearningInput,type createLearningInput,type publishLearningInput,
+  type LearningScope,type appendLearningInput,type createLearningInput,type editLearningDraftInput,type publishLearningInput,
 } from './learning-staff-contracts';
 
 function root(raw:LearningScope) {
@@ -47,4 +47,20 @@ export async function transitionStaffCourse(token:string,scope:LearningScope,cou
   const value=learningCourseSchema.parse(await (await response(item(scope,course)+'/publication',token,input,'PUT')).json());
   if(value.id!==course||value.state!==input.state||value.revision!==input.expectedRevision+1) throw new Error('Publication not confirmed');
   return value;
+}
+
+export async function reviseStaffDraft(token:string,scope:LearningScope,course:string,subject:string,input:z.output<typeof editLearningDraftInput>) {
+  const res=await response(item(scope,course)+'/draft',token,input,'PUT');
+  const saved=learningCourseSchema.parse(await res.json());
+  if(res.status!==200||saved.id!==course||saved.subjectId!==subject||saved.state!=='DRAFT'||
+      saved.revision!==input.expectedRevision+1||saved.title!==input.title||saved.summary!==input.summary)
+    throw new Error('Draft edit not confirmed');
+  return saved;
+}
+export async function reviseStaffLesson(token:string,scope:LearningScope,course:string,lesson:string,position:number,input:z.output<typeof appendLearningInput>) {
+  const res=await response(item(scope,course)+'/lessons/'+z.uuid().parse(lesson),token,input,'PUT');
+  const saved=learningLessonSchema.parse(await res.json());
+  if(res.status!==200||saved.id!==lesson||saved.position!==position||saved.title!==input.title||saved.body!==input.body)
+    throw new Error('Lesson edit not confirmed');
+  return saved;
 }

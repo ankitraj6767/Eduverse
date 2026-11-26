@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { ApiError } from '../../../../lib/api';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import {
@@ -8,8 +9,11 @@ import {
 } from '../../../../lib/member-learning-api';
 import { MEMBER_LEARNING_PAGE, memberLearningQuery, memberLearningUrl, type MemberLearningQuery } from '../../../../lib/member-learning-contracts';
 import { ownStudent } from '../../../../lib/student-homework-api';
+import { readLearningProgress } from '../../../../lib/member-learning-progress-api';
+import { matchesLearningProgress } from '../../../../lib/member-learning-progress-contracts';
 import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
+import { CourseCompletion, LessonCompletion } from './completion-view';
 import styles from './learning.module.css';
 
 export const metadata: Metadata = { title: 'School learning', robots: { index: false, follow: false } };
@@ -42,13 +46,18 @@ export default async function MemberLearning({ params, searchParams }: {
   const canRead = view === 'self' || Boolean(selected);
   const rows = canRead && !course ? await academicView(readMemberLearningCourses(token, school.id, { child, after })) : [];
   const detail = canRead && course ? await academicView(readMemberLearningCourse(token, school.id, course, child)) : null;
+  const progress = detail ? await academicView(readLearningProgress(token, school.id, detail.course.id, child).catch((cause: unknown) => {
+    if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) throw cause;
+    return null;
+  })) : null;
+  const verifiedProgress = detail && progress && matchesLearningProgress(progress, detail.lessons) ? progress : null;
   const visible = rows.slice(0, MEMBER_LEARNING_PAGE);
   const last = visible.at(-1);
   const route = (choice: MemberLearningQuery = {}) => memberLearningUrl(school.id, choice);
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="School learning">
     <RevalidatePrivatePage />
-    <p className="lead">Read published course materials for the learner’s current class. There are no assignments, progress tracking, or media in this portal.</p>
+    <p className="lead">Read published course materials for the learner’s current class. Students can mark their own lessons complete. Linked guardians can view completion but cannot change it.</p>
     {!view && <section className="panel" aria-labelledby="learning-owner">
       <h2 id="learning-owner">Choose whose courses to view</h2>
       <p className={styles.actions}>
@@ -86,9 +95,14 @@ export default async function MemberLearning({ params, searchParams }: {
       <h2 id="learning-detail">{detail.course.title}</h2>
       <p className={styles.plain}>{detail.course.summary}</p>
       <h3>Lessons</h3>
-      {detail.lessons.length ? <ol className={styles.lessons} aria-label="Ordered lessons">
-        {detail.lessons.map((item) => <li value={item.position} key={item.id}><h4>{item.title}</h4><p className={styles.plain}>{item.body}</p></li>)}
-      </ol> : <p>No lessons are available for this course.</p>}
+      {detail.lessons.length ? <CourseCompletion key={school.id + ':' + detail.course.id + ':' + (child ?? 'self')}
+        initial={verifiedProgress} editable={view === 'self'} schoolId={school.id} courseId={detail.course.id}>
+        <ol className={styles.lessons} aria-label="Ordered lessons">
+          {detail.lessons.map((item) => <li value={item.position} key={item.id}>
+            <h4>{item.title}</h4><p className={styles.plain}>{item.body}</p><LessonCompletion id={item.id} title={item.title} />
+          </li>)}
+        </ol>
+      </CourseCompletion> : <p>No lessons are available for this course.</p>}
     </section>}
   </HomeworkFrame>;
 }

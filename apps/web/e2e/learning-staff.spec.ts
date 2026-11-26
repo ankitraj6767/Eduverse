@@ -42,6 +42,7 @@ test('assigned teacher adds plain-text lessons, must reconfirm changed revision,
   await page.getByRole('link',{name:'Open created course draft'}).click();
   await expect(page.getByRole('heading',{name:'Fictional course draft',level:1})).toBeVisible();
   const exact=page.url();
+  const id=new URL(exact).pathname.split('/').at(-1);
   await expect(page.getByRole('button',{name:'Publish course',exact:true})).toHaveCount(0);
   await expect(page.getByText('No lessons yet.',{exact:false})).toBeVisible();
   await page.getByLabel('Lesson title').fill('First lesson');
@@ -70,7 +71,7 @@ test('assigned teacher adds plain-text lessons, must reconfirm changed revision,
   await expect(publish.getByRole('button',{name:'Publish course',exact:true})).toBeDisabled();
   await prior.getByRole('button',{name:'Publish course',exact:true}).click();
   await expect(prior.getByRole('alert')).toContainText('course changed');
-  expect((await (await request.get(stats)).json()).mutations).toHaveLength(0);
+  expect((await (await request.get(stats)).json()).mutations.filter(({courseId}:{courseId:string})=>courseId===id)).toHaveLength(0);
   expect((await stale.goto(exact.replace(cls,other)))?.status()).toBe(404);
   await stale.close();
   await publish.getByLabel('I reviewed this exact course, lesson order, and class.').check();
@@ -85,6 +86,6 @@ test('assigned teacher adds plain-text lessons, must reconfirm changed revision,
   await expect(archive).toHaveCount(0);
   const result=await (await request.get(stats)).json();
   expect(result.broadInstructorReads).toEqual([]);
-  expect(result.mutations.map(({state,expectedRevision}:{state:string;expectedRevision:number})=>[state,expectedRevision]))
+  expect(result.mutations.filter(({courseId}:{courseId:string})=>courseId===id).map(({state,expectedRevision}:{state:string;expectedRevision:number})=>[state,expectedRevision]))
     .toEqual([['PUBLISHED',2],['ARCHIVED',3]]);
 });

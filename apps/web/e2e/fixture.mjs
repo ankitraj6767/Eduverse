@@ -26,6 +26,7 @@ const learningDisabledSchool = 'e348dc0f-d58f-4d73-9b43-d4631545e7ac';
 const fixtureLearningSubject = '129cdbe0-5564-4bac-9d6c-6a22553901c1';
 const fixtureReadCourse = '72b8b149-3073-454b-8a17-5de23691e56d';
 const fixtureLearningMutations = [];
+const fixtureLearningEdits = [];
 const fixtureLearningRecords = new Map();
 const homeworkReader = 'c39b7dea-600e-4094-93e4-1be402f6bba9';
 const homeworkRead = 'academics.assignments.read';
@@ -388,6 +389,10 @@ memberLibraryRows.push(...[
   ['Archived', 'ARCHIVED', school],
   ['Other School', 'PUBLISHED', foreign],
 ].map(([tag, state, schoolId]) => ({ ...memberLibraryRows[0], title: 'Synthetic ' + (state === 'PUBLISHED' ? '' : 'Hidden ') + tag, state, schoolId })));
+let memberLearningProgressMode = 'normal';
+let releaseLearningCompletion;
+const learningCompletionCalls = [];
+const learningCompletionSaved = new Map();
 let memberLearningMode = null;
 const memberLearningCalls = [];
 const learningFixtureId = (n) => '3aac953d-f0d0-4d26-b7f4-' + String(n).padStart(12, '0');
@@ -492,7 +497,7 @@ const requestHandler = async (request, response) => {
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
   if (path.pathname === '/health/staff-learning') return json(200, {
-    mutations:fixtureLearningMutations,
+    mutations:fixtureLearningMutations, edits:fixtureLearningEdits,
     broadInstructorReads:instructorCalls.filter((entry)=>/\/academic-years(?:\/[0-9a-f-]+\/classes)?$/.test(entry)),
   });
   if (path.pathname === '/health/staff-circulation') return json(200, circulationFixtureLog);
@@ -577,6 +582,16 @@ const requestHandler = async (request, response) => {
     return json(200, memberLibraryRows.filter((row) => row.state === 'PUBLISHED' && row.schoolId === tenant &&
       row.cursor > after && (!prefix || [row.title, row.author, row.isbn].some((item) => item?.toLowerCase().startsWith(prefix)))).slice(0, limit));
   }
+  if (path.pathname === '/health/learning-completion') {
+    if (request.method === 'GET') return json(200, { calls: learningCompletionCalls, saved: [...learningCompletionSaved.values()], waiting: Boolean(releaseLearningCompletion) });
+    if (request.method !== 'POST') return json(405, {});
+    const { mode, reset, release } = JSON.parse(await read(request));
+    if (!['normal', 'commit-lost', 'hold', 'unavailable', 'wrong-lesson', 'revoked', 'denied-put'].includes(mode)) return json(400, {});
+    memberLearningProgressMode = mode;
+    if (reset) { learningCompletionCalls.length = 0; learningCompletionSaved.clear(); }
+    if (release && releaseLearningCompletion) { releaseLearningCompletion(); releaseLearningCompletion = undefined; }
+    return json(200, { mode });
+  }
   if (path.pathname === '/health/member-learning') {
     if (request.method === 'GET') return json(200, memberLearningCalls);
     if (request.method !== 'POST') return json(405, {});
@@ -585,6 +600,31 @@ const requestHandler = async (request, response) => {
     memberLearningMode = mode;
     if (reset) memberLearningCalls.length = 0;
     return json(200, { mode });
+  }
+  const learningCompletionRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-learning\/(?:children\/([0-9a-f-]+)\/)?courses\/([0-9a-f-]+)\/(progress|lessons\/([0-9a-f-]+)\/completion)$/);
+  if (learningCompletionRoute && memberLearningMode !== null) {
+    const [, tenant, child, courseId, operation, lessonId] = learningCompletionRoute;
+    const bearer = request.headers.authorization;
+    if (tenant !== school || memberLearningMode === 'inactive') return json(403, {});
+    if (memberLearningMode === 'unplaced' || memberLearningMode === 'revoked' || memberLearningProgressMode === 'revoked' ||
+        (child ? bearer !== 'Bearer ' + familyAccessToken || child !== fixtureStudentId || !familyReportLinked || !learningFixtureCourses.some(({ id }) => id === courseId) :
+          bearer !== 'Bearer ' + studentToken || !studentFixtureAccountActive || fixtureOwnLearning.id !== courseId)) return json(404, {});
+    if (operation === 'progress') {
+      if (request.method !== 'GET') return json(405, {});
+      if (memberLearningProgressMode === 'unavailable') return json(503, {});
+      const rows = child ? [{ lessonId: fixtureMemberLessons[1].id, completedOn: '2026-11-25' }] :
+        fixtureMemberLessons.flatMap(({ id }) => learningCompletionSaved.has(id) ? [learningCompletionSaved.get(id)] : []);
+      return json(200, { lessonCount: fixtureMemberLessons.length, completed: memberLearningProgressMode === 'wrong-lesson' ?
+        [{ lessonId: learningFixtureId(44), completedOn: '2026-11-25' }] : rows });
+    }
+    if (request.method !== 'PUT' || child) return json(405, {});
+    learningCompletionCalls.push({ courseId, lessonId });
+    if (!fixtureMemberLessons.some(({ id }) => id === lessonId) || memberLearningProgressMode === 'denied-put') return json(404, {});
+    if (memberLearningProgressMode === 'hold') await new Promise((resolve) => { releaseLearningCompletion = resolve; });
+    if (!learningCompletionSaved.has(lessonId))
+      learningCompletionSaved.set(lessonId, { lessonId, completedOn: '2026-11-26' });
+    if (memberLearningProgressMode === 'commit-lost') return json(503, {});
+    return json(200, learningCompletionSaved.get(lessonId));
   }
   const memberLearningRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-learning\/(capabilities|(?:children\/([0-9a-f-]+)\/)?courses(?:\/([0-9a-f-]+))?)$/);
   if (memberLearningRoute && memberLearningMode !== null) {
@@ -1177,9 +1217,9 @@ const requestHandler = async (request, response) => {
     if (![instructorSchool,homeworkReader].includes(tenant) || request.method!=='GET') return json(403,{});
     return json(200,{canRead:true,canManage:tenant===instructorSchool});
   }
-  const staffLearning = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/(learning-courses|learning-options)(?:\/([0-9a-f-]+)(?:\/(lessons|publication))?)?$/);
+  const staffLearning = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/(learning-courses|learning-options)(?:\/([0-9a-f-]+)(?:\/(lessons|publication|draft)(?:\/([0-9a-f-]+))?)?)?$/);
   if (staffLearning) {
-    const [,,yearId,classId,resource,courseId,op]=staffLearning;
+    const [,,yearId,classId,resource,courseId,op,lessonId]=staffLearning;
     const tenant=staffLearning[1];
     const group=instructorClasses.find((row)=>row.yearId===yearId&&row.classId===classId);
     if (![instructorSchool,homeworkReader].includes(tenant)||!group) return json(403,{});
@@ -1219,6 +1259,22 @@ const requestHandler = async (request, response) => {
       const lesson={id:crypto.randomUUID(),position:found.lessons.length+1,title:input.title,body:input.body};
       found.lessons.push(lesson);found.course.revision++;
       return json(201,lesson);
+    }
+    if (request.method==='PUT'&&op==='draft'&&!lessonId) {
+      const input=JSON.parse(await read(request));
+      if (found.course.state!=='DRAFT'||found.course.revision!==input.expectedRevision) return json(409,{});
+      found.course.title=input.title;found.course.summary=input.summary;found.course.revision++;
+      fixtureLearningEdits.push({courseId,kind:'metadata',expectedRevision:input.expectedRevision});
+      return json(200,safeCourse(found));
+    }
+    if (request.method==='PUT'&&op==='lessons'&&lessonId) {
+      const input=JSON.parse(await read(request));
+      if (found.course.state!=='DRAFT'||found.course.revision!==input.expectedRevision) return json(409,{});
+      const lesson=found.lessons.find((row)=>row.id===lessonId);
+      if(!lesson) return json(404,{});
+      lesson.title=input.title;lesson.body=input.body;found.course.revision++;
+      fixtureLearningEdits.push({courseId,kind:'lesson',position:lesson.position,expectedRevision:input.expectedRevision});
+      return json(200,lesson);
     }
     if (request.method==='PUT'&&op==='publication') {
       const {state,expectedRevision}=JSON.parse(await read(request));

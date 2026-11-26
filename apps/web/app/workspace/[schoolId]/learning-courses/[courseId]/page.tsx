@@ -8,6 +8,7 @@ import {HomeworkFrame} from '../../homework/frame';
 import styles from '../../homework/homework.module.css';
 import {exactLearningAudience,scopedLearningAccess} from '../access';
 import {CourseLessonForm,CoursePublicationForm} from '../forms';
+import {DraftEditForm} from './edit-forms';
 
 export const metadata:Metadata={title:'Exact class course',robots:{index:false,follow:false}};
 export const dynamic='force-dynamic';
@@ -25,6 +26,7 @@ export default async function StaffCourse({params,searchParams}: {
   if(!canManage&&course.state!=='PUBLISHED')notFound();
   const audience=exactLearningAudience(options);
   const target=allowedLearningTransition(detail);
+  const mayEdit=canManage&&course.state==='DRAFT';
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={course.title} caption={audience}>
     <Link href={classLearningHref(scope)} prefetch={false} className="text-link">Back to class courses</Link>
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="course-review">
@@ -33,12 +35,16 @@ export default async function StaffCourse({params,searchParams}: {
       <p><strong>Class:</strong> {audience}</p>
       <p><strong>Subject:</strong> {course.subjectLabel}</p>
       <p className={styles.instructions}>{course.summary}</p>
+      {mayEdit&&<DraftEditForm scope={scope} course={course.id} revision={course.revision}
+        item={{kind:'course',title:course.title,text:course.summary}}/>}
       <h3>Ordered lessons</h3>
       {lessons.length?<ol className={styles.items}>{lessons.map((lesson)=><li key={lesson.id} className={styles.item}>
         <h4>{lesson.position}. {lesson.title}</h4><p className={styles.instructions}>{lesson.body}</p>
+        {mayEdit&&<DraftEditForm scope={scope} course={course.id} revision={course.revision}
+          item={{kind:'lesson',id:lesson.id,position:lesson.position,title:lesson.title,text:lesson.body}}/>}
       </li>)}</ol>:<p>No lessons yet. Add a lesson before publishing.</p>}
     </section>
-    {canManage&&course.state==='DRAFT'&&<section className={'panel attendance-roster '+styles.panel} aria-labelledby="append-lesson">
+    {mayEdit&&<section className={'panel attendance-roster '+styles.panel} aria-labelledby="append-lesson">
       <h2 id="append-lesson">Append a plain-text lesson</h2>
       {lessons.length>=MAX_LESSONS?<p>This draft has reached its 200-lesson limit.</p>:<CourseLessonForm scope={scope} course={course.id} revision={course.revision}/>}
     </section>}

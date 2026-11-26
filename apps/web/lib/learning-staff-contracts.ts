@@ -27,6 +27,7 @@ export const learningOptionsSchema=z.object({canManage:z.boolean(), subjects:z.a
   .refine(({subjects})=>new Set(subjects.map(({id})=>id)).size===subjects.length);
 export const learningCapabilitySchema=z.object({canRead:z.boolean(),canManage:z.boolean()}).refine((value)=>!value.canManage||value.canRead);
 export const createLearningInput=z.strictObject({subjectId:learningId,title,summary:plain(1200)});
+export const editLearningDraftInput=z.strictObject({title,summary:plain(1200),expectedRevision:revisionInput});
 export const appendLearningInput=z.strictObject({title,body:plain(18000),expectedRevision:revisionInput});
 export const publishLearningInput=z.strictObject({state:z.enum(['PUBLISHED','ARCHIVED']),expectedRevision:revisionInput});
 export type LearningCourse=z.output<typeof learningCourseSchema>;
