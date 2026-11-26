@@ -7,6 +7,7 @@ import { assignedClasses } from '../../../../lib/assigned-class-api';
 import { ACADEMICS_READ, schoolIdSchema } from '../../../../lib/contracts';
 import { classHomework, homeworkOptions } from '../../../../lib/homework-api';
 import { HOMEWORK_MANAGE, HOMEWORK_PAGE, HOMEWORK_READ, homeworkUrl } from '../../../../lib/homework-contracts';
+import { reviewUrl, SUBMISSIONS_READ } from '../../../../lib/homework-review-contracts';
 import { HomeworkFrame, HomeworkPager } from './frame';
 import { DraftForm, PublicationForm } from './forms';
 import styles from './homework.module.css';
@@ -67,6 +68,10 @@ export default async function ClassHomeworkPage({ params, searchParams }: {
         {visibleRecords.length ? <ul className={styles.items}>{visibleRecords.map((row) => <li key={row.id} className={styles.item}>
           <h3>{row.title}</h3><p className="hint">{row.subjectLabel} · Due <time dateTime={row.dueOn}>{row.dueOn}</time></p>
           <p className={styles.instructions}>{row.instructions}</p>
+          {school.permissions.includes(SUBMISSIONS_READ) && <div className={styles.inlineActions}>
+            <Link className="button secondary" href={reviewUrl({ ...scope, homeworkId: row.id })} prefetch={false}
+              aria-label={'Review submissions for ' + row.title}>Review submissions</Link>
+          </div>}
           {mayManage && <PublicationForm scope={scope} item={{ id: row.id, title: row.title, published: row.published, revision: row.revision }} />}
         </li>)}</ul> : <p className="hint">No homework is available on this page.</p>}
         <HomeworkPager first={query.after && homeworkUrl(scope)} next={records.length > HOMEWORK_PAGE && last ? homeworkUrl(scope, last.id) : undefined} />

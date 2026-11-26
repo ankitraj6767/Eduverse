@@ -25,6 +25,17 @@ const instructorCalls = [];
 const homeworkReader = 'c39b7dea-600e-4094-93e4-1be402f6bba9';
 const homeworkRead = 'academics.assignments.read';
 const homeworkManage = 'academics.assignments.manage';
+const submissionRead = 'academics.submissions.read';
+const submissionGrade = 'academics.submissions.grade';
+const staffReviewClass = '6f58fcb6-086d-4bb1-884a-f7f39e5f8f76';
+const adminReviewHomeworkId = '02f14853-f32d-4eea-ad2a-5466a065bf07';
+const readerReviewHomeworkId = '2b193867-ca82-4711-aaaf-68671af0d3e2';
+const fixtureReviewStudent = '10814656-0bd8-4a7d-9b76-64a4c694ab78';
+const reviewGrades = new Map();
+const reviewAnswers = [adminReviewHomeworkId, readerReviewHomeworkId].map((workId) => ({
+  workId, studentId: fixtureReviewStudent, studentName: 'Fixture Review Learner', answer: '<strong>Fixture answer, shown as text.</strong>',
+  revision: 1, submittedAt: '2026-11-27T08:15:00Z', unrelatedEmail: 'private-review-fixture@example.test',
+}));
 const homeworkTerm = { id: '09f89d00-680d-4c44-833c-731258061060', label: 'Homework Term', startsOn: '2025-07-01', endsOn: '2025-09-30' };
 const homeworkSubject = { id: 'a1a3fed4-4ca2-4d02-a147-68e517d67f5a', code: 'MAT', label: 'Homework Mathematics' };
 const homeworkRecords = ['Reader published work', 'Hidden reader-tenant draft'].map((title, index) => ({
@@ -86,6 +97,8 @@ const roleCatalog = [
   ['academics.manage', 'Academics', 'Configure curriculum and placements'],
   [homeworkRead, 'Academics', 'View class homework'],
   [homeworkManage, 'Academics', 'Create and publish class homework'],
+  [submissionRead, 'Academics', 'Review submitted homework'],
+  [submissionGrade, 'Academics', 'Score and release homework feedback'],
   ['attendance.read', 'Attendance', 'View school-wide attendance'],
   ['attendance.manage', 'Attendance', 'Mark school-wide attendance'],
   ['fees.read', 'Fees', 'View school fees and invoices'],
@@ -116,6 +129,12 @@ const seedYear = 'dc8631a2-0982-43d0-aa14-5c945dbfb16b';
 const seedGrade = '77ffbbe7-bd89-4554-802e-ea34ea4715fa';
 const academicYears = new Map([[seedYear, { id: seedYear, label: '2025–26', startsOn: '2025-06-01', endsOn: '2026-12-31' }]]);
 const classes = new Map([[seedGrade, { id: seedGrade, yearId: seedYear, label: 'Grade 1', section: 'A' }]]);
+classes.set(staffReviewClass, { id: staffReviewClass, yearId: seedYear, label: 'Review Practice', section: 'A' });
+homeworkRecords.push(
+  { ...homeworkRecords[0], schoolId: school, yearId: seedYear, classId: staffReviewClass,
+    id: adminReviewHomeworkId, title: 'Fixture review assignment', published: false, revision: 2 },
+  { ...homeworkRecords[0], id: readerReviewHomeworkId, title: 'Fixture read-only review assignment' },
+);
 const placements = new Map([[seedYear + ':f4140406-c255-4030-832e-9e09760a5dbc', seedGrade]]);
 const attendanceMarks = new Map();
 const accessToken = 'synthetic-fixture-bearer';
@@ -159,6 +178,12 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/platform-invitation') return json(200, { previousUnusedCodeActive, requests: rotationRequests });
   if (path.pathname === '/health/assigned-class-requests') return json(200, instructorCalls);
   if (path.pathname === '/health/role-assignments') return json(200, { active: [...assignments], requests: assignmentRequests, memberRequests });
+  if (path.pathname === '/health/homework-review' && request.method === 'POST') {
+    const { advanceFixtureAnswer } = JSON.parse(await read(request));
+    if (advanceFixtureAnswer !== true) return json(400, {});
+    reviewAnswers[0] = { ...reviewAnswers[0], answer: 'Fixture revised answer.', revision: reviewAnswers[0].revision + 1 };
+    return json(200, { changed: true });
+  }
   if (path.pathname === '/health/role-capabilities' && request.method === 'POST') {
     const query = JSON.parse(await read(request));
     if (typeof query.invoiceCapabilityVisible !== 'boolean') return json(400, {});
@@ -309,14 +334,14 @@ const requestHandler = async (request, response) => {
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-classes') return json(200, []);
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', homeworkRead, homeworkManage, management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', homeworkRead, homeworkManage, submissionRead, submissionGrade, management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
     { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },
     { id: feesReader, slug: 'fixture-fees-read', displayName: 'Fixture Fees Reader School', permissions: ['fees.read'] },
     { id: guardianSchool, slug: 'cedar-guardians', displayName: 'Cedar Guardian School', permissions: [] },
     { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [homeworkManage] },
-    { id: homeworkReader, slug: 'fixture-homework-read', displayName: 'Fixture Homework Reader School', permissions: [homeworkRead] },
+    { id: homeworkReader, slug: 'fixture-homework-read', displayName: 'Fixture Homework Reader School', permissions: [homeworkRead, submissionRead] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', 'academics.read', management] },
   ]);
   const draftRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/fee-plans\/([0-9a-f-]+)\/draft-invoices\/([0-9a-f-]+)$/);
@@ -472,6 +497,44 @@ const requestHandler = async (request, response) => {
   }
   const assignedList = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-classes$/);
   if (assignedList) return json(200, [instructorSchool, homeworkReader].includes(assignedList[1]) ? instructorClasses : []);
+  const reviewRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/homework\/([0-9a-f-]+)\/submissions(?:\/([0-9a-f-]+)\/feedback(\/publication)?)?$/);
+  if (reviewRoute) {
+    const [, tenant, yearId, classId, work, student, publication] = reviewRoute;
+    const canGrade = tenant === school && academicYears.has(yearId) && classes.get(classId)?.yearId === yearId;
+    const scopedReader = tenant === homeworkReader && instructorClasses.some((row) => row.yearId === yearId && row.classId === classId);
+    if (!canGrade && !scopedReader) return json(403, {});
+    if (!homeworkRecords.some((item) => item.schoolId === tenant && item.yearId === yearId && item.classId === classId && item.id === work))
+      return json(404, {});
+    const belongs = (row) => row.workId === work;
+    if (!student && request.method === 'GET') {
+      const after = path.searchParams.get('after') || '';
+      return json(200, reviewAnswers.filter((row) => belongs(row) && row.studentId > after));
+    }
+    const answer = reviewAnswers.find((row) => belongs(row) && row.studentId === student);
+    if (!answer) return json(404, {});
+    const key = tenant + ':' + work + ':' + student;
+    const current = reviewGrades.get(key);
+    if (request.method === 'GET' && !publication) return current ? json(200, current) : json(404, {});
+    if (request.method !== 'PUT' || !canGrade) return json(403, {});
+    const body = JSON.parse(await read(request));
+    if ((current?.revision ?? 0) !== body.expectedRevision) return json(409, {});
+    if (publication) {
+      if (!current) return json(404, {});
+      if (typeof body.published !== 'boolean') return json(400, {});
+      if (body.published && current.submissionRevision !== answer.revision) return json(409, {});
+      const changed = { ...current, published: body.published, revision: current.revision + 1 };
+      reviewGrades.set(key, changed);
+      return json(200, changed);
+    }
+    if (body.submissionRevision !== answer.revision) return json(409, {});
+    const { score, maxScore, comment } = body;
+    if (!Number.isInteger(maxScore) || maxScore < 1 || maxScore > 1000 || !Number.isInteger(score) || score < 0 ||
+        score > maxScore || typeof comment !== 'string' || comment.length > 2000) return json(400, {});
+    const changed = { submissionRevision: answer.revision, score, maxScore, comment, published: false,
+      revision: (current?.revision ?? 0) + 1, gradedAt: '2026-11-27T08:20:00Z' };
+    reviewGrades.set(key, changed);
+    return json(200, changed);
+  }
   const homeworkRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/(homework-options|homework)(?:\/([0-9a-f-]+)\/publication)?$/);
   if (homeworkRoute) {
     const [, tenant, yearId, classId, route, id] = homeworkRoute;

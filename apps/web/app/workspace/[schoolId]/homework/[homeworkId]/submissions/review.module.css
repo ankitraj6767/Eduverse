@@ -1,0 +1,8 @@
+.editor,.release { border-top:1px solid var(--line); margin-top:1rem; padding-top:1rem; }
+.scores { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap:.8rem; }
+.fields { display:grid; gap:1rem; }
+.fields h3,.editor h3 { font-weight:700; }
+.answer { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.55; }
+@media(min-width:900px) {
+  .reviewLayout { grid-template-columns:minmax(0,1fr) minmax(0,1.7fr); align-items:start; }
+}
