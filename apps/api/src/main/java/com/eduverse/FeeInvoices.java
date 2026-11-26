@@ -35,6 +35,12 @@ class FeeInvoices {
         return service.read(SchoolDirectory.subject(jwt),school,id);
     }
 
+    @PutMapping("/fee-invoices/{id}/issue")
+    FeeDraft issue(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id,
+                   @Valid @RequestBody IssueInvoice body) {
+        return service.issue(SchoolDirectory.subject(jwt),school,id,body.expectedRevision());
+    }
+
     @PutMapping("/fee-plans/{plan}/draft-invoices/{student}")
     FeeDraft draft(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID plan,
                    @PathVariable UUID student,@Valid @RequestBody DraftInvoice body) {
@@ -42,19 +48,20 @@ class FeeInvoices {
     }
 }
 
-record FeeDraftSummary(UUID id,UUID planId,UUID studentId,String reference,String currency,String state,OffsetDateTime createdAt) {
+record FeeDraftSummary(UUID id,UUID planId,UUID studentId,String reference,String currency,String state,OffsetDateTime createdAt,long revision,OffsetDateTime issuedAt) {
     @JsonProperty("currencyMinorDigits") public int currencyMinorDigits() {
         return java.util.Currency.getInstance(currency).getDefaultFractionDigits();
     }
 }
 record FeeDraft(FeeDraftSummary invoice,List<FeeLine> lines,long totalMinor) {}
+record IssueInvoice(@NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
 record DraftInvoice(@NotNull @Min(0) @Max(9007199254740991L) Long expectedPlanRevision) {}
 record BillablePlan(UUID yearId,UUID classId,String currency,boolean published,long revision) {}
 
 @Service
 class FeeInvoiceService {
     private static final String VIEW="""
-        select id,plan_id,student_id,reference,currency,state,created_at from fee_invoice where school_id=:school
+        select id,plan_id,student_id,reference,currency,state,created_at,revision,issued_at from fee_invoice where school_id=:school
         """;
     private final JdbcClient db;
     private final SchoolService schools;
@@ -101,7 +108,7 @@ class FeeInvoiceService {
         if(schedule.classId()!=null) placement.param("class",schedule.classId());
         if(!placement.query(Boolean.class).single()) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
         UUID id=UUID.randomUUID();
-        String ref="DRAFT-"+UUID.randomUUID().toString().replace("-","").toUpperCase(Locale.ROOT);
+        String ref="FEE-"+UUID.randomUUID().toString().replace("-","").toUpperCase(Locale.ROOT);
         db.sql("""
             insert into fee_invoice(school_id,id,plan_id,student_id,reference,currency)
             values(:school,:id,:plan,:student,:ref,:currency)
@@ -118,6 +125,26 @@ class FeeInvoiceService {
             values(:audit,:school,:actor,'fees.invoice.drafted',:id,:student)
             """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
             .param("id",id).param("student",student).update();
+        return view(school,id);
+    }
+
+    @Transactional
+    FeeDraft issue(String actor,UUID school,UUID id,long expected) {
+        access(actor,school);
+        schools.require(actor,school,"fees.issue");
+        var before=view(school,id);
+        if(before.invoice().revision()!=expected || !before.invoice().state().equals("DRAFT"))
+            throw new ResponseStatusException(HttpStatus.CONFLICT);
+        int changed=db.sql("""
+            update fee_invoice set state='ISSUED',issued_at=now(),revision=revision+1
+            where school_id=:school and id=:id and state='DRAFT' and revision=:expected
+            """).param("school",school).param("id",id).param("expected",expected).update();
+        if(changed==0) throw new ResponseStatusException(HttpStatus.CONFLICT);
+        db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
+            values(:audit,:school,:actor,'fees.invoice.issued',:invoice,:student)
+            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
+            .param("invoice",id).param("student",before.invoice().studentId()).update();
         return view(school,id);
     }
 

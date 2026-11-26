@@ -5,6 +5,7 @@ import { ApiError, DIRECTORY_LIMIT, memberships, students } from '../../../lib/a
 import { sessionToken } from '../../../lib/auth';
 import { assignedClasses } from '../../../lib/assigned-class-api';
 import { linkedChildren } from '../../../lib/guardian-api';
+import { FEES_MANAGE, FEES_READ } from '../../../lib/fee-plan-contracts';
 import { ACADEMICS_MANAGE, ACADEMICS_READ, BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, cursorSchema, schoolIdSchema } from '../../../lib/contracts';
 import { EduverseMark } from '../../mark';
 import { NewStudent } from './new-student';
@@ -44,7 +45,8 @@ export default async function Directory({ params, searchParams }: {
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link><span aria-hidden="true">/</span><span>{school.displayName}</span></nav>
       <p className="eyebrow">{school.displayName}</p><h1>{(hasAssignedClasses || hasChildren) && !currentRows ? 'School workspace' : 'Student directory'}</h1>
-      {(hasAssignedClasses || hasChildren || [BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, ACADEMICS_READ, ACADEMICS_MANAGE, 'schools.modules.manage'].some((permission) => school.permissions.includes(permission))) && <nav className="workspace-tools" aria-label="Workspace tools">
+      {(hasAssignedClasses || hasChildren || [BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, ACADEMICS_READ, ACADEMICS_MANAGE, FEES_MANAGE, FEES_READ, 'schools.modules.manage'].some((permission) => school.permissions.includes(permission))) && <nav className="workspace-tools" aria-label="Workspace tools">
+        {[FEES_READ, FEES_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/fees'}>Fee plans <span aria-hidden="true">→</span></Link>}
         {hasChildren && <Link className="button secondary" href={base + '/my-children'}>My children <span aria-hidden="true">→</span></Link>}
         {hasAssignedClasses && <Link className="button secondary" href={base + '/my-classes'}>My classes <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(ACADEMICS_READ) && <Link className="button secondary" href={base + '/curriculum'}>Curriculum <span aria-hidden="true">→</span></Link>}

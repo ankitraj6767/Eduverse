@@ -1225,6 +1225,41 @@ class SchoolDirectoryTest {
             mvc.perform(get(school+"/fee-invoices/"+invoice).with(other)).andExpect(status().isForbidden());
             mvc.perform(get(school+"/fee-invoices").with(finance)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1));
+            var guardian=jwt().jwt(j->j.subject("fee-guardian"));
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("insert into school_membership(school_id,subject) values ('"+B+"','fee-guardian')");
+                sql.execute("insert into guardian_relationship(school_id,student_id,subject) values ('"+B+"','"
+                    +UUID.fromString(student)+"','fee-guardian')");
+            }
+            String family=school+"/my-fee-invoices";
+            mvc.perform(get(family).with(guardian)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(get(family+"/"+invoice).with(guardian)).andExpect(status().isNotFound());
+            String issue=school+"/fee-invoices/"+invoice+"/issue";
+            String revision="{\"expectedRevision\":0}";
+            mvc.perform(put(issue).with(guardian).contentType(MediaType.APPLICATION_JSON).content(revision))
+                .andExpect(status().isForbidden());
+            mvc.perform(put(issue).with(finance).contentType(MediaType.APPLICATION_JSON).content(revision))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.invoice.state").value("ISSUED"))
+                .andExpect(jsonPath("$.invoice.revision").value(1));
+            mvc.perform(put(issue).with(finance).contentType(MediaType.APPLICATION_JSON).content(revision))
+                .andExpect(status().isConflict());
+            mvc.perform(get(family).with(guardian)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].studentName").value("Synthetic Billing Student"))
+                .andExpect(jsonPath("$[0].totalMinor").value(350000))
+                .andExpect(jsonPath("$[0].studentId").doesNotExist());
+            mvc.perform(get(family+"/"+invoice).with(guardian)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.lines.length()").value(2));
+            mvc.perform(get(family+"/"+invoice).with(finance)).andExpect(status().isNotFound());
+            mvc.perform(get(family.replace(B.toString(),A.toString())).with(guardian))
+                .andExpect(status().isForbidden());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("update guardian_relationship set revoked_at=now() where school_id='"+B+"' and subject='fee-guardian'");
+            }
+            mvc.perform(get(family+"/"+invoice).with(guardian)).andExpect(status().isNotFound());
             assertThat(app.queryForObject("select count(*) from fee_invoice",Long.class)).isZero();
             assertThat(app.queryForObject("select count(*) from fee_plan",Long.class)).isZero();
             assertThat(app.queryForObject("select count(*) from fee_plan_line",Long.class)).isZero();

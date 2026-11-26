@@ -53,6 +53,12 @@ const submissionCaseId = '81f931ce-003c-4bb5-9f87-315b4d732859';
 const staffCaseId = '9ceb6851-81f8-4cf5-8cb7-68cdac854ea1';
 const fixtureCases = [submissionCaseId, staffCaseId].map((id, index) => ({ id, pipelineId: readerPipeline.id, reference: 'FIX-CASE-' + (index + 1),
   applicantName: index === 0 ? 'Fixture Applicant' : 'Fixture Staff-Entry Applicant', stageKey: 'received', stageLabel: 'Received', outcome: 'OPEN', revision: 0 }));
+const feesReader = '9fcae20e-72b9-49aa-8a9f-df6d53ff84c8';
+const seededFee = {plan: { id: '6e2a470a-47d3-4dad-b966-459203471db7', yearId: 'a45a84dd-4bfe-44e7-aa5b-88652b3be272', classId: null,
+  label: 'Fixture Reader Plan', currency: 'JPY', currencyMinorDigits: 0, published: false, revision: 0 },
+  lines: [{label: 'Fixture line', amountMinor: 150, dueOn: '2025-09-01'}], totalMinor: 150};
+const fixtureFeePlans = new Map();
+const fixtureCurrencies = [{code: 'INR', currencyMinorDigits: 2}, {code: 'JPY', currencyMinorDigits: 0}, {code: 'KWD', currencyMinorDigits: 3}];
 const management = 'schools.roles.manage';
 const delegation = ['students.read', 'students.create', 'schools.brand.configure', 'academics.read', 'academics.manage'];
 const protectedRole = '9759de50-def7-4033-96e7-a07655b789f9';
@@ -180,14 +186,46 @@ const requestHandler = async (request, response) => {
   if (platform && path.pathname === '/api/v1/me/schools') return json(200, []);
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['students.read','students.create','students.update','students.guardians.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['fees.manage','students.read','students.create','students.update','students.guardians.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
     { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },
+    { id: feesReader, slug: 'fixture-fees-read', displayName: 'Fixture Fees Reader School', permissions: ['fees.read'] },
     { id: guardianSchool, slug: 'cedar-guardians', displayName: 'Cedar Guardian School', permissions: [] },
     { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', 'academics.read', management] },
   ]);
+  const feePath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/fee-plans(?:\/(currencies|[0-9a-f-]+)(\/publication)?)?$/);
+  if (feePath) {
+    const [, tenant, id, publication] = feePath;
+    if (tenant !== school && tenant !== feesReader) return json(403, {});
+    const feePlans = tenant === school ? fixtureFeePlans : new Map([[seededFee.plan.id, seededFee]]);
+    if (request.method === 'GET' && id === 'currencies') return json(200, fixtureCurrencies);
+    if (request.method === 'GET' && !id) return json(200, [...feePlans.values()].map((record) => record.plan));
+    if (request.method === 'GET' && id && !publication) return feePlans.has(id) ? json(200, feePlans.get(id)) : json(404, {});
+    if (tenant !== school) return json(403, {});
+    if (request.method === 'POST' && !id) {
+      const { yearId, classId, label, currency, lines } = JSON.parse(await read(request));
+      if (!academicYears.has(yearId) || (classId && classes.get(classId)?.yearId !== yearId)) return json(404, {});
+      if ([...feePlans.values()].some(({ plan }) => plan.label === label && plan.yearId === yearId)) return json(409, {});
+      const metadata = fixtureCurrencies.find((item) => item.code === currency);
+      if (!metadata || !lines.length || lines.some(({amountMinor}) => !Number.isSafeInteger(amountMinor))) return json(400, {});
+      const plan = {id: crypto.randomUUID(), yearId, classId, label, currency, currencyMinorDigits: metadata.currencyMinorDigits, published: false, revision: 0};
+      const value = {plan, lines, totalMinor: lines.reduce((sum, item) => sum + item.amountMinor, 0)};
+      feePlans.set(plan.id, value);
+      return json(201, value);
+    }
+    if (request.method === 'PUT' && id && publication) {
+      const current = feePlans.get(id);
+      if (!current) return json(404, {});
+      const { published, expectedRevision } = JSON.parse(await read(request));
+      if (expectedRevision !== current.plan.revision) return json(409, {});
+      const value = {...current, plan: {...current.plan, published, revision: current.plan.revision + 1}};
+      feePlans.set(id, value);
+      return json(200, value);
+    }
+    return json(405, {});
+  }
   const formManagement = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/admission-forms(?:\/([0-9a-f-]+)\/publication)?$/);
   if (formManagement) {
     const [, tenant, id] = formManagement;

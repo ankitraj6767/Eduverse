@@ -1,0 +1,10 @@
+.panel { max-width: 47rem; overflow-wrap: anywhere; }
+.fields, .line { display: grid; gap: .85rem; min-width: 0; }
+.fields, .buttons { margin-top: .85rem; }
+.fields h3, .line legend { font-weight: 700; }
+.line { border: 1px solid var(--line); border-radius: .55rem; padding: .85rem; }
+.fields input:not([type="checkbox"]), .fields select { width: 100%; min-width: 0; }
+.fields select { min-height: 2.78rem; border: 1px solid #9fa9a1; border-radius: .45rem; background: var(--paper); color: #202924; padding: .55rem .7rem; }
+.buttons { display: flex; flex-wrap: wrap; gap: .65rem; }
+.buttons button:disabled { opacity: .6; cursor: not-allowed; }
+.panel :global(.alert), .panel :global(.success) { margin-top: .75rem; }

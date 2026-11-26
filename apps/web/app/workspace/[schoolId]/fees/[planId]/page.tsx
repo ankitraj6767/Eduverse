@@ -1,0 +1,45 @@
+import type { Metadata } from 'next';
+import { notFound } from 'next/navigation';
+import { academicClasses, academicYears } from '../../../../../lib/api';
+import { academicView } from '../../../../../lib/academic-view';
+import { ACADEMICS_READ, schoolIdSchema } from '../../../../../lib/contracts';
+import { showMinorAmount } from '../../../../../lib/fee-plan-contracts';
+import { feePlan } from '../../../../../lib/fee-plans';
+import { feeAccess } from '../access';
+import { FeeFrame } from '../frame';
+import { FeePublication } from './publication';
+
+export const metadata: Metadata = { title: 'Fee plan', robots: { index: false, follow: false } };
+
+export default async function FeePlanDetail({ params }: { params: Promise<{ schoolId: string; planId: string }> }) {
+  const route = await params;
+  const id = schoolIdSchema.safeParse(route.planId);
+  if (!id.success) notFound();
+  const { school, token, canManage } = await feeAccess(route.schoolId);
+  const detail = await academicView(feePlan(token, school.id, id.data));
+  const { plan, lines, totalMinor } = detail;
+  const academic = school.permissions.includes(ACADEMICS_READ);
+  const year = academic ? (await academicView(academicYears(token, school.id))).find((item) => item.id === plan.yearId) : undefined;
+  const classRecord = year && plan.classId ?
+    (await academicView(academicClasses(token, school.id, year.id))).find((item) => item.id === plan.classId) : undefined;
+  const amount = (minor: number) => showMinorAmount(minor, plan.currencyMinorDigits, plan.currency);
+  return <FeeFrame schoolName={school.displayName} schoolId={school.id} title={plan.label} detail>
+    <p className="lead">This plan is a fixed fee schedule. It does not charge families or collect money.</p>
+    <div className="academic-layout">
+      <section className="panel" aria-labelledby="fee-summary"><h2 id="fee-summary">Fee schedule summary</h2>
+        <p><strong>Total:</strong> {amount(totalMinor)}</p>
+        <p><strong>Academic year:</strong> {year?.label ?? 'Linked year'}</p>
+        <p><strong>Class:</strong> {classRecord ? classRecord.label + ' · ' + classRecord.section : plan.classId ? 'Linked class' : 'All classes in the year'}</p>
+        {!canManage && <p className="hint">{plan.published ? 'Published for staff use.' : 'Unpublished draft.'} Your account can view this plan but cannot change publication.</p>}
+      </section>
+      {canManage && <FeePublication schoolId={school.id} summary={plan} />}
+    </div>
+    <section className="panel attendance-roster" aria-labelledby="fee-lines"><h2 id="fee-lines">Installments</h2>
+      <div className="table-scroll academic-table" tabIndex={0} role="region" aria-label="Fee installment table">
+        <table><thead><tr><th scope="col">Installment</th><th scope="col">Due date</th><th scope="col">Amount</th></tr></thead>
+          <tbody>{lines.map((line, index) => <tr key={index}><td>{line.label}</td>
+            <td><time dateTime={line.dueOn}>{line.dueOn}</time></td><td>{amount(line.amountMinor)}</td></tr>)}</tbody></table>
+      </div>
+    </section>
+  </FeeFrame>;
+}

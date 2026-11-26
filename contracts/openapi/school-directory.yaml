@@ -1426,14 +1426,14 @@ paths:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
     get:
       operationId: listFeeInvoiceDrafts
-      description: Requires fees.read. Returns draft metadata only.
+      description: Requires fees.read. Returns internal draft and issued invoice metadata.
       security: [{bearerAuth: []}]
       parameters:
         - {in: query, name: after, schema: {type: string, format: uuid}}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
       responses:
         '200':
-          description: Fee invoice drafts ordered by ID
+          description: School invoices ordered by ID
           content:
             application/json:
               schema: {type: array, items: {$ref: '#/components/schemas/FeeDraftSummary'}}
@@ -1447,7 +1447,7 @@ paths:
       security: [{bearerAuth: []}]
       responses:
         '200':
-          description: Draft and immutable installment snapshot
+          description: Invoice and immutable installment snapshot
           content:
             application/json:
               schema: {$ref: '#/components/schemas/FeeDraft'}
@@ -1544,6 +1544,65 @@ paths:
         '404': {description: Source placement or target class not found}
         '409': {description: A different target placement or promotion already exists}
         '422': {description: Selected year is not the next scheduled academic year}
+  /api/v1/schools/{school}/fee-invoices/{id}/issue:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: issueSchoolFeeInvoice
+      description: Requires fees.read and fees.issue. Makes a draft visible to linked guardians in the school portal; it does not send notices or charge a payment.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [expectedRevision], properties: {expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}}}
+      responses:
+        '200':
+          description: Issued invoice
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FeeDraft'}
+        '403': {description: Fee issuance permission required}
+        '404': {description: Invoice not found in this school}
+        '409': {description: Invoice was already issued or its revision changed}
+  /api/v1/schools/{school}/my-fee-invoices:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listFamilyFeeInvoices
+      description: Returns issued invoices only for students with an active guardian link to this account. No other family or student identifiers are included.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Linked family invoices
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/FamilyInvoice'}}
+        '403': {description: Active membership at the selected school required}
+  /api/v1/schools/{school}/my-fee-invoices/{id}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readFamilyFeeInvoice
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Issued family invoice and installments
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [invoice, lines]
+                properties:
+                  invoice: {$ref: '#/components/schemas/FamilyInvoice'}
+                  lines: {type: array, items: {$ref: '#/components/schemas/FeePlanLine'}}
+        '403': {description: Active membership at the selected school required}
+        '404': {description: No issued invoice is shared with this account}
 components:
   requestBodies:
     RoleMembership:
@@ -1558,6 +1617,17 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    FamilyInvoice:
+      type: object
+      required: [id, reference, studentName, currency, currencyMinorDigits, issuedAt, totalMinor]
+      properties:
+        id: {type: string, format: uuid}
+        reference: {type: string, maxLength: 40}
+        studentName: {type: string, maxLength: 160}
+        currency: {type: string, pattern: '^[A-Z]{3}$'}
+        currencyMinorDigits: {type: integer, minimum: 0, maximum: 3}
+        issuedAt: {type: string, format: date-time}
+        totalMinor: {type: integer, minimum: 1, maximum: 200000000000}
     StudentYearPlacement:
       type: object
       required: [yearId, yearLabel, startsOn, endsOn, classId, classLabel, section]
@@ -1580,7 +1650,7 @@ components:
         promotedAt: {type: string, format: date-time}
     FeeDraftSummary:
       type: object
-      required: [id, planId, studentId, reference, currency, currencyMinorDigits, state, createdAt]
+      required: [id, planId, studentId, reference, currency, currencyMinorDigits, state, createdAt, revision, issuedAt]
       properties:
         id: {type: string, format: uuid}
         planId: {type: string, format: uuid}
@@ -1588,8 +1658,10 @@ components:
         reference: {type: string, maxLength: 40}
         currency: {type: string, pattern: '^[A-Z]{3}$'}
         currencyMinorDigits: {type: integer, minimum: 0, maximum: 3}
-        state: {type: string, const: DRAFT}
+        state: {type: string, enum: [DRAFT, ISSUED]}
         createdAt: {type: string, format: date-time}
+        revision: {type: integer, minimum: 0, maximum: 9007199254740991}
+        issuedAt: {type: [string, 'null'], format: date-time}
     FeeDraft:
       type: object
       required: [invoice, lines, totalMinor]
