@@ -79,6 +79,26 @@ const fixtureConferenceSeed=(reserved,zone='Asia/Kolkata')=>{
 for(const tenant of fixtureConferenceStaffTenants.slice(0,2)){
   fixtureConferenceRows.set(tenant,new Map([[fixtureConferenceReserved,fixtureConferenceSeed(true,'America/New_York')]]));
 }
+const fixtureOperationsFull='45d73f45-42dc-4344-98c8-2d0a084c90df';
+const fixtureOperationsLimited='d4f9f256-af12-4d9d-9d29-2b7b83544f91';
+const fixtureOperationsEmpty='a212503c-c7e1-405f-ae3b-551a434d1294';
+const fixtureOperationsDisabled='f07d74e1-489b-4fdb-bcb5-3851db6cae63';
+const fixtureOperationsDenied='3a24c6d8-32dc-42d0-b18b-d85e23aa367e';
+const fixtureOperationsTenants=[fixtureOperationsFull,fixtureOperationsLimited,fixtureOperationsEmpty,fixtureOperationsDisabled,fixtureOperationsDenied];
+const fixtureOperationsToday='2026-11-28',fixtureOperationsEarliest='2026-10-29';
+const fixtureOperationsCalls=[];
+const fixtureQuizDualSchool='7945061a-1c24-4e9d-b2fb-8e623f738bdd';
+const fixtureQuizOnlySchool='abeb036a-431a-4f7b-a2e3-ea83c44110a8';
+const fixtureQuizOffSchool='944658aa-83eb-44df-aa50-781e07d3876a';
+const fixtureQuizNoGrantSchool='73788afb-cbc8-4e30-9a26-6a771e626888';
+const fixtureQuizSchools=[fixtureQuizDualSchool,fixtureQuizOnlySchool,fixtureQuizOffSchool,fixtureQuizNoGrantSchool];
+const fixtureQuizYear='22ae9cbb-1cee-4ef1-9240-0f758cf19753';
+const fixtureQuizClass='0bb3d1a8-e11d-4eb1-803d-4139f9945562';
+const fixtureQuizCourse='ca72df99-0bfb-47b9-8884-59f3de37bb50';
+const fixtureQuizArchived='ac62bf9b-c44f-4515-8e5c-22573c673c10';
+const fixtureQuizContext={courseTitle:'Fictional course science',courseState:'PUBLISHED',classLabel:'Fictional Quiz Class',section:'A',yearLabel:'Synthetic school year'};
+const fixtureQuizPapers=new Map(fixtureQuizSchools.slice(0,2).map(id=>[id,new Map()]));
+const fixtureQuizEvents=[];
 let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
 const instructorSchool = '8554818c-eb0d-41af-8c34-e89ed704ac82';
@@ -526,6 +546,16 @@ let memberLearningProgressMode = 'normal';
 let releaseLearningCompletion;
 const learningCompletionCalls = [];
 const learningCompletionSaved = new Map();
+let memberQuizMode = null, persistedMemberQuiz = null;
+const memberQuizReads = [], memberQuizAttempts = [];
+const syntheticQuizId = '7c1a54ee-304a-4129-b19e-000000000001';
+const syntheticQuizPaper = { quiz: { id: syntheticQuizId, title: 'Fixture single attempt', state: 'PUBLISHED', revision: 3 },
+  questions: [
+    { id: '7c1a54ee-304a-4129-b19e-000000000011', position: 1, prompt: '<b>Fixture question one</b>\nRead this line as text.',
+      choices: ['Choice one A', 'Choice one B'], correctIndex: 0, answerKey: 'must-not-expose-quiz-key' },
+    { id: '7c1a54ee-304a-4129-b19e-000000000012', position: 2, prompt: 'Fixture question two',
+      choices: ['Choice two A', 'Choice two B'], correctIndex: 0, answerKey: 'must-not-expose-quiz-key' },
+  ] };
 let memberLearningMode = null;
 const memberLearningCalls = [];
 const learningFixtureId = (n) => '3aac953d-f0d0-4d26-b7f4-' + String(n).padStart(12, '0');
@@ -675,6 +705,8 @@ const requestHandler = async (request, response) => {
     }
     return json(200,fixtureConferenceChanges);
   }
+  if(path.pathname==='/health/school-operations')return json(200,fixtureOperationsCalls);
+  if(path.pathname==='/health/staff-quiz-authoring')return json(200,fixtureQuizEvents);
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
@@ -787,6 +819,16 @@ const requestHandler = async (request, response) => {
     if (release && releaseLearningCompletion) { releaseLearningCompletion(); releaseLearningCompletion = undefined; }
     return json(200, { mode });
   }
+  if (path.pathname === '/health/member-quizzes') {
+    if (request.method === 'GET') return json(200, { reads: memberQuizReads, attempts: memberQuizAttempts,
+      persisted: persistedMemberQuiz ? 1 : 0 });
+    if (request.method !== 'POST') return json(405, {});
+    const { mode, reset } = JSON.parse(await read(request));
+    if (![null, 'on', 'lost', 'revoked'].includes(mode)) return json(400, {});
+    memberQuizMode = mode;
+    if (reset) { memberQuizReads.length = 0; memberQuizAttempts.length = 0; persistedMemberQuiz = null; }
+    return json(200, { mode });
+  }
   if (path.pathname === '/health/member-learning') {
     if (request.method === 'GET') return json(200, memberLearningCalls);
     if (request.method !== 'POST') return json(405, {});
@@ -820,6 +862,43 @@ const requestHandler = async (request, response) => {
       learningCompletionSaved.set(lessonId, { lessonId, completedOn: '2026-11-26' });
     if (memberLearningProgressMode === 'commit-lost') return json(503, {});
     return json(200, learningCompletionSaved.get(lessonId));
+  }
+  const fixtureMemberQuiz = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-learning\/(?:children\/([0-9a-f-]+)\/)?courses\/([0-9a-f-]+)\/(quiz-scores|quizzes)(?:\/([0-9a-f-]+)(?:\/(attempt|score))?)?$/);
+  if (fixtureMemberQuiz && memberQuizMode !== null) {
+    const [, tenant, child, course, view, quiz, leaf] = fixtureMemberQuiz;
+    const bearer = request.headers.authorization;
+    if (tenant !== school || memberQuizMode === 'revoked' ||
+        (child ? child !== fixtureStudentId || course !== learningFixtureId(1) || bearer !== 'Bearer ' + familyAccessToken
+          : course !== learningFixtureId(40) || bearer !== 'Bearer ' + studentToken)) return json(404, {});
+    if (child) {
+      if (request.method !== 'GET') return json(405, {});
+      if (view === 'quiz-scores' && !quiz) {
+        memberQuizReads.push('guardian-list');
+        return json(200, [{ id: syntheticQuizId, title: 'Fixture linked quiz', score: 2, total: 2 }]);
+      }
+      if (view === 'quizzes' && quiz === syntheticQuizId && leaf === 'score') {
+        memberQuizReads.push('guardian-score');
+        return json(200, { score: 2, total: 2, privateAnswerKey: 'must-not-expose-quiz-key' });
+      }
+      memberQuizReads.push('guardian-paper-request-disallowed');
+      return json(404, {});
+    }
+    if (view !== 'quizzes' || (quiz && quiz !== syntheticQuizId)) return json(404, {});
+    if (request.method === 'GET' && !quiz) { memberQuizReads.push('student-list'); return json(200, [syntheticQuizPaper.quiz]); }
+    if (request.method === 'GET' && !leaf) { memberQuizReads.push('student-paper'); return json(200, syntheticQuizPaper); }
+    if (leaf !== 'attempt') return json(404, {});
+    if (request.method === 'GET') { memberQuizReads.push('student-score');
+      return persistedMemberQuiz ? json(200, { score: 1, total: 2 }) : json(404, {}); }
+    if (request.method !== 'POST') return json(405, {});
+    const input = JSON.parse(await read(request));
+    memberQuizAttempts.push(input);
+    if (!/^[a-f0-9-]{36}$/.test(input.operationId) || JSON.stringify(input.answers) !== JSON.stringify([
+        { questionId: syntheticQuizPaper.questions[0].id, choiceIndex: 0 }, { questionId: syntheticQuizPaper.questions[1].id, choiceIndex: 1 },
+      ])) return json(400, {});
+    if (persistedMemberQuiz && JSON.stringify(input) !== JSON.stringify(persistedMemberQuiz)) return json(409, {});
+    const replay = !!persistedMemberQuiz;
+    persistedMemberQuiz = input;
+    return memberQuizMode === 'lost' ? json(503, {}) : json(replay ? 200 : 201, { score: 1, total: 2 });
   }
   const memberLearningRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-learning\/(capabilities|(?:children\/([0-9a-f-]+)\/)?courses(?:\/([0-9a-f-]+))?)$/);
   if (memberLearningRoute && memberLearningMode !== null) {
@@ -1577,7 +1656,32 @@ const requestHandler = async (request, response) => {
       return json(405,{});
     }
   }
+  const schoolOperationsApi=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/operations\/(capabilities|overview)$/);
+  if(schoolOperationsApi){
+    const [,tenant,operation]=schoolOperationsApi;
+    fixtureOperationsCalls.push({tenant,operation,day:path.searchParams.get('day')});
+    if(!fixtureOperationsTenants.slice(0,3).includes(tenant))return json(403,{});
+    response.setHeader('Cache-Control','no-store');
+    if(operation==='capabilities')return json(200,{enabled:true,schoolToday:fixtureOperationsToday,earliestAttendanceDay:fixtureOperationsEarliest,timezone:'Asia/Kolkata'});
+    const today=fixtureOperationsToday,earliest=fixtureOperationsEarliest,day=path.searchParams.get('day')??today;
+    if(day<earliest||day>today)return json(400,{});
+    const full=tenant===fixtureOperationsFull,limited=tenant===fixtureOperationsLimited;
+    return json(200,{schoolToday:today,earliestAttendanceDay:earliest,attendanceDay:day,timezone:'Asia/Kolkata',
+      learners:full?{rostered:110,placedToday:80}:null,
+      attendance:full?(day===today?{marked:6,present:3,late:1,absent:1,excused:1}:{marked:0,present:0,late:0,absent:0,excused:0}):null,
+      admissions:full||limited?{cases:0}:null,
+      libraryInventory:full?{publishedTitles:390,physicalCopies:500}:null,circulation:full?{openLoans:80,overdueToday:10}:null,
+      transport:full?{publishedRoutes:2}:null,hostel:full?{activeBeds:50}:null});
+  }
   if (path.pathname === '/api/v1/me/schools') return json(200, [
+    ...fixtureQuizSchools.map((id,i)=>({id,slug:'fictional-quiz-school-'+i,displayName:'Fictional Quiz School '+i,
+      permissions:[...(id===fixtureQuizOnlySchool?[]:['learning.courses.read']),
+        ...(id===fixtureQuizNoGrantSchool?[]:['learning.quizzes.manage'])],
+    })),
+
+    ...fixtureOperationsTenants.map((id,i)=>({id,slug:'fictional-operations-'+i,displayName:'Fictional Operations School '+i,
+      permissions:id===fixtureOperationsDenied?[]:['analytics.overview.read']})),
+
     ...fixtureConferenceStaffTenants.map((id,i)=>({id,slug:'fictional-staff-conferences-'+i,displayName:'Fictional Conference School '+i,
       permissions:i===1?['conferences.slots.manage','academics.read']:['conferences.slots.assigned']})),
 
@@ -1741,6 +1845,63 @@ const requestHandler = async (request, response) => {
       return json(200, copy);
     }
     return json(405, {});
+  }
+  const staffQuizAPI=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/(.*)$/);
+  if(staffQuizAPI&&fixtureQuizSchools.includes(staffQuizAPI[1])){
+    const [,tenant,tail]=staffQuizAPI;
+    const allowCourse=tenant!==fixtureQuizOnlySchool;
+    if(tail==='learning-capabilities')return allowCourse?json(200,{canRead:true,canManage:false}):json(403,{});
+    const courseMatch=tail.match(/^academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/(learning-options|learning-courses)(?:\/([0-9a-f-]+)(?:\/(quizzes)(?:\/([0-9a-f-]+|capabilities)(?:\/(questions|publication))?)?)?)?$/);
+    if(courseMatch){
+      const [,year,cls,resource,courseId,quizzes,id,op]=courseMatch;
+      if(year!==fixtureQuizYear||cls!==fixtureQuizClass)return json(404,{});
+      if(resource==='learning-options'){
+        const {classLabel,section,yearLabel}=fixtureQuizContext;
+        return allowCourse?json(200,{canManage:false,subjects:[],classLabel,section,yearLabel}):json(403,{});
+      }
+      if(![fixtureQuizCourse,fixtureQuizArchived].includes(courseId))return json(404,{});
+      if(!quizzes){
+        const course={id:courseId,subjectId:'f20876b9-1889-4cfb-ba77-5eebae1d7235',subjectLabel:'Science',
+          title:fixtureQuizContext.courseTitle,summary:'Fictional school lesson.',state:courseId===fixtureQuizArchived?'ARCHIVED':'PUBLISHED',revision:1};
+        return allowCourse?json(200,{course,lessons:[]}):json(403,{});
+      }
+      if(courseId===fixtureQuizArchived)return json(404,{});
+      const rows=fixtureQuizPapers.get(tenant);
+      if(!rows)return json(403,{});
+      response.setHeader('Cache-Control','no-store');
+      const method=request.method;
+      if(method==='GET'&&id==='capabilities'){fixtureQuizEvents.push({tenant,event:'capabilities'});return json(200,fixtureQuizContext);}
+      if(method==='GET'&&!id){
+        fixtureQuizEvents.push({tenant,event:'listed'});
+        const after=path.searchParams.get('after')??'';
+        return json(200,[...rows.values()].map(({quiz})=>quiz).filter(row=>row.id>after).sort((a,b)=>a.id.localeCompare(b.id))
+          .slice(0,Number(path.searchParams.get('limit')??30)));
+      }
+      if(method==='POST'&&!id){
+        const input=JSON.parse(await read(request));
+        const quiz={id:crypto.randomUUID(),title:input.title,state:'DRAFT',revision:0};
+        rows.set(quiz.id,{quiz,questions:[]});
+        fixtureQuizEvents.push({tenant,event:'created'});
+        return json(201,quiz);
+      }
+      const paper=rows.get(id);
+      if(!paper)return json(404,{});
+      if(method==='GET'&&!op){fixtureQuizEvents.push({tenant,event:'paper'});return json(200,paper);}
+      const {expectedRevision,...input}=JSON.parse(await read(request));
+      if(paper.quiz.revision!==expectedRevision||paper.quiz.state!=='DRAFT')return json(409,{});
+      if(method==='POST'&&op==='questions'){
+        paper.questions.push({...input,id:crypto.randomUUID(),position:paper.questions.length+1});
+        paper.quiz.revision++;
+        fixtureQuizEvents.push({tenant,event:'appended',expectedRevision});
+        return json(201,paper);
+      }
+      if(method==='PUT'&&op==='publication'&&paper.questions.length){
+        paper.quiz.state='PUBLISHED';paper.quiz.revision++;
+        fixtureQuizEvents.push({tenant,event:'published',expectedRevision});
+        return json(200,paper.quiz);
+      }
+      return json(405,{});
+    }
   }
   const staffLearningCap = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/learning-capabilities$/);
   if (staffLearningCap) {

@@ -2,6 +2,8 @@ import type {Metadata} from 'next';
 import Link from 'next/link';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
+import { staffQuizCourseContext } from '../../../../../lib/staff-quiz-api';
+import { QUIZZES_MANAGE, staffQuizPath } from '../../../../../lib/staff-quiz-contracts';
 import {staffLearningDetail} from '../../../../../lib/learning-staff-api';
 import {allowedLearningTransition,classLearningHref,learningDetailQuery,learningId,MAX_LESSONS,type LearningScope} from '../../../../../lib/learning-staff-contracts';
 import {HomeworkFrame} from '../../homework/frame';
@@ -24,11 +26,15 @@ export default async function StaffCourse({params,searchParams}: {
   const detail=await academicView(staffLearningDetail(token,scope,id.data));
   const {course,lessons}=detail;
   if(!canManage&&course.state!=='PUBLISHED')notFound();
+  const quizScope={...scope,courseId:course.id};
+  const canAuthorQuiz=course.state!=='ARCHIVED'&&school.permissions.includes(QUIZZES_MANAGE)&&
+    await staffQuizCourseContext(token,quizScope).then(()=>true).catch(()=>false);
   const audience=exactLearningAudience(options);
   const target=allowedLearningTransition(detail);
   const mayEdit=canManage&&course.state==='DRAFT';
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={course.title} caption={audience}>
     <Link href={classLearningHref(scope)} prefetch={false} className="text-link">Back to class courses</Link>
+    {canAuthorQuiz&&<p><a className="button secondary" href={staffQuizPath(quizScope)}>Author course quizzes</a></p>}
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="course-review">
       <h2 id="course-review">Exact course content</h2>
       <p><strong>Status:</strong> {course.state==='DRAFT'?'Private draft':course.state==='PUBLISHED'?'Published · lessons frozen':'Archived permanently'}</p>

@@ -1,0 +1,6 @@
+.question { margin: 0 0 1rem; padding: 1rem; min-inline-size: 0; border: 1px solid var(--line, #dce4ea); }
+.question label { display: block; margin: 0.5rem 0; overflow-wrap: anywhere; }
+.plain { white-space: pre-wrap; overflow-wrap: anywhere; }
+.review { padding-inline-start: 1.5rem; }
+.review h4 { margin: 0.75rem 0 0.25rem; }
+.review p { margin: 0.25rem 0 1rem; }

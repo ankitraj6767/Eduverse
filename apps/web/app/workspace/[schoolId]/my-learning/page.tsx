@@ -14,6 +14,7 @@ import { matchesLearningProgress } from '../../../../lib/member-learning-progres
 import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
 import { CourseCompletion, LessonCompletion } from './completion-view';
+import { MemberQuizEntry } from './quizzes/entry';
 import styles from './learning.module.css';
 
 export const metadata: Metadata = { title: 'School learning', robots: { index: false, follow: false } };
@@ -94,6 +95,7 @@ export default async function MemberLearning({ params, searchParams }: {
       <p className="eyebrow">{detail.course.subjectLabel}</p>
       <h2 id="learning-detail">{detail.course.title}</h2>
       <p className={styles.plain}>{detail.course.summary}</p>
+      <MemberQuizEntry school={school.id} token={token} course={detail.course.id} child={selected?.studentId} childAfter={childAfter} />
       <h3>Lessons</h3>
       {detail.lessons.length ? <CourseCompletion key={school.id + ':' + detail.course.id + ':' + (child ?? 'self')}
         initial={verifiedProgress} editable={view === 'self'} schoolId={school.id} courseId={detail.course.id}>

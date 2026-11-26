@@ -45,6 +45,7 @@ Copy `.env.example` to `.env.local` and configure valid values. The Keycloak con
 - **Recorded transport trips** opens from private transport. A verified student or a guardian who chooses an exactly linked child can select an explicit school-local date within the server’s date window. It shows the school’s recorded trip and rider mark, not live location or the current assigned stop.
 - **My boarding bed** is available when the school enables boarding for verified students and guardians. A guardian explicitly selects one linked child. The view shows the current building and room labels, bed code, and school-local allocation date only; it does not show addresses, roommates, roster information, or inventory.
 - **Parent–teacher conferences** is available to a verified guardian when enabled. Choose an exactly linked child, compare available times and your own active reservations, then explicitly confirm one reviewed booking or cancellation. Times are shown in the school’s time zone with offsets. No meeting links, notifications, or other families’ reservations are provided.
+- **Course quizzes** lets a verified student review every answer before one scored submission. A retry of the same ambiguous submission keeps the same operation and exact answers. Guardians may view only an exactly linked child’s published quiz score, never the paper or answers. No proctoring or external service is used.
 - **My school calendar** is read-only for active members and lists published school dates plus class-specific dates authorized by an exact assignment or linked placement. Choose an explicit school-local date range; attendance closures do not erase past records.
 - **My attendance** is read-only. A verified student or linked guardian selects an explicit school-local date range to see recorded marks, newest first. Unmarked days and private administrative reasons are omitted.
 - **Class homework** supports class-scoped reads and drafts for staff with homework permissions. Publishing or withdrawing a draft is separate and revision-checked. **My homework** shows published items for linked classes only. No notifications, file attachments or submissions.
@@ -69,3 +70,11 @@ On an existing student record, staff with student-read and hostel-allocation man
 ### Staff class conference slots
 
 At participating schools, educators can plan their own parent–teacher conference slots for an exact assigned class. The review verifies school-local offsets and a future same-day 10–60-minute interval. Upcoming unreserved slots can be explicitly cancelled; only conference managers can separately release an upcoming reservation from its reviewed current revision. The workspace does not display the reserving family, and does not send email, calendar invitations, or video links.
+
+### Private school operations overview
+
+An opt-in, read-only operations summary for authorized staff. Each module card appears only when its underlying access is available. An attendance date filter uses the school’s timezone and covers today plus the preceding 30 dates. Other cards show current totals; hidden sections are not counted as zero. The overview includes no individual records, drill-down links, exports or charts.
+
+### Staff formative quiz authoring
+
+Authorized staff can create a private quiz for an exact class course, append up to 50 ordered single-line questions with 2–6 distinct choices and one correct choice, and explicitly publish a reviewed nonempty revision. Publishing freezes the question paper and key. The teacher answer-key route requires independent quiz management and exact class access. These are formative activities only: no exams, report cards, timers, proctoring or external notifications.

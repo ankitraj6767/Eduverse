@@ -25,6 +25,8 @@ import { hostelInventoryCapabilities } from '../../../lib/hostel-inventory-api';
 import { HOSTEL_GRANTS, hostelPermissions } from '../../../lib/hostel-inventory-contracts';
 import { staffConferenceCapabilities } from '../../../lib/staff-conference-api';
 import { CONFERENCE_ASSIGNED, CONFERENCE_GRANTS, CONFERENCE_MANAGE } from '../../../lib/staff-conference-contracts';
+import { schoolOperationsEnabled } from '../../../lib/school-operations-api';
+import { OPERATIONS_READ } from '../../../lib/school-operations-contracts';
 import { ownStudent } from '../../../lib/student-homework-api';
 import { assignedClasses } from '../../../lib/assigned-class-api';
 import { linkedChildren } from '../../../lib/guardian-api';
@@ -90,6 +92,8 @@ export default async function Directory({ params, searchParams }: {
   const hasStaffConferences = CONFERENCE_GRANTS.some((grant) => school.permissions.includes(grant)) &&
     await staffConferenceCapabilities(token, school.id).then((caps) =>
       school.permissions.includes(CONFERENCE_ASSIGNED) || (caps.canPlanForOthers && school.permissions.includes(CONFERENCE_MANAGE))).catch(() => false);
+  const hasSchoolOperations = school.permissions.includes(OPERATIONS_READ) &&
+    await schoolOperationsEnabled(token, school.id).catch(() => false);
   const hasHomework = [HOMEWORK_READ, HOMEWORK_MANAGE].some((key) => school.permissions.includes(key));
   const hasMarks = [EXAMS_MANAGE, ...MARK_GRANTS].some((key) => school.permissions.includes(key));
   const hasStaffExams = [EXAMS_READ, EXAMS_MANAGE].some((key) => school.permissions.includes(key));
@@ -134,6 +138,7 @@ export default async function Directory({ params, searchParams }: {
         {hasTransportTrips && <a className="button secondary" href={base + '/transport-trips'}>Transport trips <span aria-hidden="true">→</span></a>}
         {hasHostelInventory && <a className="button secondary" href={base + '/hostel-inventory'}>Hostel inventory <span aria-hidden="true">→</span></a>}
         {hasStaffConferences && <a className="button secondary" href={base + '/conference-slots'}>Class conference slots <span aria-hidden="true">→</span></a>}
+        {hasSchoolOperations && <a className="button secondary" href={base + '/operations'}>School operations overview <span aria-hidden="true">→</span></a>}
         {hasTransportStaff && <a className="button secondary" href={base + '/transport-routes'}>Staff transport routes <span aria-hidden="true">→</span></a>}
         {hasStaffExams && <Link className="button secondary" href={base + '/exams'}>School exam calendar <span aria-hidden="true">→</span></Link>}
         {hasReportTemplates && <Link className="button secondary" href={base + '/report-card-templates'} prefetch={false}>Report card templates <span aria-hidden="true">→</span></Link>}
