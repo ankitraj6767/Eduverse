@@ -34,6 +34,19 @@ class ReportCardReleases {
         return response(reports.change(SchoolDirectory.subject(jwt),school,year,term,student,input));
     }
 
+    @GetMapping("/my-report-cards")
+    ResponseEntity<List<FamilyReportSummary>> listOwn(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
+        return response(reports.listReleased(SchoolDirectory.subject(jwt),school,null,limit,after));
+    }
+
+    @GetMapping("/my-report-cards/children/{child}")
+    ResponseEntity<List<FamilyReportSummary>> listChild(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @PathVariable UUID child,@RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,
+            @RequestParam(required=false) UUID after) {
+        return response(reports.listReleased(SchoolDirectory.subject(jwt),school,child,limit,after));
+    }
+
     @GetMapping("/academic-years/{year}/terms/{term}/my-report-card")
     ResponseEntity<FamilyReportCard> mine(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
             @PathVariable UUID year,@PathVariable UUID term) {
@@ -61,6 +74,7 @@ record FamilyExamMark(String examTitle,String subjectLabel,String status,java.ma
 record FamilyReportCard(long version,String studentName,String classLabel,String section,String termLabel,String templateLabel,
                         List<ReportTemplateSection> sections,List<FamilyExamMark> exams,List<DraftAttendance> attendance,
                         String teacherRemarks,String principalRemarks) {}
+record FamilyReportSummary(UUID cursor,UUID yearId,UUID termId,String termLabel,String templateLabel,long version) {}
 record CardReleaseIdentity(UUID studentId,UUID id,long revision,long releasedVersion) {}
 
 @Service
@@ -122,6 +136,54 @@ class ReportCardReleaseService {
             .param("action","reports.cards."+input.action().toLowerCase(Locale.ROOT))
             .param("card",card.id()).param("student",student).update();
         return new ReviewedReportCard(status(school,card.id()),snapshot);
+    }
+
+    @Transactional
+    List<FamilyReportSummary> listReleased(String actor,UUID school,UUID child,int limit,UUID after) {
+        schools.scope(school);
+        String relation=child==null?"student_account":"guardian_relationship";
+        String linkFilter=child==null?"":" and relation.student_id=:child";
+        var link=db.sql("""
+            select relation.student_id from
+            """+relation+"""
+             relation join school s on s.id=relation.school_id and s.active
+             join school_membership member on member.school_id=relation.school_id and member.subject=:actor and member.active
+             where relation.school_id=:school and relation.subject=:actor and relation.revoked_at is null
+            """+linkFilter).param("school",school).param("actor",actor);
+        if(child!=null) link.param("child",child);
+        UUID student=link.query(UUID.class).optional().orElseThrow(ReportCardReleaseService::notFound);
+        boolean attendance=moduleEnabled(school,"attendance");
+        boolean exams=moduleEnabled(school,"exams");
+        var sql="""
+            select card.id as cursor,card.year_id,card.term_id,revision.snapshot->>'termLabel' as term_label,
+                revision.snapshot->>'templateLabel' as template_label,revision.version
+            from school_report_card card
+            join school_report_card_review review on review.school_id=card.school_id and review.card_id=card.id
+            join school_report_card_revision revision on revision.school_id=card.school_id and revision.card_id=card.id
+                and revision.version=review.released_version
+            join school s on s.id=card.school_id and s.active
+            join school_membership member on member.school_id=card.school_id and member.subject=:actor and member.active
+            where card.school_id=:school and card.student_id=:student
+                and exists(select 1 from
+            """+relation+"""
+             link where link.school_id=card.school_id and link.student_id=card.student_id
+                    and link.subject=:actor and link.revoked_at is null)
+                and (:attendance or not jsonb_path_exists(revision.snapshot,'$.sections[*] ? (@.kind == "ATTENDANCE_SUMMARY")'))
+                and (:exams or not jsonb_path_exists(revision.snapshot,'$.sections[*] ? (@.kind == "EXAM_RESULTS")'))
+                and not exists (
+                    select 1 from jsonb_to_recordset(revision.snapshot->'exams') as selected("examId" uuid,"markVersion" bigint)
+                    where not exists (
+                        select 1 from exam_mark_delivery delivery
+                        join exam_session e on e.school_id=delivery.school_id and e.id=delivery.exam_id and e.state='PUBLISHED'
+                        where delivery.school_id=card.school_id and delivery.student_id=card.student_id
+                            and delivery.exam_id=selected."examId" and delivery.mark_version=selected."markVersion"
+                            and delivery.withdrawn_at is null))
+            """;
+        var query=db.sql(sql+(after==null?"":" and card.id>:after")+" order by card.id limit :limit")
+            .param("school",school).param("student",student).param("actor",actor).param("attendance",attendance)
+            .param("exams",exams).param("limit",limit);
+        if(after!=null) query.param("after",after);
+        return query.query(FamilyReportSummary.class).list();
     }
 
     @Transactional

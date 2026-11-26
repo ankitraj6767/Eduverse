@@ -1767,6 +1767,10 @@ class SchoolDirectoryTest {
         mvc.perform(get(report).with(own)).andExpect(status().isForbidden());
         String ownReport=school+"/academic-years/"+year+"/terms/"+term+"/my-report-card";
         String childReport=ownReport+"/children/"+student;
+        String listOwn=school+"/my-report-cards", listChild=listOwn+"/children/"+student;
+        mvc.perform(get(listOwn).with(own)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(get(listOwn).with(family)).andExpect(status().isNotFound());
+        mvc.perform(get(listChild).with(own)).andExpect(status().isNotFound());
         String review=report+"/review";
         mvc.perform(get(childReport).with(family)).andExpect(status().isNotFound());
         mvc.perform(get(review).with(admin)).andExpect(status().isOk()).andExpect(jsonPath("$.review.reviewRevision").value(0));
@@ -1786,6 +1790,15 @@ class SchoolDirectoryTest {
             .andExpect(jsonPath("$.exams[0].points").value(77.50)).andExpect(jsonPath("$.exams[0].examId").doesNotExist())
             .andExpect(jsonPath("$.studentId").doesNotExist());
         mvc.perform(get(ownReport).with(own)).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1));
+        String cardCursor=new com.fasterxml.jackson.databind.ObjectMapper().readTree(mvc.perform(get(listChild).with(family))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$[0].termId").value(term)).andExpect(jsonPath("$[0].termLabel").value("Term exams"))
+            .andExpect(jsonPath("$[0].studentName").doesNotExist()).andExpect(jsonPath("$[0].exams").doesNotExist())
+            .andReturn().getResponse().getContentAsString()).get(0).get("cursor").asText();
+        mvc.perform(get(listOwn).with(own)).andExpect(status().isOk()).andExpect(jsonPath("$[0].cursor").value(cardCursor));
+        mvc.perform(get(listChild).with(family).param("after",cardCursor)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(get(listChild.replace(student,UUID.randomUUID().toString())).with(family)).andExpect(status().isNotFound());
         mvc.perform(get(ownReport).with(family)).andExpect(status().isNotFound());
         mvc.perform(get(childReport.replace(student,UUID.randomUUID().toString())).with(family)).andExpect(status().isNotFound());
         mvc.perform(put(mark).with(entry).contentType(MediaType.APPLICATION_JSON)
@@ -1807,6 +1820,7 @@ class SchoolDirectoryTest {
             .content("{\"action\":\"WITHDRAW\",\"expectedRevision\":6,\"version\":1}")).andExpect(status().isOk())
             .andExpect(jsonPath("$.releasedVersion").value(2));
         mvc.perform(get(childReport).with(family)).andExpect(status().isNotFound());
+        mvc.perform(get(listChild).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
         mvc.perform(put(mark+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
             .content("{\"action\":\"WITHDRAW\",\"expectedRevision\":7,\"version\":2}")).andExpect(status().isOk());
         mvc.perform(get(familyResult).with(family)).andExpect(status().isNotFound());
@@ -1825,6 +1839,41 @@ class SchoolDirectoryTest {
         mvc.perform(put(report).with(admin).contentType(MediaType.APPLICATION_JSON).content(draft)).andExpect(status().isConflict());
         assertThat(app.queryForObject("select count(*) from exam_mark_version",Long.class)).isZero();
         assertThat(app.queryForObject("select count(*) from school_report_card_revision",Long.class)).isZero();
+        verifyReportCohorts(school,student,year,term,cls,admin,entry,family);
+    }
+
+    private void verifyReportCohorts(String school,String student,String year,String term,String cls,
+            org.springframework.test.web.servlet.request.RequestPostProcessor admin,
+            org.springframework.test.web.servlet.request.RequestPostProcessor entry,
+            org.springframework.test.web.servlet.request.RequestPostProcessor family) throws Exception {
+        String list=school+"/report-card-cohorts";
+        String roster=school+"/academic-years/"+year+"/terms/"+term+"/classes/"+cls+"/report-card-roster";
+        mvc.perform(get(list).with(family)).andExpect(status().isForbidden());
+        mvc.perform(get(roster).with(entry)).andExpect(status().isForbidden());
+        mvc.perform(get(list).with(admin).param("after","z".repeat(73))).andExpect(status().isBadRequest());
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var statement=c.createStatement()) {
+            statement.execute("insert into role_permission values ('"+B+"','c8641045-84e4-4e3e-84ce-ba45bfff5341','reports.cards.draft')");
+        }
+        try {
+            mvc.perform(get(list).with(entry)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].cursor").value(term+"~"+cls));
+            mvc.perform(get(list).with(entry).param("after",term+"~"+cls)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(get(roster).with(entry)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].studentId").value(student)).andExpect(jsonPath("$[0].studentNumber").doesNotExist());
+            mvc.perform(get(roster).with(entry).param("after",student)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(get(roster.replace(cls,UUID.randomUUID().toString())).with(entry)).andExpect(status().isNotFound());
+            mvc.perform(get(roster.replace(B.toString(),A.toString())).with(entry)).andExpect(status().isForbidden());
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var statement=c.createStatement()) {
+                statement.execute("delete from role_permission where school_id='"+B
+                    +"' and role_id='c8641045-84e4-4e3e-84ce-ba45bfff5341' and permission='reports.cards.draft'");
+            }
+        }
     }
 
     @Test

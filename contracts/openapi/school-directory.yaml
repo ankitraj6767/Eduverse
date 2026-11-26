@@ -2426,6 +2426,80 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/FamilyReportCard'}
         '404': {description: No visible record within the authorized scope}
+  /api/v1/schools/{school}/my-report-cards:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listOwnPublishedReportCards
+      description: Returns minimal published report metadata for the currently linked student account.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Authorized keyset page with private cache controls
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/FamilyReportSummary'}}
+        '404': {description: Required link or exact class scope not available}
+  /api/v1/schools/{school}/my-report-cards/children/{child}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: child, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listChildPublishedReportCards
+      description: Returns only published report metadata for the exact currently linked child.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Authorized keyset page with private cache controls
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/FamilyReportSummary'}}
+        '404': {description: Required link or exact class scope not available}
+  /api/v1/schools/{school}/report-card-cohorts:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listReportCardCohorts
+      description: Lists term and class combinations in exact staff drafting scope. Follow the opaque cursor without modification.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: after, schema: {type: string, minLength: 73, maxLength: 73}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Authorized keyset page with private cache controls
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/ReportCardCohort'}}
+        '404': {description: Required link or exact class scope not available}
+        '403': {description: Staff report drafting capability required}
+  /api/v1/schools/{school}/academic-years/{year}/terms/{term}/classes/{cls}/report-card-roster:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: term, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: cls, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listReportCardClassRoster
+      description: Lists student display names and IDs only for the verified drafting term and class.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Authorized keyset page with private cache controls
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/ReportCardRosterRow'}}
+        '404': {description: Required link or exact class scope not available}
+        '403': {description: Staff report drafting capability required}
 components:
   requestBodies:
     RoleMembership:
@@ -2878,6 +2952,34 @@ components:
         expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
         teacherRemarks: {type: [string, 'null'], maxLength: 1600}
         principalRemarks: {type: [string, 'null'], maxLength: 1600}
+    FamilyReportSummary:
+      type: object
+      required: [cursor, yearId, termId, termLabel, templateLabel, version]
+      properties:
+        cursor: {type: string, format: uuid}
+        yearId: {type: string, format: uuid}
+        termId: {type: string, format: uuid}
+        termLabel: {type: string}
+        templateLabel: {type: string}
+        version: {type: integer, minimum: 1, maximum: 9007199254740991}
+    ReportCardCohort:
+      type: object
+      required: [cursor, yearId, yearLabel, termId, termLabel, classId, classLabel, section]
+      properties:
+        cursor: {type: string, minLength: 73, maxLength: 73}
+        yearId: {type: string, format: uuid}
+        yearLabel: {type: string}
+        termId: {type: string, format: uuid}
+        termLabel: {type: string}
+        classId: {type: string, format: uuid}
+        classLabel: {type: string}
+        section: {type: string}
+    ReportCardRosterRow:
+      type: object
+      required: [studentId, studentName]
+      properties:
+        studentId: {type: string, format: uuid}
+        studentName: {type: string}
     ReportDraftContext:
       type: object
       required: [classId, classLabel, section, studentName, termLabel, startsOn, endsOn]
