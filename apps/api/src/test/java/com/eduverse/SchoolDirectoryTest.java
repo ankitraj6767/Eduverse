@@ -734,9 +734,9 @@ class SchoolDirectoryTest {
         }
         try {
             mvc.perform(get(base).with(admin)).andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].key").value("attendance"))
-                .andExpect(jsonPath("$[0].enabled").value(true))
-                .andExpect(jsonPath("$[0].revision").value(0));
+                .andExpect(jsonPath("$[?(@.key == 'attendance')].enabled").value(org.hamcrest.Matchers.contains(true)))
+                .andExpect(jsonPath("$[?(@.key == 'attendance')].revision").value(org.hamcrest.Matchers.contains(0)))
+                .andExpect(jsonPath("$[?(@.key == 'announcements')].enabled").value(org.hamcrest.Matchers.contains(false)));
             mvc.perform(get(marks).with(admin)).andExpect(status().isNotFound());
             mvc.perform(put(base+"/not-yet-supported").with(admin).contentType(MediaType.APPLICATION_JSON).content(off))
                 .andExpect(status().isNotFound());
@@ -752,8 +752,8 @@ class SchoolDirectoryTest {
             mvc.perform(get(base.replace(B.toString(),A.toString())).with(admin))
                 .andExpect(status().isForbidden());
             mvc.perform(get(base.replace(B.toString(),A.toString())).with(jwt().jwt(j->j.subject("writer"))))
-                .andExpect(status().isOk()).andExpect(jsonPath("$[0].enabled").value(true))
-                .andExpect(jsonPath("$[0].revision").value(0));
+                .andExpect(status().isOk()).andExpect(jsonPath("$[?(@.key == 'attendance')].enabled").value(org.hamcrest.Matchers.contains(true)))
+                .andExpect(jsonPath("$[?(@.key == 'attendance')].revision").value(org.hamcrest.Matchers.contains(0)));
             assertThat(app.update("update school_module_setting set enabled=true where school_id=?",B)).isZero();
             mvc.perform(put(base+"/attendance").with(admin).contentType(MediaType.APPLICATION_JSON).content(on))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2));
@@ -2455,6 +2455,98 @@ class SchoolDirectoryTest {
                 System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
                 var s=c.createStatement()) {
                 s.execute("delete from role_permission where school_id='"+A+"' and role_id='"+ROLE+"' and permission='audit.events.read'");
+            }
+        }
+    }
+
+    @Test
+    void inAppNoticesOnlyPublishToAnExactCurrentAudience() throws Exception {
+        var manager=jwt().jwt(j->j.subject("academics-manager"));
+        var staff=jwt().jwt(j->j.subject("announcement-teacher"));
+        var learner=jwt().jwt(j->j.subject("announcement-learner"));
+        var guardian=jwt().jwt(j->j.subject("announcement-guardian"));
+        var member=jwt().jwt(j->j.subject("announcement-member"));
+        String school="/api/v1/schools/"+B, notices=school+"/announcements", mine=school+"/my-announcements";
+        mvc.perform(get(notices).with(manager)).andExpect(status().isForbidden());
+        UUID year=UUID.randomUUID(), cls=UUID.randomUUID(), other=UUID.randomUUID(), student=UUID.randomUUID(), role=UUID.randomUUID();
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("""
+                insert into role_permission values ('%1$s','%2$s','announcements.manage'),('%1$s','%2$s','schools.modules.manage') on conflict do nothing;
+                insert into school_module_setting(school_id,module_key,enabled,revision) values ('%1$s','announcements',true,1);
+                insert into school_membership(school_id,subject) values
+                  ('%1$s','announcement-teacher'),('%1$s','announcement-learner'),('%1$s','announcement-guardian'),('%1$s','announcement-member');
+                insert into academic_year(school_id,id,label,starts_on,ends_on) values
+                  ('%1$s','%3$s','Synthetic notices year',current_date-5,current_date+90);
+                insert into academic_class(school_id,year_id,id,label,section) values
+                  ('%1$s','%3$s','%4$s','Synthetic notices class','A'),('%1$s','%3$s','%5$s','Synthetic unrelated class','B');
+                insert into school_role(school_id,id,label) values ('%1$s','%7$s','Synthetic Notice Author');
+                insert into role_permission values ('%1$s','%7$s','announcements.manage');
+                insert into membership_role values ('%1$s','announcement-teacher','%7$s');
+                insert into class_staff values ('%1$s','%3$s','%4$s','announcement-teacher',false);
+                insert into student(school_id,id,student_number,display_name) values ('%1$s','%6$s','ZZ-ANNOUNCEMENT-STUDENT','Synthetic Notice Learner');
+                insert into student_placement(school_id,year_id,student_id,class_id) values ('%1$s','%3$s','%6$s','%4$s');
+                insert into student_account(school_id,student_id,subject) values ('%1$s','%6$s','announcement-learner');
+                insert into guardian_relationship(school_id,student_id,subject) values ('%1$s','%6$s','announcement-guardian');
+                """.formatted(B,MANAGER,year,cls,other,student,role));
+        }
+        try {
+            String child=mine+"/children/"+student;
+            mvc.perform(get(mine+"/capabilities").with(member)).andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(true));
+            mvc.perform(get(notices+"/capabilities").with(staff)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.schoolWideManage").value(false));
+            String global="""
+                {"title":"Test term welcome","body":"Welcome to the synthetic school."}
+                """;
+            mvc.perform(post(notices).with(staff).contentType(MediaType.APPLICATION_JSON).content(global)).andExpect(status().isForbidden());
+            String published="""
+                {"state":"PUBLISHED","expectedRevision":0}
+                """;
+            String general=id(mvc.perform(post(notices).with(manager).contentType(MediaType.APPLICATION_JSON).content(global))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            mvc.perform(put(notices+"/"+general+"/publication").with(manager).contentType(MediaType.APPLICATION_JSON).content(published))
+                .andExpect(status().isOk());
+            String scoped="""
+                {"yearId":"%s","classId":"%s","title":"Synthetic class activity","body":"Bring a notebook."}
+                """.formatted(year,cls);
+            mvc.perform(post(notices).with(staff).contentType(MediaType.APPLICATION_JSON).content(scoped.replace(cls.toString(),other.toString())))
+                .andExpect(status().isForbidden());
+            String exact=id(mvc.perform(post(notices).with(staff).contentType(MediaType.APPLICATION_JSON).content(scoped))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            mvc.perform(get(notices+"/"+exact).with(staff)).andExpect(status().isNotFound());
+            mvc.perform(get(child).with(guardian)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+            String edit="""
+                {"title":"Private class notice","body":"Bring a blue notebook.","expectedRevision":0}
+                """;
+            mvc.perform(put(notices+"/"+exact+"/draft").with(staff).param("year",year.toString()).param("schoolClass",cls.toString())
+                .contentType(MediaType.APPLICATION_JSON).content(edit)).andExpect(status().isOk());
+            String publish=notices+"/"+exact+"/publication";
+            mvc.perform(put(publish).with(staff).param("year",year.toString()).param("schoolClass",cls.toString())
+                .contentType(MediaType.APPLICATION_JSON).content(published)).andExpect(status().isConflict());
+            mvc.perform(put(publish).with(staff).param("year",year.toString()).param("schoolClass",cls.toString())
+                .contentType(MediaType.APPLICATION_JSON).content(published.replace(":0",":1"))).andExpect(status().isOk());
+            mvc.perform(get(child).with(guardian)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.length()").value(2)).andExpect(jsonPath("$[0].classId").doesNotExist())
+                .andExpect(jsonPath("$[?(@.audience == 'CLASS')].body").value(org.hamcrest.Matchers.hasItem("Bring a blue notebook.")));
+            mvc.perform(get(mine).with(learner)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2));
+            mvc.perform(get(mine).with(guardian)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+            mvc.perform(get(mine).with(member)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+            mvc.perform(get(child.replace(student.toString(),UUID.randomUUID().toString())).with(guardian)).andExpect(status().isNotFound());
+            mvc.perform(get(mine.replace(B.toString(),A.toString())).with(learner)).andExpect(status().isForbidden());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("update guardian_relationship set revoked_at=now() where school_id='"+B+"' and subject='announcement-guardian'");
+            }
+            mvc.perform(get(child).with(guardian)).andExpect(status().isNotFound());
+            mvc.perform(put(publish).with(staff).param("year",year.toString()).param("schoolClass",cls.toString())
+                .contentType(MediaType.APPLICATION_JSON).content(published.replace("PUBLISHED","WITHDRAWN").replace(":0",":2")))
+                .andExpect(status().isOk());
+            mvc.perform(get(mine).with(learner)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("delete from school_module_setting where school_id='"+B+"' and module_key='announcements'");
+                sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission in ('announcements.manage','schools.modules.manage')");
             }
         }
     }
