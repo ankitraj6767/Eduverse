@@ -11,6 +11,8 @@ class _SchoolTools extends StatelessWidget {
     required this.fees,
     required this.studentHomework,
     required this.examinations,
+    required this.reportCards,
+    required this.linkedReportCards,
   });
   final SchoolMembership school;
   final VoidCallback students;
@@ -21,6 +23,8 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback fees;
   final VoidCallback studentHomework;
   final VoidCallback examinations;
+  final VoidCallback reportCards;
+  final VoidCallback linkedReportCards;
 
   @override
   Widget build(BuildContext context) {
@@ -86,6 +90,22 @@ class _SchoolTools extends StatelessWidget {
             'See the published schedule shared with your linked student or guardian account.',
         allowed: true,
         open: examinations,
+      ),
+      _tool(
+        icon: Icons.description_outlined,
+        label: 'My report cards',
+        description:
+            'Find released report cards for your linked student account.',
+        allowed: true,
+        open: reportCards,
+      ),
+      _tool(
+        icon: Icons.family_restroom_outlined,
+        label: 'Linked report cards',
+        description:
+            'Choose a linked child to view their released report cards.',
+        allowed: true,
+        open: linkedReportCards,
       ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);

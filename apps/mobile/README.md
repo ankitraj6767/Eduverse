@@ -249,6 +249,19 @@ show a school-provided grade label for scored marks when available. Nothing
 can be graded, changed, or downloaded; leaving, refreshing or locking clears
 prior results.
 
+### Released report cards
+
+**My report cards** verifies the student's own link. **Linked report cards**
+first shows a private chooser for the account's active linked children.
+The school-scoped lists are paged and include only term, template and released
+version metadata, not marks. On each detail read the app rechecks the exact
+link and current released version before requesting that selected term and
+student's report. Changed or withdrawn versions clear the view and require
+returning to the list. Reports preserve the school's configured section order,
+show exact decimal marks, and display remarks as plain text. Refresh, leaving
+the screen, or locking the workspace drops prior data; no editing, PDF,
+downloads, or internal identifiers are provided.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

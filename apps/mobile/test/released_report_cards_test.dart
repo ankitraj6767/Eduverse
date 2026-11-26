@@ -1,0 +1,457 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+import 'dart:ui' show Size;
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable;
+
+import 'my_children_test.dart'
+    show activeMember, otherMember, child, childrenPath;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _memberships = '/api/v1/me/schools';
+const _proof = '/api/v1/schools/$schoolId/my-student';
+const _cards = '/api/v1/schools/$schoolId/my-report-cards';
+const _year = '225b8523-8548-4c76-90d6-71bc1ac11cee';
+const _term = 'f4a4aef0-d8b7-4961-8c7e-000000000001';
+const _detail =
+    '/api/v1/schools/$schoolId/academic-years/$_year/terms/$_term/my-report-card';
+final _familyCards = '$_cards/children/${child(1)['studentId']}';
+final _familyDetail = '$_detail/children/${child(1)['studentId']}';
+const _remarks =
+    'Improve your diagrams. <em>Practice</em> https://example.test/just-text';
+
+Map<String, Object?> _summary(int i) => {
+  'cursor': '16227e9b-64bc-4802-8983-${i.toString().padLeft(12, '0')}',
+  'yearId': _year,
+  'termId': 'f4a4aef0-d8b7-4961-8c7e-${i.toString().padLeft(12, '0')}',
+  'termLabel': 'Synthetic term $i',
+  'templateLabel': 'Progress report',
+  'version': 7,
+};
+
+final _card = {
+  'version': 7,
+  'studentName': 'Synthetic learner',
+  'classLabel': 'Primary',
+  'section': 'C',
+  'termLabel': 'Synthetic term 1',
+  'templateLabel': 'Progress report',
+  'sections': [
+    {'kind': 'TEACHER_REMARKS', 'heading': 'Learning reflections'},
+    {'kind': 'EXAM_RESULTS', 'heading': 'Assessment details'},
+    {'kind': 'ATTENDANCE_SUMMARY', 'heading': 'School attendance'},
+    {'kind': 'PRINCIPAL_REMARKS', 'heading': 'Principal notes'},
+  ],
+  'exams': [
+    {
+      'examTitle': 'Graph project',
+      'subjectLabel': 'Mathematics',
+      'status': 'SCORED',
+      'points': 9.09,
+      'maximumPoints': 10.5,
+      'gradeLabel': 'A',
+    },
+    {
+      'examTitle': 'Reading quiz',
+      'subjectLabel': 'Language',
+      'status': 'EXEMPT',
+      'points': null,
+      'maximumPoints': 20,
+      'gradeLabel': null,
+    },
+  ],
+  'attendance': [
+    {'status': 'PRESENT', 'recordedDays': 12},
+    {'status': 'EXCUSED', 'recordedDays': 1},
+  ],
+  'teacherRemarks': _remarks,
+  'principalRemarks': null,
+};
+
+class _WireAdapter extends DirectoryAdapter {
+  _WireAdapter(super.reply);
+  String wire = jsonEncode(_card);
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    if (options.path != _detail) return super.fetch(options, data, cancel);
+    requests.add(options);
+    return ResponseBody.fromString(
+      wire,
+      200,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+      },
+    );
+  }
+}
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(activeMember);
+  final other = SchoolMembership.fromJson(otherMember);
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn() async {
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<void> tapInList(
+    WidgetTester tester,
+    String text, [
+    double step = 100,
+  ]) async {
+    final entry = find.text(text).hitTestable();
+    await tester.scrollUntilVisible(
+      entry,
+      step,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> mount(WidgetTester tester, DirectoryAdapter adapter) async {
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+  }
+
+  (int, Object?) standard(RequestOptions r) => switch (r.path) {
+    _memberships => (200, [activeMember]),
+    _proof => (200, {'displayName': 'Synthetic learner'}),
+    childrenPath => (200, [child(1), child(2)]),
+    _cards => (200, [_summary(1)]),
+    _detail => (200, _card),
+    _ when r.path == _familyCards => (200, [_summary(1)]),
+    _ when r.path == _familyDetail => (200, _card),
+    _ => (404, null),
+  };
+
+  test(
+    'own details recheck exact cursor and return precise marks in template order',
+    () async {
+      final adapter = DirectoryAdapter(standard);
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final item = (await directory.releasedReportCards(school)).cards.single;
+      final card = (await directory.releasedReportCard(school, item))!;
+      expect(card.version, 7);
+      expect(card.sections.first.kind, ReleasedReportSectionKind.teacher);
+      expect(card.exams.first.points, '9.09');
+      expect(card.exams.first.maximumPoints, '10.50');
+      expect(card.exams.last.status, ExamResultStatus.exempt);
+      expect(card.exams.last.points, isNull);
+      expect(card.attendance.first.recordedDays, 12);
+      expect(card.principalRemarks, isNull);
+      expect(adapter.requests.map((r) => r.path), [
+        _proof,
+        _cards,
+        _proof,
+        _cards,
+        _detail,
+      ]);
+      for (final request in adapter.requests) {
+        expect(request.method, 'GET');
+        expect(request.headers['Authorization'], 'Bearer access-initial');
+        expect(request.headers['Cache-Control'], 'no-store');
+        expect(request.followRedirects, isFalse);
+        expect(request.data, isNull);
+      }
+    },
+  );
+
+  test(
+    'guardian paging uses exact authorized child and source comparison before read',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _familyCards
+            ? r.queryParameters['after'] == null
+                  ? (200, List.generate(50, (i) => _summary(i + 1)))
+                  : (200, [_summary(51)])
+            : (r.path.endsWith('/reports-disabled') ||
+                  r.path.contains('/terms/'))
+            ? (404, null)
+            : standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final linked = (await directory.reportCardChildren(
+        school,
+      )).children.first;
+      final first = await directory.releasedReportCards(school, child: linked);
+      final second = await directory.releasedReportCards(
+        school,
+        child: linked,
+        after: first.next,
+      );
+      expect(second.cards.single.termLabel, 'Synthetic term 51');
+      expect(
+        await directory.releasedReportCard(
+          school,
+          second.cards.single,
+          child: linked,
+        ),
+        isNull,
+      );
+      expect(
+        adapter.requests[4].queryParameters['after'],
+        _summary(50)['cursor'],
+      );
+      expect(
+        adapter.requests[6].queryParameters['after'],
+        _summary(50)['cursor'],
+      );
+      expect(
+        adapter.requests.last.path,
+        contains(
+          '/terms/${_summary(51)['termId']}/my-report-card/children/${child(1)['studentId']}',
+        ),
+      );
+      expect(
+        adapter.requests.every((r) => r.path != _proof && r.path != _cards),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'list and detail are fail closed for revoked links, cross-child and stale versions',
+    () async {
+      var unlinked = false;
+      var version = 7;
+      var detailVersion = 7;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          childrenPath when unlinked => (200, [child(2)]),
+          _ when r.path == _familyCards => (
+            200,
+            [
+              {..._summary(1), 'version': version},
+            ],
+          ),
+          _ when r.path == _familyDetail => (
+            200,
+            {..._card, 'version': detailVersion},
+          ),
+          _ => standard(r),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final linked = (await directory.reportCardChildren(school)).children;
+      final item = (await directory.releasedReportCards(
+        school,
+        child: linked.first,
+      )).cards.single;
+      final denied = failure(DirectoryFailureKind.forbidden);
+      await expectLater(
+        directory.releasedReportCard(school, item, child: linked.last),
+        denied,
+      );
+      await expectLater(
+        directory.releasedReportCard(other, item, child: linked.first),
+        denied,
+      );
+      await expectLater(directory.releasedReportCard(school, item), denied);
+      version = 8;
+      expect(
+        await directory.releasedReportCard(school, item, child: linked.first),
+        isNull,
+      );
+      expect(adapter.requests.where((r) => r.path == _familyDetail), isEmpty);
+      version = 7;
+      detailVersion = 8;
+      expect(
+        await directory.releasedReportCard(school, item, child: linked.first),
+        isNull,
+      );
+      unlinked = true;
+      await expectLater(
+        directory.releasedReportCard(school, item, child: linked.first),
+        denied,
+      );
+      expect(adapter.requests.last.path, childrenPath);
+      session.suspendProtectedReads();
+      final count = adapter.requests.length;
+      await expectLater(
+        directory.releasedReportCard(school, item, child: linked.first),
+        denied,
+      );
+      expect(adapter.requests, hasLength(count));
+    },
+  );
+
+  test(
+    'malformed section disclosures and unrepresentable wire decimals are rejected',
+    () async {
+      final adapter = _WireAdapter(standard);
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final item = (await directory.releasedReportCards(school)).cards.single;
+      for (final wire in [
+        jsonEncode(_card).replaceFirst('9.09', '9.09000000000000000001'),
+        jsonEncode({
+          ..._card,
+          'attendance': [
+            {'status': 'EXCUSED', 'recordedDays': 0},
+          ],
+        }),
+        jsonEncode({
+          ..._card,
+          'sections': [
+            {'kind': 'TEACHER_REMARKS', 'heading': 'Only remarks'},
+          ],
+        }),
+        jsonEncode({..._card, 'templateLabel': 'Unexpected'}),
+      ]) {
+        adapter.wire = wire;
+        await expectLater(
+          directory.releasedReportCard(school, item),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'linked path exposes names only in chooser and marks only in detail',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 670);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final adapter = DirectoryAdapter(standard);
+      await mount(tester, adapter);
+      expect(adapter.requests.where((r) => r.path == childrenPath), isEmpty);
+      expect(find.text('Linked child 1'), findsNothing);
+      await tapInList(tester, 'Linked report cards');
+      expect(find.text('Linked child 1'), findsOneWidget);
+      await tapInList(tester, 'Linked child 1');
+      expect(find.text('Synthetic term 1'), findsOneWidget);
+      expect(find.text('Graph project'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _familyDetail), isEmpty);
+      await tapInList(tester, 'Synthetic term 1');
+      final remarks = find.text(_remarks).hitTestable();
+      await tester.scrollUntilVisible(remarks, 125);
+      expect(find.text('Learning reflections'), findsOneWidget);
+      final grade = find.text('Grade: A').hitTestable();
+      await tester.scrollUntilVisible(grade, 125);
+      expect(find.text('Points: 9.09 out of 10.50'), findsOneWidget);
+      expect(find.text(child(1)['studentId']!), findsNothing);
+      expect(find.text('Download'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'withdrawing report clears details; student-proof denial is distinct',
+    (tester) async {
+      var withdraw = false;
+      var denied = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _proof when denied => (404, null),
+          _detail when withdraw => (404, null),
+          _ => standard(r),
+        },
+      );
+      await mount(tester, adapter);
+      await tapInList(tester, 'My report cards');
+      await tapInList(tester, 'Synthetic term 1');
+      expect(find.text('Learning reflections'), findsOneWidget);
+      withdraw = true;
+      await tapInList(tester, 'Refresh report card');
+      expect(find.text('Released report card not available'), findsOneWidget);
+      expect(find.text('Learning reflections'), findsNothing);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      denied = true;
+      await tapInList(tester, 'Synthetic term 1');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Released report card not available'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'privacy lock cancels pending details and never restores the report',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _detail ? pending.future : standard(r),
+      );
+      await mount(tester, adapter);
+      await tapInList(tester, 'My report cards');
+      final selection = find.text('Synthetic term 1').hitTestable();
+      await tester.scrollUntilVisible(selection, 120);
+      await tester.tap(selection);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 70));
+      final request = adapter.requests.last;
+      expect(request.path, _detail);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(request.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, _card));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Learning reflections'), findsNothing);
+      expect(find.text(_remarks), findsNothing);
+    },
+  );
+
+  testWidgets('no guardian links means no discovery or detail request', (
+    tester,
+  ) async {
+    final adapter = DirectoryAdapter(
+      (r) => r.path == childrenPath ? (200, []) : standard(r),
+    );
+    await mount(tester, adapter);
+    await tapInList(tester, 'Linked report cards');
+    expect(
+      find.text('No active children are linked to your account.'),
+      findsOneWidget,
+    );
+    expect(adapter.requests.map((r) => r.path), [_memberships, childrenPath]);
+  });
+}

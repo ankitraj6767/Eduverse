@@ -17,6 +17,7 @@ part 'guardian_exam_results.dart';
 part 'linked_children.dart';
 part 'personal_exam_results.dart';
 part 'personal_exams.dart';
+part 'released_report_cards.dart';
 part 'school_invitation.dart';
 part 'student_homework.dart';
 part 'student_homework_feedback.dart';
@@ -254,6 +255,7 @@ class SchoolDirectory {
   final Object _placementsAuthority = Object();
   final Object _ownHomeworkAuthority = Object();
   final Object _personalExamAuthority = Object();
+  final Object _reportsAuthority = Object();
   final Dio _dio;
   final WorkspaceSession _session;
   static const pageSize = 50;

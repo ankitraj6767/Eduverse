@@ -70,13 +70,17 @@ ReleasedExamResult _parseReleasedExamResult(Object? wire) {
   if (version is! int || version < 1 || version > 9007199254740991) {
     throw _invalid;
   }
-  final status = switch (data['status']) {
-    'SCORED' => ExamResultStatus.scored,
-    'ABSENT' => ExamResultStatus.absent,
-    'EXEMPT' => ExamResultStatus.exempt,
-    _ => throw _invalid,
-  };
+  final mark = _parseExamMarkFields(data, _examFieldTokens(wire));
+  return ReleasedExamResult._(
+    version,
+    mark.status,
+    mark.points,
+    mark.maximum,
+    mark.grade,
+  );
+}
 
+Map<String, String> _examFieldTokens(String wire) {
   // jsonDecode already validated the JSON structure. Scan only top-level
   // field tokens, ignoring quoted text and nested members, for exact operands.
   final tokens = _resultJsonToken.allMatches(wire).map((m) => m[0]!).toList();
@@ -97,6 +101,27 @@ ReleasedExamResult _parseReleasedExamResult(Object? wire) {
       fields[key] = tokens[i + 2];
     }
   }
+  return fields;
+}
+
+typedef _ExactExamMark = ({
+  ExamResultStatus status,
+  int? points,
+  int maximum,
+  String? grade,
+});
+
+_ExactExamMark _parseExamMarkFields(
+  Map<String, Object?> data,
+  Map<String, String> fields,
+) {
+  final status = switch (data['status']) {
+    'SCORED' => ExamResultStatus.scored,
+    'ABSENT' => ExamResultStatus.absent,
+    'EXEMPT' => ExamResultStatus.exempt,
+    _ => throw _invalid,
+  };
+
   final maximum = _exactHundredths(fields['maximumPoints']);
   if (maximum < 1) throw _invalid;
   if (status == ExamResultStatus.scored) {
@@ -107,16 +132,15 @@ ReleasedExamResult _parseReleasedExamResult(Object? wire) {
         (grade is! String || grade.trim().isEmpty || grade.length > 24)) {
       throw _invalid;
     }
-    return ReleasedExamResult._(
-      version,
-      status,
-      points,
-      maximum,
-      grade as String?,
+    return (
+      status: status,
+      points: points,
+      maximum: maximum,
+      grade: grade as String?,
     );
   }
   if (data['points'] != null || data['gradeLabel'] != null) throw _invalid;
-  return ReleasedExamResult._(version, status, null, maximum, null);
+  return (status: status, points: null, maximum: maximum, grade: null);
 }
 
 extension PersonalExamResultsDirectory on SchoolDirectory {

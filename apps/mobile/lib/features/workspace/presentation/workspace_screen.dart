@@ -20,6 +20,7 @@ part 'my_children_view.dart';
 part 'paged_students.dart';
 part 'personal_exam_result_view.dart';
 part 'personal_exams_view.dart';
+part 'released_report_cards_view.dart';
 part 'school_invite_form.dart';
 part 'student_homework_feedback_view.dart';
 part 'student_homework_view.dart';
@@ -35,6 +36,8 @@ enum _WorkspaceArea {
   fees,
   studentHomework,
   personalExams,
+  reportCards,
+  linkedReportCards,
 }
 
 class WorkspaceScreen extends ConsumerWidget {
@@ -111,6 +114,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   AdmissionCaseLink? _admission;
   FeePlanLink? _feePlan;
   ExamResultSelection? _examResult;
+  ReportCardChild? _reportChild;
+  ReportCardSelection? _reportCard;
   GuardianExamSelection? _guardianExam;
   GuardianExamChildSelection? _guardianExamChild;
   FamilyAccess? _familyExams;
@@ -184,6 +189,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _showInvite = false;
         // A sent request may have succeeded even when the form was left.
         _load();
+      } else if (_reportCard != null) {
+        _reportCard = null;
+      } else if (_reportChild != null) {
+        _reportChild = null;
       } else if (_guardianExamChild != null) {
         _guardianExamChild = null;
       } else if (_guardianExam != null) {
@@ -314,6 +323,14 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.fees => _feesPage(school),
                 _WorkspaceArea.studentHomework => _studentHomeworkPage(school),
                 _WorkspaceArea.personalExams => _personalExaminations(school),
+                _WorkspaceArea.reportCards => _reportCardsPage(
+                  school,
+                  guardian: false,
+                ),
+                _WorkspaceArea.linkedReportCards => _reportCardsPage(
+                  school,
+                  guardian: true,
+                ),
                 null => _SchoolTools(
                   school: school,
                   students: () =>
@@ -331,9 +348,43 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.studentHomework),
                   examinations: () =>
                       setState(() => _area = _WorkspaceArea.personalExams),
+                  reportCards: () =>
+                      setState(() => _area = _WorkspaceArea.reportCards),
+                  linkedReportCards: () =>
+                      setState(() => _area = _WorkspaceArea.linkedReportCards),
                 ),
               },
       ),
+    );
+  }
+
+  Widget _reportCardsPage(SchoolMembership school, {required bool guardian}) {
+    final child = _reportChild;
+    final current = _reportCard;
+    if (guardian && child == null) {
+      return _ReportCardChildrenView(
+        key: ValueKey(('report-children', school.id)),
+        school: school,
+        runtime: widget.runtime,
+        select: (child) => setState(() => _reportChild = child),
+      );
+    }
+    if (current != null) {
+      return _ReleasedReportCardView(
+        key: ObjectKey(current),
+        school: school,
+        runtime: widget.runtime,
+        child: child,
+        selection: current,
+        backToList: () => setState(() => _reportCard = null),
+      );
+    }
+    return _ReleasedReportCardsView(
+      key: ValueKey(('report-cards', school.id, child)),
+      school: school,
+      runtime: widget.runtime,
+      child: child,
+      select: (card) => setState(() => _reportCard = card),
     );
   }
 
