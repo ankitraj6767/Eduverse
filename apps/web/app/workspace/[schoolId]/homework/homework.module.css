@@ -1,0 +1,23 @@
+.layout { display:grid; gap:1.25rem; min-width:0; }
+.panel { min-width:0; overflow-wrap:anywhere; }
+.items { display:grid; gap:1rem; list-style:none; margin:1rem 0; padding:0; }
+.item { border:1px solid var(--line); border-radius:1rem; padding:1rem; display:grid; gap:.55rem; }
+.item h3,.item p,.form h2 { margin:0; }
+.instructions { white-space:pre-wrap; overflow-wrap:anywhere; }
+.form { display:grid; gap:.75rem; min-width:0; }
+.form label:not(:has(input[type=checkbox])) { display:grid; gap:.3rem; min-width:0; }
+.form input:not([type=checkbox]),.form textarea,.form select {
+  color:inherit; font:inherit; width:100%; min-width:0; border:1px solid var(--line);
+  border-radius:.6rem; padding:.65rem; background:var(--paper,white);
+}
+.form textarea { min-height:7rem; resize:vertical; }
+.form .buttons { display:flex; flex-wrap:wrap; gap:.5rem; }
+.inlineActions { display:flex; flex-wrap:wrap; gap:.5rem; }
+.publication { display:grid; gap:.6rem; padding-top:.55rem; border-top:1px solid var(--line); }
+.status { font-weight:650; }
+@media(prefers-color-scheme:dark) {
+  .form input:not([type=checkbox]),.form textarea,.form select { background:var(--paper,#151827); }
+}
+@media(min-width:980px) {
+  .columns { grid-template-columns:minmax(0,1.5fr) minmax(0,1fr); align-items:start; }
+}

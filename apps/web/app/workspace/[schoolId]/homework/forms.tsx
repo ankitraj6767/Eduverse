@@ -1,0 +1,80 @@
+'use client';
+
+import { useActionState, useState, useSyncExternalStore } from 'react';
+import type { z } from 'zod';
+import type { homeworkOptionsSchema, HomeworkScope } from '../../../../lib/homework-contracts';
+import { saveHomeworkDraft, setHomeworkPublication, type HomeworkState } from './actions';
+import styles from './homework.module.css';
+
+const subscribe = () => () => {};
+const client = () => true;
+const server = () => false;
+
+function Message({ state }: { state: HomeworkState }) {
+  return state.message ? <p role={state.kind === 'success' ? 'status' : 'alert'}
+    className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p> : null;
+}
+
+export function DraftForm({ scope, terms, subjects }: Pick<z.output<typeof homeworkOptionsSchema>, 'terms' | 'subjects'> & { scope: HomeworkScope }) {
+  const ready = useSyncExternalStore(subscribe, client, server);
+  const [termId, setTermId] = useState('');
+  const [generation, setGeneration] = useState(0);
+  const [state, action, pending] = useActionState<HomeworkState, FormData>(async (_previous, form) => {
+    const result = await saveHomeworkDraft(scope, form);
+    if (result.kind === 'success') { setTermId(''); setGeneration((value) => value + 1); }
+    return result;
+  }, { kind: 'idle' });
+  const term = terms.find(({ id }) => id === termId);
+  const blocked = !ready || pending;
+  return <section className={'panel ' + styles.panel} aria-labelledby="draft-homework">
+    <h2 id="draft-homework">New homework draft</h2>
+    <p className="hint">Write class-wide instructions only. Do not include student names, grades, or private information.</p>
+    {!terms.length || !subjects.length ? <p className="hint">Add at least one term and subject in the school’s curriculum before drafting homework.</p> :
+      <form key={generation} action={action} className={styles.form} onReset={(event) => event.preventDefault()} aria-labelledby="draft-homework">
+        <label>Term<select required name="termId" value={termId} onChange={(event) => setTermId(event.target.value)} disabled={blocked}>
+          <option value="">Choose term</option>
+          {terms.map((row) => <option key={row.id} value={row.id}>{row.label} ({row.startsOn} to {row.endsOn})</option>)}
+        </select></label>
+        <label>Subject<select required name="subjectId" defaultValue="" disabled={blocked}>
+          <option value="">Choose subject</option>
+          {subjects.map((row) => <option key={row.id} value={row.id}>{row.code} · {row.label}</option>)}
+        </select></label>
+        <label>Title<input required name="title" maxLength={140} disabled={blocked} /></label>
+        <label>Instructions<textarea required name="instructions" maxLength={4000} disabled={blocked} /></label>
+        <label>Due date<input required name="dueOn" type="date" min={term?.startsOn} max={term?.endsOn}
+          aria-describedby="homework-date-help" disabled={blocked || !term} /></label>
+        <p id="homework-date-help" className="hint">{term ? 'Choose a date from ' + term.startsOn + ' to ' + term.endsOn + '.' : 'Select a term for its available dates.'}</p>
+        <div className={styles.buttons}><button className="button" disabled={blocked || !term}>{pending ? 'Saving…' : 'Save draft'}</button></div>
+      </form>}
+    <Message state={state} />
+  </section>;
+}
+
+export function PublicationForm({ scope, item }: {
+  scope: HomeworkScope; item: { id: string; title: string; published: boolean; revision: number };
+}) {
+  const ready = useSyncExternalStore(subscribe, client, server);
+  const [state, action, pending] = useActionState<HomeworkState, FormData>(
+    (_previous, form) => setHomeworkPublication(scope, item.id, form), { kind: 'idle' },
+  );
+  const published = state.saved?.published ?? item.published;
+  const revision = state.saved?.revision ?? item.revision;
+  const blocked = !ready || pending || state.kind === 'conflict';
+  return <div className={styles.publication}>
+    <p className={styles.status}>{published ? 'Published' : 'Draft'}</p>
+    <form key={revision} action={action} className={styles.form} aria-label={'Publication for ' + item.title}>
+      <input type="hidden" name="expectedRevision" value={revision} />
+      <input type="hidden" name="published" value={String(!published)} />
+      <label className="role-checkbox"><input type="checkbox" required name="confirm" disabled={blocked} />
+        {published ? 'I confirm withdrawing this from the family portal.' : 'I confirm sharing this with linked families.'}
+      </label>
+      <div className={styles.buttons}>
+        <button className="button secondary" type="submit" disabled={blocked}>
+          {pending ? 'Saving…' : published ? 'Withdraw homework' : 'Publish homework'}
+        </button>
+        {state.kind === 'conflict' && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload homework</button>}
+      </div>
+    </form>
+    <Message state={state} />
+  </div>;
+}

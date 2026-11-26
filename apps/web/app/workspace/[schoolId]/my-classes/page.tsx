@@ -6,6 +6,8 @@ import { assignedClasses } from '../../../../lib/assigned-class-api';
 import { attendanceDateSchema, attendanceStatusLabels } from '../../../../lib/attendance-contracts';
 import { sessionToken } from '../../../../lib/auth';
 import { cursorSchema, schoolIdSchema } from '../../../../lib/contracts';
+import { HOMEWORK_MANAGE, HOMEWORK_READ, homeworkUrl } from '../../../../lib/homework-contracts';
+import homeworkStyles from '../homework/homework.module.css';
 import { EduverseMark } from '../../../mark';
 import { AssignedMarkForm } from './mark-form';
 
@@ -64,8 +66,11 @@ export default async function MyClasses({ params, searchParams }: {
         <h2 id="assigned-classes">Assigned classes</h2>
         {assignments.length ? <ul className="academic-list">{assignments.map((item) => <li key={item.yearId + ':' + item.classId}>
           <div><strong>{item.label} · {item.section}</strong><p className="hint">{item.yearLabel}</p></div>
-          <Link className="button secondary" aria-label={'View ' + item.label + ' section ' + item.section + ' for ' + item.yearLabel}
+          <div className={homeworkStyles.inlineActions}><Link className="button secondary" aria-label={'View ' + item.label + ' section ' + item.section + ' for ' + item.yearLabel}
             href={classUrl(item.yearId, item.classId)} prefetch={false}>View class</Link>
+          {[HOMEWORK_READ, HOMEWORK_MANAGE].some((key) => school.permissions.includes(key)) &&
+            <Link className="button secondary" href={homeworkUrl({ schoolId: school.id, yearId: item.yearId, classId: item.classId })}
+              aria-label={'Open homework for ' + item.label + ' section ' + item.section} prefetch={false}>Homework</Link>}</div>
         </li>)}</ul> : <p className="hint">No classes are assigned to your account in this school.</p>}
       </section>}
       {group && <nav className="workspace-tools" aria-label="Assigned class tools"><Link className="button secondary"

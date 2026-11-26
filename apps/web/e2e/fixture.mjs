@@ -22,6 +22,20 @@ const instructorClasses = [
   label, section: 'A', attendanceAvailable, canMarkAttendance,
 }));
 const instructorCalls = [];
+const homeworkReader = 'c39b7dea-600e-4094-93e4-1be402f6bba9';
+const homeworkRead = 'academics.assignments.read';
+const homeworkManage = 'academics.assignments.manage';
+const homeworkTerm = { id: '09f89d00-680d-4c44-833c-731258061060', label: 'Homework Term', startsOn: '2025-07-01', endsOn: '2025-09-30' };
+const homeworkSubject = { id: 'a1a3fed4-4ca2-4d02-a147-68e517d67f5a', code: 'MAT', label: 'Homework Mathematics' };
+const homeworkRecords = ['Reader published work', 'Hidden reader-tenant draft'].map((title, index) => ({
+  schoolId: homeworkReader, yearId: instructorYear, classId: instructorClasses[0].classId, id: crypto.randomUUID(), title,
+  instructions: 'Fixture reading instructions.', termId: homeworkTerm.id, subjectId: homeworkSubject.id, subjectLabel: homeworkSubject.label,
+  dueOn: '2025-08-01', published: index === 0, revision: index === 0 ? 1 : 0,
+}));
+homeworkRecords.push(...Array.from({length:31}, (_, i) => ({
+  ...homeworkRecords[0], classId: instructorClasses[1].classId, id: '0200f8f2-3d24-486b-9c4a-' + String(i+1).padStart(12,'0'),
+  title: 'Reader page exercise ' + String(i+1).padStart(2,'0'),
+})));
 const instructorTerm = {id: '49a2ba43-f560-472a-a6e3-87d6c9e1cb29', label: 'Assigned Term', startsOn: '2025-07-01', endsOn: '2025-09-30'};
 const instructorPeriod = {id: 'f8dc08d3-1d27-4225-8dac-0dbdddc981ab', subjectId: '1ffda674-a297-42ef-b19d-3493b046eb82',
   subjectCode: 'FIX', subjectLabel: 'Fixture Teacher Subject', weekday: 3, startsAt: '11:00', endsAt: '12:00', room: null};
@@ -70,6 +84,8 @@ const management = 'schools.roles.manage';
 const roleCatalog = [
   ['academics.read', 'Academics', 'View school academic records'],
   ['academics.manage', 'Academics', 'Configure curriculum and placements'],
+  [homeworkRead, 'Academics', 'View class homework'],
+  [homeworkManage, 'Academics', 'Create and publish class homework'],
   ['attendance.read', 'Attendance', 'View school-wide attendance'],
   ['attendance.manage', 'Attendance', 'Mark school-wide attendance'],
   ['fees.read', 'Fees', 'View school fees and invoices'],
@@ -215,6 +231,19 @@ const requestHandler = async (request, response) => {
   }
   if (platform && path.pathname === '/api/v1/me/schools') return json(200, []);
   const family = request.headers.authorization === 'Bearer ' + familyAccessToken;
+  const familyHomeworkRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-homework$/);
+  if (familyHomeworkRoute && (family || request.headers.authorization === 'Bearer ' + accessToken)) {
+    if (family && familyHomeworkRoute[1] !== school) return json(403, {});
+    if (request.method !== 'GET') return json(405, {});
+    const after = path.searchParams.get('after') || '';
+    const limit = Number(path.searchParams.get('limit') || '50');
+    const records = homeworkRecords.filter((row) => family && row.schoolId === school && row.yearId === seedYear &&
+      row.classId === seedGrade && row.published && row.id > after);
+    return json(200, records.sort((a,b) => a.id.localeCompare(b.id)).slice(0,limit).map(({ id, title, instructions, subjectLabel, dueOn }) => ({
+      id, title, instructions, subjectLabel, dueOn, classLabel: 'Grade 1', section: 'A',
+      studentId: 'Fixture private student id', contact: 'private-homework-fixture@example.test',
+    })));
+  }
   const familyRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-fee-invoices(?:\/([0-9a-f-]+))?$/);
   if (familyRoute && (family || request.headers.authorization === 'Bearer ' + accessToken)) {
     const [, tenant, id] = familyRoute;
@@ -235,13 +264,14 @@ const requestHandler = async (request, response) => {
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-classes') return json(200, []);
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', homeworkRead, homeworkManage, management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
     { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },
     { id: feesReader, slug: 'fixture-fees-read', displayName: 'Fixture Fees Reader School', permissions: ['fees.read'] },
     { id: guardianSchool, slug: 'cedar-guardians', displayName: 'Cedar Guardian School', permissions: [] },
-    { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [] },
+    { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [homeworkManage] },
+    { id: homeworkReader, slug: 'fixture-homework-read', displayName: 'Fixture Homework Reader School', permissions: [homeworkRead] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', 'academics.read', management] },
   ]);
   const draftRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/fee-plans\/([0-9a-f-]+)\/draft-invoices\/([0-9a-f-]+)$/);
@@ -396,7 +426,49 @@ const requestHandler = async (request, response) => {
     return response.end();
   }
   const assignedList = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-classes$/);
-  if (assignedList) return json(200, assignedList[1] === instructorSchool ? instructorClasses : []);
+  if (assignedList) return json(200, [instructorSchool, homeworkReader].includes(assignedList[1]) ? instructorClasses : []);
+  const homeworkRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/(homework-options|homework)(?:\/([0-9a-f-]+)\/publication)?$/);
+  if (homeworkRoute) {
+    const [, tenant, yearId, classId, route, id] = homeworkRoute;
+    const broad = tenant === school && academicYears.has(yearId) && classes.get(classId)?.yearId === yearId;
+    const assigned = [instructorSchool, homeworkReader].includes(tenant) &&
+      instructorClasses.some((row) => row.yearId === yearId && row.classId === classId);
+    if (!broad && !assigned) return json(403, {});
+    const canManage = tenant !== homeworkReader;
+    const matchClass = (item) => item.schoolId === tenant && item.yearId === yearId && item.classId === classId;
+    const publicRecord = ({ schoolId: _school, yearId: _year, classId: _class, ...record }) => record;
+    if (route === 'homework-options' && request.method === 'GET' && !id)
+      return json(200, { terms: [homeworkTerm], subjects: [homeworkSubject], canManage });
+    if (route !== 'homework') return json(404, {});
+    if (request.method === 'GET' && !id) {
+      const after = path.searchParams.get('after') || '';
+      const limit = Number(path.searchParams.get('limit') || '50');
+      return json(200, homeworkRecords.filter((row) => matchClass(row) && (canManage || row.published) && row.id > after)
+        .sort((a,b) => a.id.localeCompare(b.id)).slice(0,limit).map(publicRecord));
+    }
+    if (!canManage) return json(403, {});
+    if (request.method === 'POST' && !id) {
+      const { termId, subjectId, dueOn, title, instructions } = JSON.parse(await read(request));
+      if (termId !== homeworkTerm.id || subjectId !== homeworkSubject.id) return json(404, {});
+      if (!title?.trim() || !instructions?.trim() || !dueOn || dueOn < homeworkTerm.startsOn || dueOn > homeworkTerm.endsOn) return json(400, {});
+      const item = { schoolId: tenant, yearId, classId, termId, subjectId, subjectLabel: homeworkSubject.label,
+        dueOn, title, instructions, id: crypto.randomUUID(), published: false, revision: 0 };
+      homeworkRecords.push(item);
+      return json(201, publicRecord(item));
+    }
+    if (request.method === 'PUT' && id) {
+      const item = homeworkRecords.find((row) => matchClass(row) && row.id === id);
+      if (!item) return json(404, {});
+      const { published, expectedRevision } = JSON.parse(await read(request));
+      if (typeof published !== 'boolean') return json(400, {});
+      if (expectedRevision !== item.revision) return json(409, {});
+      item.published = published;
+      item.revision++;
+      return json(200, publicRecord(item));
+    }
+    return json(405, {});
+  }
+
   const curriculumRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/(terms|subjects)$/);
   if (curriculumRoute) {
     const [, tenant, yearId, kind] = curriculumRoute;
