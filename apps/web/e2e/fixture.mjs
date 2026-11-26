@@ -191,6 +191,8 @@ const studentAssignments = [
 ];
 const studentAnswers = new Map();
 let linkedExamCalendarEnabled = true;
+const personalResultRequests = [];
+let firstPersonalResultReleased = true;
 const linkedExamFixture = Array.from({ length: 31 }, (_, index) => ({
   id: '6f49088d-c520-451a-a889-' + String(index + 1).padStart(12, '0'),
   classLabel: 'Grade 1', section: 'A', subjectLabel: 'Science',
@@ -233,6 +235,14 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
+  if (path.pathname === '/health/personal-exam-results') {
+    if (request.method === 'GET') return json(200, personalResultRequests);
+    if (request.method !== 'POST') return json(405, {});
+    const { released } = JSON.parse(await read(request));
+    if (typeof released !== 'boolean') return json(400, {});
+    firstPersonalResultReleased = released;
+    return json(200, { released });
+  }
   if (path.pathname === '/health/personal-exams' && request.method === 'POST') {
     const { enabled } = JSON.parse(await read(request));
     if (typeof enabled !== 'boolean') return json(400, {});
@@ -365,6 +375,19 @@ const requestHandler = async (request, response) => {
     return json(200, saved);
   }
   const family = request.headers.authorization === 'Bearer ' + familyAccessToken;
+  const privateResult = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-exams\/([0-9a-f-]+)(?:\/children\/([0-9a-f-]+))?\/result$/);
+  if (privateResult) {
+    const [, tenant, exam, child] = privateResult;
+    personalResultRequests.push(child ? { exam, child } : { exam });
+    if (request.method !== 'GET') return json(405, {});
+    if (tenant !== school || !linkedExamCalendarEnabled || (child ? !family || child !== fixtureStudentId : !student)) return json(404, {});
+    response.setHeader('Cache-Control', 'no-store');
+    if (exam === linkedExamFixture[0].id && firstPersonalResultReleased) return json(200, child ?
+      { version: 2, status: 'SCORED', points: 9.05, maximumPoints: 10, gradeLabel: 'A1', studentId: child } :
+      { version: 1, status: 'SCORED', points: 8.1, maximumPoints: 10, draft: 'Hidden draft mark' });
+    if (exam === linkedExamFixture[1].id && !child) return json(200, { version: 1, status: 'ABSENT', points: null, maximumPoints: 10 });
+    return json(404, {});
+  }
   const personalExamRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-exams$/);
   if (personalExamRoute) {
     if ((!family && !student) || personalExamRoute[1] !== school || !linkedExamCalendarEnabled) return json(403, {});

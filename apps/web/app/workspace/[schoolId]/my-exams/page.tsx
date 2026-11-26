@@ -5,6 +5,7 @@ import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { personalExams } from '../../../../lib/personal-exam-api';
 import { PERSONAL_EXAM_PAGE, groupExamsOnPage, personalExamQuery } from '../../../../lib/personal-exam-contracts';
+import { personalExamResultUrl } from '../../../../lib/personal-exam-result-contracts';
 import { ownStudent } from '../../../../lib/student-homework-api';
 import { HomeworkFrame } from '../homework/frame';
 import styles from '../homework/homework.module.css';
@@ -40,6 +41,15 @@ export default async function ExamCalendar({ params, searchParams }: {
           <p>{item.subjectLabel} · {item.classLabel} · Section {item.section}</p>
           <p><time dateTime={item.startsAt}>{item.startsAt}</time> to <time dateTime={item.endsAt}>{item.endsAt}</time></p>
           {item.room && <p>Room: {item.room}</p>}
+          {/* Native navigation avoids speculative Next.js fetches and stale client-router results. */}
+          <div className={styles.inlineActions}>
+            {isStudent && <a className="button secondary"
+              aria-label={'View my result for ' + item.title}
+              href={personalExamResultUrl(school.id, item.id, { view: 'self', after })}>View my result</a>}
+            {hasChildren && <a className="button secondary"
+              aria-label={'Choose a child’s result for ' + item.title}
+              href={personalExamResultUrl(school.id, item.id, { view: 'family', after })}>Choose a child’s result</a>}
+          </div>
         </li>)}</ul>
       </section>) : <p className="hint">No published exam sessions are available for your linked classes on this page.</p>}
       {(after || (last && records.length > PERSONAL_EXAM_PAGE)) && <nav className="pagination" aria-label="Exam calendar pages">
