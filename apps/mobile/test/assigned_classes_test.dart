@@ -223,12 +223,17 @@ void main() {
   );
 
   testWidgets(
-    'assigned staff without school-wide roles can open read-only attendance',
+    'read-only class assignments can see marks but cannot open marking',
     (tester) async {
       final adapter = DirectoryAdapter(
         (r) => switch (r.path) {
           membershipPath => (200, [staffMember]),
-          myClassesPath => (200, [firstAssignment]),
+          myClassesPath => (
+            200,
+            [
+              {...firstAssignment, 'canMarkAttendance': false},
+            ],
+          ),
           projection28 => (200, [entry(8, status: 'LATE', revision: 1)]),
           _ => (404, null),
         },

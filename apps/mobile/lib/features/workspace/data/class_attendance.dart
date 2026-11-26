@@ -16,6 +16,7 @@ class AttendanceEntry {
     this.studentNumber,
     this.displayName,
     this.status,
+    this._recordedRevision,
     this.correctionMark,
   );
 
@@ -23,6 +24,7 @@ class AttendanceEntry {
   final String studentNumber;
   final String displayName;
   final AttendanceStatus? status;
+  final int? _recordedRevision;
   final AttendanceCorrectionMark? correctionMark;
 
   static AttendanceEntry _parse(
@@ -52,6 +54,7 @@ class AttendanceEntry {
       number,
       _field(json, 'displayName', 160),
       status,
+      revision as int?,
       corrections != null &&
               status != null &&
               revision is int &&

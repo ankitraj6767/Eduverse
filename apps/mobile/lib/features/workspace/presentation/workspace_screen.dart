@@ -11,6 +11,7 @@ part 'academic_browse.dart';
 part 'admissions_view.dart';
 part 'assigned_classes_view.dart';
 part 'assigned_timetable_view.dart';
+part 'attendance_batch_view.dart';
 part 'attendance_corrections_view.dart';
 part 'class_attendance_view.dart';
 part 'family_attendance_view.dart';
@@ -239,6 +240,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_showTimetable) {
         _showTimetable = false;
       } else if (_classTool != null) {
+        if (_assignedAttendance.currentState?._closeBatch() ?? false) return;
         if (_assignedAttendance.currentState?._closeCorrections() ?? false) {
           return;
         }

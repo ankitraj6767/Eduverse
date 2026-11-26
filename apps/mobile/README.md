@@ -113,8 +113,8 @@ Assignment IDs come only from the authenticated response. The roster and
 attendance calls are scoped to its exact school, year and class; no student
 directory or school-wide academics access is inferred. The app cancels work and
 drops rows if the user changes school/class, backgrounds the workspace, or
-signs out. Attendance remains read-only, even if the assignment may mark
-attendance in another client.
+signs out. Only assignments that explicitly permit marking can open the
+assigned-class batch workflow below.
 
 ### My children
 
@@ -282,6 +282,19 @@ A stale mark or pending duplicate requires reloading the official roster;
 an uncertain response is checked in the request list rather than resent.
 The app does not approve or reject requests. Drafts and requests are
 discarded from the screen when changing scope or locking the workspace.
+
+### Assigned-class attendance marking
+
+Authorized class markers can open **Mark attendance** for a school date from
+**My classes → Class attendance**. They select a status per learner (nothing is
+selected by default), review each change, and explicitly confirm at most 50
+changes from one roster page. The app rechecks the exact assignment, date,
+closure, correction policy, and each selected mark before sending one atomic
+V43 batch. Existing marks are unavailable when approval is required. Discarded
+or stale selections are never silently reassigned; refresh preserves only
+unchanged selections and requires a fresh review. An unconfirmed save is
+not replayed: check official attendance first. Changing scope, leaving, or
+locking the workspace clears selections and cancels requests.
 
 ### School calendar
 

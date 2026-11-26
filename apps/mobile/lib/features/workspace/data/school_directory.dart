@@ -9,6 +9,7 @@ import 'fee_currency.dart';
 part 'admissions_cases.dart';
 part 'assigned_classes.dart';
 part 'assigned_timetable.dart';
+part 'attendance_batch.dart';
 part 'attendance_corrections.dart';
 part 'class_attendance.dart';
 part 'family_attendance.dart';

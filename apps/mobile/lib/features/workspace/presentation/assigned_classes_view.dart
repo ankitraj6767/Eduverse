@@ -52,6 +52,26 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         startsOn: assigned.startsOn,
         endsOn: assigned.endsOn,
         session: runtime.session,
+        batch: assigned.canMarkAttendance
+            ? (
+                load: (date, after, cancel) =>
+                    runtime.directory.assignedAttendanceBatchSheet(
+                      school,
+                      assigned,
+                      date,
+                      after: after,
+                      cancel: cancel,
+                    ),
+                save: (sheet, draft, cancel) =>
+                    runtime.directory.saveAssignedAttendanceBatch(
+                      school,
+                      assigned,
+                      sheet,
+                      draft,
+                      cancel: cancel,
+                    ),
+              )
+            : null,
         corrections:
             runtime.directory.canRequestAssignedCorrection(school, assigned)
             ? (

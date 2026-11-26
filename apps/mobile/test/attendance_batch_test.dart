@@ -1,0 +1,463 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Card, ChoiceChip, FilledButton;
+
+import 'assigned_classes_test.dart'
+    show firstAssignment, membershipPath, myClassesPath, staffMember;
+import 'class_attendance_test.dart' show entry, projection28;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+final _batch = projection28.replaceFirst('/roster', '/batch');
+final _cap = '$_batch/capabilities';
+const _open = {'closed': false, 'requiresApprovalForExisting': false};
+final _sample = [entry(1), entry(2, status: 'LATE', revision: 7), entry(3)];
+
+(int, Object?) setupResponse(RequestOptions r) {
+  if (r.path == membershipPath) return (200, [staffMember]);
+  if (r.path == myClassesPath) return (200, [firstAssignment]);
+  if (r.path == projection28) return (200, _sample);
+  if (r.path == _cap) return (200, _open);
+  if (r.path == _batch && r.method == 'PUT') {
+    final marks = (r.data as Map)['marks'] as List;
+    return (
+      200,
+      {
+        'marks': [
+          for (final row in marks.cast<Map>())
+            {
+              'studentId': row['studentId'],
+              'status': row['status'],
+              'revision': (row['expectedRevision'] as int) + 1,
+            },
+        ],
+      },
+    );
+  }
+  return (404, null);
+}
+
+Matcher issue(AttendanceBatchIssue kind) => throwsA(
+  isA<AttendanceBatchFailure>().having((error) => error.issue, 'issue', kind),
+);
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(staffMember);
+  final date = DateTime.utc(2028, 2, 28);
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn() async {
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<(AssignedClass, AttendanceBatchSheet)> initial(
+    DirectoryAdapter adapter,
+  ) async {
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final assignment = (await directory.myClasses(school)).single;
+    return (
+      assignment,
+      await directory.assignedAttendanceBatchSheet(
+        school,
+        assignment,
+        date,
+        cancel: CancelToken(),
+      ),
+    );
+  }
+
+  Future<void> tapFinder(
+    WidgetTester tester,
+    Finder finder, {
+    bool settle = true,
+    double step = 110,
+  }) async {
+    final target = finder.hitTestable();
+    await tester.scrollUntilVisible(target, step);
+    await tester.tap(target);
+    if (settle) await tester.pumpAndSettle();
+  }
+
+  Future<void> tap(WidgetTester tester, String label, {bool settle = true}) =>
+      tapFinder(tester, find.text(label), settle: settle);
+
+  Future<void> mount(
+    WidgetTester tester,
+    DirectoryAdapter adapter, {
+    bool openBatch = true,
+  }) async {
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    await tap(tester, 'My classes');
+    await tap(tester, 'My assigned Grade One');
+    await tap(tester, 'Class attendance');
+    await tester.tap(find.text('Choose date'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('28'));
+    await tester.pump();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    if (openBatch) await tap(tester, 'Mark attendance');
+  }
+
+  test(
+    'one atomic PUT after repeated assignment, policy and fresh roster proof',
+    () async {
+      final adapter = DirectoryAdapter(setupResponse);
+      final (assignment, sheet) = await initial(adapter);
+      expect(adapter.requests.map((r) => r.path), [
+        myClassesPath,
+        myClassesPath,
+        _cap,
+        projection28,
+      ]);
+      await directory.saveAssignedAttendanceBatch(school, assignment, sheet, {
+        sheet.learners.first: AttendanceStatus.present,
+        sheet.learners[1]: AttendanceStatus.absent,
+      }, cancel: CancelToken());
+      expect(adapter.requests.skip(4).map((r) => r.path), [
+        myClassesPath,
+        _cap,
+        projection28,
+        _batch,
+      ]);
+      final writes = adapter.requests.where((r) => r.method != 'GET').toList();
+      expect(writes.single.method, 'PUT');
+      expect(writes.single.followRedirects, isFalse);
+      expect(writes.single.data, {
+        'marks': [
+          {
+            'studentId': entry(1)['studentId'],
+            'status': 'PRESENT',
+            'expectedRevision': 0,
+          },
+          {
+            'studentId': entry(2)['studentId'],
+            'status': 'ABSENT',
+            'expectedRevision': 7,
+          },
+        ],
+      });
+    },
+  );
+
+  test(
+    'assignment revoked, closure, policy change and moved/changed learner prevent all writes',
+    () async {
+      var state = 0;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == myClassesPath && state == 1) return (200, []);
+        if (r.path == _cap && state == 2) {
+          return (200, {..._open, 'closed': true});
+        }
+        if (r.path == _cap && state == 3) {
+          return (200, {..._open, 'requiresApprovalForExisting': true});
+        }
+        if (r.path == projection28 && state == 4) {
+          return (
+            200,
+            [entry(1, status: 'LATE', revision: 1), ..._sample.skip(1)],
+          );
+        }
+        if (r.path == projection28 && state == 5) {
+          return (200, _sample.skip(1).toList());
+        }
+        return setupResponse(r);
+      });
+      final (assignment, sheet) = await initial(adapter);
+      for (final (mode, reason) in [
+        (1, AttendanceBatchIssue.accessLost),
+        (2, AttendanceBatchIssue.closed),
+        (3, AttendanceBatchIssue.policyChanged),
+        (4, AttendanceBatchIssue.stale),
+        (5, AttendanceBatchIssue.stale),
+      ]) {
+        state = mode;
+        await expectLater(
+          directory.saveAssignedAttendanceBatch(school, assignment, sheet, {
+            sheet.learners.first: AttendanceStatus.present,
+          }, cancel: CancelToken()),
+          issue(reason),
+        );
+      }
+      expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
+    },
+  );
+
+  test(
+    'policy-required existing marks, empty choices, other sheet or same status cannot mutate',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _cap
+            ? (200, {..._open, 'requiresApprovalForExisting': true})
+            : setupResponse(r),
+      );
+      final (assignment, sheet) = await initial(adapter);
+      final other = await directory.assignedAttendanceBatchSheet(
+        school,
+        assignment,
+        date,
+        cancel: CancelToken(),
+      );
+      expect(sheet.canEdit(sheet.learners.first), isTrue);
+      expect(sheet.canEdit(sheet.learners[1]), isFalse);
+      final before = adapter.requests.length;
+      for (final draft in <Map<AttendanceBatchLearner, AttendanceStatus>>[
+        {},
+        {sheet.learners[1]: AttendanceStatus.present},
+        {sheet.learners[1]: AttendanceStatus.late},
+        {other.learners.first: AttendanceStatus.present},
+      ]) {
+        await expectLater(
+          directory.saveAssignedAttendanceBatch(
+            school,
+            assignment,
+            sheet,
+            draft,
+            cancel: CancelToken(),
+          ),
+          issue(AttendanceBatchIssue.invalidDraft),
+        );
+      }
+      expect(adapter.requests.length, before);
+    },
+  );
+
+  test(
+    'at most one 50-learner page, exact cursor reproof and stale epoch rejection',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == projection28
+            ? (
+                200,
+                r.queryParameters['after'] == null
+                    ? List.generate(50, (i) => entry(i + 1))
+                    : [entry(51)],
+              )
+            : setupResponse(r),
+      );
+      final (assignment, first) = await initial(adapter);
+      final second = await directory.assignedAttendanceBatchSheet(
+        school,
+        assignment,
+        date,
+        after: first.next,
+        cancel: CancelToken(),
+      );
+      final draft = {
+        for (final row in first.learners) row: AttendanceStatus.present,
+        second.learners.single: AttendanceStatus.present,
+      };
+      await expectLater(
+        directory.saveAssignedAttendanceBatch(
+          school,
+          assignment,
+          first,
+          draft,
+          cancel: CancelToken(),
+        ),
+        issue(AttendanceBatchIssue.invalidDraft),
+      );
+      await directory.saveAssignedAttendanceBatch(school, assignment, second, {
+        second.learners.single: AttendanceStatus.late,
+      }, cancel: CancelToken());
+      expect(adapter.requests[adapter.requests.length - 2].queryParameters, {
+        'limit': 50,
+        'after': entry(50)['studentNumber'],
+      });
+      session.suspendProtectedReads();
+      await expectLater(
+        directory.assignedAttendanceBatchSheet(
+          school,
+          assignment,
+          date,
+          after: first.next,
+          cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+    },
+  );
+
+  test(
+    'stale, policy, closed, expired and malformed save responses are never replayed',
+    () async {
+      var status = 409;
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _batch ? (status, {'marks': []}) : setupResponse(r),
+      );
+      final (assignment, sheet) = await initial(adapter);
+      for (final (code, reason) in [
+        (409, AttendanceBatchIssue.stale),
+        (422, AttendanceBatchIssue.policyChanged),
+        (423, AttendanceBatchIssue.closed),
+        (401, AttendanceBatchIssue.signedOut),
+        (503, AttendanceBatchIssue.unconfirmed),
+        (200, AttendanceBatchIssue.unconfirmed),
+      ]) {
+        status = code;
+        final before = adapter.requests.where((r) => r.method == 'PUT').length;
+        await expectLater(
+          directory.saveAssignedAttendanceBatch(school, assignment, sheet, {
+            sheet.learners.first: AttendanceStatus.present,
+          }, cancel: CancelToken()),
+          issue(reason),
+        );
+        expect(
+          adapter.requests.where((r) => r.method == 'PUT').length,
+          before + 1,
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'each mark requires selection and review, Back from preview makes no write',
+    (tester) async {
+      final adapter = DirectoryAdapter(setupResponse);
+      await mount(tester, adapter);
+      final review = find.widgetWithText(FilledButton, 'Review selected marks');
+      expect(tester.widget<FilledButton>(review).onPressed, isNull);
+      expect(find.text('Selected: 0 of up to 50'), findsOneWidget);
+      await tapFinder(tester, find.widgetWithText(ChoiceChip, 'Present').first);
+      await tap(tester, 'Review selected marks');
+      expect(find.textContaining('Not marked → Present'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Selected: 1 of up to 50'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
+      await tap(tester, 'Review selected marks');
+      await tap(tester, 'Confirm and save 1 mark');
+      expect(find.text('Saved 1 attendance mark.'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+      expect(adapter.requests.last.path, projection28);
+    },
+  );
+
+  testWidgets(
+    '409 refresh preserves only unchanged selected learners and requires review again',
+    (tester) async {
+      var rejected = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _batch) {
+          rejected = true;
+          return (409, null);
+        }
+        if (r.path == projection28 && rejected) {
+          return (
+            200,
+            [entry(1, status: 'EXCUSED', revision: 1), ..._sample.skip(1)],
+          );
+        }
+        return setupResponse(r);
+      });
+      await mount(tester, adapter);
+      await tapFinder(tester, find.widgetWithText(ChoiceChip, 'Present').first);
+      final learnerTwo = find.ancestor(
+        of: find.text('Synthetic student 002'),
+        matching: find.byType(Card),
+      );
+      await tapFinder(
+        tester,
+        find.descendant(
+          of: learnerTwo,
+          matching: find.widgetWithText(ChoiceChip, 'Absent'),
+        ),
+      );
+      await tapFinder(tester, find.text('Review selected marks'), step: -110);
+      await tap(tester, 'Confirm and save 2 marks');
+      expect(find.text('Attendance changed'), findsOneWidget);
+      await tap(tester, 'Refresh and review draft');
+      expect(
+        find.textContaining('1 selection(s) were cleared'),
+        findsOneWidget,
+      );
+      expect(find.text('Selected: 1 of up to 50'), findsOneWidget);
+      expect(find.text('Confirm and save 1 mark'), findsNothing);
+      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+    },
+  );
+
+  testWidgets('published closure blocks controls; reading is still available', (
+    tester,
+  ) async {
+    final adapter = DirectoryAdapter(
+      (r) =>
+          r.path == _cap ? (200, {..._open, 'closed': true}) : setupResponse(r),
+    );
+    await mount(tester, adapter);
+    expect(find.text('Attendance marking is closed'), findsOneWidget);
+    expect(find.byType(ChoiceChip), findsNothing);
+    expect(adapter.requests.where((r) => r.path == projection28), hasLength(1));
+    expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
+  });
+
+  testWidgets(
+    'app background during confirmation preflight cancels and makes no write',
+    (tester) async {
+      var capLoads = 0;
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _cap && ++capLoads == 2) return pending.future;
+        return setupResponse(r);
+      });
+      await mount(tester, adapter);
+      await tapFinder(tester, find.widgetWithText(ChoiceChip, 'Present').first);
+      await tap(tester, 'Review selected marks');
+      await tap(tester, 'Confirm and save 1 mark', settle: false);
+      await tester.pump();
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      final preflight = adapter.requests.last;
+      expect(preflight.path, _cap);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(preflight.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, _open));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Review attendance changes'), findsNothing);
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
+    },
+  );
+}

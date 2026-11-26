@@ -1,0 +1,406 @@
+part of 'workspace_screen.dart';
+
+typedef _BatchTools = ({
+  Future<AttendanceBatchSheet> Function(
+    DateTime,
+    AttendanceBatchCursor?,
+    CancelToken,
+  )
+  load,
+  Future<void> Function(
+    AttendanceBatchSheet,
+    Map<AttendanceBatchLearner, AttendanceStatus>,
+    CancelToken,
+  )
+  save,
+});
+
+class _AttendanceBatchView extends StatefulWidget {
+  const _AttendanceBatchView({
+    required this.tools,
+    required this.session,
+    required this.title,
+    required this.section,
+    required this.date,
+    required this.onSaved,
+    required this.exitAndRefresh,
+    super.key,
+  });
+
+  final _BatchTools tools;
+  final WorkspaceSession session;
+  final String title;
+  final String section;
+  final DateTime date;
+  final ValueChanged<int> onSaved;
+  final VoidCallback exitAndRefresh;
+
+  @override
+  State<_AttendanceBatchView> createState() => _AttendanceBatchViewState();
+}
+
+class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
+  AttendanceBatchCursor? _page;
+  AttendanceBatchSheet? _sheet;
+  Map<AttendanceBatchLearner, AttendanceStatus> _draft = {};
+  CancelToken? _request;
+  Object? _loadError;
+  AttendanceBatchIssue? _saveError;
+  String? _draftMessage;
+  bool _reviewing = false;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load(null);
+  }
+
+  bool _current(CancelToken request, int account, int epoch) =>
+      mounted &&
+      identical(request, _request) &&
+      !request.isCancelled &&
+      widget.session.generation == account &&
+      widget.session.protectedReadEpoch == epoch &&
+      !widget.session.protectedReadsSuspended;
+
+  void _forget() {
+    _request?.cancel();
+    _sheet = null;
+    _draft = {};
+  }
+
+  @override
+  void dispose() {
+    _forget();
+    super.dispose();
+  }
+
+  bool _backFromPreview() {
+    if (!_reviewing || _saving || _saveError != null) return false;
+    setState(() => _reviewing = false);
+    return true;
+  }
+
+  Future<void> _load(AttendanceBatchCursor? page, {bool retain = false}) async {
+    _request?.cancel();
+    final previous = retain ? _sheet : null;
+    final pending = retain
+        ? _draft
+        : <AttendanceBatchLearner, AttendanceStatus>{};
+    final request = CancelToken();
+    final account = widget.session.generation;
+    final epoch = widget.session.protectedReadEpoch;
+    setState(() {
+      _page = page;
+      _sheet = null;
+      _draft = {};
+      _request = request;
+      _loadError = null;
+      _saveError = null;
+      _draftMessage = null;
+      _reviewing = false;
+    });
+    try {
+      final sheet = await widget.tools.load(widget.date, page, request);
+      if (!_current(request, account, epoch)) return;
+      setState(() {
+        _sheet = sheet;
+        _request = null;
+        if (previous != null && pending.isNotEmpty && !sheet.closed) {
+          _draft = sheet.retainUnchangedDraft(previous, pending);
+          final removed = pending.length - _draft.length;
+          _draftMessage = removed == 0
+              ? 'Your draft was kept. Review it against the refreshed attendance before confirming.'
+              : '$removed selection(s) were cleared because attendance, eligibility or school policy changed.';
+        }
+      });
+    } catch (error) {
+      if (!_current(request, account, epoch)) return;
+      setState(() {
+        _request = null;
+        _loadError = error;
+      });
+    }
+  }
+
+  Future<void> _save() async {
+    final sheet = _sheet;
+    if (!_reviewing ||
+        _saving ||
+        _saveError != null ||
+        sheet == null ||
+        _draft.isEmpty) {
+      return;
+    }
+    final choices = Map<AttendanceBatchLearner, AttendanceStatus>.of(_draft);
+    final request = CancelToken();
+    final account = widget.session.generation;
+    final epoch = widget.session.protectedReadEpoch;
+    setState(() {
+      _request = request;
+      _saving = true;
+    });
+    try {
+      await widget.tools.save(sheet, choices, request);
+      if (!_current(request, account, epoch)) return;
+      _request = null;
+      _draft = {};
+      widget.onSaved(choices.length);
+    } on AttendanceBatchFailure catch (failure) {
+      if (!_current(request, account, epoch)) return;
+      _failed(failure.issue);
+    } catch (_) {
+      if (!_current(request, account, epoch)) return;
+      _failed(AttendanceBatchIssue.unconfirmed);
+    }
+  }
+
+  void _failed(AttendanceBatchIssue issue) {
+    setState(() {
+      _request = null;
+      _saving = false;
+      _saveError = issue;
+      if (issue == AttendanceBatchIssue.accessLost ||
+          issue == AttendanceBatchIssue.signedOut ||
+          issue == AttendanceBatchIssue.unconfirmed) {
+        _draft = {};
+        _sheet = null;
+      }
+    });
+  }
+
+  Widget _title(BuildContext context, String name) => _Heading(
+    name,
+    '${widget.title} · Section ${widget.section}\n'
+    '${MaterialLocalizations.of(context).formatFullDate(widget.date)} (school date)',
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    if (_saving) return const _Busy();
+    if (_saveError case final issue?) return _failure(issue);
+    if (_loadError case final error?) {
+      return Semantics(
+        liveRegion: true,
+        child: _ErrorNotice(
+          error,
+          retry: () => _load(_page),
+          signOut: widget.session.signOut,
+          unavailableTitle: 'Attendance options could not be loaded',
+        ),
+      );
+    }
+    final sheet = _sheet;
+    if (sheet == null) return const _Busy();
+    if (sheet.closed) {
+      return const _Notice(
+        'Attendance marking is closed',
+        'The published school calendar blocks attendance marking for this date.',
+      );
+    }
+    if (_reviewing) return _review(context);
+    return _List(
+      count: sheet.learners.length + 3,
+      item: (context, index) {
+        if (index == 0) return _title(context, 'Mark attendance');
+        if (index == 1) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 8,
+            children: [
+              const Text(
+                'Choose each learner’s new status yourself. Unselected learners will not change.',
+              ),
+              if (sheet.requiresApprovalForExisting)
+                const Text(
+                  'Existing marks need an approved correction and cannot be changed here.',
+                ),
+              if (_draftMessage case final message?)
+                Semantics(liveRegion: true, child: Text(message)),
+              Semantics(
+                liveRegion: true,
+                child: Text('Selected: ${_draft.length} of up to 50'),
+              ),
+              FilledButton(
+                onPressed: _draft.isEmpty
+                    ? null
+                    : () => setState(() => _reviewing = true),
+                child: const Text('Review selected marks'),
+              ),
+              if (_draft.isNotEmpty)
+                TextButton(
+                  onPressed: () => setState(() => _draft = {}),
+                  child: const Text('Clear selected marks'),
+                ),
+            ],
+          );
+        }
+        if (index == sheet.learners.length + 2) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (sheet.learners.isEmpty)
+                const Text('No learners are available on this page.'),
+              if (_page != null || sheet.next != null)
+                const Text(
+                  'Review or clear this page’s selections before moving to another roster page.',
+                ),
+              if (_page != null)
+                OutlinedButton(
+                  onPressed: _draft.isEmpty ? () => _load(null) : null,
+                  child: const Text('First roster page'),
+                ),
+              if (sheet.next case final next?)
+                OutlinedButton(
+                  onPressed: _draft.isEmpty ? () => _load(next) : null,
+                  child: const Text('Next roster page'),
+                ),
+            ],
+          );
+        }
+        final learner = sheet.learners[index - 2];
+        final editable = sheet.canEdit(learner);
+        return Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 6,
+              children: [
+                Text(
+                  learner.displayName,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                Text('Student number: ${learner.studentNumber}'),
+                Text('Current: ${learner.status?.label ?? 'Not marked'}'),
+                if (editable)
+                  Semantics(
+                    label: 'New status for ${learner.displayName}',
+                    container: true,
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        for (final status in AttendanceStatus.values)
+                          if (status != learner.status)
+                            ChoiceChip(
+                              label: Text(status.label),
+                              selected: _draft[learner] == status,
+                              onSelected: (selected) => setState(() {
+                                if (selected) {
+                                  _draft[learner] = status;
+                                } else {
+                                  _draft.remove(learner);
+                                }
+                              }),
+                            ),
+                      ],
+                    ),
+                  )
+                else
+                  const Text('Direct changes are unavailable for this mark.'),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _review(BuildContext context) {
+    final items = _draft.entries.toList();
+    final count = items.length;
+    return _List(
+      count: count + 3,
+      item: (context, index) {
+        if (index == 0) return _title(context, 'Review attendance changes');
+        if (index == 1) {
+          return Text(
+            'Confirm $count selected ${count == 1 ? 'mark' : 'marks'}. All reviewed changes are sent together; other learners will not change.',
+          );
+        }
+        if (index == count + 2) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              FilledButton(
+                onPressed: _save,
+                child: Text(
+                  'Confirm and save $count ${count == 1 ? 'mark' : 'marks'}',
+                ),
+              ),
+              TextButton(
+                onPressed: _backFromPreview,
+                child: const Text('Back to selections'),
+              ),
+            ],
+          );
+        }
+        final item = items[index - 2];
+        return Card(
+          child: ListTile(
+            title: Text(item.key.displayName),
+            subtitle: Text(
+              'Student number: ${item.key.studentNumber}\n'
+              '${item.key.status?.label ?? 'Not marked'} → ${item.value.label}',
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _failure(AttendanceBatchIssue issue) {
+    final (title, message) = switch (issue) {
+      AttendanceBatchIssue.stale || AttendanceBatchIssue.invalidDraft => (
+        'Attendance changed',
+        'Nothing was saved. Refresh this roster page; only unchanged selections will be kept for another review.',
+      ),
+      AttendanceBatchIssue.policyChanged => (
+        'Correction policy changed',
+        'Nothing was saved. Refresh to check the current policy and review your selections again.',
+      ),
+      AttendanceBatchIssue.closed => (
+        'Attendance marking is closed',
+        'Nothing was saved. The school calendar currently blocks marking for this date.',
+      ),
+      AttendanceBatchIssue.accessLost => (
+        'Attendance access is no longer available',
+        'Your assignment no longer allows these changes.',
+      ),
+      AttendanceBatchIssue.signedOut => (
+        'Your session is no longer accepted',
+        'Sign in again before reviewing any attendance details.',
+      ),
+      AttendanceBatchIssue.unavailableBeforeWrite => (
+        'Attendance could not be verified',
+        'No save was attempted. Refresh to verify your roster and review any unchanged selections.',
+      ),
+      AttendanceBatchIssue.unconfirmed => (
+        'Attendance save could not be confirmed',
+        'The batch may have reached the school. Check official attendance before making any more changes.',
+      ),
+    };
+    final canRetain =
+        issue == AttendanceBatchIssue.stale ||
+        issue == AttendanceBatchIssue.policyChanged ||
+        issue == AttendanceBatchIssue.invalidDraft ||
+        issue == AttendanceBatchIssue.unavailableBeforeWrite;
+    return Semantics(
+      liveRegion: true,
+      child: _Notice(
+        title,
+        message,
+        actions: [
+          if (canRetain)
+            ('Refresh and review draft', () => _load(_page, retain: true)),
+          if (issue == AttendanceBatchIssue.signedOut)
+            ('Sign out', widget.session.signOut)
+          else
+            ('Return to official attendance', widget.exitAndRefresh),
+        ],
+      ),
+    );
+  }
+}

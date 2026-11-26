@@ -80,6 +80,7 @@ class _ClassAttendanceView extends StatefulWidget {
     required this.session,
     required this.load,
     this.corrections,
+    this.batch,
     super.key,
   });
 
@@ -90,6 +91,7 @@ class _ClassAttendanceView extends StatefulWidget {
   final WorkspaceSession session;
   final Future<AttendancePage> Function(DateTime, String?, CancelToken) load;
   final _AssignedCorrectionTools? corrections;
+  final _BatchTools? batch;
 
   @override
   State<_ClassAttendanceView> createState() => _ClassAttendanceViewState();
@@ -107,6 +109,26 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
   AttendanceEntry? _chosenCorrection;
   bool _showCorrectionRequests = false;
   bool _correctionSent = false;
+  bool _showBatch = false;
+  int? _savedBatchCount;
+  final _batchForm = GlobalKey<_AttendanceBatchViewState>();
+
+  bool _closeBatch() {
+    if (!_showBatch) return false;
+    if (_batchForm.currentState?._backFromPreview() ?? false) return true;
+    _leaveBatch();
+    return true;
+  }
+
+  void _leaveBatch({int? saved}) {
+    _batchForm.currentState?._forget();
+    setState(() {
+      _showBatch = false;
+      _savedBatchCount = saved;
+    });
+    _refreshOfficialMarks();
+  }
+
   final _correctionForm = GlobalKey<_AttendanceCorrectionFormState>();
 
   bool _closeCorrections() {
@@ -179,6 +201,7 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     setState(() {
       _request = null;
       _date = selected;
+      _savedBatchCount = null;
       _error = null;
       _clear();
     });
@@ -237,6 +260,20 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
 
   @override
   Widget build(BuildContext context) {
+    final selectedDate = _date;
+    final batch = widget.batch;
+    if (_showBatch && selectedDate != null && batch != null) {
+      return _AttendanceBatchView(
+        key: _batchForm,
+        tools: batch,
+        session: widget.session,
+        title: widget.title,
+        section: widget.section,
+        date: selectedDate,
+        onSaved: (count) => _leaveBatch(saved: count),
+        exitAndRefresh: _leaveBatch,
+      );
+    }
     final tools = widget.corrections;
     final correctionDay = _correctionDay;
     final chosen = _chosenCorrection;
@@ -306,7 +343,26 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (_savedBatchCount case final count?)
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    'Saved $count attendance ${count == 1 ? 'mark' : 'marks'}.',
+                  ),
+                ),
               _summary(date, error, counts),
+              if (batch != null &&
+                  date != null &&
+                  _request == null &&
+                  error == null &&
+                  _entries.isNotEmpty)
+                OutlinedButton(
+                  onPressed: () => setState(() {
+                    _savedBatchCount = null;
+                    _showBatch = true;
+                  }),
+                  child: const Text('Mark attendance'),
+                ),
               if (tools != null && correctionDay != null && _request == null)
                 OutlinedButton(
                   onPressed: _openCorrectionRequests,
