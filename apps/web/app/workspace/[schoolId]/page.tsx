@@ -66,6 +66,7 @@ export default async function Directory({ params, searchParams }: {
       <nav className="workspace-tools" aria-label="Workspace tools">
         <a className="button secondary" href={base + '/my-calendar'}>My school calendar <span aria-hidden="true">→</span></a>
         {[FEES_READ, FEES_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/fees'}>Fee plans <span aria-hidden="true">→</span></Link>}
+        {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-attendance'}>My attendance <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-report-cards'}>My report cards <span aria-hidden="true">→</span></a>}
         {hasChildren && <Link className="button secondary" href={base + '/my-children'}>My children <span aria-hidden="true">→</span></Link>}
         {hasChildren && <Link className="button secondary" href={base + '/my-invoices'}>My invoices <span aria-hidden="true">→</span></Link>}

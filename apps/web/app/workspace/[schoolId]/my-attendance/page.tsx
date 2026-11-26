@@ -1,0 +1,116 @@
+import type { Metadata } from 'next';
+import { notFound } from 'next/navigation';
+import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { ApiError } from '../../../../lib/api';
+import { attendanceStatusLabels } from '../../../../lib/attendance-contracts';
+import { calendarDay } from '../../../../lib/calendar-event-contracts';
+import { familyAttendance } from '../../../../lib/family-attendance-api';
+import {
+  attendanceSelection, FAMILY_ATTENDANCE_PAGE, familyAttendanceOwner, familyAttendanceUrl, type FamilyAttendanceOwner,
+} from '../../../../lib/family-attendance-contracts';
+import { linkedChildren } from '../../../../lib/guardian-api';
+import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
+import { ownStudent } from '../../../../lib/student-homework-api';
+import { HomeworkFrame } from '../homework/frame';
+import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
+import styles from './attendance.module.css';
+
+export const metadata: Metadata = { title: 'My attendance', robots: { index: false, follow: false } };
+export const dynamic = 'force-dynamic';
+
+function optionalLink<T>(result: Promise<T>) {
+  return result.catch((error: unknown) => {
+    if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
+    throw error;
+  });
+}
+function Pages({ first, next, label }: { first?: string; next?: string; label: string }) {
+  return first || next ? <nav className="pagination" aria-label={label}>
+    {first && <a className="button secondary" href={first}>First page</a>}
+    {next && <a className="button secondary" href={next}>Next page</a>}
+  </nav> : null;
+}
+
+export default async function MyAttendancePage({ params, searchParams }: {
+  params: Promise<{ schoolId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const { school, token } = await signedSchool((await params).schoolId);
+  const raw = await searchParams;
+  const owner = familyAttendanceOwner.safeParse(raw);
+  if (!owner.success) notFound();
+  const { mode, child, childAfter } = owner.data;
+  const selection = attendanceSelection(raw);
+  if (selection.kind !== 'empty' && !(mode === 'student' || child)) notFound();
+  const [own, links] = await academicView(Promise.all([
+    mode !== 'children' ? optionalLink(ownStudent(token, school.id)) : null,
+    mode !== 'student' ? optionalLink(linkedChildren(token, school.id, childAfter, mode === 'children' ? CHILD_PAGE_SIZE + 1 : 1)) : null,
+  ]));
+  if ((!mode && !own && !links?.length) || (mode === 'student' && !own) || (mode === 'children' && links === null)) notFound();
+  const children = links?.slice(0, CHILD_PAGE_SIZE) ?? [];
+  const selectedChild = child ? children.find(({ studentId }) => studentId === child) : null;
+  if (child && !selectedChild) notFound();
+  const confirmed = mode === 'student' || !!selectedChild;
+  const range = selection.kind === 'valid' ? selection.range : null;
+  const records = confirmed && range ? await academicView(familyAttendance(token, school.id, range, child).catch((error: unknown) => {
+    if (error instanceof ApiError && error.status === 403) return null;
+    throw error;
+  })) : [];
+  const page = records?.slice(0, FAMILY_ATTENDANCE_PAGE) ?? [];
+  const last = page.at(-1);
+  const lastChild = children.at(-1);
+  const root = familyAttendanceUrl(school.id);
+  const toOwner = (scope: FamilyAttendanceOwner) => familyAttendanceUrl(school.id, scope);
+  const initialFrom = calendarDay.safeParse(raw.from);
+  const initialTo = calendarDay.safeParse(raw.to);
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="My attendance" caption="Private school portal">
+    <RevalidatePrivatePage />
+    <p className="lead">View recorded attendance by school-local date. Days without a mark are omitted.</p>
+    {!mode && <section className={'panel ' + styles.panel}><h2>Choose whose attendance to view</h2>
+      <div className={styles.controls}>
+        {own && <a className="button" href={toOwner({ mode: 'student' })}>View my attendance</a>}
+        {!!links?.length && <a className="button secondary" href={toOwner({ mode: 'children' })}>Choose a linked child</a>}
+      </div>
+    </section>}
+    {mode === 'children' && !selectedChild && <section className={'panel ' + styles.panel}>
+      <p><a className="button secondary" href={root}>Back to attendance choices</a></p>
+      <h2>Choose a linked child</h2>
+      {children.length ? <ul className="academic-list">{children.map((row) => <li key={row.studentId}>
+        <strong>{row.displayName}</strong><a className="button secondary" aria-label={'View attendance for ' + row.displayName}
+          href={toOwner({ mode, child: row.studentId, childAfter })}>View attendance</a>
+      </li>)}</ul> : <p>No linked children are available on this page.</p>}
+      <Pages label="Linked children pages" first={childAfter && toOwner({ mode })}
+        next={links && links.length > CHILD_PAGE_SIZE && lastChild ? toOwner({ mode, childAfter: lastChild.studentId }) : undefined} />
+    </section>}
+    {confirmed && <section className={'panel ' + styles.panel} aria-labelledby="family-attendance-range">
+      <p><a className="button secondary" href={mode === 'children' ? toOwner({ mode, childAfter }) : root}>
+        {mode === 'children' ? 'Choose another linked child' : 'Back to attendance choices'}
+      </a></p>
+      <h2 id="family-attendance-range">Choose a date range</h2>
+      <form method="get" action={root} className={styles.form} aria-label="Choose attendance dates">
+        <input type="hidden" name="mode" value={mode} />
+        {child && <input type="hidden" name="child" value={child} />}
+        {childAfter && <input type="hidden" name="childAfter" value={childAfter} />}
+        <label>From date<input name="from" type="date" required min="1900-01-01" max="9999-12-31" defaultValue={initialFrom.data} /></label>
+        <label>To date<input name="to" type="date" required min="1900-01-01" max="9999-12-31" defaultValue={initialTo.data} /></label>
+        <button className="button" type="submit">Show recorded attendance</button>
+      </form>
+      <p className="hint">Both dates are inclusive. Choose an end date no more than 366 days after the start.</p>
+      {selection.kind === 'invalid' && <p role="alert" className="alert">Choose valid dates in order, no more than 366 days apart.</p>}
+    </section>}
+    {range && <section className={'panel ' + styles.panel + ' ' + styles.results} aria-labelledby="family-attendance-results">
+      <h2 id="family-attendance-results">Recorded attendance</h2>
+      <p className="hint"><time dateTime={range.from}>{range.from}</time> to <time dateTime={range.to}>{range.to}</time> · School local dates</p>
+      {records === null ? <p role="status">Attendance is not available for this workspace.</p> : page.length ?
+        <div className={'table-scroll ' + styles.table} tabIndex={0} role="region" aria-label="Recorded attendance table">
+          <table><thead><tr><th scope="col">Date</th><th scope="col">Attendance</th><th scope="col">Class</th><th scope="col">Academic year</th></tr></thead>
+            <tbody>{page.map((row) => <tr key={row.cursor}><th scope="row"><time dateTime={row.date}>{row.date}</time></th>
+              <td>{attendanceStatusLabels[row.status]}</td><td>{row.classLabel} · Section {row.section}</td><td>{row.yearLabel}</td></tr>)}</tbody>
+          </table>
+        </div> : <p>No attendance marks are recorded for this range.</p>}
+      {records !== null && <Pages label="Attendance pages"
+        first={range.after && familyAttendanceUrl(school.id, owner.data, { from: range.from, to: range.to })}
+        next={records.length > FAMILY_ATTENDANCE_PAGE && last ?
+          familyAttendanceUrl(school.id, owner.data, { ...range, after: last.cursor }) : undefined} />}
+    </section>}
+  </HomeworkFrame>;
+}

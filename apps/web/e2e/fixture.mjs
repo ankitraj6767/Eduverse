@@ -294,6 +294,18 @@ let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
 const familyReportRequests = [];
+let familyAttendanceEnabled = true;
+const familyAttendanceCalls = [];
+const familyAttendanceRows = Array.from({ length: 23 }, (_, index) => {
+  const date = '2025-09-' + String(30-index).padStart(2,'0');
+  return { cursor: date + '~a70f8897-30dd-4e73-9c61-2204345d5668', date,
+    status: index % 3 === 0 ? 'LATE' : 'PRESENT', classLabel: 'Grade 1', section: 'A', yearLabel: 'Guardian primary cohort' };
+});
+familyAttendanceRows.push(...['middle', 'lower'].map((label, index) => ({
+  cursor: '2025-09-08~' + ['970f8897-30dd-4e73-9c61-2204345d5668','870f8897-30dd-4e73-9c61-2204345d5668'][index],
+  date: '2025-09-08', status: 'EXCUSED', classLabel: 'Grade 1', section: 'B', yearLabel: 'Guardian tie ' + label,
+})));
+
 let reportPdfMode = 'ok';
 let reportPdfRequests = 0;
 function exampleReportPdf() {
@@ -414,6 +426,14 @@ const requestHandler = async (request, response) => {
     if (!['ok', 'busy', 'bad-magic', 'oversize', 'wrong-type'].includes(mode)) return json(400, {});
     reportPdfMode = mode;
     return json(200, { updated: true });
+  }
+  if (path.pathname === '/health/family-attendance') {
+    if (request.method === 'GET') return json(200, familyAttendanceCalls);
+    if (request.method !== 'POST') return json(405, {});
+    const { enabled } = JSON.parse(await read(request));
+    if (typeof enabled !== 'boolean') return json(400, {});
+    familyAttendanceEnabled = enabled;
+    return json(200, { enabled });
   }
   if (path.pathname === '/health/family-reports') {
     if (request.method === 'GET') return json(200, familyReportRequests);
@@ -557,6 +577,23 @@ const requestHandler = async (request, response) => {
     return json(200, saved);
   }
   const family = request.headers.authorization === 'Bearer ' + familyAccessToken;
+  const familyAttendancePath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-attendance(?:\/children\/([0-9a-f-]+))?$/);
+  if (familyAttendancePath) {
+    const [, tenant, child] = familyAttendancePath;
+    if (tenant !== school || (child ? !family || !familyReportLinked || child !== fixtureStudentId : !student))
+      return json(404, {});
+    if (!familyAttendanceEnabled) return json(403, {});
+    if (request.method !== 'GET') return json(405, {});
+    const from = path.searchParams.get('from'), to = path.searchParams.get('to'), after = path.searchParams.get('after');
+    if (!from || !to || from > to || Date.parse(to) - Date.parse(from) > 366 * 86400000) return json(400, {});
+    familyAttendanceCalls.push({ from, to, after, scope: child ? 'linked' : 'self' });
+    const visible = child ? familyAttendanceRows : [{...familyAttendanceRows[0], yearLabel: 'Own student cohort', status: 'PRESENT'}];
+    const page = visible.filter((row) => row.date >= from && row.date <= to && (!after || row.cursor < after))
+      .slice(0, Number(path.searchParams.get('limit') || '50'));
+    response.setHeader('Cache-Control', 'no-store');
+    return json(200, page.map((entry) => ({...entry, administrativeReason: 'Unnecessary private fixture reason', studentId: fixtureStudentId})));
+  }
+
   const personalCalendarRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-calendar$/);
   if (personalCalendarRoute) {
     const [, tenant] = personalCalendarRoute;
