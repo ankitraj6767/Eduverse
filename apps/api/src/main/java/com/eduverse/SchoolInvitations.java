@@ -1,0 +1,154 @@
+package com.eduverse;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.time.OffsetDateTime;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.Locale;
+import java.util.UUID;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api/v1/schools/{school}/member-invites")
+class SchoolInvitations {
+    private final SchoolInvitationService invites;
+    SchoolInvitations(SchoolInvitationService invites) { this.invites=invites; }
+
+    @PostMapping
+    ResponseEntity<IssuedInvite> issue(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @Valid @RequestBody InviteRecipient body) {
+        var issued=invites.issue(SchoolDirectory.subject(jwt),school,body.email());
+        return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore()).body(issued);
+    }
+
+    @DeleteMapping("/{invite}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void revoke(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID invite) {
+        invites.revoke(SchoolDirectory.subject(jwt),school,invite);
+    }
+
+    @PostMapping("/redeem")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void redeem(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@Valid @RequestBody RedeemInvite body) {
+        String actor=SchoolDirectory.subject(jwt);
+        Object claim=jwt.getClaim("email");
+        String email=claim instanceof String value ? value : null;
+        if (!Boolean.TRUE.equals(jwt.getClaim("email_verified")) || email==null || email.length()>254) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,"A verified account email is required");
+        }
+        invites.redeem(actor,school,email,body.token());
+    }
+}
+
+record InviteRecipient(@NotBlank @Email @Size(max=254) String email) {
+    @Override public String toString() { return "InviteRecipient[email=REDACTED]"; }
+}
+record RedeemInvite(@NotBlank @Pattern(regexp="[A-Za-z0-9_-]{43}") String token) {
+    @Override public String toString() { return "RedeemInvite[token=REDACTED]"; }
+}
+record IssuedInvite(UUID id,OffsetDateTime expiresAt,String token) {
+    @Override public String toString() { return "IssuedInvite[id="+id+", expiresAt="+expiresAt+", token=REDACTED]"; }
+}
+
+@Service
+class SchoolInvitationService {
+    private static final SecureRandom RANDOM=new SecureRandom();
+    private final JdbcClient db;
+    private final SchoolService schools;
+
+    SchoolInvitationService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
+
+    @Transactional
+    IssuedInvite issue(String actor,UUID school,String email) {
+        schools.require(actor,school,"schools.roles.manage");
+        schools.scope(school);
+        String recipient=normalizedEmail(email);
+        byte[] bytes=new byte[32];
+        RANDOM.nextBytes(bytes);
+        String token=Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        UUID invite=UUID.randomUUID();
+        OffsetDateTime expiry=db.sql("""
+            insert into school_member_invite(school_id,id,email,token_hash) values(:school,:id,:email,:hash)
+            returning expires_at
+            """).param("school",school).param("id",invite).param("email",recipient).param("hash",digest(token))
+            .query(OffsetDateTime.class).single();
+        audit(actor,school,invite,"school.invite.issued",null);
+        return new IssuedInvite(invite,expiry,token);
+    }
+
+    @Transactional
+    void revoke(String actor,UUID school,UUID invite) {
+        schools.require(actor,school,"schools.roles.manage");
+        schools.scope(school);
+        int count=db.sql("""
+            update school_member_invite set revoked_at=now()
+            where school_id=:school and id=:id and revoked_at is null and redeemed_at is null and expires_at>now()
+            """).param("school",school).param("id",invite).update();
+        if (count==0) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        audit(actor,school,invite,"school.invite.revoked",null);
+    }
+
+    @Transactional
+    void redeem(String subject,UUID school,String email,String token) {
+        schools.scope(school);
+        UUID invitation=db.sql("""
+            update school_member_invite i set redeemed_at=now()
+            where i.school_id=:school and i.token_hash=:hash and i.email=:email
+                  and i.expires_at>now() and i.redeemed_at is null and i.revoked_at is null
+                  and exists (select 1 from school where id=:school and active)
+            returning i.id
+            """).param("school",school).param("hash",digest(token)).param("email",normalizedEmail(email))
+            .query(UUID.class).optional().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        db.sql("select set_config('eduverse.enrollment_subject',:subject,true)")
+            .param("subject",subject).query(String.class).single();
+        int inserted=db.sql("""
+            insert into school_membership(school_id,subject,active)
+            values(:school,:subject,true) on conflict do nothing
+            """).param("school",school).param("subject",subject).update();
+        if (inserted==0) {
+            boolean active=db.sql("select active from school_membership where school_id=:school and subject=:subject")
+                .param("school",school).param("subject",subject).query(Boolean.class).single();
+            if (!active) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+        audit(subject,school,invitation,"school.invite.redeemed",subject);
+    }
+
+    private void audit(String actor,UUID school,UUID invite,String action,String target) {
+        db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_subject)
+            values(:id,:school,:actor,:action,:invite,:target)
+            """).param("id",UUID.randomUUID()).param("school",school).param("actor",actor)
+            .param("action",action).param("invite",invite).param("target",target).update();
+    }
+
+    private static String normalizedEmail(String email) {
+        int index=email.lastIndexOf('@');
+        if (index<=0 || index==email.length()-1) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return email.substring(0,index+1)+email.substring(index+1).toLowerCase(Locale.ROOT);
+    }
+
+    private static String digest(String token) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.US_ASCII)));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is required",impossible);
+        }
+    }
+}

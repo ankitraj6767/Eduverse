@@ -358,6 +358,73 @@ paths:
                     subject: {type: string, maxLength: 255}
         '401': {description: Authentication required}
         '403': {description: Role management permission required}
+  /api/v1/schools/{school}/member-invites:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: issueSchoolMemberInvite
+      security: [{bearerAuth: []}]
+      description: Requires schools.roles.manage. Token returned once, never emailed by the API. Expires after 24 hours.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: {type: string, format: email, maxLength: 254}
+      responses:
+        '201':
+          description: One-time enrollment token. Treat it as a credential.
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, expiresAt, token]
+                properties:
+                  id: {type: string, format: uuid}
+                  expiresAt: {type: string, format: date-time}
+                  token: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+        '400': {description: Invalid email}
+        '401': {description: Authentication required}
+        '403': {description: Role management permission required}
+  /api/v1/schools/{school}/member-invites/{invite}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: invite, required: true, schema: {type: string, format: uuid}}
+    delete:
+      operationId: revokeSchoolMemberInvite
+      security: [{bearerAuth: []}]
+      responses:
+        '204': {description: Pending invitation revoked}
+        '401': {description: Authentication required}
+        '403': {description: Role management permission required}
+        '404': {description: Pending invitation not found}
+  /api/v1/schools/{school}/member-invites/redeem:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: redeemSchoolMemberInvite
+      security: [{bearerAuth: []}]
+      description: Requires a verified identity email matching the invitation. Grants membership only; no role is granted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+      responses:
+        '204': {description: Invitation consumed and membership activated}
+        '400': {description: Invalid input}
+        '401': {description: Authentication required}
+        '403': {description: Email is not verified or an existing membership is disabled}
+        '404': {description: No eligible invitation for this school and verified email}
 components:
   requestBodies:
     RoleMembership:

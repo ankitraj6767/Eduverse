@@ -8,6 +8,7 @@ import '../data/school_directory.dart';
 import '../data/workspace_providers.dart';
 
 part 'academic_browse.dart';
+part 'paged_students.dart';
 
 enum _WorkspaceArea { students, academics }
 
@@ -78,6 +79,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   SchoolMembership? _school;
   _WorkspaceArea? _area;
   AcademicYear? _year;
+  AcademicClass? _course;
   CancelToken? _request;
   late Future<List<SchoolMembership>> _memberships;
 
@@ -103,89 +105,123 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   Widget build(BuildContext context) {
     final school = _school;
     final session = widget.runtime.session;
-    return _Frame(
-      onSignOut: session.signOut,
-      onBack: school == null
-          ? null
-          : () => setState(() {
-              if (_year != null) {
-                _year = null;
-              } else if (_area != null) {
-                _area = null;
-              } else {
-                _school = null;
-                _load();
-              }
-            }),
-      child: school == null
-          ? FutureBuilder(
-              future: _memberships,
-              builder: (_, snapshot) {
-                if (snapshot.connectionState != ConnectionState.done) {
-                  return const _Busy();
-                }
-                if (snapshot.hasError) {
-                  return _ErrorNotice(
-                    snapshot.error,
-                    retry: () => setState(_load),
-                    signOut: session.signOut,
-                  );
-                }
-                final schools = snapshot.data ?? [];
-                if (schools.isEmpty) {
-                  return const _Notice(
-                    'No schools assigned',
-                    'Ask your school administrator to confirm your account and membership.',
-                  );
-                }
-                return _List(
-                  count: schools.length + 1,
-                  item: (_, i) {
-                    if (i == 0) {
-                      return const _Heading(
-                        'Your schools',
-                        'Choose a school your account can access.',
-                      );
-                    }
-                    final candidate = schools[i - 1];
-                    return Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.apartment_outlined),
-                        title: Text(candidate.displayName),
-                        subtitle: Text(
-                          candidate.canReadStudents ||
-                                  candidate.canReadAcademics
-                              ? 'Open available school tools'
-                              : 'No school tools assigned',
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () => setState(() => _school = candidate),
-                      ),
+    void back() => setState(() {
+      if (_course != null) {
+        _course = null;
+      } else if (_year != null) {
+        _year = null;
+      } else if (_area != null) {
+        _area = null;
+      } else {
+        _school = null;
+        _load();
+      }
+    });
+    return PopScope(
+      canPop: school == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && school != null) back();
+      },
+      child: _Frame(
+        onSignOut: session.signOut,
+        onBack: school == null ? null : back,
+        child: school == null
+            ? FutureBuilder(
+                future: _memberships,
+                builder: (_, snapshot) {
+                  if (snapshot.connectionState != ConnectionState.done) {
+                    return const _Busy();
+                  }
+                  if (snapshot.hasError) {
+                    return _ErrorNotice(
+                      snapshot.error,
+                      retry: () => setState(_load),
+                      signOut: session.signOut,
                     );
-                  },
-                );
+                  }
+                  final schools = snapshot.data ?? [];
+                  if (schools.isEmpty) {
+                    return const _Notice(
+                      'No schools assigned',
+                      'Ask your school administrator to confirm your account and membership.',
+                    );
+                  }
+                  return _List(
+                    count: schools.length + 1,
+                    item: (_, i) {
+                      if (i == 0) {
+                        return const _Heading(
+                          'Your schools',
+                          'Choose a school your account can access.',
+                        );
+                      }
+                      final candidate = schools[i - 1];
+                      return Card(
+                        child: ListTile(
+                          leading: const Icon(Icons.apartment_outlined),
+                          title: Text(candidate.displayName),
+                          subtitle: Text(
+                            candidate.canReadStudents ||
+                                    candidate.canReadAcademics
+                                ? 'Open available school tools'
+                                : 'No school tools assigned',
+                          ),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: () => setState(() => _school = candidate),
+                        ),
+                      );
+                    },
+                  );
+                },
+              )
+            : switch (_area) {
+                _WorkspaceArea.students => _PagedStudents(
+                  key: ValueKey(('students', school.id)),
+                  title: school.displayName,
+                  subtitle: 'Student directory · Read only',
+                  empty: 'No students are listed.',
+                  unavailableTitle: 'Directory unavailable',
+                  signOut: session.signOut,
+                  load: (after, cancel) => widget.runtime.directory.students(
+                    school,
+                    after: after,
+                    cancel: cancel,
+                  ),
+                ),
+                _WorkspaceArea.academics => _academicPage(school),
+                null => _SchoolTools(
+                  school: school,
+                  students: () =>
+                      setState(() => _area = _WorkspaceArea.students),
+                  academics: () =>
+                      setState(() => _area = _WorkspaceArea.academics),
+                ),
               },
-            )
-          : switch (_area) {
-              _WorkspaceArea.students => _StudentList(
-                key: ValueKey(('students', school.id)),
-                school: school,
-                runtime: widget.runtime,
-              ),
-              _WorkspaceArea.academics => _academicPage(school),
-              null => _SchoolTools(
-                school: school,
-                students: () => setState(() => _area = _WorkspaceArea.students),
-                academics: () =>
-                    setState(() => _area = _WorkspaceArea.academics),
-              ),
-            },
+      ),
     );
   }
 
   Widget _academicPage(SchoolMembership school) {
     final year = _year;
+    final course = _course;
     final runtime = widget.runtime;
+    if (course != null && year != null) {
+      return _PagedStudents(
+        key: ValueKey(('roster', school.id, year.id, course.id)),
+        title: course.label,
+        subtitle: 'Section: ${course.section} · ${year.label} · Class roster',
+        empty: 'No students are placed in this class.',
+        unavailableTitle: 'Class roster unavailable',
+        signOut: runtime.session.signOut,
+        load: (after, cancel) => runtime.directory.classRoster(
+          school,
+          year,
+          course,
+          after: after,
+          cancel: cancel,
+        ),
+      );
+    }
     if (year != null) {
       return _AcademicBrowse<AcademicClass>(
         key: ValueKey(('classes', school.id, year.id)),
@@ -199,7 +235,23 @@ class _SchoolPickerState extends State<_SchoolPicker> {
           child: ListTile(
             leading: const Icon(Icons.class_outlined),
             title: Text(course.label),
-            subtitle: Text('Section: ${course.section}'),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Section: ${course.section}'),
+                Text(
+                  school.canReadRosters
+                      ? 'View class roster'
+                      : 'Class roster access not assigned.',
+                ),
+              ],
+            ),
+            trailing: school.canReadRosters
+                ? const Icon(Icons.chevron_right)
+                : null,
+            onTap: school.canReadRosters
+                ? () => setState(() => _course = course)
+                : null,
           ),
         ),
       );
@@ -222,132 +274,6 @@ class _SchoolPickerState extends State<_SchoolPicker> {
             ),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => setState(() => _year = candidate),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _StudentList extends StatefulWidget {
-  const _StudentList({required this.school, required this.runtime, super.key});
-  final SchoolMembership school;
-  final WorkspaceRuntime runtime;
-
-  @override
-  State<_StudentList> createState() => _StudentListState();
-}
-
-class _StudentListState extends State<_StudentList> {
-  final _students = <StudentSummary>[];
-  final _ids = <String>{};
-  final _numbers = <String>{};
-  String? _cursor;
-  CancelToken? _request;
-  Object? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.school.canReadStudents) _load();
-  }
-
-  @override
-  void dispose() {
-    _request?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _load() async {
-    if (_request != null) return;
-    final request = CancelToken();
-    setState(() {
-      _request = request;
-      _error = null;
-    });
-    try {
-      final page = await widget.runtime.directory.students(
-        widget.school,
-        after: _cursor,
-        cancel: request,
-      );
-      if (!mounted || request.isCancelled) return;
-      if (page.students.any(
-        (student) =>
-            _ids.contains(student.id) || _numbers.contains(student.number),
-      )) {
-        throw const DirectoryFailure(DirectoryFailureKind.invalidResponse);
-      }
-      setState(() {
-        _students.addAll(page.students);
-        _ids.addAll(page.students.map((student) => student.id));
-        _numbers.addAll(page.students.map((student) => student.number));
-        _cursor = page.next;
-        _request = null;
-      });
-    } catch (error) {
-      if (!mounted || request.isCancelled) return;
-      setState(() {
-        if (error is DirectoryFailure &&
-            (error.kind == DirectoryFailureKind.signInRequired ||
-                error.kind == DirectoryFailureKind.forbidden)) {
-          _students.clear();
-          _ids.clear();
-          _numbers.clear();
-          _cursor = null;
-        }
-        _error = error;
-        _request = null;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!widget.school.canReadStudents) {
-      return const _Notice(
-        'Student directory restricted',
-        'Ask your school administrator if you need directory access.',
-      );
-    }
-    if (_students.isEmpty) {
-      if (_request != null) return const _Busy();
-      if (_error != null) {
-        return _ErrorNotice(
-          _error,
-          retry: _load,
-          signOut: widget.runtime.session.signOut,
-        );
-      }
-    }
-    return _List(
-      count: _students.length + 2,
-      item: (_, i) {
-        if (i == 0) {
-          return _Heading(
-            widget.school.displayName,
-            'Student directory · Read only',
-          );
-        }
-        if (i <= _students.length) {
-          final student = _students[i - 1];
-          return Card(
-            child: ListTile(
-              leading: const Icon(Icons.person_outline),
-              title: Text(student.displayName),
-              subtitle: Text('Student number: ${student.number}'),
-            ),
-          );
-        }
-        if (_students.isEmpty) return const Text('No students are listed.');
-        if (_request != null) return const _Busy();
-        if (_cursor == null && _error == null) return const SizedBox.shrink();
-        return Center(
-          child: OutlinedButton(
-            onPressed: _load,
-            child: Text(
-              _error == null ? 'Load more students' : 'Retry next page',
-            ),
           ),
         );
       },
@@ -464,10 +390,16 @@ class _Notice extends StatelessWidget {
 }
 
 class _ErrorNotice extends StatelessWidget {
-  const _ErrorNotice(this.error, {required this.retry, required this.signOut});
+  const _ErrorNotice(
+    this.error, {
+    required this.retry,
+    required this.signOut,
+    this.unavailableTitle = 'Directory unavailable',
+  });
   final Object? error;
   final VoidCallback retry;
   final VoidCallback signOut;
+  final String unavailableTitle;
   @override
   Widget build(BuildContext context) => switch (error) {
     DirectoryFailure(:final kind)
@@ -483,7 +415,7 @@ class _ErrorNotice extends StatelessWidget {
         'Ask your school administrator to confirm your access.',
       ),
     _ => _Notice(
-      'Directory unavailable',
+      unavailableTitle,
       'School information could not be loaded.',
       actions: [('Try again', retry)],
     ),

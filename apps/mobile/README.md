@@ -27,7 +27,7 @@ The origin is environment configuration, not something supplied by a school. The
 The Android/iOS **debug** app can sign in using the device browser, select a
 server-authorized school, and open the read-only tools assigned to the account:
 student directory (`students.read`) and academic years/classes (`academics.read`).
-Choose **Academic years and classes**, then an academic year to see its sections.
+Choose **Academic years and classes**, then a year and section. A class roster opens only when the membership has both `academics.read` and `students.read`.
 It sends only access tokens to the configured HTTPS API for those requests. The API must
 enforce tenant and permission checks; the app's controls are not authorization.
 Only the refresh token is persisted, in the Android protected store or
@@ -60,7 +60,9 @@ device checks of sign-in, tenant isolation, session restore and logout.
 
 - `GET /api/v1/schools/{schoolId}/academic-years` lists up to 200 years.
 - `GET /api/v1/schools/{schoolId}/academic-years/{yearId}/classes` lists up to 400 classes for that year.
+- `GET /api/v1/schools/{schoolId}/academic-years/{yearId}/classes/{classId}/students?limit=50&after={studentNumber}` loads the read-only class roster 50 students at a time. Omit `after` for the first page.
 - Year and school IDs come from server-authorized selections; class rows must
   report the selected year. The client rejects invalid date ranges and stale
-  requests, and clears private views on sign-out. No editing, placements, or
-  class rosters are enabled by this mobile slice.
+  requests. Roster pages are scoped to the selected school, year and class.
+  Changing any selection or signing out cancels the outstanding request and
+  drops in-memory student data. No editing or placements are enabled.

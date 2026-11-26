@@ -50,6 +50,7 @@ class SchoolMembership {
 
   bool get canReadStudents => permissions.contains('students.read');
   bool get canReadAcademics => permissions.contains('academics.read');
+  bool get canReadRosters => canReadAcademics && canReadStudents;
 
   factory SchoolMembership.fromJson(Map<String, Object?> json) {
     final rawSlug = _field(json, 'slug', 63);
@@ -139,14 +140,24 @@ class AcademicYear {
 }
 
 class AcademicClass {
-  const AcademicClass._(this.id, this.label, this.section);
+  const AcademicClass._(
+    this._schoolId,
+    this._yearId,
+    this.id,
+    this.label,
+    this.section,
+  );
+  final String _schoolId;
+  final String _yearId;
   final String id;
   final String label;
   final String section;
 
-  static AcademicClass _parse(String yearId, Map<String, Object?> json) {
-    if (_id(json, 'yearId') != yearId) throw _invalid;
+  static AcademicClass _parse(AcademicYear year, Map<String, Object?> json) {
+    if (_id(json, 'yearId') != year.id) throw _invalid;
     return AcademicClass._(
+      year._schoolId,
+      year.id,
       _id(json),
       _field(json, 'label', 100),
       _field(json, 'section', 80),
@@ -178,9 +189,41 @@ class SchoolDirectory {
     CancelToken? cancel,
   }) async {
     if (!school.canReadStudents) throw _forbidden;
+    return _studentPage(
+      '/api/v1/schools/${school.id}/students',
+      after: after,
+      cancel: cancel,
+    );
+  }
+
+  Future<StudentPage> classRoster(
+    SchoolMembership school,
+    AcademicYear year,
+    AcademicClass course, {
+    String? after,
+    CancelToken? cancel,
+  }) async {
+    if (!school.canReadRosters ||
+        year._schoolId != school.id ||
+        course._schoolId != school.id ||
+        course._yearId != year.id) {
+      throw _forbidden;
+    }
+    return _studentPage(
+      '/api/v1/schools/${school.id}/academic-years/${year.id}/classes/${course.id}/students',
+      after: after,
+      cancel: cancel,
+    );
+  }
+
+  Future<StudentPage> _studentPage(
+    String path, {
+    String? after,
+    CancelToken? cancel,
+  }) async {
     if (after != null && !_studentNumber.hasMatch(after)) throw _invalid;
     final result = await _get(
-      '/api/v1/schools/${school.id}/students',
+      path,
       query: {'limit': pageSize, 'after': ?after},
       cancel: cancel,
       parse: StudentSummary.fromJson,
@@ -226,7 +269,7 @@ class SchoolDirectory {
     final result = await _get(
       '/api/v1/schools/${school.id}/academic-years/${year.id}/classes',
       cancel: cancel,
-      parse: (item) => AcademicClass._parse(year.id, item),
+      parse: (item) => AcademicClass._parse(year, item),
     );
     if (result.length > 400 ||
         result.map((item) => item.id).toSet().length != result.length) {

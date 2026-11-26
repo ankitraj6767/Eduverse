@@ -19,6 +19,7 @@ import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -366,7 +367,7 @@ class SchoolDirectoryTest {
         mvc.perform(get(url+"?limit=1").with(manager)).andExpect(status().isOk())
             .andExpect(jsonPath("$.length()").value(1))
             .andExpect(jsonPath("$[0].subject").value("brand-editor"));
-        mvc.perform(get(url+"?after=brand-editor").with(manager)).andExpect(status().isOk())
+        mvc.perform(get(url+"?after=invited-synthetic").with(manager)).andExpect(status().isOk())
             .andExpect(jsonPath("$.length()").value(2))
             .andExpect(jsonPath("$[0].subject").value("role-manager"))
             .andExpect(jsonPath("$[1].subject").value("role-recipient"));
@@ -374,6 +375,64 @@ class SchoolDirectoryTest {
             .andExpect(status().isForbidden());
         mvc.perform(get(url.replace(C.toString(),B.toString())).with(manager))
             .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void invitesRequireVerifiedEmailAndAreTenantBoundRevocableAndSingleUse() throws Exception {
+        var manager=jwt().jwt(j->j.subject("role-manager"));
+        var recipient=jwt().jwt(j->j.subject("invited-synthetic").claim("email","candidate@example.test")
+            .claim("email_verified",true));
+        var wrongEmail=jwt().jwt(j->j.subject("invited-synthetic").claim("email","other@example.test")
+            .claim("email_verified",true));
+        var unverified=jwt().jwt(j->j.subject("invited-synthetic").claim("email","candidate@example.test")
+            .claim("email_verified",false));
+        String base="/api/v1/schools/"+C+"/member-invites";
+        String email="""
+            {"email":"candidate@EXAMPLE.test"}
+            """;
+        mvc.perform(post(base).with(recipient).contentType(MediaType.APPLICATION_JSON).content(email))
+            .andExpect(status().isForbidden());
+        String body=mvc.perform(post(base).with(manager).contentType(MediaType.APPLICATION_JSON).content(email))
+            .andExpect(status().isCreated()).andExpect(header().string("Cache-Control","no-store"))
+            .andReturn().getResponse().getContentAsString();
+        var result=new com.fasterxml.jackson.databind.ObjectMapper().readTree(body);
+        var token=result.get("token").asText();
+        String request="{\"token\":\""+token+"\"}";
+        mvc.perform(post(base+"/redeem").with(unverified).contentType(MediaType.APPLICATION_JSON).content(request))
+            .andExpect(status().isForbidden());
+        mvc.perform(post(base+"/redeem").with(wrongEmail).contentType(MediaType.APPLICATION_JSON).content(request))
+            .andExpect(status().isNotFound());
+        mvc.perform(post(base.replace(C.toString(),A.toString())+"/redeem").with(recipient)
+            .contentType(MediaType.APPLICATION_JSON).content(request)).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/me/schools").with(recipient)).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(post(base+"/redeem").with(recipient).contentType(MediaType.APPLICATION_JSON).content(request))
+            .andExpect(status().isNoContent());
+        mvc.perform(post(base+"/redeem").with(recipient).contentType(MediaType.APPLICATION_JSON).content(request))
+            .andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/me/schools").with(recipient)).andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].id").value(C.toString()))
+            .andExpect(jsonPath("$[0].permissions.length()").value(0));
+        mvc.perform(get("/api/v1/schools/"+C+"/students").with(recipient)).andExpect(status().isForbidden());
+        assertThat(app.queryForObject("select count(*) from school_member_invite",Long.class)).isZero();
+        assertThatThrownBy(()->app.update("insert into school_membership(school_id,subject,active) values (?,'direct-enroll',true)",C))
+            .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var s=c.prepareStatement("select count(*) from school_member_invite where id=? and token_hash<>? and redeemed_at is not null")) {
+            s.setObject(1,UUID.fromString(result.get("id").asText()));
+            s.setString(2,token);
+            try(var rs=s.executeQuery()) {
+                rs.next();
+                assertThat(rs.getLong(1)).isEqualTo(1);
+            }
+        }
+        result=new com.fasterxml.jackson.databind.ObjectMapper().readTree(
+            mvc.perform(post(base).with(manager).contentType(MediaType.APPLICATION_JSON).content(email))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        mvc.perform(delete(base+"/"+result.get("id").asText()).with(manager))
+            .andExpect(status().isNoContent());
+        mvc.perform(post(base+"/redeem").with(recipient).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"token\":\""+result.get("token").asText()+"\"}")).andExpect(status().isNotFound());
     }
 
     private static String id(String json) throws Exception {
