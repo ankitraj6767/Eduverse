@@ -1,0 +1,399 @@
+package com.eduverse;
+
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import java.io.IOException;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Locale;
+import java.util.TreeMap;
+import java.util.UUID;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api/v1/schools/{school}")
+class SchoolLearningQuizzes {
+    private static final String STAFF="/academic-years/{year}/classes/{cls}/learning-courses/{course}/quizzes";
+    private static final String LEARNER="/my-learning/courses/{course}/quizzes";
+    private static final String FAMILY="/my-learning/children/{child}/courses/{course}/quizzes/{quiz}/score";
+    private final LearningQuizService quizzes;
+    SchoolLearningQuizzes(LearningQuizService quizzes) { this.quizzes=quizzes; }
+
+    @GetMapping(STAFF)
+    ResponseEntity<List<LearningQuiz>> staffList(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+        @PathVariable UUID cls,@PathVariable UUID course,@RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,
+        @RequestParam(required=false) UUID after) {
+        return ok(quizzes.staffList(SchoolDirectory.subject(jwt),school,year,cls,course,limit,after));
+    }
+
+    @PostMapping(STAFF)
+    ResponseEntity<LearningQuiz> create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+        @PathVariable UUID cls,@PathVariable UUID course,@Valid @RequestBody NewLearningQuiz input) {
+        return reply(HttpStatus.CREATED,quizzes.create(SchoolDirectory.subject(jwt),school,year,cls,course,input));
+    }
+
+    @GetMapping(STAFF+"/{quiz}")
+    ResponseEntity<StaffQuizPaper> staffPaper(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+        @PathVariable UUID cls,@PathVariable UUID course,@PathVariable UUID quiz) {
+        return ok(quizzes.staffPaper(SchoolDirectory.subject(jwt),school,year,cls,course,quiz));
+    }
+
+    @PostMapping(STAFF+"/{quiz}/questions")
+    ResponseEntity<StaffQuizPaper> append(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+        @PathVariable UUID cls,@PathVariable UUID course,@PathVariable UUID quiz,@Valid @RequestBody NewQuizQuestion input) {
+        return reply(HttpStatus.CREATED,quizzes.append(SchoolDirectory.subject(jwt),school,year,cls,course,quiz,input));
+    }
+
+    @PutMapping(STAFF+"/{quiz}/publication")
+    ResponseEntity<LearningQuiz> publish(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+        @PathVariable UUID cls,@PathVariable UUID course,@PathVariable UUID quiz,@Valid @RequestBody PublishLearningQuiz input) {
+        return ok(quizzes.publish(SchoolDirectory.subject(jwt),school,year,cls,course,quiz,input));
+    }
+
+    @GetMapping(LEARNER)
+    ResponseEntity<List<LearningQuiz>> memberList(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID course,@RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,
+        @RequestParam(required=false) UUID after) {
+        return ok(quizzes.learnerList(SchoolDirectory.subject(jwt),school,course,limit,after));
+    }
+
+    @GetMapping(LEARNER+"/{quiz}")
+    ResponseEntity<LearnerQuizPaper> learnerPaper(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID course,@PathVariable UUID quiz) {
+        return ok(quizzes.learnerPaper(SchoolDirectory.subject(jwt),school,course,quiz));
+    }
+
+    @PostMapping(LEARNER+"/{quiz}/attempt")
+    ResponseEntity<LearningQuizScore> submit(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID course,
+        @PathVariable UUID quiz,@Valid @RequestBody SubmitLearningQuiz input) {
+        var result=quizzes.submit(SchoolDirectory.subject(jwt),school,course,quiz,input);
+        return reply(result.created()?HttpStatus.CREATED:HttpStatus.OK,result.summary());
+    }
+
+    @GetMapping(LEARNER+"/{quiz}/attempt")
+    ResponseEntity<LearningQuizScore> learnerScore(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID course,@PathVariable UUID quiz) {
+        return ok(quizzes.score(SchoolDirectory.subject(jwt),school,null,course,quiz));
+    }
+
+    @GetMapping(FAMILY)
+    ResponseEntity<LearningQuizScore> guardianScore(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID child,@PathVariable UUID course,@PathVariable UUID quiz) {
+        return ok(quizzes.score(SchoolDirectory.subject(jwt),school,child,course,quiz));
+    }
+
+    private static <T> ResponseEntity<T> ok(T body) { return reply(HttpStatus.OK,body); }
+    private static <T> ResponseEntity<T> reply(HttpStatus status,T body) {
+        return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(body);
+    }
+}
+
+record LearningQuiz(UUID id,String title,String state,long revision) {}
+record StaffQuizQuestion(UUID id,int position,String prompt,List<String> choices,int correctIndex) {}
+record LearnerQuizQuestion(UUID id,int position,String prompt,List<String> choices) {}
+record StaffQuizPaper(LearningQuiz quiz,List<StaffQuizQuestion> questions) {}
+record LearnerQuizPaper(LearningQuiz quiz,List<LearnerQuizQuestion> questions) {}
+record LearningQuizScore(int score,int total) {}
+record QuizSubmissionReceipt(LearningQuizScore summary,boolean created) {}
+record QuizGradingKey(UUID id,int choiceCount,int correctIndex) {}
+
+record NewLearningQuiz(@JsonDeserialize(using=QuizTextToken.class) @NotBlank @Size(max=140) String title) {}
+record NewQuizQuestion(
+    @JsonDeserialize(using=QuizTextToken.class) @NotBlank @Size(max=1000) String prompt,
+    @JsonDeserialize(contentUsing=QuizTextToken.class) @NotNull @Size(min=2,max=6) List<@NotBlank @Size(max=280) String> choices,
+    @JsonDeserialize(using=QuizIndexToken.class) @NotNull @Min(0) @Max(5) Integer correctIndex,
+    @JsonDeserialize(using=QuizRevisionToken.class) @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+record PublishLearningQuiz(
+    @JsonDeserialize(using=QuizRevisionToken.class) @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+record QuizAnswer(@NotNull UUID questionId,
+    @JsonDeserialize(using=QuizIndexToken.class) @NotNull @Min(0) @Max(5) Integer choiceIndex) {}
+record SubmitLearningQuiz(@NotNull UUID operationId,@NotNull @Size(min=1,max=50) List<@NotNull @Valid QuizAnswer> answers) {}
+
+// These request-only tokens prevent Jackson's default scalar coercion without
+// changing behavior in other modules; Bean Validation still controls bounds.
+final class QuizTextToken extends JsonDeserializer<String> {
+    @Override public String deserialize(JsonParser parser,DeserializationContext context) throws IOException {
+        if(!parser.hasToken(JsonToken.VALUE_STRING)) return context.reportInputMismatch(String.class,"Expected quiz text");
+        return parser.getText();
+    }
+}
+final class QuizIndexToken extends JsonDeserializer<Integer> {
+    @Override public Integer deserialize(JsonParser parser,DeserializationContext context) throws IOException {
+        if(!parser.hasToken(JsonToken.VALUE_NUMBER_INT)) return context.reportInputMismatch(Integer.class,"Expected quiz choice index");
+        return parser.getIntValue();
+    }
+}
+final class QuizRevisionToken extends JsonDeserializer<Long> {
+    @Override public Long deserialize(JsonParser parser,DeserializationContext context) throws IOException {
+        if(!parser.hasToken(JsonToken.VALUE_NUMBER_INT)) return context.reportInputMismatch(Long.class,"Expected quiz revision");
+        return parser.getLongValue();
+    }
+}
+
+@Service
+class LearningQuizService {
+    private static final String MANAGE="learning.quizzes.manage";
+    private static final String QUIZ="select id,title,state,revision from learning_quiz where school_id=:school and course_id=:course";
+    private static final String QUESTIONS=" from learning_quiz_question where school_id=:school and course_id=:course and quiz_id=:quiz";
+    private static final String ATTEMPT=" from learning_quiz_attempt where school_id=:school and course_id=:course and quiz_id=:quiz and student_id=:student";
+    private final JdbcClient db;
+    private final SchoolService schools;
+    private final SchoolLearningService learning;
+    private final ClassStaffService staff;
+    private final ObjectMapper json;
+
+    LearningQuizService(JdbcClient db,SchoolService schools,SchoolLearningService learning,ClassStaffService staff,ObjectMapper json) {
+        this.db=db; this.schools=schools; this.learning=learning; this.staff=staff; this.json=json;
+    }
+
+    @Transactional
+    List<LearningQuiz> staffList(String actor,UUID school,UUID year,UUID cls,UUID course,int limit,UUID after) {
+        staffCourse(actor,school,year,cls,course);
+        return page(school,course,limit,after,false);
+    }
+
+    @Transactional
+    LearningQuiz create(String actor,UUID school,UUID year,UUID cls,UUID course,NewLearningQuiz input) {
+        staffCourse(actor,school,year,cls,course);
+        UUID id=UUID.randomUUID();
+        var created=course(db.sql("""
+            insert into learning_quiz(school_id,course_id,id,title) values(:school,:course,:id,:title)
+            returning id,title,state,revision
+            """),school,course).param("id",id).param("title",plain(input.title())).query(LearningQuiz.class).single();
+        audit(actor,school,id,course,"learning.quiz.created");
+        return created;
+    }
+
+    @Transactional
+    StaffQuizPaper staffPaper(String actor,UUID school,UUID year,UUID cls,UUID course,UUID quiz) {
+        staffCourse(actor,school,year,cls,course);
+        var item=quiz(school,course,quiz,false,false);
+        recheckStaff(actor,school,year,cls);
+        return staffPaper(school,course,item);
+    }
+
+    @Transactional
+    StaffQuizPaper append(String actor,UUID school,UUID year,UUID cls,UUID course,UUID quiz,NewQuizQuestion input) {
+        staffCourse(actor,school,year,cls,course);
+        var present=quiz(school,course,quiz,false,true);
+        recheckStaff(actor,school,year,cls);
+        requireDraft(present,input.expectedRevision());
+        var choices=input.choices().stream().map(LearningQuizService::plain).toList();
+        if(input.correctIndex()<0||input.correctIndex()>=choices.size()||
+            choices.stream().map(it->it.toLowerCase(Locale.ROOT)).distinct().count()!=choices.size()) throw badRequest();
+        int position=exact(db.sql("select coalesce(max(position),0)+1"+QUESTIONS),school,course,quiz).query(Integer.class).single();
+        if(position>50) throw conflict();
+        UUID id=UUID.randomUUID();
+        exact(db.sql("""
+            insert into learning_quiz_question(school_id,course_id,quiz_id,id,position,prompt,choices,correct_index)
+            values(:school,:course,:quiz,:id,:position,:prompt,cast(:choices as jsonb),:correct)
+            """),school,course,quiz).param("id",id).param("position",position).param("prompt",plain(input.prompt()))
+            .param("choices",serialize(choices)).param("correct",input.correctIndex()).update();
+        audit(actor,school,id,quiz,"learning.quiz.question.created");
+        return staffPaper(school,course,change(school,course,quiz,false));
+    }
+
+    @Transactional
+    LearningQuiz publish(String actor,UUID school,UUID year,UUID cls,UUID course,UUID quiz,PublishLearningQuiz input) {
+        staffCourse(actor,school,year,cls,course);
+        var present=quiz(school,course,quiz,false,true);
+        recheckStaff(actor,school,year,cls);
+        requireDraft(present,input.expectedRevision());
+        if(exact(db.sql("select count(*)"+QUESTIONS),school,course,quiz).query(Long.class).single()==0) throw conflict();
+        var published=change(school,course,quiz,true);
+        audit(actor,school,quiz,course,"learning.quiz.published");
+        return published;
+    }
+
+    @Transactional
+    List<LearningQuiz> learnerList(String actor,UUID school,UUID course,int limit,UUID after) {
+        memberCourse(actor,school,null,course);
+        return page(school,course,limit,after,true);
+    }
+
+    @Transactional
+    LearnerQuizPaper learnerPaper(String actor,UUID school,UUID course,UUID quiz) {
+        UUID student=memberCourse(actor,school,null,course);
+        var item=quiz(school,course,quiz,true,false);
+        verifyPlacement(actor,school,course,student);
+        var questions=exact(db.sql("select id,position,prompt,choices::text as choices"+QUESTIONS+" order by position"),
+            school,course,quiz).query((rs,index)->new LearnerQuizQuestion(rs.getObject("id",UUID.class),rs.getInt("position"),
+                rs.getString("prompt"),choiceList(rs))).list();
+        return new LearnerQuizPaper(item,questions);
+    }
+
+    @Transactional
+    QuizSubmissionReceipt submit(String actor,UUID school,UUID course,UUID quiz,SubmitLearningQuiz input) {
+        UUID student=memberCourse(actor,school,null,course);
+        quiz(school,course,quiz,true,false);
+        verifyPlacement(actor,school,course,student);
+        var keys=exact(db.sql("select id,jsonb_array_length(choices) as choice_count,correct_index"+QUESTIONS),
+            school,course,quiz).query(QuizGradingKey.class).list();
+        var answerValues=new TreeMap<String,Integer>();
+        for(var answer:input.answers()) {
+            if(answerValues.put(answer.questionId().toString(),answer.choiceIndex())!=null) throw badRequest();
+        }
+        if(answerValues.size()!=keys.size()||keys.isEmpty()) throw badRequest();
+        int score=0;
+        for(var key:keys) {
+            Integer answer=answerValues.get(key.id().toString());
+            if(answer==null||answer<0||answer>=key.choiceCount()) throw badRequest();
+            if(answer==key.correctIndex()) score++;
+        }
+        String serialized=serialize(answerValues);
+        UUID id=UUID.randomUUID();
+        int created=exact(db.sql("""
+            insert into learning_quiz_attempt(school_id,course_id,quiz_id,student_id,id,operation_id,answers,score,total)
+            values(:school,:course,:quiz,:student,:id,:operation,cast(:answers as jsonb),:score,:total)
+            on conflict (school_id,course_id,quiz_id,student_id) do nothing
+            """),school,course,quiz).param("student",student).param("id",id)
+            .param("operation",input.operationId()).param("answers",serialized).param("score",score).param("total",keys.size()).update();
+        // The unique constraint can wait on another submission. Recheck after
+        // that wait as well; course/link locks still protect archive/revocation.
+        verifyPlacement(actor,school,course,student);
+        if(created==1) {
+            audit(actor,school,id,quiz,"learning.quiz.attempt.submitted");
+            return new QuizSubmissionReceipt(new LearningQuizScore(score,keys.size()),true);
+        }
+        var previous=exact(db.sql("select score,total"+ATTEMPT+" and operation_id=:operation and answers=cast(:answers as jsonb)"),
+            school,course,quiz).param("student",student).param("operation",input.operationId()).param("answers",serialized)
+            .query(LearningQuizScore.class).optional().orElseThrow(LearningQuizService::conflict);
+        return new QuizSubmissionReceipt(previous,false);
+    }
+
+    @Transactional
+    LearningQuizScore score(String actor,UUID school,UUID child,UUID course,UUID quiz) {
+        UUID student=memberCourse(actor,school,child,course);
+        quiz(school,course,quiz,true,false);
+        verifyPlacement(actor,school,course,student);
+        return exact(db.sql("select score,total"+ATTEMPT),school,course,quiz).param("student",student)
+            .query(LearningQuizScore.class).optional().orElseThrow(LearningQuizService::notFound);
+    }
+
+    private void staffCourse(String actor,UUID school,UUID year,UUID cls,UUID course) {
+        learning.scope(school);
+        // Class → course → quiz keeps assignment and archive checks stable.
+        schools.require(actor,school,MANAGE);
+        ClassStaffService.scopedLock(db,school,year,cls,actor,true);
+        recheckStaff(actor,school,year,cls);
+        var state=course(db.sql("""
+            select state from learning_course where school_id=:school and id=:course
+                and year_id=:year and class_id=:class for share
+            """),school,course).param("year",year).param("class",cls)
+            .query(String.class).optional().orElseThrow(LearningQuizService::notFound);
+        recheckStaff(actor,school,year,cls);
+        if(state.equals("ARCHIVED")) throw notFound();
+    }
+
+    private void recheckStaff(String actor,UUID school,UUID year,UUID cls) {
+        schools.require(actor,school,MANAGE);
+        if(!schools.hasPermission(actor,school,"academics.manage")&&!staff.assigned(actor,school,year,cls,false)) throw forbidden();
+    }
+
+    private UUID memberCourse(String actor,UUID school,UUID child,UUID course) {
+        learning.scope(school);
+        // Determine the student from the verified credential/link, never from
+        // a submitted body or course action. Hold that exact link through use.
+        String relation=child==null?"student_account":"guardian_relationship";
+        var link=db.sql("""
+            select l.student_id from
+            """+relation+" "+"""
+            l join school_membership m on m.school_id=l.school_id and m.subject=l.subject and m.active
+            join school s on s.id=l.school_id and s.active
+            where l.school_id=:school and l.subject=:actor and l.revoked_at is null
+            """+(child==null?"":" and l.student_id=:child")+" for share of l")
+            .param("school",school).param("actor",actor);
+        if(child!=null) link.param("child",child);
+        UUID student=link.query(UUID.class).optional().orElseThrow(LearningQuizService::notFound);
+        verifyPlacement(actor,school,course,student);
+        course(db.sql("""
+            select id from learning_course where school_id=:school and id=:course and state='PUBLISHED' for share
+            """),school,course).query(UUID.class).optional().orElseThrow(LearningQuizService::notFound);
+        verifyPlacement(actor,school,course,student);
+        return student;
+    }
+
+    private void verifyPlacement(String actor,UUID school,UUID course,UUID student) {
+        if(!course(db.sql("""
+            select exists(select 1 from learning_course c
+              join school sc on sc.id=c.school_id and sc.active
+              join school_membership m on m.school_id=c.school_id and m.subject=:actor and m.active
+              join academic_year y on y.school_id=c.school_id and y.id=c.year_id
+              join student_placement p on p.school_id=c.school_id and p.year_id=c.year_id and p.class_id=c.class_id
+              where c.school_id=:school and c.id=:course and c.state='PUBLISHED' and p.student_id=:student
+                and (statement_timestamp() at time zone sc.timezone)::date between y.starts_on and y.ends_on)
+            """),school,course).param("actor",actor).param("student",student).query(Boolean.class).single()) throw notFound();
+    }
+
+    private List<LearningQuiz> page(UUID school,UUID course,int limit,UUID after,boolean published) {
+        var list=course(db.sql(QUIZ+(published?" and state='PUBLISHED'":"")+(after==null?"":" and id>:after")+
+            " order by id limit :limit"),school,course).param("limit",limit);
+        if(after!=null) list.param("after",after);
+        return list.query(LearningQuiz.class).list();
+    }
+    private LearningQuiz quiz(UUID school,UUID course,UUID quiz,boolean published,boolean write) {
+        return exact(db.sql(QUIZ+" and id=:quiz"+(published?" and state='PUBLISHED'":"")+
+            (write?" for update":" for share")),school,course,quiz)
+            .query(LearningQuiz.class).optional().orElseThrow(LearningQuizService::notFound);
+    }
+    private StaffQuizPaper staffPaper(UUID school,UUID course,LearningQuiz quiz) {
+        return new StaffQuizPaper(quiz,exact(db.sql("select id,position,prompt,choices::text as choices,correct_index"+
+            QUESTIONS+" order by position"),school,course,quiz.id()).query((rs,index)->new StaffQuizQuestion(
+                rs.getObject("id",UUID.class),rs.getInt("position"),rs.getString("prompt"),choiceList(rs),rs.getInt("correct_index"))).list());
+    }
+    private LearningQuiz change(UUID school,UUID course,UUID quiz,boolean publish) {
+        return exact(db.sql("update learning_quiz set revision=revision+1"+(publish?",state='PUBLISHED'":"")+
+            " where school_id=:school and course_id=:course and id=:quiz returning id,title,state,revision"),
+            school,course,quiz).query(LearningQuiz.class).single();
+    }
+    private static void requireDraft(LearningQuiz quiz,long expected) {
+        if(!quiz.state().equals("DRAFT")||quiz.revision()!=expected) throw conflict();
+    }
+    private static JdbcClient.StatementSpec course(JdbcClient.StatementSpec q,UUID school,UUID course) {
+        return q.param("school",school).param("course",course);
+    }
+    private static JdbcClient.StatementSpec exact(JdbcClient.StatementSpec q,UUID school,UUID course,UUID quiz) {
+        return course(q,school,course).param("quiz",quiz);
+    }
+    private List<String> choiceList(ResultSet row) throws SQLException {
+        try { return json.readValue(row.getString("choices"),new TypeReference<List<String>>() {}); }
+        catch(JsonProcessingException failed) { throw new SQLException("Stored quiz choice format invalid",failed); }
+    }
+    private String serialize(Object value) {
+        try { return json.writeValueAsString(value); }
+        catch(JsonProcessingException failed) { throw new IllegalStateException("Quiz data serialization failed",failed); }
+    }
+    private static String plain(String raw) {
+        if(raw.codePoints().anyMatch(Character::isISOControl)||raw.strip().isEmpty()) throw badRequest();
+        return raw.strip();
+    }
+    private void audit(String actor,UUID school,UUID id,UUID target,String action) {
+        db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id,occurred_at)
+            values(:audit,:school,:actor,:action,:id,:target,clock_timestamp())
+            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
+            .param("action",action).param("id",id).param("target",target).update();
+    }
+    private static ResponseStatusException forbidden() { return new ResponseStatusException(HttpStatus.FORBIDDEN); }
+    private static ResponseStatusException notFound() { return new ResponseStatusException(HttpStatus.NOT_FOUND); }
+    private static ResponseStatusException badRequest() { return new ResponseStatusException(HttpStatus.BAD_REQUEST); }
+    private static ResponseStatusException conflict() { return new ResponseStatusException(HttpStatus.CONFLICT); }
+}

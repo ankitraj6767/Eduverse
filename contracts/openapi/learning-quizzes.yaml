@@ -1,0 +1,638 @@
+openapi: 3.1.0
+info:
+  title: Eduverse formative learning quizzes
+  version: 0.1.0
+  description: School and class-scoped authoring requires the independent learning.quizzes.manage
+    permission and academics.manage or a current exact class assignment. Learners can submit once
+    per published quiz in a currently accessible published course. Active verified guardians get
+    only the score and total for the exact linked child, never the paper, key or answers. No exam
+    ledger, report card, notification or external data source is used.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/learning-courses/{course}/quizzes:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/cls'
+    - $ref: '#/components/parameters/course'
+    get:
+      operationId: listStaffQuizzes
+      summary: List authorized class-course quiz drafts and publications
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/LearningQuiz'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createLearningQuiz
+      summary: Create one private quiz draft at revision zero
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewLearningQuiz'
+      responses:
+        '201':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LearningQuiz'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/learning-courses/{course}/quizzes/{quiz}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/cls'
+    - $ref: '#/components/parameters/course'
+    - $ref: '#/components/parameters/quiz'
+    get:
+      operationId: readStaffQuizPaper
+      summary: Read the authorized teacher paper including the answer key
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffQuizPaper'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/learning-courses/{course}/quizzes/{quiz}/questions:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/cls'
+    - $ref: '#/components/parameters/course'
+    - $ref: '#/components/parameters/quiz'
+    post:
+      operationId: appendLearningQuizQuestion
+      summary: Append an ordered question to an exact editable quiz revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewQuizQuestion'
+      responses:
+        '201':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffQuizPaper'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/learning-courses/{course}/quizzes/{quiz}/publication:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/cls'
+    - $ref: '#/components/parameters/course'
+    - $ref: '#/components/parameters/quiz'
+    put:
+      operationId: publishLearningQuiz
+      summary: Publish a nonempty exact draft revision and freeze its question paper
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublishLearningQuiz'
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LearningQuiz'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/my-learning/courses/{course}/quizzes:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/course'
+    get:
+      operationId: listOwnPublishedQuizzes
+      summary: "List published quizzes for the verified learner\u2019s exact current course"
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/LearningQuiz'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/my-learning/courses/{course}/quizzes/{quiz}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/course'
+    - $ref: '#/components/parameters/quiz'
+    get:
+      operationId: readOwnQuizPaper
+      summary: Read the exact published paper without answer keys
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LearnerQuizPaper'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/my-learning/courses/{course}/quizzes/{quiz}/attempt:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/course'
+    - $ref: '#/components/parameters/quiz'
+    post:
+      operationId: submitOwnQuizAttempt
+      summary: Submit one answer per exact question; identical operation and answers may be retried
+        in any order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitLearningQuiz'
+      responses:
+        '201':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LearningQuizScore'
+        '200':
+          description: Identical operation ID and answer set replayed without a new attempt
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LearningQuizScore'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    get:
+      operationId: readOwnQuizScore
+      summary: "Read the exact learner\u2019s score and total only"
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LearningQuizScore'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/my-learning/children/{child}/courses/{course}/quizzes/{quiz}/score:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/child'
+    - $ref: '#/components/parameters/course'
+    - $ref: '#/components/parameters/quiz'
+    get:
+      operationId: readLinkedChildQuizScore
+      summary: "Read only the exact linked child\u2019s score and total"
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LearningQuizScore'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    school:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    year:
+      name: year
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    cls:
+      name: cls
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    course:
+      name: course
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    quiz:
+      name: quiz
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    child:
+      name: child
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 30
+    after:
+      name: after
+      in: query
+      description: Exclusive UUID keyset; use the final result ID for the next page.
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    LearningQuiz:
+      type: object
+      required:
+      - id
+      - title
+      - state
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          minLength: 1
+          maxLength: 140
+        state:
+          type: string
+          enum:
+          - DRAFT
+          - PUBLISHED
+          - ARCHIVED
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          format: int64
+      additionalProperties: false
+    NewLearningQuiz:
+      type: object
+      required:
+      - title
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 140
+    NewQuizQuestion:
+      type: object
+      required:
+      - prompt
+      - choices
+      - correctIndex
+      - expectedRevision
+      properties:
+        prompt:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        choices:
+          type: array
+          minItems: 2
+          maxItems: 6
+          items:
+            type: string
+            minLength: 1
+            maxLength: 280
+          description: Ordered single-line plain text with distinct values after trimming and case-insensitive
+            comparison.
+        correctIndex:
+          type: integer
+          minimum: 0
+          maximum: 5
+          description: "Zero-based index within this exact question\u2019s actual choices."
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+          format: int64
+    PublishLearningQuiz:
+      type: object
+      required:
+      - expectedRevision
+      properties:
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+          format: int64
+    StaffQuizQuestion:
+      type: object
+      required:
+      - id
+      - position
+      - prompt
+      - choices
+      - correctIndex
+      properties:
+        id:
+          type: string
+          format: uuid
+        position:
+          type: integer
+          minimum: 1
+          maximum: 50
+        prompt:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        choices:
+          type: array
+          minItems: 2
+          maxItems: 6
+          items:
+            type: string
+            minLength: 1
+            maxLength: 280
+          description: Ordered single-line plain text with distinct values after trimming and case-insensitive
+            comparison.
+        correctIndex:
+          type: integer
+          minimum: 0
+          maximum: 5
+          description: "Zero-based index within this exact question\u2019s actual choices."
+      additionalProperties: false
+    LearnerQuizQuestion:
+      type: object
+      required:
+      - id
+      - position
+      - prompt
+      - choices
+      properties:
+        id:
+          type: string
+          format: uuid
+        position:
+          type: integer
+          minimum: 1
+          maximum: 50
+        prompt:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        choices:
+          type: array
+          minItems: 2
+          maxItems: 6
+          items:
+            type: string
+            minLength: 1
+            maxLength: 280
+          description: Ordered single-line plain text with distinct values after trimming and case-insensitive
+            comparison.
+      additionalProperties: false
+    StaffQuizPaper:
+      type: object
+      required:
+      - quiz
+      - questions
+      properties:
+        quiz:
+          $ref: '#/components/schemas/LearningQuiz'
+        questions:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/StaffQuizQuestion'
+      additionalProperties: false
+    LearnerQuizPaper:
+      type: object
+      required:
+      - quiz
+      - questions
+      properties:
+        quiz:
+          $ref: '#/components/schemas/LearningQuiz'
+        questions:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/LearnerQuizQuestion'
+      additionalProperties: false
+    QuizAnswer:
+      type: object
+      required:
+      - questionId
+      - choiceIndex
+      properties:
+        questionId:
+          type: string
+          format: uuid
+        choiceIndex:
+          type: integer
+          minimum: 0
+          maximum: 5
+          description: "Zero-based index within this exact question\u2019s actual choices."
+    SubmitLearningQuiz:
+      type: object
+      required:
+      - operationId
+      - answers
+      properties:
+        operationId:
+          type: string
+          format: uuid
+        answers:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/QuizAnswer'
+    LearningQuizScore:
+      type: object
+      required:
+      - score
+      - total
+      properties:
+        score:
+          type: integer
+          minimum: 0
+          maximum: 50
+        total:
+          type: integer
+          minimum: 1
+          maximum: 50
+      additionalProperties: false
+  responses:
+    Invalid:
+      description: Malformed or out-of-bounds inputs, missing, duplicate or invalid exact question
+        answers.
+    Unauthenticated:
+      description: Missing or invalid authentication.
+    Forbidden:
+      description: Learning module disabled or staff authoring permission missing.
+    NotFound:
+      description: Exact course, quiz, attempt, learner or verified link unavailable within this
+        scope.
+    Conflict:
+      description: Stale or frozen revision, empty publication, question limit, or a different operation
+        or payload after an attempt.
