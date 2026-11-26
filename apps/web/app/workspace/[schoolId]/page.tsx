@@ -6,6 +6,7 @@ import { sessionToken } from '../../../lib/auth';
 import { ownStudent } from '../../../lib/student-homework-api';
 import { assignedClasses } from '../../../lib/assigned-class-api';
 import { linkedChildren } from '../../../lib/guardian-api';
+import { personalExamsAvailable } from '../../../lib/personal-exam-api';
 import { HOMEWORK_MANAGE, HOMEWORK_READ } from '../../../lib/homework-contracts';
 import { FEES_MANAGE, FEES_READ } from '../../../lib/fee-plan-contracts';
 import { ACADEMICS_MANAGE, ACADEMICS_READ, BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, cursorSchema, schoolIdSchema } from '../../../lib/contracts';
@@ -39,6 +40,7 @@ export default async function Directory({ params, searchParams }: {
     linkedChildren(token, school.id, undefined, 1).then((items) => items.length > 0).catch(() => false),
     ownStudent(token, school.id).then(() => true).catch(() => false),
   ]);
+  const hasExamCalendar = (hasChildren || hasOwnStudent) && await personalExamsAvailable(token, school.id);
   const hasHomework = [HOMEWORK_READ, HOMEWORK_MANAGE].some((key) => school.permissions.includes(key));
   const currentRows = rows?.slice(0, DIRECTORY_LIMIT);
   const nextCursor = rows && rows.length > DIRECTORY_LIMIT ? rows[DIRECTORY_LIMIT - 1].studentNumber : null;
@@ -54,6 +56,7 @@ export default async function Directory({ params, searchParams }: {
         {hasChildren && <Link className="button secondary" href={base + '/my-children'}>My children <span aria-hidden="true">→</span></Link>}
         {hasChildren && <Link className="button secondary" href={base + '/my-invoices'}>My invoices <span aria-hidden="true">→</span></Link>}
         {hasChildren && <Link className="button secondary" href={base + '/my-homework'}>My homework <span aria-hidden="true">→</span></Link>}
+        {hasExamCalendar && <Link className="button secondary" href={base + '/my-exams'} prefetch={false}>Exam calendar <span aria-hidden="true">→</span></Link>}
         {hasOwnStudent && <Link className="button secondary" href={base + '/student'}>Student workspace <span aria-hidden="true">→</span></Link>}
         {hasHomework && <Link className="button secondary" href={base + '/homework'}>Class homework <span aria-hidden="true">→</span></Link>}
         {hasAssignedClasses && <Link className="button secondary" href={base + '/my-classes'}>My classes <span aria-hidden="true">→</span></Link>}

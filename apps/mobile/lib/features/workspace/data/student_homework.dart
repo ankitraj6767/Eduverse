@@ -114,13 +114,23 @@ extension StudentHomeworkDirectory on SchoolDirectory {
   Future<MyStudentAccess> myStudent(
     SchoolMembership school, {
     CancelToken? cancel,
+  }) async =>
+      await _readMyStudent(school, cancel: cancel) ?? (throw _forbidden);
+
+  Future<MyStudentAccess?> _readMyStudent(
+    SchoolMembership school, {
+    CancelToken? cancel,
+    bool allowUnlinked = false,
   }) {
     final scope = _studentHomeworkScope(school);
-    return _getObject(
+    return _read<MyStudentAccess?>(
       '/api/v1/schools/${school.id}/my-student',
       cancel: cancel,
-      parse: (json) =>
-          MyStudentAccess._(scope, _field(json, 'displayName', 160)),
+      onNotFound: allowUnlinked ? () => null : null,
+      parse: (json) {
+        if (json is! Map<String, Object?>) throw _invalid;
+        return MyStudentAccess._(scope, _field(json, 'displayName', 160));
+      },
     );
   }
 

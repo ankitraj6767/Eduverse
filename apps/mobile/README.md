@@ -219,6 +219,19 @@ Refresh and a changed answer discard prior feedback; edits, navigation and
 the workspace lock hide the panel and cancel pending checks. No teacher
 identifiers, draft grades, grading actions or external links are available.
 
+### Examinations
+
+**Examinations** shows only the V31 published schedule returned by
+`GET /api/v1/schools/{schoolId}/my-exams`. The workspace first verifies
+a current student account or, if there is no student link, a current
+guardian link. The API independently validates active membership, enabled
+examinations and the applicable student placements. The visible date
+and exact 24-hour times are school-local, with no device-time conversion.
+Each page sorts its exams by date while preserving the server's opaque
+pagination. No grades, personal identifiers, links or schedule edits
+are shown. Refresh hides previous rows while checks run; leaving the
+view or locking the workspace cancels reads.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

@@ -109,6 +109,7 @@ const roleCatalog = [
   ['students.create', 'Students and families', 'Register students'],
   ['students.update', 'Students and families', 'Edit student display names'],
   ['students.guardians.manage', 'Students and families', 'Manage verified guardian access'],
+  ['students.accounts.manage', 'Students and families', 'Manage verified student account access'],
 ].map(([key, groupName, label]) => ({ key, groupName, label }));
 const delegation = roleCatalog.map(({ key }) => key);
 const limitedDelegation = ['students.read', 'academics.read'];
@@ -147,6 +148,21 @@ const studentAssignments = [
     instructions: 'Write a short answer.', subjectLabel: 'Reading', classLabel: 'Grade 1', section: 'A', dueOn: '2000-01-01' },
 ];
 const studentAnswers = new Map();
+let linkedExamCalendarEnabled = true;
+const linkedExamFixture = Array.from({ length: 31 }, (_, index) => ({
+  id: '6f49088d-c520-451a-a889-' + String(index + 1).padStart(12, '0'),
+  classLabel: 'Grade 1', section: 'A', subjectLabel: 'Science',
+  title: index === 0 ? 'Linked science exam' : index === 30 ? 'Last listed exam' : 'Linked exam ' + index,
+  examOn: index % 2 === 0 ? '2026-12-20' : '2026-12-19',
+  startsAt: '09:00', endsAt: '10:30', room: index === 0 ? 'Lab 2' : null,
+  state: 'PUBLISHED', linked: true,
+}));
+for (const [title, state, linked] of [
+  ['Draft exam', 'DRAFT', true], ['Cancelled exam', 'CANCELLED', true], ['Unlinked exam', 'PUBLISHED', false],
+]) linkedExamFixture.push({ ...linkedExamFixture[0], id: crypto.randomUUID(), title, state, linked });
+const studentFixtureInvite = '5a037321-c675-43a2-89a2-a7c8fe194db7';
+let studentFixtureInvitePending = false;
+let studentFixtureAccountActive = true;
 
 const platformSchools = new Set(['in-use-fixture']);
 let previousUnusedCodeActive = true;
@@ -175,6 +191,12 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
+  if (path.pathname === '/health/personal-exams' && request.method === 'POST') {
+    const { enabled } = JSON.parse(await read(request));
+    if (typeof enabled !== 'boolean') return json(400, {});
+    linkedExamCalendarEnabled = enabled;
+    return json(200, { enabled });
+  }
   if (path.pathname === '/health/platform-invitation') return json(200, { previousUnusedCodeActive, requests: rotationRequests });
   if (path.pathname === '/health/assigned-class-requests') return json(200, instructorCalls);
   if (path.pathname === '/health/role-assignments') return json(200, { active: [...assignments], requests: assignmentRequests, memberRequests });
@@ -301,6 +323,17 @@ const requestHandler = async (request, response) => {
     return json(200, saved);
   }
   const family = request.headers.authorization === 'Bearer ' + familyAccessToken;
+  const personalExamRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-exams$/);
+  if (personalExamRoute) {
+    if ((!family && !student) || personalExamRoute[1] !== school || !linkedExamCalendarEnabled) return json(403, {});
+    if (request.method !== 'GET') return json(405, {});
+    const after = path.searchParams.get('after') || '';
+    const limit = Number(path.searchParams.get('limit') || '50');
+    return json(200, linkedExamFixture.filter(({ id, state, linked }) => id > after && state === 'PUBLISHED' && linked)
+      .slice(0, limit).map(({ state, linked, ...item }) => ({
+        ...item, marks: 'Do not show this mark', studentId: 'Do not show this identifier',
+      })));
+  }
   const familyHomeworkRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-homework$/);
   if (familyHomeworkRoute && (family || request.headers.authorization === 'Bearer ' + accessToken)) {
     if (family && familyHomeworkRoute[1] !== school) return json(403, {});
@@ -334,7 +367,7 @@ const requestHandler = async (request, response) => {
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-classes') return json(200, []);
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', homeworkRead, homeworkManage, submissionRead, submissionGrade, management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', homeworkRead, homeworkManage, submissionRead, submissionGrade, management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
     { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },
@@ -789,6 +822,39 @@ const requestHandler = async (request, response) => {
     if (typeof publicEnabled !== 'boolean' || !displayName || !/^#[0-9a-f]{6}$/i.test(brandColor)) return json(400, {});
     orchard = { slug: orchard.slug, displayName, brandColor, timezone, locale, publicEnabled, brandRevision: orchard.brandRevision + 1 };
     return json(200, orchard);
+  }
+  const staffStudentAccount = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/students\/([0-9a-f-]+)\/(account|account-invites)(?:\/([0-9a-f-]+))?$/);
+  if (staffStudentAccount) {
+    const [, tenant, name, resource, inviteId] = staffStudentAccount;
+    if (tenant !== school) return json(403, {});
+    if (name !== schoolProfile.id) return json(404, {});
+    if (resource === 'account') {
+      if (request.method === 'GET' && !inviteId) return json(200, {
+        active: studentFixtureAccountActive, subject: 'synthetic-staff-managed-learner', linkedAt: '2026-11-26T09:00:00Z', email: 'Hidden staff-only contact',
+      });
+      if (request.method === 'DELETE' && !inviteId) {
+        studentFixtureAccountActive = false;
+        response.writeHead(204);
+        response.end();
+        return;
+      }
+      return json(405, {});
+    }
+    if (request.method === 'POST' && !inviteId) {
+      const payload = JSON.parse(await read(request));
+      if (payload.email !== 'student.fixture@example.test') return json(400, {});
+      studentFixtureInvitePending = true;
+      response.setHeader('Cache-Control', 'no-store');
+      return json(201, { id: studentFixtureInvite, token: 'S'.repeat(43), expiresAt: '2026-11-27T09:00:00Z' });
+    }
+    if (request.method === 'DELETE' && inviteId) {
+      if (inviteId !== studentFixtureInvite || !studentFixtureInvitePending) return json(404, {});
+      studentFixtureInvitePending = false;
+      response.writeHead(204);
+      response.end();
+      return;
+    }
+    return json(405, {});
   }
   const profilePath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/students\/([0-9a-f-]+)$/);
   if (profilePath) {

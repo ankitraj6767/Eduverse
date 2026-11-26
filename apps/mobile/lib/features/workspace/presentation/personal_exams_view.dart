@@ -1,0 +1,85 @@
+part of 'workspace_screen.dart';
+
+class _PersonalExamsView extends StatelessWidget {
+  const _PersonalExamsView({
+    required this.school,
+    required this.runtime,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+
+  @override
+  Widget build(
+    BuildContext context,
+  ) => _WorkspacePager<PersonalExamsPage, PersonalExamCursor>(
+    load: (after, cancel) =>
+        runtime.directory.myExams(school, after: after, cancel: cancel),
+    signOut: runtime.session.signOut,
+    errorTitle: 'Examinations could not be loaded',
+    content: (data, page, first, next) => _List(
+      count: data.exams.length + 4,
+      item: (context, index) {
+        if (index == 0) {
+          return _Heading(
+            'Examinations',
+            '${school.displayName} · Published schedule shared with your account',
+          );
+        }
+        if (index == 1) {
+          return const Text(
+            'Dates and times are local to the school (24-hour clock). '
+            'Each page is sorted by date.',
+          );
+        }
+        if (index == 2) {
+          return _WorkspacePageStart(
+            page: page,
+            first: first,
+            label: 'Refresh examinations',
+          );
+        }
+        if (index == data.exams.length + 3) {
+          return _WorkspacePageEnd(
+            page: page,
+            empty: data.exams.isEmpty
+                ? (page == 1
+                      ? 'No published examinations are shared with this account.'
+                      : 'No more published examinations were found.')
+                : null,
+            onNext: data.next == null ? null : () => next(data.next!),
+          );
+        }
+        final exam = data.exams[index - 3];
+        final date = MaterialLocalizations.of(
+          context,
+        ).formatFullDate(exam.examOn);
+        final room = exam.room;
+        return Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              spacing: 8,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Semantics(
+                  header: true,
+                  child: Text(
+                    exam.title,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+                Text(exam.subjectLabel),
+                Text('${exam.classLabel} · Section ${exam.section}'),
+                Text(date),
+                Text('${exam.startsAt} to ${exam.endsAt}'),
+                if (room != null) Text('Room: $room'),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}

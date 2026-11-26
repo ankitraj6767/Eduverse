@@ -1,0 +1,52 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { linkedChildren } from '../../../../lib/guardian-api';
+import { personalExams } from '../../../../lib/personal-exam-api';
+import { PERSONAL_EXAM_PAGE, groupExamsOnPage, personalExamQuery } from '../../../../lib/personal-exam-contracts';
+import { ownStudent } from '../../../../lib/student-homework-api';
+import { HomeworkFrame } from '../homework/frame';
+import styles from '../homework/homework.module.css';
+
+export const metadata: Metadata = { title: 'Exam calendar', robots: { index: false, follow: false } };
+
+export default async function ExamCalendar({ params, searchParams }: {
+  params: Promise<{ schoolId: string }>; searchParams: Promise<{ after?: string | string[] }>;
+}) {
+  const query = personalExamQuery.safeParse(await searchParams);
+  if (!query.success) notFound();
+  const { after } = query.data;
+  const { school, token } = await signedSchool((await params).schoolId);
+  const [isStudent, hasChildren] = await Promise.all([
+    ownStudent(token, school.id).then(() => true).catch(() => false),
+    linkedChildren(token, school.id, undefined, 1).then((rows) => rows.length > 0).catch(() => false),
+  ]);
+  if (!isStudent && !hasChildren) notFound();
+  const records = await academicView(personalExams(token, school.id, after));
+  const visible = records.slice(0, PERSONAL_EXAM_PAGE);
+  const groups = groupExamsOnPage(visible);
+  const last = visible.at(-1);
+  const base = '/workspace/' + school.id + '/my-exams';
+
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Published schedule" title="Exam calendar">
+    <p className="lead">Only published exams for classes linked to this account are shown. All times are in the school’s local time.</p>
+    <section className={'panel ' + styles.panel} aria-labelledby="published-exams-label">
+      <h2 id="published-exams-label">Published exam sessions</h2>
+      {groups.length ? groups.map(([date, sessions]) => <section key={date} aria-label={'Exams on ' + date}>
+        <h3><time dateTime={date}>{date}</time></h3>
+        <ul className={styles.items}>{sessions.map((item) => <li key={item.id} className={styles.item}>
+          <h4>{item.title}</h4>
+          <p>{item.subjectLabel} · {item.classLabel} · Section {item.section}</p>
+          <p><time dateTime={item.startsAt}>{item.startsAt}</time> to <time dateTime={item.endsAt}>{item.endsAt}</time></p>
+          {item.room && <p>Room: {item.room}</p>}
+        </li>)}</ul>
+      </section>) : <p className="hint">No published exam sessions are available for your linked classes on this page.</p>}
+      {(after || (last && records.length > PERSONAL_EXAM_PAGE)) && <nav className="pagination" aria-label="Exam calendar pages">
+        {after && <Link className="button secondary" href={base} prefetch={false}>First page</Link>}
+        {last && records.length > PERSONAL_EXAM_PAGE && <Link className="button secondary"
+          href={base + '?' + new URLSearchParams({ after: last.id })} prefetch={false}>Next page</Link>}
+      </nav>}
+    </section>
+  </HomeworkFrame>;
+}

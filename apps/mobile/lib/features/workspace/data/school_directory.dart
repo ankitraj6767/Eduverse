@@ -12,6 +12,7 @@ part 'family_homework.dart';
 part 'family_invoices.dart';
 part 'fee_plans.dart';
 part 'linked_children.dart';
+part 'personal_exams.dart';
 part 'school_invitation.dart';
 part 'student_homework.dart';
 part 'student_homework_feedback.dart';
@@ -248,6 +249,7 @@ class SchoolDirectory {
   final Object _childrenAuthority = Object();
   final Object _placementsAuthority = Object();
   final Object _ownHomeworkAuthority = Object();
+  final Object _personalExamAuthority = Object();
   final Dio _dio;
   final WorkspaceSession _session;
   static const pageSize = 50;

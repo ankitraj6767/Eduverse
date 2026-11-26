@@ -17,6 +17,7 @@ part 'family_invoices_view.dart';
 part 'fee_plans_view.dart';
 part 'my_children_view.dart';
 part 'paged_students.dart';
+part 'personal_exams_view.dart';
 part 'school_invite_form.dart';
 part 'student_homework_feedback_view.dart';
 part 'student_homework_view.dart';
@@ -31,6 +32,7 @@ enum _WorkspaceArea {
   admissions,
   fees,
   studentHomework,
+  personalExams,
 }
 
 class WorkspaceScreen extends ConsumerWidget {
@@ -297,6 +299,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.admissions => _admissionsPage(school),
                 _WorkspaceArea.fees => _feesPage(school),
                 _WorkspaceArea.studentHomework => _studentHomeworkPage(school),
+                _WorkspaceArea.personalExams => _PersonalExamsView(
+                  key: ValueKey(('my-exams', school.id)),
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 null => _SchoolTools(
                   school: school,
                   students: () =>
@@ -312,6 +319,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   fees: () => setState(() => _area = _WorkspaceArea.fees),
                   studentHomework: () =>
                       setState(() => _area = _WorkspaceArea.studentHomework),
+                  examinations: () =>
+                      setState(() => _area = _WorkspaceArea.personalExams),
                 ),
               },
       ),

@@ -10,6 +10,7 @@ class _SchoolTools extends StatelessWidget {
     required this.admissions,
     required this.fees,
     required this.studentHomework,
+    required this.examinations,
   });
   final SchoolMembership school;
   final VoidCallback students;
@@ -19,6 +20,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback admissions;
   final VoidCallback fees;
   final VoidCallback studentHomework;
+  final VoidCallback examinations;
 
   @override
   Widget build(BuildContext context) {
@@ -76,6 +78,14 @@ class _SchoolTools extends StatelessWidget {
             'Verify a linked student account to view and submit your own assignments.',
         allowed: true,
         open: studentHomework,
+      ),
+      _tool(
+        icon: Icons.event_note_outlined,
+        label: 'Examinations',
+        description:
+            'See the published schedule shared with your linked student or guardian account.',
+        allowed: true,
+        open: examinations,
       ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);
