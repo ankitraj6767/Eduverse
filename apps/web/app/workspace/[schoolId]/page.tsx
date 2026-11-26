@@ -61,6 +61,7 @@ export default async function Directory({ params, searchParams }: {
       <p className="eyebrow">{school.displayName}</p><h1>{(hasAssignedClasses || hasChildren || hasOwnStudent) && !currentRows ? 'School workspace' : 'Student directory'}</h1>
       {(hasAssignedClasses || hasChildren || hasOwnStudent || hasHomework || hasStaffExams || hasMarks || hasReportTemplates || hasReportDrafts || [BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, ACADEMICS_READ, ACADEMICS_MANAGE, FEES_MANAGE, FEES_READ, 'schools.modules.manage'].some((permission) => school.permissions.includes(permission))) && <nav className="workspace-tools" aria-label="Workspace tools">
         {[FEES_READ, FEES_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/fees'}>Fee plans <span aria-hidden="true">→</span></Link>}
+        {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-report-cards'}>My report cards <span aria-hidden="true">→</span></a>}
         {hasChildren && <Link className="button secondary" href={base + '/my-children'}>My children <span aria-hidden="true">→</span></Link>}
         {hasChildren && <Link className="button secondary" href={base + '/my-invoices'}>My invoices <span aria-hidden="true">→</span></Link>}
         {hasChildren && <Link className="button secondary" href={base + '/my-homework'}>My homework <span aria-hidden="true">→</span></Link>}

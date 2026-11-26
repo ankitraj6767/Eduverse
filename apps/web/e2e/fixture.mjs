@@ -225,6 +225,17 @@ const studentAssignments = [
     instructions: 'Write a short answer.', subjectLabel: 'Reading', classLabel: 'Grade 1', section: 'A', dueOn: '2000-01-01' },
 ];
 const studentAnswers = new Map();
+let familyReportReleased = true;
+let familyReportLinked = true;
+let familyReportMismatch = false;
+const familyReportRequests = [];
+const fixtureFamilyReportYear = '9ba9b2cc-ecb4-498f-9d0a-63c14ee90c19';
+const fixtureFamilyReports = Array.from({ length: 21 }, (_, index) => ({
+  cursor: '12f96c77-4e5e-4284-9c34-' + String(index+1).padStart(12, '0'),
+  termId: '713ee52c-9c91-490c-b306-' + String(index+1).padStart(12,'0'), yearId: fixtureFamilyReportYear,
+  termLabel: 'Report Term ' + String(index+1).padStart(2,'0'), templateLabel: 'Fixture Progress Summary', version: 2,
+  shadowName: 'Do not display student name before a report is opened', draft: 'Unreleased report detail not in projection',
+}));
 let linkedExamCalendarEnabled = true;
 const personalResultRequests = [];
 let firstPersonalResultReleased = true;
@@ -279,6 +290,15 @@ const requestHandler = async (request, response) => {
     if (typeof released !== 'boolean') return json(400, {});
     firstPersonalResultReleased = released;
     return json(200, { released });
+  }
+  if (path.pathname === '/health/family-reports') {
+    if (request.method === 'GET') return json(200, familyReportRequests);
+    if (request.method !== 'POST') return json(405, {});
+    const body = JSON.parse(await read(request));
+    if (typeof body.released === 'boolean') familyReportReleased = body.released;
+    if (typeof body.linked === 'boolean') familyReportLinked = body.linked;
+    if (typeof body.mismatch === 'boolean') familyReportMismatch = body.mismatch;
+    return json(200, { updated: true });
   }
   if (path.pathname === '/health/personal-exams' && request.method === 'POST') {
     const { enabled } = JSON.parse(await read(request));
@@ -412,6 +432,35 @@ const requestHandler = async (request, response) => {
     return json(200, saved);
   }
   const family = request.headers.authorization === 'Bearer ' + familyAccessToken;
+  const familyReportList = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-report-cards(?:\/children\/([0-9a-f-]+))?$/);
+  const familyReportDetail = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/terms\/([0-9a-f-]+)\/my-report-card(?:\/children\/([0-9a-f-]+))?$/);
+  if (familyReportList || familyReportDetail) {
+    const detail = Boolean(familyReportDetail);
+    const [, tenant, yearOrChild, term, detailChild] = familyReportDetail || familyReportList;
+    const linkedChild = detail ? detailChild : yearOrChild;
+    familyReportRequests.push({ detail, linkedChild: linkedChild ?? null, term: term ?? null });
+    if (request.method !== 'GET') return json(405, {});
+    if (tenant !== school || (linkedChild ? !family || !familyReportLinked || linkedChild !== fixtureStudentId : !student))
+      return json(404, {});
+    response.setHeader('Cache-Control', 'no-store');
+    if (!detail) {
+      const after = path.searchParams.get('after') || '';
+      const limit = Number(path.searchParams.get('limit') || '50');
+      return json(200, familyReportReleased ? fixtureFamilyReports.filter(({cursor}) => cursor > after).slice(0, limit) : []);
+    }
+    const selected = familyReportReleased ? fixtureFamilyReports.find((row) => row.yearId === yearOrChild && row.termId === term) : null;
+    if (!selected) return json(404, {});
+    return json(200, {
+      version: familyReportMismatch ? selected.version + 1 : selected.version,
+      studentName: linkedChild ? 'Synthetic Learner' : 'Fixture Student',
+      classLabel: 'Grade 1', section: 'A', termLabel: selected.termLabel, templateLabel: selected.templateLabel,
+      sections: [{ kind: 'TEACHER_REMARKS', heading: 'Teacher note' },
+        { kind: 'EXAM_RESULTS', heading: 'Released examination results' }, { kind: 'ATTENDANCE_SUMMARY', heading: 'Attendance tally' }],
+      exams: [{ examTitle: 'Fixture report exam', subjectLabel: 'Math', status: 'SCORED', points: 8.25, maximumPoints: 10, gradeLabel: 'A' }],
+      attendance: [{ status: 'PRESENT', recordedDays: 8 }], teacherRemarks: '<strong>Literal comment</strong>\nNo markup should run.',
+      guardianEmail: 'private-fixture-report@example.test',
+    });
+  }
   const privateResult = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-exams\/([0-9a-f-]+)(?:\/children\/([0-9a-f-]+))?\/result$/);
   if (privateResult) {
     const [, tenant, exam, child] = privateResult;
@@ -464,8 +513,9 @@ const requestHandler = async (request, response) => {
   }
   if (family && path.pathname === '/api/v1/me/schools')
     return json(200, [{ id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [] }]);
+  if (student && path.pathname === '/api/v1/schools/' + school + '/my-children') return json(200, []);
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-children')
-    return json(200, [{ studentId: fixtureStudentId, displayName: 'Synthetic Learner' }]);
+    return json(200, familyReportLinked ? [{ studentId: fixtureStudentId, displayName: 'Synthetic Learner' }] : []);
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-classes') return json(200, []);
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [

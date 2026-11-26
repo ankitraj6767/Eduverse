@@ -1,0 +1,116 @@
+import type { Metadata } from 'next';
+import { notFound } from 'next/navigation';
+import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { ApiError } from '../../../../lib/api';
+import { releasedReport, releasedReportSummaries } from '../../../../lib/family-report-card-api';
+import {
+  FAMILY_REPORT_PAGE, familyReportQuery, familyReportUrl, matchesReleasedSummary, type FamilyReportQuery,
+} from '../../../../lib/family-report-card-contracts';
+import { linkedChildren } from '../../../../lib/guardian-api';
+import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
+import { ownStudent } from '../../../../lib/student-homework-api';
+import { EduverseMark } from '../../../mark';
+import { PrintReport, RevalidatePrivatePage } from './print-controls';
+import { ReportSheet } from './report-sheet';
+import styles from './released-report.module.css';
+
+export const metadata: Metadata = { title: 'My report cards', robots: { index: false, follow: false } };
+export const dynamic = 'force-dynamic';
+
+function optionalLink<T>(result: Promise<T>) {
+  return result.catch((reason: unknown) => {
+    if (reason instanceof ApiError && (reason.status === 403 || reason.status === 404)) return null;
+    throw reason;
+  });
+}
+function Pagination({ first, next, label }: { first?: string; next?: string; label: string }) {
+  if (!(first || next)) return null;
+  return <nav className="pagination" aria-label={label}>
+    {first && <a className="button secondary" href={first}>First page</a>}
+    {next && <a className="button secondary" href={next}>Next page</a>}
+  </nav>;
+}
+
+export default async function MyReportCardsPage({ params, searchParams }: {
+  params: Promise<{ schoolId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const { school, token } = await signedSchool((await params).schoolId);
+  const decoded = familyReportQuery.safeParse(await searchParams);
+  if (!decoded.success) notFound();
+  const { mode, child, childAfter, report, version, after } = decoded.data;
+  // Verify the exact link before requesting any report metadata or content.
+  const [own, childPage] = await academicView(Promise.all([
+    mode !== 'children' ? optionalLink(ownStudent(token, school.id)) : null,
+    mode !== 'student' ? optionalLink(linkedChildren(token, school.id, childAfter, mode === 'children' ? CHILD_PAGE_SIZE + 1 : 1)) :
+      null,
+  ]));
+  if ((!mode && !own && !childPage?.length) || (mode === 'student' && !own) ||
+      (mode === 'children' && childPage === null)) notFound();
+  const children = childPage?.slice(0, CHILD_PAGE_SIZE) ?? [];
+  const selectedChild = child && children.find(({ studentId }) => studentId === child);
+  if (child && !selectedChild) notFound();
+  const canList = mode === 'student' || !!selectedChild;
+  const records = canList ? await academicView(releasedReportSummaries(token, school.id, child, after)) : [];
+  const page = records.slice(0, FAMILY_REPORT_PAGE);
+  const selected = report ? page.find(({ cursor }) => cursor === report) : undefined;
+  if (report && (!selected || selected.version !== version)) notFound();
+  const details = selected ? await academicView(releasedReport(token, school.id, selected, child)) : null;
+  if (details && selected && !matchesReleasedSummary(selected, details)) notFound();
+
+  const base = familyReportUrl(school.id);
+  const route = (values: FamilyReportQuery = {}) => familyReportUrl(school.id, values);
+  const inMode = { mode, child, childAfter };
+  const reportPage = { ...inMode, after };
+  const lastReport = page.at(-1);
+  const lastChild = children.at(-1);
+  return <div className={'page-shell ' + styles.frame}>
+    <RevalidatePrivatePage />
+    <header className={'masthead ' + styles.chrome}><a className="wordmark" href="/"><EduverseMark />Eduverse</a>
+      <form action="/auth/logout" method="post"><button type="submit" className="button secondary">Sign out</button></form></header>
+    <main id="content" tabIndex={-1} className={'workspace-main ' + styles.content}>
+      <nav aria-label="Breadcrumb" className={'breadcrumb ' + styles.chrome}>
+        <a href="/workspace">School workspaces</a><span aria-hidden="true">/</span><a href={'/workspace/' + school.id}>{school.displayName}</a>
+      </nav>
+      <div className={styles.screenHeading}><p className="eyebrow">Private school portal</p><h1>My report cards</h1>
+        <p className="lead">Only released report cards for this account are available here.</p></div>
+      {!mode && <section className={'panel ' + styles.panel}><h2>Choose whose reports to view</h2>
+        <div className={styles.controls}>
+          {own && <a className="button" href={route({ mode: 'student' })}>View my report cards</a>}
+          {!!childPage?.length && <a className="button secondary" href={route({ mode: 'children' })}>Choose a linked child</a>}
+        </div>
+      </section>}
+      {mode === 'children' && !selectedChild && <section className={'panel ' + styles.panel}>
+        <div className={styles.controls}><a className="button secondary" href={base}>Back to report choices</a></div>
+        <h2>Choose a linked child</h2>
+        {children.length ? <ul className="academic-list">{children.map((row) => <li key={row.studentId}>
+          <strong>{row.displayName}</strong><a className="button secondary"
+            aria-label={'View reports for ' + row.displayName} href={route({ mode, child: row.studentId, childAfter })}>View reports</a>
+        </li>)}</ul> : <p>No linked children are available on this page.</p>}
+        <Pagination label="Linked children pages" first={childAfter && route({ mode })} next={childPage && childPage.length > CHILD_PAGE_SIZE && lastChild ?
+          route({ mode, childAfter: lastChild.studentId }) : undefined} />
+      </section>}
+      {canList && !details && <section className={'panel ' + styles.panel}>
+        <div className={styles.controls}>
+          <a className="button secondary" href={mode === 'children' ? route({ mode, childAfter }) : base}>
+            {mode === 'children' ? 'Choose another linked child' : 'Back to report choices'}
+          </a>
+        </div>
+        <h2>Released reports</h2>
+        {page.length ? <ul className="academic-list">{page.map((row) => <li key={row.cursor}>
+          <div><strong>{row.termLabel}</strong><p className="hint">{row.templateLabel} · Released version {row.version}</p></div>
+          <a className="button secondary" aria-label={'Open ' + row.termLabel + ' report card version ' + row.version}
+            href={route({ ...reportPage, report: row.cursor, version: row.version })}>Open report card</a>
+        </li>)}</ul> : <p>No released report cards are available on this page.</p>}
+        <Pagination label="Report card pages" first={after && route(inMode)} next={records.length > FAMILY_REPORT_PAGE && lastReport ?
+          route({ ...inMode, after: lastReport.cursor }) : undefined} />
+      </section>}
+      {details && <>
+        <div className={styles.controls}>
+          <a className="button secondary" href={route(reportPage)}>Back to released reports</a>
+          <PrintReport />
+        </div>
+        <ReportSheet report={details} schoolName={school.displayName} />
+      </>}
+    </main>
+  </div>;
+}
