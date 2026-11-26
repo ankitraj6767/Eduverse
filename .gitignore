@@ -1,0 +1,16 @@
+.env
+.env.local
+target/
+node_modules/
+.next/
+.dart_tool/
+build/
+.flutter-plugins-dependencies
+.idea/
+*.iml
+
+# Local tooling/diagnostics
+.attach_pid*
+*.tsbuildinfo
+playwright-report/
+test-results/

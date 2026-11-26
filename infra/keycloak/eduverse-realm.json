@@ -1,0 +1,31 @@
+{
+  "realm": "eduverse",
+  "enabled": true,
+  "registrationAllowed": false,
+  "accessTokenLifespan": 300,
+  "bruteForceProtected": true,
+  "clients": [
+    {
+      "clientId": "eduverse-web",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${EDUVERSE_OIDC_CLIENT_SECRET}",
+      "redirectUris": ["http://localhost:3000/auth/callback"],
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:3000/workspace"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience-eduverse-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {"included.custom.audience":"eduverse-api", "access.token.claim":"true", "id.token.claim":"false"}
+        }
+      ]
+    }
+  ]
+}

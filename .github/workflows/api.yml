@@ -1,0 +1,41 @@
+name: API
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.12
+        env:
+          POSTGRES_DB: eduverse_test
+          POSTGRES_USER: edu_migrate
+          POSTGRES_PASSWORD: local-ci-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U edu_migrate -d eduverse_test"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      EDU_RUN_PG_TESTS: 'true'
+      EDU_DB_URL: jdbc:postgresql://localhost:5432/eduverse_test
+      EDU_DB_USER: edu_app
+      EDU_DB_PASSWORD: local-ci-app
+      EDU_MIGRATION_USER: edu_migrate
+      EDU_MIGRATION_PASSWORD: local-ci-only
+      EDU_OIDC_ISSUER: http://localhost:8081/realms/eduverse
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Prepare least-privilege runtime role
+        run: docker exec -i -e EDU_DB_PASSWORD ${{ job.services.postgres.id }} bash -s < infra/postgres/01-role.sh
+        env:
+          EDU_DB_PASSWORD: local-ci-app
+      - name: Test API against PostgreSQL
+        run: mvn -B -f apps/api/pom.xml verify

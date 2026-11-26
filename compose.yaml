@@ -1,0 +1,31 @@
+services:
+  postgres:
+    image: postgres:17.12
+    ports: ["127.0.0.1:5432:5432"]
+    environment:
+      POSTGRES_DB: eduverse
+      POSTGRES_USER: edu_migrate
+      POSTGRES_PASSWORD: ${EDU_MIGRATION_PASSWORD:?Set EDU_MIGRATION_PASSWORD in .env}
+      EDU_DB_PASSWORD: ${EDU_DB_PASSWORD:?Set EDU_DB_PASSWORD in .env}
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./infra/postgres/01-role.sh:/docker-entrypoint-initdb.d/01-role.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U edu_migrate -d eduverse"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start-dev", "--import-realm"]
+    ports: ["127.0.0.1:8081:8080"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: local-bootstrap
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD:?Set KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD in .env}
+      EDUVERSE_OIDC_CLIENT_SECRET: ${EDUVERSE_OIDC_CLIENT_SECRET:?Set EDUVERSE_OIDC_CLIENT_SECRET in .env}
+    volumes:
+      - keycloak:/opt/keycloak/data
+      - ./infra/keycloak/eduverse-realm.json:/opt/keycloak/data/import/eduverse-realm.json:ro
+volumes:
+  database:
+  keycloak:

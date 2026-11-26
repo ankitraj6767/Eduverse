@@ -1,0 +1,100 @@
+openapi: 3.1.0
+info:
+  title: Eduverse School Directory API
+  version: 0.1.0
+servers:
+  - url: http://localhost:8080
+paths:
+  /api/v1/public/schools/{slug}:
+    get:
+      operationId: readPublicSchool
+      parameters:
+        - {in: path, name: slug, required: true, schema: {type: string, maxLength: 63, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}}
+      responses:
+        '200':
+          description: Branding for an active school with public lookup enabled
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SchoolBrand'}
+        '404': {description: School not publicly available}
+  /api/v1/me/schools:
+    get:
+      operationId: listMySchools
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Active schools and effective permissions for the authenticated identity
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/SchoolMembership'}}
+        '401': {description: Authentication required}
+  /api/v1/schools/{id}/students:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listStudents
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, maxLength: 40}, description: Last student number from previous page}
+      responses:
+        '200':
+          description: Authorized directory rows ordered by student number
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/StudentSummary'}}
+        '400': {description: Invalid request}
+        '401': {description: Authentication required}
+        '403': {description: Membership or read permission absent}
+    post:
+      operationId: createStudent
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateStudent'}
+      responses:
+        '201':
+          description: Created directory row
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StudentSummary'}
+        '400': {description: Invalid request}
+        '401': {description: Authentication required}
+        '403': {description: Membership or create permission absent}
+        '409': {description: Duplicate student number in this school}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    SchoolBrand:
+      type: object
+      required: [slug, displayName, brandColor, timezone, locale]
+      properties:
+        slug: {type: string}
+        displayName: {type: string}
+        brandColor: {type: string, pattern: '^#[0-9A-Fa-f]{6}$'}
+        timezone: {type: string}
+        locale: {type: string}
+    SchoolMembership:
+      type: object
+      required: [id, slug, displayName, permissions]
+      properties:
+        id: {type: string, format: uuid}
+        slug: {type: string}
+        displayName: {type: string}
+        permissions: {type: array, items: {type: string}}
+    CreateStudent:
+      type: object
+      required: [studentNumber, displayName]
+      properties:
+        studentNumber: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$'}
+        displayName: {type: string, minLength: 1, maxLength: 160}
+    StudentSummary:
+      allOf:
+        - $ref: '#/components/schemas/CreateStudent'
+        - type: object
+          required: [id]
+          properties:
+            id: {type: string, format: uuid}

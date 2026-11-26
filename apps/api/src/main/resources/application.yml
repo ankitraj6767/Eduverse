@@ -1,0 +1,23 @@
+spring:
+  datasource:
+    url: ${EDU_DB_URL}
+    username: ${EDU_DB_USER}
+    password: ${EDU_DB_PASSWORD}
+  flyway:
+    user: ${EDU_MIGRATION_USER}
+    password: ${EDU_MIGRATION_PASSWORD}
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${EDU_OIDC_ISSUER}
+          audiences: ${EDU_OIDC_AUDIENCE:eduverse-api}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+server:
+  error:
+    include-message: never
+    include-stacktrace: never
