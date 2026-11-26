@@ -4,6 +4,7 @@ import '../../schools/domain/school_brand.dart';
 import '../auth/workspace_session.dart';
 
 part 'class_attendance.dart';
+part 'school_invitation.dart';
 
 enum DirectoryFailureKind {
   signInRequired,

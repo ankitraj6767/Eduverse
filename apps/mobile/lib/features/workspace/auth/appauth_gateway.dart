@@ -20,7 +20,7 @@ class AppAuthGateway implements AuthorizationGateway {
             WorkspaceConfig.clientId,
             WorkspaceConfig.redirectUri,
             issuer: config.issuer.toString(),
-            scopes: const ['openid'],
+            scopes: WorkspaceConfig.authorizationScopes,
             promptValues: const ['login'],
           ),
         ),

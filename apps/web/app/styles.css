@@ -134,3 +134,6 @@ th{font-size:.82rem;background:#eef1e9}
 
 .role-assignment select{width:100%;min-width:0;max-width:100%;min-height:2.78rem;border:1px solid #9fa9a1;border-radius:.45rem;background:var(--paper);color:#202924;padding:.5rem .7rem;text-overflow:ellipsis}
 .member-selected{overflow-wrap:anywhere}
+
+/* School-configured names can be long and may not contain spaces. */
+.workspace-main :is(.breadcrumb,.eyebrow){overflow-wrap:anywhere}

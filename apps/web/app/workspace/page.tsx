@@ -18,7 +18,7 @@ export default async function Workspace({ searchParams }: { searchParams: Promis
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
     {schools && <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form>}</header>
-    <main id="content" className="workspace-main">
+    <main id="content" tabIndex={-1} className="workspace-main">
       <p className="eyebrow">School workspace</p>
       {!schools ? <div className="panel sign-in"><h1>Sign in to Eduverse</h1>
         <p className="lead">Use the account provided by your school to see your workspaces.</p>

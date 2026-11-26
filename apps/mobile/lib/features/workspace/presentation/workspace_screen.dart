@@ -10,6 +10,7 @@ import '../data/workspace_providers.dart';
 part 'academic_browse.dart';
 part 'class_attendance_view.dart';
 part 'paged_students.dart';
+part 'school_invite_form.dart';
 
 enum _WorkspaceArea { students, academics }
 
@@ -82,6 +83,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   AcademicYear? _year;
   AcademicClass? _course;
   _ClassTool? _classTool;
+  bool _showInvite = false;
+  bool _inviteAccepted = false;
+  final _inviteForm = GlobalKey<_SchoolInviteFormState>();
   CancelToken? _request;
   late Future<List<SchoolMembership>> _memberships;
 
@@ -103,12 +107,36 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     super.dispose();
   }
 
+  void _openInvitation() => setState(() {
+    _showInvite = true;
+    _inviteAccepted = false;
+  });
+
+  void _invitationAccepted() {
+    if (!mounted ||
+        !_showInvite ||
+        widget.runtime.session.phase != SessionPhase.signedIn) {
+      return;
+    }
+    setState(() {
+      _showInvite = false;
+      _inviteAccepted = true;
+      _load();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final school = _school;
     final session = widget.runtime.session;
+    final isNested = school != null || _showInvite;
     void back() => setState(() {
-      if (_classTool != null) {
+      if (_showInvite) {
+        _inviteForm.currentState?._forget();
+        _showInvite = false;
+        // A sent request may have succeeded even when the form was left.
+        _load();
+      } else if (_classTool != null) {
         _classTool = null;
       } else if (_course != null) {
         _course = null;
@@ -122,14 +150,20 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       }
     });
     return PopScope(
-      canPop: school == null,
+      canPop: !isNested,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && school != null) back();
+        if (!didPop && isNested) back();
       },
       child: _Frame(
         onSignOut: session.signOut,
-        onBack: school == null ? null : back,
-        child: school == null
+        onBack: isNested ? back : null,
+        child: _showInvite
+            ? _SchoolInviteForm(
+                key: _inviteForm,
+                runtime: widget.runtime,
+                onRedeemed: _invitationAccepted,
+              )
+            : school == null
             ? FutureBuilder(
                 future: _memberships,
                 builder: (_, snapshot) {
@@ -145,21 +179,36 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   }
                   final schools = snapshot.data ?? [];
                   if (schools.isEmpty) {
-                    return const _Notice(
+                    return _Notice(
                       'No schools assigned',
-                      'Ask your school administrator to confirm your account and membership.',
+                      _inviteAccepted
+                          ? 'Invitation accepted. If your school is still missing, ask its administrator.'
+                          : 'Ask your school administrator to confirm your account and membership.',
+                      actions: [('Use school invitation', _openInvitation)],
                     );
                   }
                   return _List(
-                    count: schools.length + 1,
+                    count: schools.length + 2,
                     item: (_, i) {
                       if (i == 0) {
-                        return const _Heading(
+                        return _Heading(
                           'Your schools',
-                          'Choose a school your account can access.',
+                          _inviteAccepted
+                              ? 'Invitation accepted. Roles are assigned by your administrator.'
+                              : 'Choose a school your account can access.',
                         );
                       }
-                      final candidate = schools[i - 1];
+                      if (i == 1) {
+                        return Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: OutlinedButton.icon(
+                            onPressed: _openInvitation,
+                            icon: const Icon(Icons.login_outlined),
+                            label: const Text('Use school invitation'),
+                          ),
+                        );
+                      }
+                      final candidate = schools[i - 2];
                       return Card(
                         child: ListTile(
                           leading: const Icon(Icons.apartment_outlined),

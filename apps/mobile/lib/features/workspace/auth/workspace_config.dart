@@ -3,6 +3,7 @@ import '../../../core/api_origin.dart';
 class WorkspaceConfig {
   const WorkspaceConfig._(this.apiOrigin, this.issuer);
   static const clientId = 'eduverse-mobile';
+  static const authorizationScopes = ['openid', 'email'];
   static const redirectUri = 'com.eduverse.mobile:/oauth2redirect';
 
   final Uri apiOrigin;

@@ -38,7 +38,7 @@ export default async function StudentProfile({ params, searchParams }: {
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
       <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
-    <main id="content" className="workspace-main">
+    <main id="content" tabIndex={-1} className="workspace-main">
       <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link>
         <span aria-hidden="true">/</span><Link href={directoryPath}>Student directory</Link>
       </nav>

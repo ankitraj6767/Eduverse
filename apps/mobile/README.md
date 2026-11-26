@@ -82,3 +82,19 @@ device checks of sign-in, tenant isolation, session restore and logout.
   only loaded pages when more students may be available.
 - Changing the date or leaving the class discards pending responses and clears
   private rows. No marking, editing, or offline attendance data is supported.
+
+### Join a school by invitation
+
+After browser sign-in, choose **Use school invitation** in the school picker.
+Paste the school ID and one-time code from your administrator, then choose
+**Join school**. Membership is refreshed after a confirmed redemption. Roles
+are assigned separately; joining does not grant a role.
+
+Mobile sign-in asks only for `openid email`. Keycloak must provide `email` and
+`email_verified` in the access token. The API checks a verified email that
+matches the invitation; the app never takes an email address from the form.
+If an existing session lacks the email claim, sign out and sign in again.
+Only the validated school UUID is in the API path; the code is sent in the
+HTTPS POST body and is not logged, stored, or automatically retried. Drafts are
+cleared when leaving or backgrounding the form. If the result is unconfirmed,
+check your schools before attempting to redeem again.
