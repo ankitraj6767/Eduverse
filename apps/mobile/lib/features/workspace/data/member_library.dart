@@ -46,6 +46,7 @@ class MemberLibraryBook {
     this.author,
     this.isbn,
     this.activeCopies,
+    this.availableCopies,
   );
 
   final String _cursor;
@@ -53,22 +54,33 @@ class MemberLibraryBook {
   final String? author;
   final String? isbn;
   final int activeCopies;
+  final int? availableCopies;
 
   static MemberLibraryBook _parse(Map<String, Object?> row) {
     final title = _field(row, 'title', 180);
     final author = row['author'] == null ? null : _field(row, 'author', 160);
     final isbn = row['isbn'] == null ? null : _field(row, 'isbn', 13);
     final copies = row['activeCopies'];
+    final available = row['availableCopies'];
     if (_libraryControls.hasMatch(title) ||
         (author != null && _libraryControls.hasMatch(author)) ||
         (isbn != null && !_catalogIsbn.hasMatch(isbn)) ||
         copies is! int ||
         copies < 0 ||
         copies > 9007199254740991 ||
+        (row.containsKey('availableCopies') &&
+            (available is! int || available < 0 || available > copies)) ||
         (row.containsKey('state') && row['state'] != 'PUBLISHED')) {
       throw _invalid;
     }
-    return MemberLibraryBook._(_id(row, 'cursor'), title, author, isbn, copies);
+    return MemberLibraryBook._(
+      _id(row, 'cursor'),
+      title,
+      author,
+      isbn,
+      copies,
+      available as int?,
+    );
   }
 }
 

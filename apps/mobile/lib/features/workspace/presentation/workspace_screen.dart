@@ -20,6 +20,7 @@ part 'family_invoices_view.dart';
 part 'family_recorded_fees_view.dart';
 part 'fee_plans_view.dart';
 part 'guardian_exam_results_view.dart';
+part 'member_library_loans_view.dart';
 part 'member_library_view.dart';
 part 'my_children_view.dart';
 part 'paged_students.dart';
@@ -140,6 +141,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _assignedAttendance = GlobalKey<_ClassAttendanceViewState>();
   AttendanceChild? _attendanceChild;
   final _familyAttendance = GlobalKey<_FamilyAttendanceViewState>();
+  ({LibraryCatalogAccess access, bool guardian})? _libraryLoans;
+  LibraryLoanChild? _libraryLoanChild;
   final _memberLibrary = GlobalKey<_MemberLibraryViewState>();
   final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
   bool _showInvite = false;
@@ -207,6 +210,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _load();
       } else if (_familyAttendance.currentState?._returnToRange() ?? false) {
         return;
+      } else if (_libraryLoanChild != null) {
+        _libraryLoanChild = null;
+      } else if (_libraryLoans != null) {
+        _libraryLoans = null;
       } else if (_attendanceChild != null) {
         _attendanceChild = null;
       } else if (_reportCard != null) {
@@ -372,11 +379,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school,
                   guardian: true,
                 ),
-                _WorkspaceArea.library => _MemberLibraryView(
-                  key: _memberLibrary,
-                  school: school,
-                  runtime: widget.runtime,
-                ),
+                _WorkspaceArea.library => _libraryPage(school),
                 null => _SchoolTools(
                   school: school,
                   students: () =>
@@ -408,6 +411,35 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 ),
               },
       ),
+    );
+  }
+
+  Widget _libraryPage(SchoolMembership school) {
+    final loans = _libraryLoans;
+    final child = _libraryLoanChild;
+    if (loans == null) {
+      return _MemberLibraryView(
+        key: _memberLibrary,
+        school: school,
+        runtime: widget.runtime,
+        openLoans: (access, {required guardian}) => setState(
+          () => _libraryLoans = (access: access, guardian: guardian),
+        ),
+      );
+    }
+    if (loans.guardian && child == null) {
+      return _LibraryLoanChildrenView(
+        school: school,
+        runtime: widget.runtime,
+        access: loans.access,
+        select: (child) => setState(() => _libraryLoanChild = child),
+      );
+    }
+    return _MemberLibraryLoansView(
+      school: school,
+      runtime: widget.runtime,
+      access: loans.access,
+      child: child,
     );
   }
 

@@ -4,11 +4,13 @@ class _MemberLibraryView extends StatefulWidget {
   const _MemberLibraryView({
     required this.school,
     required this.runtime,
+    required this.openLoans,
     super.key,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
+  final void Function(LibraryCatalogAccess, {required bool guardian}) openLoans;
 
   @override
   State<_MemberLibraryView> createState() => _MemberLibraryViewState();
@@ -101,6 +103,16 @@ class _MemberLibraryViewState extends State<_MemberLibraryView> {
                       onPressed: () => _show(available),
                       child: const Text('Search or browse catalog'),
                     ),
+                    OutlinedButton(
+                      onPressed: () =>
+                          widget.openLoans(available, guardian: false),
+                      child: const Text('My library loans'),
+                    ),
+                    OutlinedButton(
+                      onPressed: () =>
+                          widget.openLoans(available, guardian: true),
+                      child: const Text('Linked library loans'),
+                    ),
                   ],
                 ),
         ),
@@ -174,6 +186,8 @@ class _MemberLibraryViewState extends State<_MemberLibraryView> {
                   if (book.author case final author?) Text('Author: $author'),
                   if (book.isbn case final isbn?) Text('ISBN: $isbn'),
                   Text('Active copies: ${book.activeCopies}'),
+                  if (book.availableCopies case final available?)
+                    Text('Available copies: $available'),
                 ],
               ),
             ),

@@ -328,9 +328,18 @@ editing, export, or internal identifier displays.
 each explicitly requested catalog page. Browse all published books with a
 blank entry, or search by the literal beginning of a title, author name or
 ISBN (at most 80 characters). Results show book metadata and aggregate active
-copy counts, not loans or borrowing availability. The catalog has no staff
-inventory, accession codes, editing, borrowing controls, or public access.
+copy counts. When supplied by the server, available copies represent active
+copies without an open loan, not a reservation guarantee. The catalog has no
+staff inventory, accession codes, editing, borrowing controls, or public access.
 School changes and app lock clear the search and results and cancel reads.
+
+From the same screen, **My library loans** verifies the student's own link;
+**Linked library loans** first asks the guardian to select a linked child.
+Each V45 loan page rechecks library access and the exact link. It shows book
+title, optional author, and the school's issued, due, and returned dates
+without device time zone conversion. It does not show raw record or borrower
+IDs, staff notes, reserve or return controls, fines, or payment actions.
+Leaving or locking cancels requests and clears the private selection.
 
 ### Native workspace capture privacy
 
