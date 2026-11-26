@@ -25,6 +25,9 @@ export default async function PlatformSchools() {
       <nav className="breadcrumb" aria-label="Breadcrumb"><Link href="/workspace">School workspaces</Link></nav>
       <p className="eyebrow">Platform operations</p><h1>Private school setup</h1>
       <p className="lead">Create an unpublished school and a private invitation for its first owner. This tool does not grant you access to the school.</p>
+      <nav className="workspace-tools" aria-label="Platform school tools">
+        <Link className="button secondary" href="/platform/schools/owner-invites">Replace a pending owner code</Link>
+      </nav>
       <ProvisionSchoolForm />
     </main>
   </div>;

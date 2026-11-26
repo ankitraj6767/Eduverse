@@ -60,6 +60,8 @@ const attendanceMarks = new Map();
 const accessToken = 'synthetic-fixture-bearer';
 const platformToken = 'synthetic-platform-fixture-bearer';
 const platformSchools = new Set(['in-use-fixture']);
+let previousUnusedCodeActive = true;
+let rotationRequests = 0;
 const codes = new Map();
 const { publicKey, privateKey } = await generateKeyPair('RS256');
 const jwk = { ...await exportJWK(publicKey), kid: 'fixture-key', alg: 'RS256', use: 'sig' };
@@ -84,6 +86,7 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
+  if (path.pathname === '/health/platform-invitation') return json(200, { previousUnusedCodeActive, requests: rotationRequests });
   if (path.pathname === '/health/assigned-class-requests') return json(200, instructorCalls);
   if (path.pathname === '/health/role-assignments') return json(200, { active: [...assignments], requests: assignmentRequests, memberRequests });
   if (path.pathname === '/.well-known/openid-configuration') return json(200, {
@@ -143,6 +146,20 @@ const requestHandler = async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     return json(201, { id: '56a96001-6125-4a35-9b90-103856790a37', slug, displayName, publicEnabled: false,
       ownerInvitation: { id: '72715310-0102-4a79-af92-9707c34ab893', expiresAt: '2026-11-27T13:15:00Z', token: 'Z'.repeat(43) } });
+  }
+  const rotation = path.pathname.match(/^\/api\/v1\/platform\/schools\/([0-9a-f-]+)\/owner-invites\/rotate$/);
+  if (rotation) {
+    if (!platform) return json(403, {});
+    if (request.method !== 'POST') return json(405, {});
+    rotationRequests++;
+    const [, schoolId] = rotation;
+    if (schoolId === '177ccd97-bbb6-4e59-8545-bc1fa392ad70') return json(409, {});
+    if (schoolId !== 'a939faa8-5756-438d-906b-74bf3fc2160e') return json(404, {});
+    const { email } = JSON.parse(await read(request));
+    if (email !== 'owner.fixture@example.test') return json(400, {});
+    previousUnusedCodeActive = false;
+    response.setHeader('Cache-Control', 'no-store');
+    return json(201, { id: '5cf4c4fe-4761-4e36-a085-d50857b1dfbb', expiresAt: '2026-11-27T13:15:00Z', token: 'R'.repeat(43) });
   }
   if (platform && path.pathname === '/api/v1/me/schools') return json(200, []);
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
