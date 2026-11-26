@@ -54,6 +54,7 @@ record ReportCardCursor(UUID term,UUID cls) {
 record ReportCardCohort(String cursor,UUID yearId,String yearLabel,UUID termId,String termLabel,
                        UUID classId,String classLabel,String section) {}
 record ReportCardRosterRow(UUID studentId,String studentName) {}
+record ReportCardDiscoveryGrant(boolean manager,boolean draft) {}
 
 @Service
 class ReportCardCohortService {
@@ -66,7 +67,7 @@ class ReportCardCohortService {
 
     @Transactional
     List<ReportCardCohort> list(String actor,UUID school,int limit,ReportCardCursor after) {
-        var manager=authorize(actor,school);
+        var grant=authorize(actor,school);
         var sql="""
             select concat(t.id,'~',c.id) as cursor,y.id as year_id,y.label as year_label,
                 t.id as term_id,t.label as term_label,c.id as class_id,c.label as class_label,c.section
@@ -76,19 +77,23 @@ class ReportCardCohortService {
             where y.school_id=:school and (:manager or exists(
                 select 1 from class_staff a where a.school_id=c.school_id and a.year_id=c.year_id
                    and a.class_id=c.id and a.subject=:actor))
+                and (:canDraft or exists(
+                    select 1 from school_report_card report where report.school_id=c.school_id and report.year_id=c.year_id
+                        and report.term_id=t.id and report.class_id=c.id and report.revision>0))
             """;
         var query=db.sql(sql+(after==null?"":" and (t.id,c.id)>(:term,:class)")+" order by t.id,c.id limit :limit")
-            .param("school",school).param("manager",manager).param("actor",actor).param("limit",limit);
+            .param("school",school).param("manager",grant.manager()).param("canDraft",grant.draft())
+            .param("actor",actor).param("limit",limit);
         if(after!=null) query.param("term",after.term()).param("class",after.cls());
         return query.query(ReportCardCohort.class).list();
     }
 
     @Transactional
     List<ReportCardRosterRow> roster(String actor,UUID school,UUID year,UUID term,UUID cls,int limit,UUID after) {
-        boolean manager=authorize(actor,school);
-        if(!manager) {
+        var grant=authorize(actor,school);
+        if(!grant.manager()) {
             ClassStaffService.scopedLock(db,school,year,cls,actor,true);
-            schools.require(actor,school,"reports.cards.draft");
+            grant=authorize(actor,school);
             if(!staff.assigned(actor,school,year,cls,false)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
         boolean exists=db.sql("""
@@ -100,16 +105,22 @@ class ReportCardCohortService {
             select p.student_id,s.display_name as student_name from student_placement p
             join student s on s.school_id=p.school_id and s.id=p.student_id
             where p.school_id=:school and p.year_id=:year and p.class_id=:class
+                and (:canDraft or exists(
+                    select 1 from school_report_card r where r.school_id=p.school_id and r.year_id=p.year_id
+                        and r.term_id=:term and r.class_id=p.class_id and r.student_id=p.student_id and r.revision>0))
             """;
         var query=db.sql(sql+(after==null?"":" and p.student_id>:after")+" order by p.student_id limit :limit")
-            .param("school",school).param("year",year).param("class",cls).param("limit",limit);
+            .param("school",school).param("year",year).param("class",cls).param("term",term)
+            .param("canDraft",grant.draft()).param("limit",limit);
         if(after!=null) query.param("after",after);
         return query.query(ReportCardRosterRow.class).list();
     }
 
-    private boolean authorize(String actor,UUID school) {
+    private ReportCardDiscoveryGrant authorize(String actor,UUID school) {
         schools.scope(school);
-        schools.require(actor,school,"reports.cards.draft");
-        return schools.hasPermission(actor,school,"academics.manage");
+        boolean draft=schools.hasPermission(actor,school,"reports.cards.draft");
+        if(!draft&&!schools.hasPermission(actor,school,"reports.cards.approve")&&!schools.hasPermission(actor,school,"reports.cards.publish"))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        return new ReportCardDiscoveryGrant(schools.hasPermission(actor,school,"academics.manage"),draft);
     }
 }

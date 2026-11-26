@@ -1,0 +1,23 @@
+# Build context is apps/api. Only the application build inputs are sent.
+**
+!pom.xml
+!src/
+!src/main/
+!src/main/**
+
+# Never transfer local overrides, key material, or generated files.
+**/.env
+**/.env.*
+**/.git
+**/.git/**
+**/secrets
+**/secrets/**
+**/target
+**/target/**
+**/application-local.*
+**/application-*.local.*
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*.jks

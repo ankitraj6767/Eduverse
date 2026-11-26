@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../../../lib/academic-view';
 import { reportCardContext, reportCardDraft } from '../../../../../../../lib/report-card-draft-api';
 import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftQuery, reportCardDraftUrl, reportCardScopeSchema } from '../../../../../../../lib/report-card-draft-contracts';
+import { reportCardReviewUrl } from '../../../../../../../lib/report-card-review-contracts';
 import { reportTemplate, reportTemplates } from '../../../../../../../lib/report-template-api';
 import { REPORT_TEMPLATE_PAGE } from '../../../../../../../lib/report-template-contracts';
 import { HomeworkFrame } from '../../../../homework/frame';
@@ -48,6 +49,7 @@ export default async function ReportCardComposer({ params, searchParams }: {
         <ReportDraftSnapshot draft={draft} />
         <nav className="pagination" aria-label="Report draft versions">
           {version !== undefined && <Link className="button secondary" href={reportCardDraftUrl(scope)} prefetch={false}>Back to latest draft</Link>}
+          {version === undefined && <Link className="button secondary" href={reportCardReviewUrl(scope)} prefetch={false}>Review saved report card</Link>}
           {version === undefined && <Link className="button secondary" href={reportCardDraftUrl(scope, { version: draft.version })}
             prefetch={false}>Open exact draft version {draft.version}</Link>}
           {draft.version > 1 && <Link className="button secondary"

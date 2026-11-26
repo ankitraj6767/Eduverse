@@ -2466,7 +2466,7 @@ paths:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
     get:
       operationId: listReportCardCohorts
-      description: Lists term and class combinations in exact staff drafting scope. Follow the opaque cursor without modification.
+      description: Lists term and class combinations in exact staff scope. Review-only staff see cohorts containing existing drafts. Follow the opaque cursor without modification.
       security: [{bearerAuth: []}]
       parameters:
         - {in: query, name: after, schema: {type: string, minLength: 73, maxLength: 73}}
@@ -2478,7 +2478,7 @@ paths:
             application/json:
               schema: {type: array, items: {$ref: '#/components/schemas/ReportCardCohort'}}
         '404': {description: Required link or exact class scope not available}
-        '403': {description: Staff report drafting capability required}
+        '403': {description: Staff report drafting or review capability required}
   /api/v1/schools/{school}/academic-years/{year}/terms/{term}/classes/{cls}/report-card-roster:
     parameters:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
@@ -2487,7 +2487,7 @@ paths:
       - {in: path, name: cls, required: true, schema: {type: string, format: uuid}}
     get:
       operationId: listReportCardClassRoster
-      description: Lists student display names and IDs only for the verified drafting term and class.
+      description: Lists display names and IDs for the verified term and class. Review-only staff see students with existing drafts.
       security: [{bearerAuth: []}]
       parameters:
         - {in: query, name: after, schema: {type: string, format: uuid}}
@@ -2499,7 +2499,52 @@ paths:
             application/json:
               schema: {type: array, items: {$ref: '#/components/schemas/ReportCardRosterRow'}}
         '404': {description: Required link or exact class scope not available}
-        '403': {description: Staff report drafting capability required}
+        '403': {description: Staff report drafting or review capability required}
+  /api/v1/schools/{school}/academic-years/{year}/terms/{term}/my-report-card/pdf:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: term, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: downloadOwnReportCardPdf
+      description: Requires the exact active link and currently visible release version. Access is checked again after offline rendering.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: version, required: true, schema: {type: integer, minimum: 1, maximum: 9007199254740991}}
+      responses:
+        '200':
+          description: Private A4 PDF attachment
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+            Content-Disposition: {schema: {type: string}}
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+        '404': {description: No matching visible release available}
+        '503': {description: Offline renderer is disabled, not able to render the requested script, or busy}
+  /api/v1/schools/{school}/academic-years/{year}/terms/{term}/my-report-card/children/{child}/pdf:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: term, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: child, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: downloadLinkedChildReportCardPdf
+      description: Requires the exact active link and currently visible release version. Access is checked again after offline rendering.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: version, required: true, schema: {type: integer, minimum: 1, maximum: 9007199254740991}}
+      responses:
+        '200':
+          description: Private A4 PDF attachment
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+            Content-Disposition: {schema: {type: string}}
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+        '404': {description: No matching visible release available}
+        '503': {description: Offline renderer is disabled, not able to render the requested script, or busy}
 components:
   requestBodies:
     RoleMembership:

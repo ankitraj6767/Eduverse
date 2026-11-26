@@ -14,6 +14,7 @@ import { MARK_GRANTS } from '../../../lib/exam-mark-contracts';
 import { EXAMS_MANAGE, EXAMS_READ } from '../../../lib/exam-contracts';
 import { REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT } from '../../../lib/report-template-contracts';
 import { REPORT_CARD_DRAFT } from '../../../lib/report-card-draft-contracts';
+import { REPORT_CARD_REVIEW_READ } from '../../../lib/report-card-review-contracts';
 import { EduverseMark } from '../../mark';
 import { NewStudent } from './new-student';
 
@@ -50,6 +51,7 @@ export default async function Directory({ params, searchParams }: {
   const hasStaffExams = [EXAMS_READ, EXAMS_MANAGE].some((key) => school.permissions.includes(key));
   const hasReportTemplates = [REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT].some((key) => school.permissions.includes(key));
   const hasReportDrafts = school.permissions.includes(REPORT_CARD_DRAFT);
+  const hasReportCards = REPORT_CARD_REVIEW_READ.some((key) => school.permissions.includes(key));
   const currentRows = rows?.slice(0, DIRECTORY_LIMIT);
   const nextCursor = rows && rows.length > DIRECTORY_LIMIT ? rows[DIRECTORY_LIMIT - 1].studentNumber : null;
   const base = '/workspace/' + school.id;
@@ -59,7 +61,7 @@ export default async function Directory({ params, searchParams }: {
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link><span aria-hidden="true">/</span><span>{school.displayName}</span></nav>
       <p className="eyebrow">{school.displayName}</p><h1>{(hasAssignedClasses || hasChildren || hasOwnStudent) && !currentRows ? 'School workspace' : 'Student directory'}</h1>
-      {(hasAssignedClasses || hasChildren || hasOwnStudent || hasHomework || hasStaffExams || hasMarks || hasReportTemplates || hasReportDrafts || [BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, ACADEMICS_READ, ACADEMICS_MANAGE, FEES_MANAGE, FEES_READ, 'schools.modules.manage'].some((permission) => school.permissions.includes(permission))) && <nav className="workspace-tools" aria-label="Workspace tools">
+      {(hasAssignedClasses || hasChildren || hasOwnStudent || hasHomework || hasStaffExams || hasMarks || hasReportTemplates || hasReportCards || [BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, ACADEMICS_READ, ACADEMICS_MANAGE, FEES_MANAGE, FEES_READ, 'schools.modules.manage'].some((permission) => school.permissions.includes(permission))) && <nav className="workspace-tools" aria-label="Workspace tools">
         {[FEES_READ, FEES_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/fees'}>Fee plans <span aria-hidden="true">→</span></Link>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-report-cards'}>My report cards <span aria-hidden="true">→</span></a>}
         {hasChildren && <Link className="button secondary" href={base + '/my-children'}>My children <span aria-hidden="true">→</span></Link>}
@@ -71,7 +73,8 @@ export default async function Directory({ params, searchParams }: {
         {school.permissions.includes(EXAMS_MANAGE) && <Link className="button secondary" href={base + '/grading-scales'}>Exam grading scales <span aria-hidden="true">→</span></Link>}
         {hasStaffExams && <Link className="button secondary" href={base + '/exams'}>School exam calendar <span aria-hidden="true">→</span></Link>}
         {hasReportTemplates && <Link className="button secondary" href={base + '/report-card-templates'} prefetch={false}>Report card templates <span aria-hidden="true">→</span></Link>}
-        {hasReportDrafts && <Link className="button secondary" href={base + '/report-cards'} prefetch={false}>Report card drafts <span aria-hidden="true">→</span></Link>}
+        {hasReportCards && <Link className="button secondary" href={base + '/report-cards'} prefetch={false}>
+          {hasReportDrafts ? 'Report card drafts' : 'Report card review'} <span aria-hidden="true">→</span></Link>}
         {hasHomework && <Link className="button secondary" href={base + '/homework'}>Class homework <span aria-hidden="true">→</span></Link>}
         {hasAssignedClasses && <Link className="button secondary" href={base + '/my-classes'}>My classes <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(ACADEMICS_READ) && <Link className="button secondary" href={base + '/curriculum'}>Curriculum <span aria-hidden="true">→</span></Link>}

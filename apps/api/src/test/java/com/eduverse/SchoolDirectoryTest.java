@@ -1790,6 +1790,18 @@ class SchoolDirectoryTest {
             .andExpect(jsonPath("$.exams[0].points").value(77.50)).andExpect(jsonPath("$.exams[0].examId").doesNotExist())
             .andExpect(jsonPath("$.studentId").doesNotExist());
         mvc.perform(get(ownReport).with(own)).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1));
+        mvc.perform(get(childReport+"/pdf").with(family).param("version","2")).andExpect(status().isNotFound());
+        mvc.perform(get(ownReport+"/pdf").with(family).param("version","1")).andExpect(status().isNotFound());
+        if(System.getenv("EDU_REPORT_PDF_FONT_DIR")!=null) {
+            var download=mvc.perform(get(childReport+"/pdf").with(family).param("version","1"))
+                .andExpect(status().isOk()).andExpect(content().contentType(MediaType.APPLICATION_PDF))
+                .andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(header().string("Content-Disposition","attachment; filename=\"Eduverse-Report-Card.pdf\""))
+                .andReturn().getResponse().getContentAsByteArray();
+            assertThat(new String(download,java.nio.charset.StandardCharsets.ISO_8859_1)).startsWith("%PDF-");
+        } else {
+            mvc.perform(get(childReport+"/pdf").with(family).param("version","1")).andExpect(status().isServiceUnavailable());
+        }
         String cardCursor=new com.fasterxml.jackson.databind.ObjectMapper().readTree(mvc.perform(get(listChild).with(family))
             .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
             .andExpect(jsonPath("$[0].termId").value(term)).andExpect(jsonPath("$[0].termLabel").value("Term exams"))
@@ -1821,6 +1833,7 @@ class SchoolDirectoryTest {
             .andExpect(jsonPath("$.releasedVersion").value(2));
         mvc.perform(get(childReport).with(family)).andExpect(status().isNotFound());
         mvc.perform(get(listChild).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(get(childReport+"/pdf").with(family).param("version","1")).andExpect(status().isNotFound());
         mvc.perform(put(mark+"/state").with(admin).contentType(MediaType.APPLICATION_JSON)
             .content("{\"action\":\"WITHDRAW\",\"expectedRevision\":7,\"version\":2}")).andExpect(status().isOk());
         mvc.perform(get(familyResult).with(family)).andExpect(status().isNotFound());
@@ -1856,13 +1869,32 @@ class SchoolDirectoryTest {
             var statement=c.createStatement()) {
             statement.execute("insert into role_permission values ('"+B+"','c8641045-84e4-4e3e-84ce-ba45bfff5341','reports.cards.draft')");
         }
+        UUID noDraft=UUID.randomUUID();
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var statement=c.createStatement()) {
+            statement.execute("insert into student(school_id,id,student_number,display_name) values ('"+B+"','"+noDraft
+                +"','ZZ-REPORT-TEST','Synthetic unstarted card')");
+            statement.execute("insert into student_placement(school_id,year_id,student_id,class_id) values ('"+B+"','"+year
+                +"','"+noDraft+"','"+cls+"')");
+        }
         try {
             mvc.perform(get(list).with(entry)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
                 .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].cursor").value(term+"~"+cls));
             mvc.perform(get(list).with(entry).param("after",term+"~"+cls)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(get(roster).with(entry)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[*].studentId").value(org.hamcrest.Matchers.containsInAnyOrder(student,noDraft.toString())))
+                .andExpect(jsonPath("$[0].studentNumber").doesNotExist());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var st=c.createStatement()) {
+                st.execute("delete from role_permission where school_id='"+B+"' and role_id='c8641045-84e4-4e3e-84ce-ba45bfff5341' and permission='reports.cards.draft'");
+                st.execute("insert into role_permission values ('"+B+"','c8641045-84e4-4e3e-84ce-ba45bfff5341','reports.cards.approve')");
+            }
+            mvc.perform(get(list).with(entry)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
             mvc.perform(get(roster).with(entry)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
-                .andExpect(jsonPath("$[0].studentId").value(student)).andExpect(jsonPath("$[0].studentNumber").doesNotExist());
+                .andExpect(jsonPath("$[0].studentId").value(student));
             mvc.perform(get(roster).with(entry).param("after",student)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
             mvc.perform(get(roster.replace(cls,UUID.randomUUID().toString())).with(entry)).andExpect(status().isNotFound());
             mvc.perform(get(roster.replace(B.toString(),A.toString())).with(entry)).andExpect(status().isForbidden());
@@ -1871,7 +1903,9 @@ class SchoolDirectoryTest {
                 System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
                 var statement=c.createStatement()) {
                 statement.execute("delete from role_permission where school_id='"+B
-                    +"' and role_id='c8641045-84e4-4e3e-84ce-ba45bfff5341' and permission='reports.cards.draft'");
+                    +"' and role_id='c8641045-84e4-4e3e-84ce-ba45bfff5341' and permission in ('reports.cards.draft','reports.cards.approve')");
+                statement.execute("delete from student_placement where school_id='"+B+"' and student_id='"+noDraft+"'");
+                statement.execute("delete from student where school_id='"+B+"' and id='"+noDraft+"'");
             }
         }
     }

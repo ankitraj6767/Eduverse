@@ -1,0 +1,46 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { academicView, signedSchool } from '../../../../../../../../lib/academic-view';
+import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftUrl, reportCardScopeSchema } from '../../../../../../../../lib/report-card-draft-contracts';
+import { reviewedReport } from '../../../../../../../../lib/report-card-review-api';
+import { REPORT_CARD_PUBLISH, REPORT_CARD_REVIEW_READ } from '../../../../../../../../lib/report-card-review-contracts';
+import { HomeworkFrame } from '../../../../../homework/frame';
+import { ReportDraftSnapshot } from '../snapshot';
+import styles from '../draft.module.css';
+import { ReportReviewForm } from './form';
+
+export const metadata: Metadata = { title: 'Review report card', robots: { index: false, follow: false } };
+export const dynamic = 'force-dynamic';
+
+export default async function ReportCardReview({ params }: {
+  params: Promise<{ schoolId: string; yearId: string; termId: string; studentId: string }>;
+}) {
+  const scope = reportCardScopeSchema.safeParse(await params);
+  if (!scope.success) notFound();
+  const { school, token } = await signedSchool(scope.data.schoolId);
+  if (!REPORT_CARD_REVIEW_READ.some((key) => school.permissions.includes(key))) notFound();
+  const report = await academicView(reviewedReport(token, scope.data));
+  const { current, review } = report;
+  const canDraft = school.permissions.includes(REPORT_CARD_DRAFT);
+
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Review report card">
+    <p className="lead">Review the latest immutable draft and its approval and release status.</p>
+    <p><Link className="text-link" href={canDraft ? reportCardDraftUrl(scope.data) : '/workspace/' + school.id + '/report-cards'}
+      prefetch={false}>{canDraft ? 'Back to report card draft' : 'Back to report card review list'}</Link></p>
+    <div className={styles.layout}>
+      <section className={'panel ' + styles.panel} aria-labelledby="report-review-status">
+        <h2 id="report-review-status">Review status</h2>
+        <dl className={styles.totals}>
+          <dt>Current draft</dt><dd>Version {current.version}</dd>
+          <dt>Approved</dt><dd>{review.approvedVersion === null ? 'None' : 'Version ' + review.approvedVersion}</dd>
+          <dt>Released</dt><dd>{review.releasedVersion === null ? 'None' : 'Version ' + review.releasedVersion}</dd>
+        </dl>
+        {review.releasedVersion !== null && review.releasedVersion !== current.version && <p className="hint">Version {review.releasedVersion} remains released. The newer draft is not yet shared.</p>}
+      </section>
+      <ReportDraftSnapshot draft={current} />
+      <ReportReviewForm scope={scope.data} report={report} canApprove={school.permissions.includes(REPORT_CARD_APPROVE)}
+        canPublish={school.permissions.includes(REPORT_CARD_PUBLISH)} />
+    </div>
+  </HomeworkFrame>;
+}

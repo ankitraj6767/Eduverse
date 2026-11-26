@@ -1,0 +1,44 @@
+import { z } from 'zod';
+import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftSchema, reportCardDraftUrl, type ReportCardScope } from './report-card-draft-contracts.ts';
+
+export const REPORT_CARD_PUBLISH = 'reports.cards.publish';
+export const REPORT_CARD_REVIEW_READ = [REPORT_CARD_DRAFT, REPORT_CARD_APPROVE, REPORT_CARD_PUBLISH] as const;
+const max = Number.MAX_SAFE_INTEGER;
+const reviewVersion = z.number().int().min(0).max(max);
+const reportVersion = reviewVersion.min(1);
+const inputText = z.string().regex(/^(0|[1-9][0-9]{0,15})$/).transform(Number);
+const action = z.enum(['APPROVE', 'RELEASE', 'WITHDRAW']);
+const status = z.object({
+  reviewRevision: reviewVersion,
+  approvedVersion: reportVersion.nullish().transform((value) => value ?? null),
+  releasedVersion: reportVersion.nullish().transform((value) => value ?? null),
+});
+export const reviewedReportSchema = z.object({ review: status, current: reportCardDraftSchema })
+  .refine(({ current, review }) => current.version === current.cardRevision &&
+    (review.approvedVersion ?? 0) <= current.version && (review.releasedVersion ?? 0) <= current.version);
+export const reportReviewInput = z.object({
+  action,
+  expectedReviewRevision: inputText.pipe(reviewVersion.max(max - 1)),
+  version: inputText.pipe(reportVersion),
+});
+export type ReportReviewAction = z.output<typeof action>;
+export type ReportReviewInput = z.output<typeof reportReviewInput>;
+export type ReviewedReport = z.output<typeof reviewedReportSchema>;
+export type ReviewStatus = z.output<typeof status>;
+
+export function availableReviewActions(review: ReviewStatus, currentVersion: number, grants: readonly string[]) {
+  if (review.reviewRevision >= max) return [];
+  const options: { action: ReportReviewAction; version: number }[] = [];
+  if (grants.includes(REPORT_CARD_APPROVE) && review.approvedVersion !== currentVersion)
+    options.push({ action: 'APPROVE', version: currentVersion });
+  if (grants.includes(REPORT_CARD_PUBLISH)) {
+    if (review.approvedVersion === currentVersion && review.releasedVersion !== currentVersion)
+      options.push({ action: 'RELEASE', version: currentVersion });
+    if (review.releasedVersion !== null) options.push({ action: 'WITHDRAW', version: review.releasedVersion });
+  }
+  return options;
+}
+
+export function reportCardReviewUrl(scope: ReportCardScope) {
+  return reportCardDraftUrl(scope) + '/review';
+}

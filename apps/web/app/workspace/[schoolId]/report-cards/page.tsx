@@ -5,6 +5,7 @@ import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { reportCardCohorts, reportCardRoster } from '../../../../lib/report-card-discovery-api';
 import { REPORT_CARD_COHORT_PAGE, REPORT_CARD_ROSTER_PAGE, reportCardDiscoveryQuery, reportCardDiscoveryUrl } from '../../../../lib/report-card-discovery-contracts';
 import { REPORT_CARD_DRAFT, reportCardDraftUrl } from '../../../../lib/report-card-draft-contracts';
+import { REPORT_CARD_REVIEW_READ, reportCardReviewUrl } from '../../../../lib/report-card-review-contracts';
 import { HomeworkFrame } from '../homework/frame';
 import styles from './[yearId]/[termId]/[studentId]/draft.module.css';
 
@@ -19,7 +20,8 @@ export default async function ReportCardDiscovery({ params, searchParams }: {
   if (!query.success) notFound();
   const { cohort, cohortAfter, after } = query.data;
   const { school, token } = await signedSchool((await params).schoolId);
-  if (!school.permissions.includes(REPORT_CARD_DRAFT)) notFound();
+  const canDraft = school.permissions.includes(REPORT_CARD_DRAFT);
+  if (!REPORT_CARD_REVIEW_READ.some((key) => school.permissions.includes(key))) notFound();
 
   const cohorts = await academicView(reportCardCohorts(token, school.id, cohortAfter));
   const visibleCohorts = cohorts.slice(0, REPORT_CARD_COHORT_PAGE);
@@ -31,17 +33,24 @@ export default async function ReportCardDiscovery({ params, searchParams }: {
   const visibleRoster = roster.slice(0, REPORT_CARD_ROSTER_PAGE);
   const lastStudent = visibleRoster.at(-1);
 
-  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Report card drafts">
-    <p className="lead">Choose an available class and term, then open one student’s private draft.</p>
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title={canDraft ? 'Report card drafts' : 'Report card review'}>
+    <p className="lead">{canDraft ? 'Choose an available class and term, then open one student’s private draft.' :
+      'Choose a class and term to review an existing private report card.'}</p>
     {selected ? <section className={'panel ' + styles.panel} aria-labelledby="report-roster-heading">
       <p><Link className="text-link" href={reportCardDiscoveryUrl(school.id, { cohortAfter })} prefetch={false}>Back to class and term choices</Link></p>
       <h2 id="report-roster-heading">{selected.classLabel} · Section {selected.section}</h2>
       <p className="hint">{selected.yearLabel} · {selected.termLabel}</p>
-      {visibleRoster.length ? <ul className={styles.list}>{visibleRoster.map(({ studentId, studentName }) => <li className={styles.item} key={studentId}>
-        <strong>{studentName}</strong>
-        <Link className="text-link" aria-label={'Open report draft for ' + studentName}
-          href={reportCardDraftUrl({ schoolId: school.id, yearId: selected.yearId, termId: selected.termId, studentId })} prefetch={false}>Open private report draft</Link>
-      </li>)}</ul> : <p className="hint">No students are available for this class and term on this page.</p>}
+      {visibleRoster.length ? <ul className={styles.list}>{visibleRoster.map(({ studentId, studentName }) => {
+        const scope = { schoolId: school.id, yearId: selected.yearId, termId: selected.termId, studentId };
+        return <li className={styles.item} key={studentId}>
+          <strong>{studentName}</strong>
+          <Link className="text-link" aria-label={(canDraft ? 'Open report draft for ' : 'Review report card for ') + studentName}
+            href={canDraft ? reportCardDraftUrl(scope) : reportCardReviewUrl(scope)} prefetch={false}>
+            {canDraft ? 'Open private report draft' : 'Review report card'}
+          </Link>
+        </li>;
+      })}</ul> : <p className="hint">{canDraft ? 'No students are available for this class and term on this page.' :
+        'No private drafts are available for review on this page.'}</p>}
       {(after || (lastStudent && roster.length > REPORT_CARD_ROSTER_PAGE)) && <nav className="pagination" aria-label="Report-card roster pages">
         {after && <Link className="button secondary" href={reportCardDiscoveryUrl(school.id, { cohort, cohortAfter })} prefetch={false}>First page</Link>}
         {lastStudent && roster.length > REPORT_CARD_ROSTER_PAGE && <Link className="button secondary"

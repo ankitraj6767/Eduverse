@@ -1,0 +1,54 @@
+'use server';
+
+import { revalidatePath } from 'next/cache';
+import { headers } from 'next/headers';
+import { ApiError, memberships } from '../../../../../../../../lib/api';
+import { appOrigin, sessionToken } from '../../../../../../../../lib/auth';
+import { REPORT_CARD_APPROVE, reportCardScopeSchema } from '../../../../../../../../lib/report-card-draft-contracts';
+import { changeReportReview, reviewedReport } from '../../../../../../../../lib/report-card-review-api';
+import { availableReviewActions, REPORT_CARD_PUBLISH, reportCardReviewUrl, reportReviewInput } from '../../../../../../../../lib/report-card-review-contracts';
+
+export type ReviewSaveState = { kind: 'idle' | 'success' | 'error' | 'conflict' | 'outdated'; message?: string };
+
+export async function saveReportReview(rawScope: unknown, form: FormData): Promise<ReviewSaveState> {
+  if ((await headers()).get('origin') !== appOrigin()) return { kind: 'error', message: 'Request not permitted.' };
+  const scope = reportCardScopeSchema.safeParse(rawScope);
+  const input = reportReviewInput.safeParse({
+    action: form.get('reviewAction'), expectedReviewRevision: form.get('expectedReviewRevision'), version: form.get('version'),
+  });
+  if (!scope.success || !input.success || form.get('confirm') !== 'on')
+    return { kind: 'error', message: 'Select and confirm an available action for this exact report-card version.' };
+  const token = await sessionToken();
+  if (!token) return { kind: 'error', message: 'Sign in again before changing this report card.' };
+  const rule = input.data.action === 'APPROVE' ? REPORT_CARD_APPROVE : REPORT_CARD_PUBLISH;
+  const conflict: ReviewSaveState = { kind: 'conflict', message: 'This report card or its review status changed. Nothing was changed. Reload and review the latest version before trying again.' };
+  const denied: ReviewSaveState = { kind: 'error', message: 'You cannot perform this action for this report card.' };
+  try {
+    const school = (await memberships(token)).find(({ id }) => id === scope.data.schoolId);
+    if (!school?.permissions.includes(rule)) return denied;
+    const previous = await reviewedReport(token, scope.data);
+    if (previous.review.reviewRevision !== input.data.expectedReviewRevision ||
+        !availableReviewActions(previous.review, previous.current.version, school.permissions)
+          .some(({ action, version }) => action === input.data.action && version === input.data.version)) return conflict;
+    try {
+      await changeReportReview(token, scope.data, input.data);
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 409)) throw error;
+      const latest = await reviewedReport(token, scope.data);
+      if (input.data.action === 'WITHDRAW' || latest.review.reviewRevision !== previous.review.reviewRevision ||
+          latest.current.version !== previous.current.version) return conflict;
+      return { kind: 'outdated', message: 'School records used by this draft changed or are unavailable. Save a fresh private draft before approving or releasing. No change was made.' };
+    }
+    revalidatePath(reportCardReviewUrl(scope.data));
+    const state = input.data.action === 'APPROVE' ? 'approved. It has not been released by this action.' :
+      input.data.action === 'RELEASE' ? 'released for verified students and linked guardians.' : 'withdrawn from student and guardian access.';
+    return { kind: 'success', message: 'Version ' + input.data.version + ' ' + state + ' No notifications were sent.' };
+  } catch (error) {
+    if (error instanceof ApiError) {
+      if (error.status === 401) return { kind: 'error', message: 'Sign in again before changing this report card.' };
+      if (error.status === 403 || error.status === 404) return denied;
+      if (error.status === 400) return { kind: 'error', message: 'This report card action is invalid.' };
+    }
+    return { kind: 'error', message: 'We could not confirm the change. Reload the review status before trying again.' };
+  }
+}

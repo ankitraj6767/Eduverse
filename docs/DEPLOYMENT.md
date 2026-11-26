@@ -5,3 +5,7 @@ Local infrastructure is for development only. Do not deploy it as-is.
 Release gates: complete applicable end-to-end scenarios on web, supported Android and iOS; prove tenant/resource isolation and auditability; approve data retention and incident procedures; run backup/restore and rollback rehearsals; set up real OIDC and TLS with managed secrets; test provider integrations with sandbox credentials; then confirm hosting destination and any costs. No production data, publication or live payment is implied by local smoke tests.
 
 The owner asked for deployment once the complete product is verified, not during incremental construction.
+
+## Image build preparation
+
+Build the source-only, non-root API image locally with `docker build -t eduverse-api:local apps/api`. This neither publishes an image nor starts a service. The build uses pinned multi-platform Java/Maven bases; the runtime contains only the packaged JAR and runs as UID/GID 10001. Set database and OIDC configuration at runtime via the chosen orchestrator and secret manager. Prevent external access to health and backend ports except for the intended gateway and health probe. The image does not add optional report fonts by default; follow [the offline PDF font instructions](REPORT_CARD_PDF.md) before enabling that feature. A real container build, staging runtime verification, migration ownership split and backup/restore drill are release gates, not implied by this Dockerfile.

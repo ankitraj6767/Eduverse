@@ -201,6 +201,18 @@ const draftTemplate = { id: '59e9f966-8958-43c7-8ba3-e1a3fd659da4', key: 'comple
 const instructorReportStudent = '26beadbb-a2fe-4ead-9f17-b5be3db238f9';
 const reportDraftRequests = [];
 const reportDrafts = new Map();
+const reportPublishPermission = 'reports.cards.publish';
+const reportPublisherSchool = 'f275342e-e3ad-4d50-b0f1-ddde456f0471';
+const reportApproverSchool = '83f862d2-5911-448f-8d11-c2d0f3cbaf83';
+const reportReviewStudent = 'daf6859c-c5c8-4414-a29f-30c1fce67bd7';
+let currentReportSources = true;
+const reportReviewPutCalls = [];
+const reportReviewStates = new Map([
+  [school, { reviewRevision: 0, approvedVersion: 1, releasedVersion: 1 }],
+  [instructorSchool, { reviewRevision: 0, approvedVersion: null, releasedVersion: null }],
+  [reportPublisherSchool, { reviewRevision: 0, approvedVersion: 2, releasedVersion: null }],
+  [reportApproverSchool, { reviewRevision: 0, approvedVersion: 1, releasedVersion: 1 }],
+]);
 const reportRosterCalls = [];
 const extraReportClasses = Array.from({ length: 24 }, (_, i) => ({
   id: '90000000-0000-4000-a111-' + String(i + 1).padStart(12, '0'), label: 'Synthetic cohort ' + (i + 1),
@@ -282,6 +294,14 @@ const requestHandler = async (request, response) => {
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
   if (path.pathname === '/health/report-card-drafts') return json(200, reportDraftRequests);
+  if (path.pathname === '/health/report-card-review') {
+    if (request.method === 'GET') return json(200, { putCalls: reportReviewPutCalls });
+    if (request.method !== 'POST') return json(405, {});
+    const { currentSources } = JSON.parse(await read(request));
+    if (typeof currentSources !== 'boolean') return json(400, {});
+    currentReportSources = currentSources;
+    return json(200, { currentSources });
+  }
   if (path.pathname === '/health/report-card-discovery') return json(200, reportRosterCalls);
   if (path.pathname === '/health/personal-exam-results') {
     if (request.method === 'GET') return json(200, personalResultRequests);
@@ -519,7 +539,7 @@ const requestHandler = async (request, response) => {
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-classes') return json(200, []);
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [reportTemplateConfigure, draftPermission, reportApproverPermission, 'fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [reportTemplateConfigure, draftPermission, reportApproverPermission, reportPublishPermission, 'fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
     { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },
@@ -531,6 +551,8 @@ const requestHandler = async (request, response) => {
     { id: examManageSchool, slug: 'fixture-exam-manage', displayName: 'Fixture Exam Manager School', permissions: [examManage] },
     { id: disabledExamSchool, slug: 'fixture-exam-disabled', displayName: 'Fixture Exams Disabled School', permissions: ['academics.read', examManage] },
     { id: reportTemplateReaderSchool, slug: 'fixture-report-template-reader', displayName: 'Fixture Report Template Reader School', permissions: [reportTemplateDraft] },
+    { id: reportPublisherSchool, slug: 'fixture-report-publisher', displayName: 'Fixture Report Publisher School', permissions: [reportPublishPermission] },
+    { id: reportApproverSchool, slug: 'fixture-report-approver', displayName: 'Fixture Report Approver School', permissions: [reportApproverPermission] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', 'academics.read', management] },
   ]);
   const gradingScaleRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/exam-grading-scales(?:\/([0-9a-f-]+))?$/);
@@ -937,13 +959,39 @@ const requestHandler = async (request, response) => {
     calendarPeriods.push(added);
     return json(201, added);
   }
+  const cardReview = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/terms\/([0-9a-f-]+)\/students\/([0-9a-f-]+)\/report-card\/review$/);
+  if (cardReview) {
+    const [, tenant, year, term, student] = cardReview;
+    const review = reportReviewStates.get(tenant);
+    if (!review || year !== (tenant === instructorSchool ? instructorYear : seedYear) || term !== draftTerms.id || student !== reportReviewStudent)
+      return json(404, {});
+    const current = { id: 'e38c7013-2664-4151-af44-dabb2cba94e4', templateId: draftTemplate.id, cardRevision: 2, version: 2,
+      content: { studentName: 'Synthetic review learner', classLabel: 'Grade 1', section: 'A', termLabel: draftTerms.termLabel,
+        templateLabel: draftTemplate.label, sections: draftTemplate.sections, exams: [], attendance: [],
+        teacherRemarks: 'Draft remarks', principalRemarks: null } };
+    response.setHeader('Cache-Control', 'no-store');
+    if (request.method === 'GET') return json(200, { review, current });
+    if (request.method !== 'PUT') return json(405, {});
+    const input = JSON.parse(await read(request));
+    reportReviewPutCalls.push({ tenant, ...input });
+    if (tenant !== school && tenant !== (input.action === 'APPROVE' ? reportApproverSchool : reportPublisherSchool)) return json(403, {});
+    if (review.reviewRevision !== input.expectedReviewRevision) return json(409, {});
+    if (input.action === 'APPROVE' && input.version === current.version && currentReportSources) review.approvedVersion = input.version;
+    else if (input.action === 'RELEASE' && input.version === current.version && review.approvedVersion === current.version &&
+        currentReportSources) review.releasedVersion = input.version;
+    else if (input.action === 'WITHDRAW' && review.releasedVersion === input.version) review.releasedVersion = null;
+    else return json(409, {});
+    review.reviewRevision++;
+    return json(200, { review, current });
+  }
   const reportCohort = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/report-card-cohorts$/);
   if (reportCohort) {
     const [, tenant] = reportCohort;
-    if (![school, instructorSchool, reportTemplateReaderSchool].includes(tenant)) return json(403, {});
+    if (![school, instructorSchool, reportTemplateReaderSchool, reportPublisherSchool, reportApproverSchool].includes(tenant)) return json(403, {});
     if (request.method !== 'GET') return json(405, {});
     const rows = tenant === school ? [{ id: seedGrade, label: 'Grade 1' }, ...extraReportClasses] :
-      tenant === instructorSchool ? [{ id: instructorClasses[0].classId, label: instructorClasses[0].label }] : [];
+      tenant === instructorSchool ? [{ id: instructorClasses[0].classId, label: instructorClasses[0].label }] :
+        [reportPublisherSchool, reportApproverSchool].includes(tenant) ? [{ id: seedGrade, label: 'Grade 1' }] : [];
     const limit = Number(path.searchParams.get('limit') || '50');
     const after = path.searchParams.get('after') || '';
     return json(200, rows.map(({ id, label }) => ({ cursor: draftTerms.id + '~' + id,
@@ -958,9 +1006,11 @@ const requestHandler = async (request, response) => {
     if (request.method !== 'GET') return json(405, {});
     const matchesSchool = tenant === school && year === seedYear && cls === seedGrade;
     const matchesInstructor = tenant === instructorSchool && year === instructorYear && cls === instructorClasses[0].classId;
-    if (term !== draftTerms.id || (!matchesSchool && !matchesInstructor)) return json(404, {});
+    const matchesReviewOnly = [reportPublisherSchool, reportApproverSchool].includes(tenant) && year === seedYear && cls === seedGrade;
+    if (term !== draftTerms.id || (!matchesSchool && !matchesInstructor && !matchesReviewOnly)) return json(404, {});
     const rows = matchesInstructor ? [{ studentId: instructorReportStudent, studentName: 'Synthetic assigned learner' }]
-      : [...extraReportStudents, { studentId: fixtureStudentId, studentName: 'Synthetic scoped learner' }];
+      : matchesReviewOnly ? [{ studentId: reportReviewStudent, studentName: 'Synthetic review learner' }]
+        : [...extraReportStudents, { studentId: fixtureStudentId, studentName: 'Synthetic scoped learner' }];
     const after = path.searchParams.get('after') || '';
     const limit = Number(path.searchParams.get('limit') || '50');
     return json(200, rows.filter(({ studentId }) => studentId > after).slice(0, limit)

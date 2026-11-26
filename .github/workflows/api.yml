@@ -26,6 +26,7 @@ jobs:
       EDU_MIGRATION_USER: edu_migrate
       EDU_MIGRATION_PASSWORD: local-ci-only
       EDU_OIDC_ISSUER: http://localhost:8081/realms/eduverse
+      EDU_REPORT_PDF_FONT_DIR: /usr/share/fonts/truetype/noto
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-java@v5
@@ -37,5 +38,9 @@ jobs:
         run: docker exec -i -e EDU_DB_PASSWORD ${{ job.services.postgres.id }} bash -s < infra/postgres/01-role.sh
         env:
           EDU_DB_PASSWORD: local-ci-app
+      - name: Install offline report fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends fonts-noto-core
       - name: Test API against PostgreSQL
         run: mvn -B -f apps/api/pom.xml verify
