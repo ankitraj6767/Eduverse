@@ -4,6 +4,7 @@ import { notFound, redirect } from 'next/navigation';
 import { AUDIT_EVENTS_READ } from '../../../lib/school-audit-contracts';
 import { ApiError, DIRECTORY_LIMIT, memberships, students } from '../../../lib/api';
 import { sessionToken } from '../../../lib/auth';
+import { memberTransportEnabled } from '../../../lib/member-transport-api';
 import { memberLearningEnabled } from '../../../lib/member-learning-api';
 import { memberLibraryAvailable } from '../../../lib/member-library-api';
 import { LIBRARY_MANAGE, LIBRARY_READ } from '../../../lib/staff-library-contracts';
@@ -11,6 +12,8 @@ import { libraryLoanCapabilities } from '../../../lib/library-circulation-api';
 import { LIBRARY_LOANS_MANAGE, LIBRARY_LOANS_READ } from '../../../lib/library-circulation-contracts';
 import { schoolLearningCapability } from '../../../lib/learning-staff-api';
 import { LEARNING_MANAGE, LEARNING_READ } from '../../../lib/learning-staff-contracts';
+import { staffTransportCapability } from '../../../lib/transport-staff-api';
+import { TRANSPORT_ROUTE_READ, TRANSPORT_ROUTE_MANAGE } from '../../../lib/transport-staff-contracts';
 import { ownStudent } from '../../../lib/student-homework-api';
 import { assignedClasses } from '../../../lib/assigned-class-api';
 import { linkedChildren } from '../../../lib/guardian-api';
@@ -54,10 +57,13 @@ export default async function Directory({ params, searchParams }: {
     linkedChildren(token, school.id, undefined, 1).then((items) => items.length > 0).catch(() => false),
     ownStudent(token, school.id).then(() => true).catch(() => false),
   ]);
+  const hasMemberTransport = (hasChildren || hasOwnStudent) && await memberTransportEnabled(token, school.id).catch(() => false);
   const hasMemberLearning = (hasChildren || hasOwnStudent) && await memberLearningEnabled(token, school.id).catch(() => false);
   const hasExamCalendar = (hasChildren || hasOwnStudent) && await personalExamsAvailable(token, school.id);
   const hasStaffLearning = [LEARNING_READ, LEARNING_MANAGE].some((grant) => school.permissions.includes(grant)) &&
     await schoolLearningCapability(token, school.id).then((caps) => caps.canRead).catch(() => false);
+  const hasTransportStaff = [TRANSPORT_ROUTE_READ, TRANSPORT_ROUTE_MANAGE].some((grant) => school.permissions.includes(grant)) &&
+    await staffTransportCapability(token, school.id).then((value) => value.canRead).catch(() => false);
   const hasHomework = [HOMEWORK_READ, HOMEWORK_MANAGE].some((key) => school.permissions.includes(key));
   const hasMarks = [EXAMS_MANAGE, ...MARK_GRANTS].some((key) => school.permissions.includes(key));
   const hasStaffExams = [EXAMS_READ, EXAMS_MANAGE].some((key) => school.permissions.includes(key));
@@ -82,6 +88,7 @@ export default async function Directory({ params, searchParams }: {
         {hasLibraryCatalog && <a className="button secondary" href={base + '/my-library'}>School library catalog <span aria-hidden="true">→</span></a>}
         <a className="button secondary" href={base + '/my-calendar'}>My school calendar <span aria-hidden="true">→</span></a>
         {[FEES_READ, FEES_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/fees'}>Fee plans <span aria-hidden="true">→</span></Link>}
+        {hasMemberTransport && <a className="button secondary" href={base + '/my-transport'}>My transport stop <span aria-hidden="true">→</span></a>}
         {hasMemberLearning && <a className="button secondary" href={base + '/my-learning'}>School learning <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-attendance'}>My attendance <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-report-cards'}>My report cards <span aria-hidden="true">→</span></a>}
@@ -95,6 +102,7 @@ export default async function Directory({ params, searchParams }: {
         {hasCirculation && <Link className="button secondary" href={base + '/library-circulation'} prefetch={false}>Library circulation <span aria-hidden="true">→</span></Link>}
         {hasStaffLibrary && hasLibraryCatalog && <Link className="button secondary" href={base + '/library'} prefetch={false}>Staff library <span aria-hidden="true">→</span></Link>}
         {hasCalendarEvents && <Link className="button secondary" href={base + '/calendar-events'} prefetch={false}>School calendar events <span aria-hidden="true">→</span></Link>}
+        {hasTransportStaff && <Link className="button secondary" href={base + '/transport-routes'} prefetch={false}>Staff transport routes <span aria-hidden="true">→</span></Link>}
         {hasStaffExams && <Link className="button secondary" href={base + '/exams'}>School exam calendar <span aria-hidden="true">→</span></Link>}
         {hasReportTemplates && <Link className="button secondary" href={base + '/report-card-templates'} prefetch={false}>Report card templates <span aria-hidden="true">→</span></Link>}
         {hasReportCards && <Link className="button secondary" href={base + '/report-cards'} prefetch={false}>

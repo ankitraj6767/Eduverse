@@ -49,3 +49,15 @@ not establish approved production identity, store signing, callback
 association or supported-device behavior. Current Linux runner can parse
 native sources and run Flutter tests, but lacks the required Android SDK
 and Xcode.
+
+
+## Optional live circulation evidence
+
+The isolated V49 library scenario used a fresh synthetic database, five genuine
+Keycloak actors, and Chromium to prove exact reviewed checkout, private student
+and linked-guardian history, exact return and denial boundaries. The database
+audit proved the two seeded unrelated loans unchanged and exactly one issue and
+one return event after retries. The earlier V47 attempt reached service readiness
+but timed out; V49 passed in 10.164 seconds. Neither run was the Docker CI
+workflow or a hosted stage deployment. Do not point the fixtures or student
+credential bootstrap at an existing identity realm or database.

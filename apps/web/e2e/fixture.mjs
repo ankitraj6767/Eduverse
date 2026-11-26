@@ -81,6 +81,16 @@ const fixtureLibraryCopy = '67535cbf-1883-4b7d-b298-0a4a7286624b';
 const staffLibraryFixture = new Map(libraryStaffTenants.map((tenant) => [tenant, new Map([[fixtureLibraryBook,
   {id:fixtureLibraryBook, title:'Seeded reading title', author:'Fixture author', isbn:null, state:'DRAFT', revision:0,
     copies:new Map([[fixtureLibraryCopy, {id:fixtureLibraryCopy, accessionCode:'STAFF.SEED-01', status:'ACTIVE', revision:0}]])} ]])]));
+const transportStaffManager = '9339af71-6934-421c-a8d8-889b5c1db7c8';
+const transportStaffReader = '2714133b-fc5a-4ac3-8e29-223f3c6b52a2';
+const transportStaffDisabled = '99077a59-1ff6-4db4-ae26-4c769dd182dc';
+const seededTransportRoute = 'b48222cb-51d7-4c0e-8493-3e4212a7f692';
+const transportRecords = new Map([[transportStaffManager,new Map()],[transportStaffReader,new Map([[seededTransportRoute,{
+  route:{id:seededTransportRoute,code:'READ-01',label:'Published reader route',state:'PUBLISHED',revision:2},
+  stops:[{id:'3b23998a-9961-4966-995e-aa3349185e14',position:1,label:'Synthetic gate',pickup:'07:10',dropOff:null}],
+}]])]]);
+const transportStates = [];
+let syntheticTransportArchiveBlocked=true;
 const schoolAuditOnly = '9df62b8e-2f15-4216-b956-4b5708cb3507';
 const schoolAuditCalls = [];
 const schoolAuditRows = Array.from({length: 27}, (_, index) => ({
@@ -407,6 +417,11 @@ const fixtureMemberLessons = [
     body: '<em>Plain literal</em>\nNext line with https://example.test/ not auto-linked.', internal: 'private-staff-only-fixture-learning' },
   { id: learningFixtureId(97), position: 2, title: 'Second synthetic lesson', body: 'Plain material.' },
 ];
+let memberTransportMode = null;
+const memberTransportCalls = [];
+const memberTransportChildren = Array.from({ length: 24 }, (_, i) => ({
+  studentId: '1a191618-8139-4874-ab3f-' + String(i+1).padStart(12, '0'), displayName: 'Fixture linked child ' + (i+1),
+}));
 let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
@@ -496,6 +511,10 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
+  if (path.pathname === '/health/transport-staff') {
+    if (request.method==='POST') {syntheticTransportArchiveBlocked=!!JSON.parse(await read(request)).blocked;return json(200,{});}
+    return json(200,transportStates);
+  }
   if (path.pathname === '/health/staff-learning') return json(200, {
     mutations:fixtureLearningMutations, edits:fixtureLearningEdits,
     broadInstructorReads:instructorCalls.filter((entry)=>/\/academic-years(?:\/[0-9a-f-]+\/classes)?$/.test(entry)),
@@ -643,6 +662,39 @@ const requestHandler = async (request, response) => {
     const found = rows.find(({ id }) => id === course);
     return found ? json(200, { course: found, lessons: memberLearningMode === 'broken' ?
       [fixtureMemberLessons[1], fixtureMemberLessons[0]] : fixtureMemberLessons }) : json(404, {});
+  }
+  if (path.pathname === '/health/member-transport') {
+    if (request.method === 'GET') return json(200, memberTransportCalls);
+    if (request.method !== 'POST') return json(405, {});
+    const { mode, reset } = JSON.parse(await read(request));
+    if (![null, 'normal', 'disabled', 'unassigned', 'link-revoked', 'assignment-revoked'].includes(mode)) return json(400, {});
+    memberTransportMode = mode;
+    if (reset) memberTransportCalls.length = 0;
+    return json(200, { mode });
+  }
+  const fixtureTransportMember = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-transport\/(capabilities|(?:children\/([0-9a-f-]+)\/)?assignment)$/);
+  if (fixtureTransportMember && memberTransportMode !== null) {
+    const [, tenant, operation, child] = fixtureTransportMember;
+    const bearer = request.headers.authorization;
+    if (request.method !== 'GET') return json(405, {});
+    if (tenant !== school || ![familyAccessToken, studentToken, accessToken].some((token) => bearer === 'Bearer ' + token))
+      return json(403, {});
+    if (operation === 'capabilities') return json(200, { enabled: memberTransportMode !== 'disabled' });
+    memberTransportCalls.push(child ?? null);
+    if (memberTransportMode === 'disabled') return json(403, {});
+    if (memberTransportMode === 'unassigned' || memberTransportMode === 'assignment-revoked' || memberTransportMode === 'link-revoked' ||
+        (child ? bearer !== 'Bearer ' + familyAccessToken || child !== fixtureStudentId : bearer !== 'Bearer ' + studentToken))
+      return json(404, {});
+    return json(200, { routeLabel: child ? 'Guardian fixture route' : 'Own fixture route', stopLabel: child ? '<b>Exact stop</b>' : 'Own fixture stop',
+      pickup: child ? '06:45' : '08:13', dropOff: child ? '14:22' : null, timezone: 'Asia/Kolkata',
+      studentId: fixtureStudentId, routeId: 'must-not-leak-fixture-route', itinerary: 'must-not-leak-fixture-route' });
+  }
+  if (memberTransportMode !== null && path.pathname === '/api/v1/schools/' + school + '/my-children' &&
+      request.headers.authorization === 'Bearer ' + familyAccessToken && request.method === 'GET') {
+    const after = path.searchParams.get('after') || '', limit = Number(path.searchParams.get('limit') || '50');
+    const children = memberTransportMode === 'link-revoked' ? [] :
+      [...memberTransportChildren, { studentId: fixtureStudentId, displayName: 'Synthetic Learner' }];
+    return json(200, children.filter(({ studentId }) => studentId > after).slice(0, limit));
   }
   if (path.pathname === '/health/my-calendar') return json(200, personalCalendarCalls);
   if (path.pathname === '/health/calendar-events') return json(200, { states: calendarChanges, creates: calendarCreates,
@@ -1087,6 +1139,9 @@ const requestHandler = async (request, response) => {
     { id: libraryReadSchool, slug: 'fixture-library-read', displayName: 'Fixture Library Reader School', permissions: ['library.read'] },
     { id: libraryDisabledSchool, slug: 'fixture-library-disabled', displayName: 'Fixture Disabled Library School', permissions: ['library.manage'] },
     { id: learningDisabledSchool, slug:'fixture-learning-disabled', displayName:'Fixture Disabled Learning', permissions:['learning.courses.manage'] },
+    { id: transportStaffManager, slug:'fixture-transport-manager', displayName:'Fixture Transport Manager', permissions:['transport.routes.manage'] },
+    { id: transportStaffReader, slug:'fixture-transport-reader', displayName:'Fixture Transport Reader', permissions:['transport.routes.read'] },
+    { id: transportStaffDisabled, slug:'fixture-transport-disabled', displayName:'Fixture Disabled Transport', permissions:['transport.routes.manage'] },
     { id: guardianSchool, slug: 'cedar-guardians', displayName: 'Cedar Guardian School', permissions: [] },
     { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [calendarManage, draftPermission, homeworkManage, marksEnter, 'learning.courses.manage'] },
     { id: homeworkReader, slug: 'fixture-homework-read', displayName: 'Fixture Homework Reader School', permissions: [homeworkRead, submissionRead, 'learning.courses.read'] },
@@ -1284,6 +1339,55 @@ const requestHandler = async (request, response) => {
       fixtureLearningMutations.push({courseId,state,expectedRevision});
       found.course.state=state;found.course.revision++;
       return json(200,safeCourse(found));
+    }
+    return json(405,{});
+  }
+  const transportStaff=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/transport\/(route-capabilities|routes)(?:\/([0-9a-f-]+)(?:\/(draft|stops|publication)(?:\/([0-9a-f-]+))?)?)?$/);
+  if (transportStaff) {
+    const [,tenant,resource,id,operation,stopId]=transportStaff;
+    const records=transportRecords.get(tenant);
+    if(!records)return json(403,{});
+    const manage=tenant===transportStaffManager;
+    if(resource==='route-capabilities'&&request.method==='GET')return json(200,{canRead:true,canManage:manage,timezone:'Asia/Kolkata'});
+    const show=(row)=>({...row.route,staffSubject:'never-expose-transport-identity'});
+    const found=records.get(id);
+    if(request.method==='GET'&&!id) {
+      const after=path.searchParams.get('after')||'',limit=Number(path.searchParams.get('limit')||'40');
+      return json(200,[...records.values()].filter((item)=>item.route.id>after&&(manage||item.route.state==='PUBLISHED'))
+        .sort((a,b)=>a.route.id.localeCompare(b.route.id)).slice(0,limit).map(show));
+    }
+    if(request.method==='GET'&&id&&!operation)return found&&(manage||found.route.state==='PUBLISHED')
+      ?json(200,{route:show(found),stops:found.stops}):json(404,{});
+    if(!manage)return json(403,{});
+    if(request.method==='POST'&&!id){
+      const {code,label}=JSON.parse(await read(request));
+      if([...records.values()].some((item)=>item.route.code===code))return json(409,{});
+      const row={route:{code,label,id:crypto.randomUUID(),state:'DRAFT',revision:0},stops:[]};
+      records.set(row.route.id,row);
+      return json(201,show(row));
+    }
+    if(!found)return json(404,{});
+    const input=JSON.parse(await read(request));
+    if(found.route.revision!==input.expectedRevision)return json(409,{});
+    if(operation==='publication'&&request.method==='PUT'){
+      if(input.state==='PUBLISHED'?found.route.state!=='DRAFT'||!found.stops.length:
+          input.state!=='ARCHIVED'||found.route.state!=='PUBLISHED'||syntheticTransportArchiveBlocked)return json(409,{});
+      found.route.state=input.state;found.route.revision++;
+      transportStates.push({id,state:input.state,revision:input.expectedRevision});
+      return json(200,show(found));
+    }
+    if(found.route.state!=='DRAFT')return json(409,{});
+    if(operation==='draft'&&request.method==='PUT'){
+      found.route.label=input.label;found.route.revision++;
+      return json(200,show(found));
+    }
+    if(operation==='stops'&&['POST','PUT'].includes(request.method)){
+      let stop=stopId?found.stops.find((row)=>row.id===stopId):undefined;
+      if(stopId&&!stop)return json(404,{});
+      if(!input.pickup&&!input.dropOff)return json(400,{});
+      if(!stop){stop={id:crypto.randomUUID(),position:found.stops.length+1};found.stops.push(stop);}
+      stop.label=input.label;stop.pickup=input.pickup;stop.dropOff=input.dropOff;found.route.revision++;
+      return json(stopId?200:201,stop);
     }
     return json(405,{});
   }
