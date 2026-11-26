@@ -34,7 +34,8 @@ export default async function AdmissionsPage({params, searchParams}: {
         <span aria-hidden="true">/</span><Link href={'/workspace/' + school.id}>{school.displayName}</Link></nav>
       <p className="eyebrow">{school.displayName} · Staff operations</p>
       <h1>Admissions</h1>
-      <p className="lead">Track cases from intake to a decision. An approved case becomes a student only when it is enrolled.</p>
+      <p className="lead">{canRead ? 'Track cases from intake to a decision. An approved case becomes a student only when it is enrolled.' :
+        'Configure the stages and outcomes for this school’s admissions process.'}</p>
       <div className="academic-layout">
         {canRead && <section className="panel" aria-labelledby="admission-cases">
           <h2 id="admission-cases">Admission cases</h2>
@@ -55,6 +56,9 @@ export default async function AdmissionsPage({params, searchParams}: {
       </div>
       <section className="panel" aria-labelledby="workflow-list">
         <h2 id="workflow-list">Admission pipelines</h2>
+        {school.permissions.includes('admissions.configure') && <nav className="workspace-tools academic-pages" aria-label="Admission pipeline tools">
+          <Link className="button secondary" href={url + '/pipelines/new'}>New pipeline</Link>
+        </nav>}
         {workflows.length ? <ul className="academic-list">{workflows.map((workflow) => <li key={workflow.id}>
           <Link href={url + '/pipelines/' + workflow.id}>{workflow.label}</Link>
         </li>)}</ul> : <p>No admission pipelines have been configured for this school.</p>}

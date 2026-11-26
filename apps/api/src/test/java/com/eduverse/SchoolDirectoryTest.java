@@ -858,6 +858,9 @@ class SchoolDirectoryTest {
             {"slug":"synthetic-new-school","displayName":"Synthetic New School","brandColor":"#0A224F",
              "locale":"en-IN","timezone":"Asia/Kolkata","ownerEmail":"owner@example.test"}
             """;
+        mvc.perform(get("/api/v1/platform/access").with(onlyAllowlisted)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/platform/access").with(operator)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.canProvision").value(true));
         mvc.perform(post(provisioning).with(onlyRole).contentType(MediaType.APPLICATION_JSON).content(input))
             .andExpect(status().isForbidden());
         mvc.perform(post(provisioning).with(onlyAllowlisted).contentType(MediaType.APPLICATION_JSON).content(input))
@@ -877,16 +880,68 @@ class SchoolDirectoryTest {
         mvc.perform(get(base+"/branding").with(operator)).andExpect(status().isForbidden());
         mvc.perform(post(base+"/member-invites/redeem").with(wrong)
             .contentType(MediaType.APPLICATION_JSON).content(claim)).andExpect(status().isNotFound());
-        mvc.perform(post(base+"/member-invites/redeem").with(owner)
-            .contentType(MediaType.APPLICATION_JSON).content(claim)).andExpect(status().isNoContent());
+        String rotate=provisioning+"/"+created+"/owner-invites/rotate";
+        String email="{\"email\":\"owner@example.test\"}";
+        mvc.perform(post(rotate).with(onlyRole).contentType(MediaType.APPLICATION_JSON).content(email))
+            .andExpect(status().isForbidden());
+        String next=new com.fasterxml.jackson.databind.ObjectMapper().readTree(mvc.perform(post(rotate).with(operator)
+            .contentType(MediaType.APPLICATION_JSON).content(email)).andExpect(status().isCreated())
+            .andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse().getContentAsString())
+            .get("token").asText();
         mvc.perform(post(base+"/member-invites/redeem").with(owner)
             .contentType(MediaType.APPLICATION_JSON).content(claim)).andExpect(status().isNotFound());
+        String newClaim="{\"token\":\""+next+"\"}";
+        mvc.perform(post(base+"/member-invites/redeem").with(owner)
+            .contentType(MediaType.APPLICATION_JSON).content(newClaim)).andExpect(status().isNoContent());
+        mvc.perform(post(base+"/member-invites/redeem").with(owner)
+            .contentType(MediaType.APPLICATION_JSON).content(newClaim)).andExpect(status().isNotFound());
+        mvc.perform(post(rotate).with(operator).contentType(MediaType.APPLICATION_JSON).content(email))
+            .andExpect(status().isConflict());
         mvc.perform(get("/api/v1/me/schools").with(owner)).andExpect(status().isOk())
             .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(created))
             .andExpect(jsonPath("$[0].permissions[?(@ == 'schools.roles.manage')]").isNotEmpty());
         mvc.perform(get(base+"/branding").with(owner)).andExpect(status().isOk())
             .andExpect(jsonPath("$.displayName").value("Synthetic New School"));
         mvc.perform(get(base.replace(created,B.toString())+"/branding").with(owner)).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void academicTermsAndSubjectCodesAreSchoolAndYearScoped() throws Exception {
+        var admin=jwt().jwt(j->j.subject("academics-manager"));
+        var nonAdmin=jwt().jwt(j->j.subject("writer"));
+        String origin="/api/v1/schools/"+B+"/academic-years";
+        String year=id(mvc.perform(post(origin).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("""
+                {"label":"Synthetic curriculum","startsOn":"2026-06-01","endsOn":"2027-03-31"}
+                """)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String terms=origin+"/"+year+"/terms", subjects=origin+"/"+year+"/subjects";
+        String oldTerm="""
+            {"label":"Term 1","startsOn":"2026-05-01","endsOn":"2026-09-30"}
+            """;
+        mvc.perform(post(terms).with(admin).contentType(MediaType.APPLICATION_JSON).content(oldTerm))
+            .andExpect(status().isBadRequest());
+        String term=oldTerm.replace("2026-05-01","2026-06-01");
+        mvc.perform(post(terms).with(admin).contentType(MediaType.APPLICATION_JSON).content(term))
+            .andExpect(status().isCreated()).andExpect(jsonPath("$.label").value("Term 1"));
+        mvc.perform(post(terms).with(admin).contentType(MediaType.APPLICATION_JSON).content(term))
+            .andExpect(status().isConflict());
+        mvc.perform(get(terms).with(admin)).andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].startsOn").value("2026-06-01"));
+        String subject="""
+            {"code":"math-1","label":"Foundations in mathematics"}
+            """;
+        mvc.perform(post(subjects).with(admin).contentType(MediaType.APPLICATION_JSON).content(subject))
+            .andExpect(status().isCreated()).andExpect(jsonPath("$.code").value("MATH-1"));
+        mvc.perform(post(subjects).with(admin).contentType(MediaType.APPLICATION_JSON).content(subject.replace("math-1","MATH-1")))
+            .andExpect(status().isConflict());
+        mvc.perform(get(subjects).with(admin)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(1));
+        mvc.perform(get(subjects.replace(year,UUID.randomUUID().toString())).with(admin))
+            .andExpect(status().isNotFound());
+        mvc.perform(get(subjects.replace(B.toString(),A.toString())).with(nonAdmin))
+            .andExpect(status().isForbidden());
+        assertThat(app.queryForObject("select count(*) from academic_term",Long.class)).isZero();
+        assertThat(app.queryForObject("select count(*) from academic_subject",Long.class)).isZero();
     }
 
     private static String id(String json) throws Exception {

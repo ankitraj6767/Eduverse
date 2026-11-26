@@ -1,0 +1,15 @@
+.shell { max-width: 54rem; }
+.fields, .row { display: grid; gap: .85rem; min-width: 0; }
+.fields { margin-top: .85rem; }
+.row { grid-template-columns: repeat(2,minmax(0,1fr)); border: 1px solid var(--line); border-radius: .55rem; padding: .8rem; align-items: end; }
+.row legend { font-weight: 700; padding-inline: .25rem; }
+.fields input:not([type="radio"]):not([type="checkbox"]), .fields select { width: 100%; min-width: 0; }
+.fields select { min-height: 2.78rem; border: 1px solid #9fa9a1; border-radius: .45rem; padding: .5rem .7rem; color: #202924; background: var(--paper); }
+.fields button:disabled { opacity: .6; cursor: not-allowed; }
+.fields ul, .preview ul { padding-left: 1.3rem; list-style: disc; }
+.preview ol { padding-left: 1.3rem; list-style: decimal; }
+.preview, .buttons { display: flex; flex-wrap: wrap; gap: .7rem; }
+.preview { margin-top: .9rem; }
+.preview section { min-width: min(100%,15rem); flex: 1; overflow-wrap: anywhere; }
+.preview h3 { font-weight: 700; }
+@media (max-width: 580px) { .row { grid-template-columns: 1fr; } }

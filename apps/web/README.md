@@ -13,6 +13,7 @@ Copy `.env.example` to `.env.local` and configure valid values. The Keycloak con
 - Open a student from the directory to view their student number and display name. Users with update permission can edit only the display name; conflicting edits require a reload.
 - Staff assigned to classes can open **My classes** for the selected school. This gives class-scoped roster and attendance access only; marking requires a specific grant for that class and an enabled attendance module.
 - **My children** lists only linked student names for the signed-in school member. Authorized staff can manage a student’s verified app access, issue a private one-time invitation, and revoke links with confirmation. Does not send emails or represent custody.
+- Staff with admissions configuration access can build, validate and review a pipeline before publishing the immutable definition, without gaining permission to read admission cases.
 - Browser code never sees the API access token in JavaScript. Web stores an encrypted HttpOnly short-lived session cookie, with no refresh token; a fresh authorization is required on expiry, and oversized cookies are rejected. The IdP can still have its own SSO session.
 - Run `npm test`, `npm run typecheck`, and `npm run build`. For fixture-driven browser tests, first run `npx playwright install chromium`, then `npm run test:e2e`. The fixture tests use local synthetic data only, and do not replace real Keycloak/PostgreSQL acceptance.
 

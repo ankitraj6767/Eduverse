@@ -34,6 +34,9 @@ const guardianInviteToken = 'T'.repeat(43);
 const guardianInviteId = 'c344f79f-8240-4656-90f5-55c1651142ab';
 let guardianLinked = true;
 let guardianInvitePending = false;
+const admissionConfigurator = '7dca3aac-9850-4a0f-a905-623427775c4c';
+const admissionReader = '9ae40675-e6bd-4fb5-a38e-e69230ebd6c2';
+const fixturePipelines = new Map();
 const management = 'schools.roles.manage';
 const delegation = ['students.read', 'students.create', 'schools.brand.configure', 'academics.read', 'academics.manage'];
 const protectedRole = '9759de50-def7-4033-96e7-a07655b789f9';
@@ -55,6 +58,8 @@ const classes = new Map([[seedGrade, { id: seedGrade, yearId: seedYear, label: '
 const placements = new Map([[seedYear + ':f4140406-c255-4030-832e-9e09760a5dbc', seedGrade]]);
 const attendanceMarks = new Map();
 const accessToken = 'synthetic-fixture-bearer';
+const platformToken = 'synthetic-platform-fixture-bearer';
+const platformSchools = new Set(['in-use-fixture']);
 const codes = new Map();
 const { publicKey, privateKey } = await generateKeyPair('RS256');
 const jwk = { ...await exportJWK(publicKey), kid: 'fixture-key', alg: 'RS256', use: 'sig' };
@@ -94,7 +99,8 @@ const requestHandler = async (request, response) => {
     if (q.get('redirect_uri') !== callback || q.get('code_challenge_method') !== 'S256' ||
       !q.get('state') || !q.get('nonce') || !q.get('code_challenge')) return json(400, { error: 'invalid_request' });
     const code = crypto.randomUUID();
-    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge') });
+    const platform = (request.headers.cookie || '').split(/;\s*/).includes('fixture-operator=enabled');
+    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform });
     return go(callback + '?' + new URLSearchParams({ code, state: q.get('state') }));
   }
   if (path.pathname === '/token') {
@@ -113,8 +119,8 @@ const requestHandler = async (request, response) => {
     }
     const idToken = await new SignJWT({ nonce: details.nonce })
       .setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).setAudience('fixture').setIssuer(issuer)
-      .setSubject('synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
-    return json(200, { access_token: accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
+      .setSubject(details.platform ? 'synthetic-platform-operator' : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    return json(200, { access_token: details.platform ? platformToken : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
   }
   if (path.pathname === '/end-session') return go(origin + '/workspace');
   if (path.pathname === '/api/v1/public/schools/orchard') {
@@ -125,14 +131,50 @@ const requestHandler = async (request, response) => {
     return json(200, { slug: 'summit', displayName: 'Summit Academy', brandColor: '#EFE8AA', timezone: 'America/New_York', locale: 'en-US' });
   }
   if (path.pathname.startsWith('/api/v1/public/schools/')) return json(404, {});
+  const platform = request.headers.authorization === 'Bearer ' + platformToken;
+  if (path.pathname === '/api/v1/platform/access') return platform && request.method === 'GET' ? json(200, { canProvision: true }) : json(403, {});
+  if (path.pathname === '/api/v1/platform/schools') {
+    if (!platform) return json(403, {});
+    if (request.method !== 'POST') return json(405, {});
+    const { slug, displayName, ownerEmail, timezone, locale, brandColor } = JSON.parse(await read(request));
+    if (platformSchools.has(slug)) return json(409, {});
+    if (ownerEmail !== 'owner.fixture@example.test' || timezone !== 'Asia/Kolkata' || locale !== 'en-IN' || brandColor !== '#385347') return json(400, {});
+    platformSchools.add(slug);
+    response.setHeader('Cache-Control', 'no-store');
+    return json(201, { id: '56a96001-6125-4a35-9b90-103856790a37', slug, displayName, publicEnabled: false,
+      ownerInvitation: { id: '72715310-0102-4a79-af92-9707c34ab893', expiresAt: '2026-11-27T13:15:00Z', token: 'Z'.repeat(43) } });
+  }
+  if (platform && path.pathname === '/api/v1/me/schools') return json(200, []);
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
     { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['students.read','students.create','students.update','students.guardians.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
+    { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
+    { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },
     { id: guardianSchool, slug: 'cedar-guardians', displayName: 'Cedar Guardian School', permissions: [] },
     { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', 'academics.read', management] },
   ]);
+  const admissionRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/(admission-pipelines|admission-cases)(?:\/([0-9a-f-]+))?$/);
+  if (admissionRoute) {
+    const [, tenant, resource, id] = admissionRoute;
+    if (tenant !== admissionConfigurator && tenant !== admissionReader) return json(403, {});
+    if (resource === 'admission-cases') return tenant === admissionReader && !id && request.method === 'GET' ? json(200, []) : json(403, {});
+    if (request.method === 'GET' && !id) {
+      return json(200, tenant === admissionConfigurator ? [...fixturePipelines.values()].map(({ id, label, createdAt }) => ({ id, label, createdAt })) : []);
+    }
+    if (request.method === 'GET' && id) {
+      if (tenant !== admissionConfigurator || !fixturePipelines.has(id)) return json(404, {});
+      return json(200, fixturePipelines.get(id));
+    }
+    if (request.method !== 'POST' || id || tenant !== admissionConfigurator) return json(403, {});
+    const definition = JSON.parse(await read(request));
+    if (definition.stages.filter((stage) => stage.entryPoint && stage.outcome === 'OPEN').length !== 1 ||
+        !definition.transitions.some((edge) => edge.fromStage === 'staff-review' && edge.toStage === 'approved')) return json(400, {});
+    const workflow = { ...definition, id: crypto.randomUUID(), createdAt: '2026-11-26T09:00:00Z' };
+    fixturePipelines.set(workflow.id, workflow);
+    return json(201, workflow);
+  }
   const myChildren = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-children$/);
   if (myChildren) {
     const cursor = path.searchParams.get('after') || '';

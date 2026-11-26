@@ -1,0 +1,13 @@
+.panel { max-width: 42rem; overflow-wrap: anywhere; }
+.fields, .columns { display: grid; gap: 1rem; min-width: 0; }
+.fields, .actions, .receipt, .subtitle { margin-top: 1rem; }
+.columns, .receipt { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.receipt { display: grid; gap: .65rem; }
+.receipt dt { font-weight: 700; font-size: .85rem; }
+.subtitle { font-weight: 700; }
+.fields input:not([type="checkbox"]) { width: 100%; min-width: 0; }
+.fields input[type="color"] { width: 5rem; padding: .25rem; }
+.actions { display: flex; flex-wrap: wrap; gap: .65rem; }
+.actions button:disabled { opacity: .6; cursor: not-allowed; }
+.panel :global(.alert), .panel :global(.success) { margin-top: .8rem; }
+@media (max-width: 520px) { .columns, .receipt { grid-template-columns: 1fr; } }

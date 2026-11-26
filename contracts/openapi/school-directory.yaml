@@ -631,7 +631,7 @@ paths:
             Cache-Control: {schema: {type: string, const: no-store}}
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/IssuedGuardianInvite'}
+              schema: {$ref: '#/components/schemas/IssuedEnrollmentInvite'}
         '400': {description: Invalid email}
         '401': {description: Authentication required}
         '403': {description: Guardian management and student read required}
@@ -921,6 +921,129 @@ paths:
         '401': {description: Authentication required}
         '403': {description: Platform operator authorization required}
         '409': {description: School slug already in use}
+  /api/v1/platform/access:
+    get:
+      operationId: readPlatformProvisioningAccess
+      description: The subject must be allowlisted and its token must contain the trusted platform administration realm role.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Platform provisioning access is enabled for this identity
+          content:
+            application/json:
+              schema: {type: object, required: [canProvision], properties: {canProvision: {type: boolean, const: true}}}
+        '401': {description: Authentication required}
+        '403': {description: Platform operator authorization required}
+  /api/v1/platform/schools/{school}/owner-invites/rotate:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: rotateUnclaimedOwnerInvitation
+      description: Only authorized operators may replace an unclaimed school owner code. This cannot replace an established owner.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [email], properties: {email: {type: string, format: email, maxLength: 254}}}
+      responses:
+        '201':
+          description: Replacement one-time owner code; prior code revoked
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IssuedEnrollmentInvite'}
+        '400': {description: Invalid owner email}
+        '401': {description: Authentication required}
+        '403': {description: Platform operator authorization required}
+        '404': {description: No owner invitation for this school}
+        '409': {description: Initial owner has already joined or been assigned}
+  /api/v1/schools/{school}/academic-years/{year}/terms:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listAcademicTerms
+      description: Requires academics.read.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: School year records
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/AcademicTerm'}}
+        '401': {description: Authentication required}
+        '403': {description: Academic read permission required}
+        '404': {description: School year not found}
+    post:
+      operationId: createAcademicTerm
+      description: Requires academics.manage. Academic term dates must be within the selected school year.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label, startsOn, endsOn]
+              properties:
+                label: {type: string, minLength: 1, maxLength: 100}
+                startsOn: {type: string, format: date}
+                endsOn: {type: string, format: date}
+      responses:
+        '201':
+          description: Created school year record
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademicTerm'}
+        '400': {description: Invalid input}
+        '401': {description: Authentication required}
+        '403': {description: Academic management authority required}
+        '404': {description: School year not found}
+        '409': {description: Duplicate term label or subject code within the year}
+  /api/v1/schools/{school}/academic-years/{year}/subjects:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listAcademicSubjects
+      description: Requires academics.read.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: School year records
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/AcademicSubject'}}
+        '401': {description: Authentication required}
+        '403': {description: Academic read permission required}
+        '404': {description: School year not found}
+    post:
+      operationId: createAcademicSubject
+      description: Requires academics.manage. Subject codes are normalized to uppercase and unique within the selected school year.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, label]
+              properties:
+                code: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,23}$'}
+                label: {type: string, minLength: 1, maxLength: 100}
+      responses:
+        '201':
+          description: Created school year record
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademicSubject'}
+        '400': {description: Invalid input}
+        '401': {description: Authentication required}
+        '403': {description: Academic management authority required}
+        '404': {description: School year not found}
+        '409': {description: Duplicate term label or subject code within the year}
 components:
   requestBodies:
     RoleMembership:
@@ -935,6 +1058,21 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    AcademicTerm:
+      type: object
+      required: [id, label, startsOn, endsOn]
+      properties:
+        id: {type: string, format: uuid}
+        label: {type: string, maxLength: 100}
+        startsOn: {type: string, format: date}
+        endsOn: {type: string, format: date}
+    AcademicSubject:
+      type: object
+      required: [id, code, label]
+      properties:
+        id: {type: string, format: uuid}
+        code: {type: string, pattern: '^[A-Z0-9][A-Z0-9_-]{0,23}$'}
+        label: {type: string, maxLength: 100}
     AdmissionEnrollment:
       type: object
       required: [caseId, studentId, studentNumber, enrolledAt]
@@ -1013,7 +1151,7 @@ components:
       properties:
         subject: {type: string, maxLength: 255}
         verifiedAt: {type: string, format: date-time}
-    IssuedGuardianInvite:
+    IssuedEnrollmentInvite:
       type: object
       required: [id, expiresAt, token]
       properties:

@@ -1,0 +1,129 @@
+package com.eduverse;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api/v1/schools/{school}/academic-years/{year}")
+class Curriculum {
+    private final CurriculumService curriculum;
+    Curriculum(CurriculumService curriculum) { this.curriculum=curriculum; }
+
+    @GetMapping("/terms")
+    List<AcademicTerm> terms(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year) {
+        return curriculum.terms(SchoolDirectory.subject(jwt),school,year);
+    }
+
+    @PostMapping("/terms")
+    @ResponseStatus(HttpStatus.CREATED)
+    AcademicTerm addTerm(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+            @Valid @RequestBody NewTerm input) {
+        try { return curriculum.term(SchoolDirectory.subject(jwt),school,year,input); }
+        catch(DuplicateKeyException ignored) { throw new ResponseStatusException(HttpStatus.CONFLICT); }
+    }
+
+    @GetMapping("/subjects")
+    List<AcademicSubject> subjects(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year) {
+        return curriculum.subjects(SchoolDirectory.subject(jwt),school,year);
+    }
+
+    @PostMapping("/subjects")
+    @ResponseStatus(HttpStatus.CREATED)
+    AcademicSubject addSubject(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+            @Valid @RequestBody NewSubject input) {
+        try { return curriculum.subject(SchoolDirectory.subject(jwt),school,year,input); }
+        catch(DuplicateKeyException ignored) { throw new ResponseStatusException(HttpStatus.CONFLICT); }
+    }
+}
+
+record AcademicTerm(UUID id,String label,LocalDate startsOn,LocalDate endsOn) {}
+record AcademicSubject(UUID id,String code,String label) {}
+record NewTerm(@NotBlank @Size(max=100) String label,@NotNull LocalDate startsOn,@NotNull LocalDate endsOn) {}
+record NewSubject(@NotBlank @Pattern(regexp="^[A-Za-z0-9][A-Za-z0-9_-]{0,23}$") String code,
+                  @NotBlank @Size(max=100) String label) {}
+
+@Service
+class CurriculumService {
+    private final JdbcClient db;
+    private final SchoolService schools;
+    CurriculumService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
+
+    @Transactional
+    List<AcademicTerm> terms(String actor,UUID school,UUID year) {
+        loadYear(actor,school,year,"academics.read");
+        return db.sql("""
+            select id,label,starts_on,ends_on from academic_term
+            where school_id=:school and year_id=:year order by starts_on,id limit 100
+            """).param("school",school).param("year",year).query(AcademicTerm.class).list();
+    }
+
+    @Transactional
+    AcademicTerm term(String actor,UUID school,UUID year,NewTerm body) {
+        var window=loadYear(actor,school,year,"academics.manage");
+        if (body.startsOn().isBefore(window.startsOn()) || body.endsOn().isAfter(window.endsOn())
+            || body.endsOn().isBefore(body.startsOn())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        var result=new AcademicTerm(UUID.randomUUID(),body.label().strip(),body.startsOn(),body.endsOn());
+        db.sql("""
+            insert into academic_term(school_id,year_id,id,label,starts_on,ends_on)
+            values(:school,:year,:id,:label,:start,:end)
+            """).param("school",school).param("year",year).param("id",result.id()).param("label",result.label())
+            .param("start",result.startsOn()).param("end",result.endsOn()).update();
+        audit(actor,school,year,result.id(),"academic.term.created");
+        return result;
+    }
+
+    @Transactional
+    List<AcademicSubject> subjects(String actor,UUID school,UUID year) {
+        loadYear(actor,school,year,"academics.read");
+        return db.sql("""
+            select id,code,label from academic_subject
+            where school_id=:school and year_id=:year order by code,id limit 400
+            """).param("school",school).param("year",year).query(AcademicSubject.class).list();
+    }
+
+    @Transactional
+    AcademicSubject subject(String actor,UUID school,UUID year,NewSubject body) {
+        loadYear(actor,school,year,"academics.manage");
+        var result=new AcademicSubject(UUID.randomUUID(),body.code().toUpperCase(Locale.ROOT),body.label().strip());
+        db.sql("""
+            insert into academic_subject(school_id,year_id,id,code,label)
+            values(:school,:year,:id,:code,:label)
+            """).param("school",school).param("year",year).param("id",result.id())
+            .param("code",result.code()).param("label",result.label()).update();
+        audit(actor,school,year,result.id(),"academic.subject.created");
+        return result;
+    }
+
+    private AcademicYear loadYear(String actor,UUID school,UUID year,String capability) {
+        schools.require(actor,school,capability);
+        schools.scope(school);
+        return db.sql("""
+            select id,label,starts_on,ends_on from academic_year where school_id=:school and id=:year
+            """).param("school",school).param("year",year).query(AcademicYear.class).optional()
+            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    private void audit(String actor,UUID school,UUID year,UUID id,String action) {
+        db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
+            values(:audit,:school,:actor,:action,:id,:year)
+            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
+            .param("action",action).param("id",id).param("year",year).update();
+    }
+}
