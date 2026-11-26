@@ -1,0 +1,8 @@
+.selection { margin: 0; min-inline-size: 0; border: 0; padding: 0; }
+.roster { list-style: none; margin: 0 0 1rem; padding: 0; }
+.row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 0.5rem 1rem;
+  border-block-end: 1px solid var(--line, #dce4ea); padding-block: 0.85rem; overflow-wrap: anywhere; }
+.row p { margin-block: 0.25rem; }
+.row select { display: block; width: 100%; max-width: 16rem; margin-top: 0.25rem; }
+.confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 0.7rem; }
+.confirm label { flex-basis: 100%; }

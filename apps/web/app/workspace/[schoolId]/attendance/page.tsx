@@ -7,6 +7,7 @@ import { sessionToken } from '../../../../lib/auth';
 import { cursorSchema, schoolIdSchema } from '../../../../lib/contracts';
 import { maybeAttendanceCorrectionCapabilities } from '../../../../lib/attendance-correction-api';
 import { CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionsUrl } from '../../../../lib/attendance-correction-contracts';
+import { attendanceBatchUrl } from '../../../../lib/attendance-batch-contracts';
 import { EduverseMark } from '../../../mark';
 import { MarkEditor } from './row';
 
@@ -80,6 +81,7 @@ export default async function ClassAttendance({ params, searchParams }: {
 
       {date && <section className="panel attendance-roster" aria-labelledby="attendance-heading">
         <h2 id="attendance-heading">Attendance for <time dateTime={date}>{date}</time></h2>
+        {scope && canMark && <p><a className="button secondary" href={attendanceBatchUrl(scope, 'school')}>Batch attendance</a></p>}
         {scope && correctionOptions && <p><a className="button secondary" href={correctionsUrl(scope)}>Attendance corrections</a></p>}
         {correctionOptions?.requiresApprovalForExisting && <p className="hint">Existing marks require an approved correction. New marks still use the attendance form.</p>}
         {!school.permissions.includes(ATTENDANCE_MANAGE) && <p className="hint">Your account can view attendance but cannot edit it.</p>}

@@ -104,6 +104,19 @@ const familyReceiptRows = Array.from({ length: 25 }, (_, n) => {
     createdAt: '2026-11-26T15:00:00Z', reversedAt: n === 1 ? '2026-11-26T16:00:00Z' : null,
     accountDetail: 'do-not-display-receipt-fixture' };
 });
+const attendanceBatchFixtureDay = '2025-07-09';
+let batchFixtureClosed = false;
+let batchFixtureRequiresApproval = false;
+const batchFixtureCalls = [];
+const batchFixtureMarks = new Map();
+const batchFixtureAssigned = new Map();
+const batchFixtureRows = Array.from({ length: 51 }, (_, index) => {
+  const n = String(index + 1);
+  return { studentId: '96d5bcb8-0ed4-4140-b13d-' + n.padStart(12, '0'), studentNumber: 'BATCH-' + n.padStart(2, '0'),
+    displayName: 'Batch learner ' + n.padStart(2, '0') };
+});
+const batchFixtureTeacherRow = { studentId: 'b8f28e18-bb65-43f6-90e2-7b58b073b4db',
+  studentNumber: 'TEACH-1', displayName: 'Scoped Synthetic Learner' };
 const fixtureInvoiceRecords = new Map();
 const offlineFeeInvoiceId = '67267979-9a9d-4362-b4c1-57851f3078ad';
 const offlineDraftInvoiceId = '547c408c-1f24-415d-8b0d-cc8ecc2f9bb8';
@@ -425,6 +438,22 @@ const requestHandler = async (request, response) => {
     familyReceiptScenario = scenario;
     familyReceiptCalls.length = 0;
     return json(200, { scenario });
+  }
+  if (path.pathname === '/health/attendance-batch') {
+    if (request.method === 'GET') return json(200, { calls: batchFixtureCalls, marks: [...batchFixtureMarks.values()] });
+    if (request.method !== 'POST') return json(405, {});
+    const changes = JSON.parse(await read(request));
+    if (changes.reset) {
+      batchFixtureClosed = false; batchFixtureRequiresApproval = false; batchFixtureCalls.length = 0;
+      batchFixtureMarks.clear(); batchFixtureAssigned.clear();
+    }
+    if (changes.external) {
+      const studentId = batchFixtureRows[1].studentId;
+      batchFixtureMarks.set(studentId, { studentId, status: 'EXCUSED', revision: 1 });
+    }
+    if (typeof changes.closed === 'boolean') batchFixtureClosed = changes.closed;
+    if (typeof changes.approval === 'boolean') batchFixtureRequiresApproval = changes.approval;
+    return json(200, { ok: true });
   }
   if (path.pathname === '/health/my-calendar') return json(200, personalCalendarCalls);
   if (path.pathname === '/health/calendar-events') return json(200, { states: calendarChanges, creates: calendarCreates,
@@ -1482,6 +1511,38 @@ const requestHandler = async (request, response) => {
     const limit = Number(path.searchParams.get('limit') || '50');
     return json(200, rows.filter(({ studentId }) => studentId > after).slice(0, limit)
       .map((row) => ({ ...row, studentNumber: 'Hidden student number', contact: 'Hidden student contact' })));
+  }
+  const attendanceBatchMatch = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/attendance\/(\d{4}-\d{2}-\d{2})\/(roster|batch(?:\/capabilities)?)$/);
+  if (attendanceBatchMatch) {
+    const [, tenant, year, cls, date, mode] = attendanceBatchMatch;
+    const admin = tenant === school && year === seedYear && cls === seedGrade;
+    const assigned = tenant === instructorSchool && year === instructorYear && cls === instructorClasses[0].classId;
+    const special = date === attendanceBatchFixtureDay && (admin || assigned);
+    if (mode !== 'roster' || special) {
+      if (request.headers.authorization !== 'Bearer ' + accessToken || (!admin && !assigned)) return json(403, {});
+      if (date < '2025-06-01' || date > '2026-11-26') return json(400, {});
+      const approval = admin && (special ? batchFixtureRequiresApproval : date === correctionFixtureDay);
+      const closed = admin && special && batchFixtureClosed;
+      if (mode === 'batch/capabilities') return request.method === 'GET' ? json(200, { requiresApprovalForExisting: approval, closed }) : json(405, {});
+      if (!special) return json(404, {});
+      const source = admin ? batchFixtureRows : [batchFixtureTeacherRow];
+      const records = admin ? batchFixtureMarks : batchFixtureAssigned;
+      if (mode === 'roster') return request.method === 'GET' ? json(200, source.filter(({ studentNumber }) =>
+        studentNumber > (path.searchParams.get('after') || '')).slice(0, Number(path.searchParams.get('limit') || '50'))
+        .map((row) => ({ ...row, status: records.get(row.studentId)?.status ?? null, revision: records.get(row.studentId)?.revision ?? null }))) : json(405, {});
+      if (request.method !== 'PUT') return json(405, {});
+      const { marks } = JSON.parse(await read(request));
+      if (!Array.isArray(marks) || !marks.length || marks.length > 50 || new Set(marks.map((m) => m.studentId)).size !== marks.length)
+        return json(400, {});
+      if (admin) batchFixtureCalls.push(marks);
+      if (closed) return json(423, {});
+      if (approval && marks.some((m) => m.expectedRevision > 0)) return json(422, {});
+      if (marks.some((m) => !source.some((s) => s.studentId === m.studentId))) return json(404, {});
+      if (marks.some((m) => (records.get(m.studentId)?.revision ?? 0) !== m.expectedRevision)) return json(409, {});
+      const written = marks.map(({ studentId, status, expectedRevision }) => ({ studentId, status, revision: expectedRevision + 1 }));
+      for (const mark of written) records.set(mark.studentId, mark);
+      return json(200, { marks: written });
+    }
   }
   if (path.pathname.startsWith('/api/v1/schools/' + instructorSchool + '/') &&
       !/\/report-card(?:\/context)?$|\/report-card-templates(?:\/[0-9a-f-]+)?$/.test(path.pathname)) {

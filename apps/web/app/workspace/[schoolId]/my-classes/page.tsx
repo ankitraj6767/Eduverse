@@ -10,6 +10,7 @@ import { HOMEWORK_MANAGE, HOMEWORK_READ, homeworkUrl } from '../../../../lib/hom
 import homeworkStyles from '../homework/homework.module.css';
 import { maybeAttendanceCorrectionCapabilities } from '../../../../lib/attendance-correction-api';
 import { CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionsUrl } from '../../../../lib/attendance-correction-contracts';
+import { attendanceBatchUrl } from '../../../../lib/attendance-batch-contracts';
 import { EduverseMark } from '../../../mark';
 import { AssignedMarkForm } from './mark-form';
 
@@ -97,6 +98,7 @@ export default async function MyClasses({ params, searchParams }: {
       </section>}
       {group && date && marks && <section className="panel attendance-roster" aria-labelledby="assigned-attendance">
         <h2 id="assigned-attendance">Attendance for <time dateTime={date}>{date}</time></h2>
+        {scope && group.canMarkAttendance && <p><a className="button secondary" href={attendanceBatchUrl(scope, 'assigned')}>Batch attendance</a></p>}
         {scope && correctionOptions && <p><a className="button secondary" href={correctionsUrl(scope)}>Attendance corrections</a></p>}
         {correctionOptions?.requiresApprovalForExisting && <p className="hint">Existing marks require an approved correction. New marks still use the attendance form.</p>}
         {!group.canMarkAttendance && <p className="hint">Your class assignment lets you view attendance, but not change it.</p>}
