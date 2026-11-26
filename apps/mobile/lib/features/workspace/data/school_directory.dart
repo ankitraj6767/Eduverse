@@ -9,6 +9,7 @@ import 'fee_currency.dart';
 part 'admissions_cases.dart';
 part 'assigned_classes.dart';
 part 'assigned_timetable.dart';
+part 'attendance_corrections.dart';
 part 'class_attendance.dart';
 part 'family_homework.dart';
 part 'family_invoices.dart';
@@ -248,6 +249,7 @@ bool _matchesClass(
 class SchoolDirectory {
   SchoolDirectory(this._dio, this._session);
   final Object _assignmentAuthority = Object();
+  final Object _attendanceCorrectionAuthority = Object();
   final Object _admissionsAuthority = Object();
   final Object _feeAuthority = Object();
   final Object _familyAuthority = Object();
@@ -391,10 +393,12 @@ class SchoolDirectory {
   Future<T> _getObject<T>(
     String path, {
     CancelToken? cancel,
+    DirectoryFailure? badRequest,
     required T Function(Map<String, Object?>) parse,
   }) => _read(
     path,
     cancel: cancel,
+    badRequest: badRequest,
     parse: (data) {
       if (data is! Map<String, Object?>) throw _invalid;
       return parse(data);

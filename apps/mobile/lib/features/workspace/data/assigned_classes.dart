@@ -134,6 +134,9 @@ extension AssignedClassDirectory on SchoolDirectory {
       date,
       after: after,
       cancel: cancel,
+      correctionScope: canRequestAssignedCorrection(school, assigned)
+          ? _correctionScope(school, assigned)
+          : null,
     );
   }
 }

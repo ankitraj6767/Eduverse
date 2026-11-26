@@ -16,14 +16,19 @@ class AttendanceEntry {
     this.studentNumber,
     this.displayName,
     this.status,
+    this.correctionMark,
   );
 
   final String studentId;
   final String studentNumber;
   final String displayName;
   final AttendanceStatus? status;
+  final AttendanceCorrectionMark? correctionMark;
 
-  static AttendanceEntry _parse(Map<String, Object?> json) {
+  static AttendanceEntry _parse(
+    Map<String, Object?> json, {
+    AttendanceCorrectionDay? corrections,
+  }) {
     if (!json.containsKey('status') || !json.containsKey('revision')) {
       throw _invalid;
     }
@@ -41,19 +46,27 @@ class AttendanceEntry {
     }
     final number = _field(json, 'studentNumber', 40);
     if (!_studentNumber.hasMatch(number)) throw _invalid;
+    final student = _id(json, 'studentId');
     return AttendanceEntry._(
-      _id(json, 'studentId'),
+      student,
       number,
       _field(json, 'displayName', 160),
       status,
+      corrections != null &&
+              status != null &&
+              revision is int &&
+              revision <= _maxCorrectionMarkRevision
+          ? AttendanceCorrectionMark._(corrections, student, status, revision)
+          : null,
     );
   }
 }
 
 class AttendancePage {
-  const AttendancePage(this.entries, this.next);
+  const AttendancePage(this.entries, this.next, [this.correctionDay]);
   final List<AttendanceEntry> entries;
   final String? next;
+  final AttendanceCorrectionDay? correctionDay;
 }
 
 extension ClassAttendanceDirectory on SchoolDirectory {
@@ -81,6 +94,11 @@ extension ClassAttendanceDirectory on SchoolDirectory {
   }
 }
 
+String _schoolDatePath(DateTime day) =>
+    "${day.year.toString().padLeft(4, '0')}-"
+    "${day.month.toString().padLeft(2, '0')}-"
+    "${day.day.toString().padLeft(2, '0')}";
+
 Future<AttendancePage> _readClassAttendance(
   SchoolDirectory directory,
   String path,
@@ -89,22 +107,27 @@ Future<AttendancePage> _readClassAttendance(
   DateTime date, {
   String? after,
   CancelToken? cancel,
+  _CorrectionScope? correctionScope,
 }) async {
   final day = DateTime.utc(date.year, date.month, date.day);
   if (day.isBefore(startsOn) || day.isAfter(endsOn)) {
     throw _invalidDate;
   }
   if (after != null && !_studentNumber.hasMatch(after)) throw _invalid;
-  final datePath =
-      "${day.year.toString().padLeft(4, '0')}-"
-      "${day.month.toString().padLeft(2, '0')}-"
-      "${day.day.toString().padLeft(2, '0')}";
+  final datePath = _schoolDatePath(day);
+  final correctionDay = correctionScope == null
+      ? null
+      : AttendanceCorrectionDay._(
+          correctionScope,
+          day,
+          '$path/attendance/$datePath/corrections',
+        );
   final entries = await directory._get(
     '$path/attendance/$datePath/roster',
     query: {'limit': SchoolDirectory.pageSize, 'after': ?after},
     cancel: cancel,
     badRequest: _invalidDate,
-    parse: AttendanceEntry._parse,
+    parse: (json) => AttendanceEntry._parse(json, corrections: correctionDay),
   );
   if (entries.length > SchoolDirectory.pageSize ||
       entries.any((entry) => entry.studentNumber == after) ||
@@ -119,5 +142,6 @@ Future<AttendancePage> _readClassAttendance(
     entries.length == SchoolDirectory.pageSize
         ? entries.last.studentNumber
         : null,
+    correctionDay,
   );
 }

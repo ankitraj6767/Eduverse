@@ -262,6 +262,19 @@ show exact decimal marks, and display remarks as plain text. Refresh, leaving
 the screen, or locking the workspace drops prior data; no editing, PDF,
 downloads, or internal identifiers are provided.
 
+### Assigned attendance corrections
+
+On an assigned class's selected attendance date, an eligible account with
+`attendance.corrections.request` can request a correction only for an
+existing recorded mark. The app rechecks the class assignment and the
+server's correction capability, sends the exact original revision once,
+and never changes the official attendance in the client. Requests and
+decision reasons are displayed as plain text in the paged class/date list.
+A stale mark or pending duplicate requires reloading the official roster;
+an uncertain response is checked in the request list rather than resent.
+The app does not approve or reject requests. Drafts and requests are
+discarded from the screen when changing scope or locking the workspace.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

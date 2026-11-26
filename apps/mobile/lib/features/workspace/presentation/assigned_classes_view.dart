@@ -46,17 +46,34 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         ),
       ),
       _ClassTool.attendance => _ClassAttendanceView(
-        key: ValueKey((
-          'assigned-attendance',
-          school.id,
-          assigned.yearId,
-          assigned.classId,
-        )),
+        key: _assignedAttendance,
         title: assigned.label,
         section: assigned.section,
         startsOn: assigned.startsOn,
         endsOn: assigned.endsOn,
         session: runtime.session,
+        corrections:
+            runtime.directory.canRequestAssignedCorrection(school, assigned)
+            ? (
+                list: (day, after, cancel) =>
+                    runtime.directory.assignedAttendanceCorrections(
+                      school,
+                      assigned,
+                      day,
+                      after: after,
+                      cancel: cancel,
+                    ),
+                send: (mark, status, reason, cancel) =>
+                    runtime.directory.requestAssignedAttendanceCorrection(
+                      school,
+                      assigned,
+                      mark,
+                      status,
+                      reason,
+                      cancel: cancel,
+                    ),
+              )
+            : null,
         load: (date, after, cancel) =>
             runtime.directory.assignedClassAttendance(
               school,

@@ -11,6 +11,7 @@ part 'academic_browse.dart';
 part 'admissions_view.dart';
 part 'assigned_classes_view.dart';
 part 'assigned_timetable_view.dart';
+part 'attendance_corrections_view.dart';
 part 'class_attendance_view.dart';
 part 'family_homework_view.dart';
 part 'family_invoices_view.dart';
@@ -126,6 +127,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   _ClassTool? _classTool;
   _StudentWorkSelection? _studentWork;
   final _submissionForm = GlobalKey<_StudentHomeworkSubmissionViewState>();
+  final _assignedAttendance = GlobalKey<_ClassAttendanceViewState>();
   bool _showInvite = false;
   bool _inviteAccepted = false;
   final _inviteForm = GlobalKey<_SchoolInviteFormState>();
@@ -221,6 +223,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_showTimetable) {
         _showTimetable = false;
       } else if (_classTool != null) {
+        if (_assignedAttendance.currentState?._closeCorrections() ?? false) {
+          return;
+        }
         _classTool = null;
       } else if (_assigned != null) {
         _assigned = null;

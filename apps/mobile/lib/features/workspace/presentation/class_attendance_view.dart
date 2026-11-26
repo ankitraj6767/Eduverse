@@ -79,6 +79,7 @@ class _ClassAttendanceView extends StatefulWidget {
     required this.endsOn,
     required this.session,
     required this.load,
+    this.corrections,
     super.key,
   });
 
@@ -88,6 +89,7 @@ class _ClassAttendanceView extends StatefulWidget {
   final DateTime endsOn;
   final WorkspaceSession session;
   final Future<AttendancePage> Function(DateTime, String?, CancelToken) load;
+  final _AssignedCorrectionTools? corrections;
 
   @override
   State<_ClassAttendanceView> createState() => _ClassAttendanceViewState();
@@ -101,6 +103,42 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
   String? _cursor;
   Object? _error;
   CancelToken? _request;
+  AttendanceCorrectionDay? _correctionDay;
+  AttendanceEntry? _chosenCorrection;
+  bool _showCorrectionRequests = false;
+  bool _correctionSent = false;
+  final _correctionForm = GlobalKey<_AttendanceCorrectionFormState>();
+
+  bool _closeCorrections() {
+    if (_chosenCorrection == null && !_showCorrectionRequests) return false;
+    _correctionForm.currentState?._forget();
+    setState(() {
+      _chosenCorrection = null;
+      _showCorrectionRequests = false;
+      _correctionSent = false;
+    });
+    return true;
+  }
+
+  void _openCorrectionRequests({bool sent = false}) {
+    _correctionForm.currentState?._forget();
+    setState(() {
+      _chosenCorrection = null;
+      _showCorrectionRequests = true;
+      _correctionSent = sent;
+    });
+  }
+
+  Future<void> _refreshOfficialMarks() async {
+    _closeCorrections();
+    _request?.cancel();
+    setState(() {
+      _request = null;
+      _error = null;
+      _clear();
+    });
+    await _load();
+  }
 
   @override
   void dispose() {
@@ -114,6 +152,7 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     _ids.clear();
     _numbers.clear();
     _cursor = null;
+    _correctionDay = null;
   }
 
   DateTime _localDate(DateTime value) =>
@@ -151,11 +190,14 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     if (_request != null || date == null) return;
     final request = CancelToken();
     final generation = widget.session.generation;
+    final epoch = widget.session.protectedReadEpoch;
     bool isCurrent() =>
         mounted &&
         !request.isCancelled &&
         identical(request, _request) &&
-        generation == widget.session.generation;
+        generation == widget.session.generation &&
+        epoch == widget.session.protectedReadEpoch &&
+        !widget.session.protectedReadsSuspended;
     setState(() {
       _request = request;
       _error = null;
@@ -175,6 +217,7 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
         _ids.addAll(page.entries.map((entry) => entry.studentId));
         _numbers.addAll(page.entries.map((entry) => entry.studentNumber));
         _cursor = page.next;
+        _correctionDay = page.correctionDay;
         _request = null;
       });
     } catch (error) {
@@ -194,6 +237,38 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
 
   @override
   Widget build(BuildContext context) {
+    final tools = widget.corrections;
+    final correctionDay = _correctionDay;
+    final chosen = _chosenCorrection;
+    final mark = chosen?.correctionMark;
+    if (tools != null && correctionDay != null) {
+      if (chosen != null && mark != null) {
+        return _AttendanceCorrectionForm(
+          key: _correctionForm,
+          student: chosen.displayName,
+          title: widget.title,
+          day: correctionDay,
+          mark: mark,
+          session: widget.session,
+          tools: tools,
+          onSent: () => _openCorrectionRequests(sent: true),
+          onRefresh: _refreshOfficialMarks,
+          onReviewRequests: _openCorrectionRequests,
+        );
+      }
+      if (_showCorrectionRequests) {
+        return _AttendanceCorrectionsView(
+          day: correctionDay,
+          title: widget.title,
+          tools: tools,
+          rosterNames: {
+            for (final entry in _entries) entry.studentId: entry.displayName,
+          },
+          signOut: widget.session.signOut,
+          justSent: _correctionSent,
+        );
+      }
+    }
     final date = _date;
     final error = _error;
     final labels = MaterialLocalizations.of(context);
@@ -228,7 +303,22 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
           );
         }
         if (i == 2) {
-          return _summary(date, error, counts);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _summary(date, error, counts),
+              if (tools != null && correctionDay != null && _request == null)
+                OutlinedButton(
+                  onPressed: _openCorrectionRequests,
+                  child: const Text('Attendance correction requests'),
+                ),
+              if (tools != null && correctionDay != null && _request == null)
+                TextButton(
+                  onPressed: _refreshOfficialMarks,
+                  child: const Text('Refresh official attendance'),
+                ),
+            ],
+          );
         }
         final entry = _entries[i - 3];
         return Card(
@@ -238,6 +328,16 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
             subtitle: Text(
               'Attendance: ${entry.status?.label ?? 'Not marked'}',
             ),
+            trailing:
+                tools != null &&
+                    _request == null &&
+                    entry.correctionMark != null
+                ? IconButton(
+                    tooltip: 'Request correction for ${entry.displayName}',
+                    icon: const Icon(Icons.edit_note_outlined),
+                    onPressed: () => setState(() => _chosenCorrection = entry),
+                  )
+                : null,
           ),
         );
       },
