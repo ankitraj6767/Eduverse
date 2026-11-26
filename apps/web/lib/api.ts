@@ -1,6 +1,6 @@
 import 'server-only';
 import { z } from 'zod';
-import { brandConfigurationSchema, brandSchema, membershipSchema, studentSchema } from './contracts';
+import { brandConfigurationSchema, brandSchema, membershipSchema, roleSchema, studentSchema } from './contracts';
 
 export class ApiError extends Error {
   constructor(readonly status: number) {
@@ -48,4 +48,15 @@ export async function brandConfiguration(token: string, schoolId: string) {
 }
 export async function reviseBranding(token: string, schoolId: string, body: z.output<typeof import('./contracts').reviseBrandSchema>) {
   return brandConfigurationSchema.parse(await request('/api/v1/schools/' + schoolId + '/branding', token, body, 'PUT'));
+}
+
+const schoolRolesPath = (schoolId: string) => '/api/v1/schools/' + schoolId + '/roles';
+export async function roles(token: string, schoolId: string) {
+  return z.array(roleSchema).max(200).parse(await request(schoolRolesPath(schoolId), token));
+}
+export async function createRole(token: string, schoolId: string, body: z.output<typeof import('./contracts').createRoleSchema>) {
+  return roleSchema.parse(await request(schoolRolesPath(schoolId), token, body, 'POST'));
+}
+export async function reviseRole(token: string, schoolId: string, roleId: string, body: z.output<typeof import('./contracts').reviseRoleSchema>) {
+  return roleSchema.parse(await request(schoolRolesPath(schoolId) + '/' + roleId, token, body, 'PUT'));
 }

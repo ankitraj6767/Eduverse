@@ -91,3 +91,62 @@ test('school administrator can revise or unpublish branding but cannot overwrite
   await expect(page.getByRole('link', { name: 'View public page' })).toHaveCount(0);
   expect((await publicPage.goto('/schools/orchard'))?.status()).toBe(404);
 });
+test('role catalog restricts management, supports revision-safe edits and handles duplicate names', async ({ page, context }) => {
+  const orchard = '/workspace/4b015a56-bceb-48ae-bdcd-536e529ee9e6';
+  const summit = '/workspace/18fb5383-c059-4782-b33f-052a73d8f850';
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+
+  await page.goto(summit);
+  await expect(page.getByRole('link', { name: 'School roles' })).toHaveCount(0);
+  expect((await page.goto(summit + '/roles'))?.status()).toBe(404);
+  await page.goto('/workspace/343b14d5-3481-46e7-9c0c-3b00ec53d29c/roles');
+  await expect(page.getByLabel('View student records')).toBeVisible();
+  await expect(page.getByLabel('Create student records')).toHaveCount(0);
+  await expect(page.getByLabel('Configure school branding')).toHaveCount(0);
+
+  await page.goto(orchard);
+  await page.getByRole('link', { name: 'School roles' }).click();
+  await expect(page.getByText('Protected administrator role')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Edit Administrator' })).toHaveCount(0);
+  await expect(page.getByLabel('Manage school roles')).toHaveCount(0);
+  expect((await page.goto(orchard + '/roles?edit=9759de50-def7-4033-96e7-a07655b789f9'))?.status()).toBe(404);
+
+  await page.goto(orchard + '/roles');
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  const create = page.getByRole('form', { name: 'Create a role' });
+  await create.getByLabel('Role name').fill('Registrar');
+  await create.getByRole('button', { name: 'Create role' }).click();
+  await expect(create.getByRole('alert')).toContainText('already exists');
+  await create.getByLabel('Role name').fill('Directory Assistant');
+  await create.getByLabel('View student records').check();
+  await create.getByRole('button', { name: 'Create role' }).click();
+  await expect(create.getByRole('status')).toHaveText('Role created.');
+  await page.getByRole('link', { name: 'Edit Directory Assistant' }).click();
+  const editor = page.getByRole('form', { name: 'Role details' });
+  await expect(editor.getByLabel('View student records')).toBeChecked();
+  const second = await context.newPage();
+  await second.goto(page.url());
+  const staleEditor = second.getByRole('form', { name: 'Role details' });
+  await expect(staleEditor.getByLabel('Role name')).toHaveValue('Directory Assistant');
+  await editor.getByLabel('Role name').fill('Registrar');
+  await editor.getByRole('button', { name: 'Save role' }).click();
+  await expect(editor.getByRole('alert')).toContainText('already exists');
+  await editor.getByLabel('Role name').fill('Trusted Directory Assistant');
+  await editor.getByLabel('Create student records').check();
+  await editor.getByRole('button', { name: 'Save role' }).click();
+  await expect(editor.getByRole('status')).toHaveText('Role updated.');
+
+  await staleEditor.getByLabel('Role name').fill('Unsaved alternate');
+  await staleEditor.getByRole('button', { name: 'Save role' }).click();
+  await expect(staleEditor.getByRole('alert')).toContainText('Your changes were not saved.');
+  await expect(staleEditor.getByLabel('Role name')).toHaveValue('Unsaved alternate');
+  await expect(staleEditor.getByRole('button', { name: 'Save role' })).toBeDisabled();
+  await staleEditor.getByRole('button', { name: 'Reload latest role' }).click();
+  await expect(staleEditor.getByLabel('Role name')).toHaveValue('Trusted Directory Assistant');
+  await expect(staleEditor.getByLabel('Create student records')).toBeChecked();
+  await second.getByRole('link', { name: 'School roles', exact: true }).click();
+  await expect(second.getByRole('link', { name: 'Edit Trusted Directory Assistant' })).toBeVisible();
+});

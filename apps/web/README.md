@@ -7,6 +7,7 @@ Copy `.env.example` to `.env.local` and configure valid values. The Keycloak con
 - `/schools/{slug}` reads public branding from the API, validates the contract and gives missing/unpublished schools a 404. This is not the full CMS.
 - `/workspace` lists the signed-in account's memberships. The school directory supports reading and creating student records only when the API grants each permission.
 - `/workspace/{schoolId}/branding` lets users with `schools.brand.configure` update the display name, accent, timezone, locale, and public availability. Revisions prevent one editor from silently replacing another editor’s work; users reload and review the latest version after a conflict. The API rechecks permission and revision on every save.
+- `/workspace/{schoolId}/roles` lets authorized managers list, create, and update roles. Managers cannot delegate permissions they do not hold, delegate role management, or edit protected administrator roles. Staff assignment is outside this slice.
 - Browser code never sees the API access token in JavaScript. Web stores an encrypted HttpOnly short-lived session cookie, with no refresh token; a fresh authorization is required on expiry, and oversized cookies are rejected. The IdP can still have its own SSO session.
 - Run `npm test`, `npm run typecheck`, and `npm run build`. For fixture-driven browser tests, first run `npx playwright install chromium`, then `npm run test:e2e`. The fixture tests use local synthetic data only, and do not replace real Keycloak/PostgreSQL acceptance.
 

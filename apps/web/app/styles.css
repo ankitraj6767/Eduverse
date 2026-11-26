@@ -89,3 +89,21 @@ th{font-size:.82rem;background:#eef1e9}
 .branding-buttons button:disabled{opacity:.6;cursor:not-allowed}
 .branding-form .alert,.branding-form .success{margin-top:1rem}
 @media(max-width:575px){.branding-fields{grid-template-columns:1fr}}
+.workspace-tools{gap:.7rem}
+.role-layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:1rem;align-items:start}
+.role-edit{max-width:41rem}
+.role-list,.permission-list{padding:0;list-style:none}
+.role-list{margin:1rem 0 0}
+.role-list>li{display:flex;justify-content:space-between;align-items:flex-start;gap:.6rem;border-top:1px solid var(--line);padding:1rem 0;overflow-wrap:anywhere}
+.role-list>li>div{min-width:0}
+.role-list .button{flex:none}
+.permission-list{display:flex;flex-wrap:wrap;gap:.35rem;margin:.55rem 0}
+.permission-list li{font-size:.76rem;padding:.2rem .48rem;border-radius:.28rem;background:#edf1e8;color:#2b4536;overflow-wrap:anywhere}
+.role-fields,.role-options{display:grid;gap:.65rem;margin:1rem 0 0;padding:0;border:0;min-width:0}
+.role-fields input:not([type="checkbox"]){width:100%;min-width:0}
+.role-options legend{font-size:.9rem;font-weight:700;padding:0}
+.role-options .hint{margin:0 0 .2rem}
+.role-checkbox{display:flex;align-items:center;gap:.65rem;min-height:2rem;cursor:pointer;margin:0}
+.role-checkbox input{height:1.1rem;min-height:0;width:1.1rem;min-width:0;accent-color:var(--brand)}
+.role-form .alert,.role-form .success{margin-top:1rem}
+@media(max-width:760px){.role-layout{grid-template-columns:1fr}}

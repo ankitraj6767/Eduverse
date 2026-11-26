@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { ApiError, DIRECTORY_LIMIT, memberships, students } from '../../../lib/api';
 import { sessionToken } from '../../../lib/auth';
-import { BRAND_PERMISSION, cursorSchema, schoolIdSchema } from '../../../lib/contracts';
+import { BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, cursorSchema, schoolIdSchema } from '../../../lib/contracts';
 import { EduverseMark } from '../../mark';
 import { NewStudent } from './new-student';
 
@@ -38,7 +38,10 @@ export default async function Directory({ params, searchParams }: {
     <main id="content" className="workspace-main">
       <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link><span aria-hidden="true">/</span><span>{school.displayName}</span></nav>
       <p className="eyebrow">{school.displayName}</p><h1>Student directory</h1>
-      {school.permissions.includes(BRAND_PERMISSION) && <nav className="workspace-tools" aria-label="Workspace tools"><Link className="button secondary" href={base + '/branding'}>Branding settings <span aria-hidden="true">→</span></Link></nav>}
+      {(school.permissions.includes(BRAND_PERMISSION) || school.permissions.includes(ROLE_MANAGE_PERMISSION)) && <nav className="workspace-tools" aria-label="Workspace tools">
+        {school.permissions.includes(BRAND_PERMISSION) && <Link className="button secondary" href={base + '/branding'}>Branding settings <span aria-hidden="true">→</span></Link>}
+        {school.permissions.includes(ROLE_MANAGE_PERMISSION) && <Link className="button secondary" href={base + '/roles'}>School roles <span aria-hidden="true">→</span></Link>}
+      </nav>}
       {school.permissions.includes('students.create') && <NewStudent schoolId={school.id} />}
       {!currentRows ? <section className="panel"><h2>Directory access isn’t enabled for your account</h2><p>Contact your school administrator if you need access.</p></section>
         : <section className="panel directory-panel" aria-label="Students">

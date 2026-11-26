@@ -10,6 +10,15 @@ const callback = origin + '/auth/callback';
 const school = '4b015a56-bceb-48ae-bdcd-536e529ee9e6';
 const foreign = '18fb5383-c059-4782-b33f-052a73d8f850';
 let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
+const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
+const management = 'schools.roles.manage';
+const delegation = ['students.read', 'students.create', 'schools.brand.configure'];
+const protectedRole = '9759de50-def7-4033-96e7-a07655b789f9';
+const seedRoles = [
+  { id: protectedRole, label: 'Administrator', permissions: [management, ...delegation], revision: 0 },
+  { id: '22a2bc75-3b94-4427-bde4-cc46b70cfd58', label: 'Registrar', permissions: ['students.read'], revision: 0 },
+];
+const roleRecords = new Map(seedRoles.map((role) => [role.id, role]));
 const accessToken = 'synthetic-fixture-bearer';
 const codes = new Map();
 const { publicKey, privateKey } = await generateKeyPair('RS256');
@@ -71,9 +80,28 @@ const requestHandler = async (request, response) => {
   if (path.pathname.startsWith('/api/v1/public/schools/')) return json(404, {});
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['students.read','students.create','schools.brand.configure'] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['students.read','students.create','schools.brand.configure', management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
+    { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', management] },
   ]);
+  const rolePath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/roles(?:\/([0-9a-f-]+))?$/);
+  if (rolePath) {
+    const [, tenant, roleId] = rolePath;
+    if (tenant !== school && tenant !== limited) return json(403, {});
+    if (tenant === limited) return request.method === 'GET' ? json(200, []) : json(403, {});
+    if (request.method === 'GET' && !roleId) return json(200, [...roleRecords.values()].sort((a, b) => a.label.localeCompare(b.label)));
+    if (!((request.method === 'POST' && !roleId) || (request.method === 'PUT' && roleId))) return json(405, {});
+    const { label, permissions, expectedRevision } = JSON.parse(await read(request));
+    if (!label || !Array.isArray(permissions) || permissions.some((p) => !delegation.includes(p)) || new Set(permissions).size !== permissions.length) return json(400, {});
+    const previous = roleId && roleRecords.get(roleId);
+    if (roleId && !previous) return json(404, {});
+    if (previous?.permissions.includes(management)) return json(403, {});
+    if (previous && expectedRevision !== previous.revision) return json(409, {});
+    if ([...roleRecords.values()].some((item) => item.id !== roleId && item.label.toLowerCase() === label.toLowerCase())) return json(409, {});
+    const updated = { id: roleId || crypto.randomUUID(), label, permissions, revision: previous ? previous.revision + 1 : 0 };
+    roleRecords.set(updated.id, updated);
+    return json(previous ? 200 : 201, updated);
+  }
   if (path.pathname === '/api/v1/schools/' + foreign + '/branding') return json(403, {});
   if (path.pathname === '/api/v1/schools/' + school + '/branding') {
     if (request.method === 'GET') return json(200, orchard);

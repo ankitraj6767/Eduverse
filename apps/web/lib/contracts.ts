@@ -44,3 +44,32 @@ export function readableAccent(color: string): string {
   const luminance = linear[0] * .2126 + linear[1] * .7152 + linear[2] * .0722;
   return (1.05 / (luminance + .05)) >= 4.5 ? color : '#385347';
 }
+
+export const ROLE_MANAGE_PERMISSION = 'schools.roles.manage';
+export const DELEGABLE_PERMISSIONS = {
+  'students.read': 'View student records',
+  'students.create': 'Create student records',
+  'schools.brand.configure': 'Configure school branding',
+} as const;
+type DelegablePermission = keyof typeof DELEGABLE_PERMISSIONS;
+
+export const roleSchema = z.object({
+  id: z.uuid(), label: z.string().trim().min(1).max(100),
+  permissions: z.array(z.string().min(1).max(80)).max(200),
+  revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+});
+export const createRoleSchema = z.object({
+  label: roleSchema.shape.label,
+  permissions: z.array(z.enum(Object.keys(DELEGABLE_PERMISSIONS) as DelegablePermission[]))
+    .max(3).refine((values) => new Set(values).size === values.length),
+});
+export const reviseRoleSchema = createRoleSchema.extend({ expectedRevision: reviseBrandSchema.shape.expectedRevision });
+
+export function canEditRole(effective: string[], rolePermissions: string[]) {
+  return effective.includes(ROLE_MANAGE_PERMISSION) &&
+    rolePermissions.every((key) => Object.hasOwn(DELEGABLE_PERMISSIONS, key) && effective.includes(key));
+}
+export function rolePermissionLabel(key: string) {
+  if (key === ROLE_MANAGE_PERMISSION) return 'Manage school roles';
+  return Object.hasOwn(DELEGABLE_PERMISSIONS, key) ? DELEGABLE_PERMISSIONS[key as DelegablePermission] : key;
+}
