@@ -431,6 +431,51 @@ class SchoolDirectoryTest {
         mvc.perform(get(date).with(admin)).andExpect(jsonPath("$[0].status").value("ABSENT"))
             .andExpect(jsonPath("$[0].revision").value(4));
         assertThat(app.queryForObject("select count(*) from attendance_correction",Long.class)).isZero();
+        verifyRequiredCorrectionPolicy(date,student,request,approval,admin,teacher);
+    }
+
+    private void verifyRequiredCorrectionPolicy(String date,String student,String request,String approval,
+            org.springframework.test.web.servlet.request.RequestPostProcessor admin,
+            org.springframework.test.web.servlet.request.RequestPostProcessor teacher) throws Exception {
+        String scope="/api/v1/schools/"+B+"/modules/attendance-corrections-required";
+        String requests=date+"/corrections";
+        mvc.perform(get(requests+"/capabilities").with(teacher)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.requiresApprovalForExisting").value(false));
+        mvc.perform(get(requests+"/source-marks").with(admin)).andExpect(status().isForbidden());
+        mvc.perform(get(requests+"/source-marks").with(teacher)).andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].studentName").value("Attendance Test Student"))
+            .andExpect(jsonPath("$[0].revision").value(4)).andExpect(jsonPath("$[0].studentNumber").doesNotExist());
+        mvc.perform(get(requests+"/source-marks").with(teacher).param("after",student))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("insert into role_permission values ('"+B+"','"+MANAGER+"','schools.modules.manage') on conflict do nothing");
+            try {
+                mvc.perform(put(scope).with(admin).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"enabled\":true,\"expectedRevision\":0}")).andExpect(status().isOk());
+                mvc.perform(get(requests+"/capabilities").with(teacher)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.canRequest").value(true)).andExpect(jsonPath("$.requiresApprovalForExisting").value(true));
+                mvc.perform(put(date+"/"+student).with(admin).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"status\":\"LATE\",\"expectedRevision\":4}")).andExpect(status().isUnprocessableEntity());
+                String freshDay=date.replace("2025-01-20","2025-01-21");
+                mvc.perform(put(freshDay+"/"+student).with(admin).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"status\":\"PRESENT\",\"expectedRevision\":0}")).andExpect(status().isOk());
+                String third=id(mvc.perform(post(requests).with(teacher).contentType(MediaType.APPLICATION_JSON)
+                    .content(request.replace("Revision\":2","Revision\":4"))).andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.studentName").value("Attendance Test Student")).andReturn().getResponse().getContentAsString());
+                mvc.perform(put(requests+"/"+third+"/decision").with(admin).contentType(MediaType.APPLICATION_JSON)
+                    .content(approval)).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("APPROVED"));
+                mvc.perform(get(date).with(admin)).andExpect(jsonPath("$[0].status").value("LATE"))
+                    .andExpect(jsonPath("$[0].revision").value(5));
+                mvc.perform(put(scope).with(admin).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"enabled\":false,\"expectedRevision\":1}")).andExpect(status().isOk());
+                mvc.perform(put(date+"/"+student).with(admin).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"status\":\"EXCUSED\",\"expectedRevision\":5}")).andExpect(status().isOk());
+            } finally {
+                sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission='schools.modules.manage'");
+            }
+        }
     }
 
     @Test

@@ -334,6 +334,7 @@ paths:
         '403': {description: Attendance permission required}
         '404': {description: Class not found or student not on its roster}
         '409': {description: Stale revision. Reload before saving again}
+        '422': {description: Existing attendance records require the separate correction approval workflow at this school}
   /api/v1/schools/{school}/members:
     parameters:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
@@ -2691,6 +2692,45 @@ paths:
         '403': {description: Not authorized or module disabled}
         '404': {description: Exact class or record not found}
         '409': {description: Active request exists, mark is stale or already decided}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/attendance/{date}/corrections/capabilities:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: cls, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: date, required: true, schema: {type: string, format: date}}
+    get:
+      operationId: readClassAttendanceCorrectionCapabilities
+      description: Provides correction controls and authorized class labels for this exact school-local day.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact scoped capability context or source page
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AttendanceCorrectionCapabilities'}
+        '403': {description: Not authorized or module disabled}
+        '404': {description: Exact class/day context not found}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/attendance/{date}/corrections/source-marks:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: cls, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: date, required: true, schema: {type: string, format: date}}
+    get:
+      operationId: listMarkedAttendanceCorrectionSources
+      description: Request-authorized staff see only existing marks with minimal learner display labels.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact scoped capability context or source page
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/AttendanceCorrectionSource'}}
+        '403': {description: Not authorized or module disabled}
+        '404': {description: Exact class/day context not found}
 components:
   requestBodies:
     RoleMembership:
@@ -3197,12 +3237,31 @@ components:
         expectedRevision: {type: integer, const: 0}
         decision: {type: string, enum: [APPROVE, REJECT]}
         reason: {type: string, minLength: 1, maxLength: 400}
+    AttendanceCorrectionCapabilities:
+      type: object
+      required: [canRequest, canDecide, requiresApprovalForExisting, classLabel, section, yearLabel]
+      properties:
+        canRequest: {type: boolean}
+        canDecide: {type: boolean}
+        requiresApprovalForExisting: {type: boolean}
+        classLabel: {type: string}
+        section: {type: string}
+        yearLabel: {type: string}
+    AttendanceCorrectionSource:
+      type: object
+      required: [studentId, studentName, status, revision]
+      properties:
+        studentId: {type: string, format: uuid}
+        studentName: {type: string}
+        status: {type: string, enum: [PRESENT, ABSENT, LATE, EXCUSED]}
+        revision: {type: integer, minimum: 1, maximum: 9007199254740991}
     AttendanceCorrectionView:
       type: object
-      required: [id, studentId, originalStatus, requestedStatus, originalRevision, state, revision, reason, canDecide]
+      required: [id, studentId, studentName, originalStatus, requestedStatus, originalRevision, state, revision, reason, canDecide]
       properties:
         id: {type: string, format: uuid}
         studentId: {type: string, format: uuid}
+        studentName: {type: string}
         originalStatus: {type: string, enum: [PRESENT, ABSENT, LATE, EXCUSED]}
         requestedStatus: {type: string, enum: [PRESENT, ABSENT, LATE, EXCUSED]}
         originalRevision: {type: integer, minimum: 1, maximum: 9007199254740990}

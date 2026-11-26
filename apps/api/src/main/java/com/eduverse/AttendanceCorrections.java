@@ -31,6 +31,21 @@ class AttendanceCorrections {
             .body(corrections.list(SchoolDirectory.subject(jwt),school,year,cls,date,limit,after));
     }
 
+    @GetMapping("/capabilities")
+    ResponseEntity<AttendanceCorrectionCapabilities> capabilities(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @PathVariable UUID year,@PathVariable UUID cls,@PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate date) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(corrections.capabilities(SchoolDirectory.subject(jwt),school,year,cls,date));
+    }
+
+    @GetMapping("/source-marks")
+    ResponseEntity<List<AttendanceCorrectionSource>> sourceMarks(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @PathVariable UUID year,@PathVariable UUID cls,@PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate date,
+            @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(corrections.sourceMarks(SchoolDirectory.subject(jwt),school,year,cls,date,limit,after));
+    }
+
     @PostMapping
     ResponseEntity<AttendanceCorrectionView> request(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
             @PathVariable UUID year,@PathVariable UUID cls,@PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate date,
@@ -54,9 +69,13 @@ record RequestAttendanceCorrection(@NotNull UUID studentId,@NotNull @Min(1) @Max
 record DecideAttendanceCorrection(@NotNull @Min(0) @Max(0) Long expectedRevision,
                                   @NotBlank @Pattern(regexp="APPROVE|REJECT") String decision,
                                   @NotBlank @Size(max=400) String reason) {}
-record AttendanceCorrectionView(UUID id,UUID studentId,String originalStatus,String requestedStatus,long originalRevision,
+record AttendanceCorrectionView(UUID id,UUID studentId,String studentName,String originalStatus,String requestedStatus,long originalRevision,
                                 String state,long revision,String reason,String decisionReason,boolean canDecide) {}
 record AttendanceCorrectionOptions(boolean request,boolean decide) {}
+record AttendanceCorrectionCapabilities(boolean canRequest,boolean canDecide,boolean requiresApprovalForExisting,
+                                        String classLabel,String section,String yearLabel) {}
+record AttendanceCorrectionContext(String classLabel,String section,String yearLabel) {}
+record AttendanceCorrectionSource(UUID studentId,String studentName,String status,long revision) {}
 record AttendanceCorrectionRecord(UUID studentId,String originalStatus,String requestedStatus,long originalRevision,
                                   String state,long revision,String requestSubject) {}
 
@@ -65,7 +84,9 @@ class AttendanceCorrectionService {
     private static final String REQUEST="attendance.corrections.request";
     private static final String DECIDE="attendance.corrections.decide";
     private static final String FIELDS="""
-        id,student_id,original_status,requested_status,original_revision,state,revision,reason,decision_reason,
+        id,student_id,(select s.display_name from student s where s.school_id=attendance_correction.school_id
+            and s.id=attendance_correction.student_id) as student_name,
+        original_status,requested_status,original_revision,state,revision,reason,decision_reason,
             (:canDecide and request_subject<>:actor and state='PENDING') as can_decide
         """;
     private final JdbcClient db;
@@ -75,6 +96,33 @@ class AttendanceCorrectionService {
 
     AttendanceCorrectionService(JdbcClient db,SchoolService schools,ClassStaffService staff,AttendanceService attendance) {
         this.db=db; this.schools=schools; this.staff=staff; this.attendance=attendance;
+    }
+
+    @Transactional
+    AttendanceCorrectionCapabilities capabilities(String actor,UUID school,UUID year,UUID cls,LocalDate date) {
+        var access=allow(actor,school,year,cls,date,true);
+        var labels=db.sql("""
+            select c.label as class_label,c.section,y.label as year_label from academic_class c
+            join academic_year y on y.school_id=c.school_id and y.id=c.year_id
+            where c.school_id=:school and c.year_id=:year and c.id=:class
+            """).param("school",school).param("year",year).param("class",cls).query(AttendanceCorrectionContext.class)
+            .optional().orElseThrow(AttendanceCorrectionService::notFound);
+        return new AttendanceCorrectionCapabilities(access.request(),access.decide(),AttendanceService.requiresCorrectionApproval(db,school),
+            labels.classLabel(),labels.section(),labels.yearLabel());
+    }
+
+    @Transactional
+    List<AttendanceCorrectionSource> sourceMarks(String actor,UUID school,UUID year,UUID cls,LocalDate date,int limit,UUID after) {
+        if(!allow(actor,school,year,cls,date,true).request()) throw forbidden();
+        var sql="""
+            select m.student_id,s.display_name as student_name,m.status,m.revision from class_attendance m
+            join student s on s.school_id=m.school_id and s.id=m.student_id
+            where m.school_id=:school and m.year_id=:year and m.class_id=:class and m.session_date=:date
+            """;
+        var query=scope(sql+(after==null?"":" and m.student_id>:after")+" order by m.student_id limit :limit",school,year,cls,date)
+            .param("limit",limit);
+        if(after!=null) query.param("after",after);
+        return query.query(AttendanceCorrectionSource.class).list();
     }
 
     @Transactional

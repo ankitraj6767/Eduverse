@@ -99,6 +99,8 @@ class AttendanceService {
     @Transactional
     AttendanceMark mark(String actor,UUID school,UUID year,UUID classId,LocalDate date,UUID student,AttendanceInput body) {
         authorize(actor,school,year,classId,date,true,false);
+        if(body.expectedRevision()!=0&&requiresCorrectionApproval(db,school))
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"This school requires an approved correction to change a recorded mark");
         boolean onRoster=db.sql("""
             select exists(select 1 from student_placement where school_id=:school and year_id=:year
                 and class_id=:class and student_id=:student)
@@ -154,6 +156,17 @@ class AttendanceService {
                 (write && date.isAfter(LocalDate.now(ZoneId.of(window.timezone()))))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Date is outside the attendance window");
         }
+    }
+
+    static boolean requiresCorrectionApproval(JdbcClient db,UUID school) {
+        String key="attendance-corrections-required";
+        SchoolModuleService.lock(db,school,key,true);
+        return db.sql("""
+            select coalesce(setting.enabled,catalog.default_enabled)
+            from school_module_catalog catalog left join school_module_setting setting
+                on setting.school_id=:school and setting.module_key=catalog.module_key
+            where catalog.module_key=:module
+            """).param("school",school).param("module",key).query(Boolean.class).single();
     }
 
     private boolean canAccess(String actor,UUID school,UUID year,UUID classId,boolean write,boolean named) {
