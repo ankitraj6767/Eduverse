@@ -19,6 +19,7 @@ part 'family_homework_view.dart';
 part 'family_invoices_view.dart';
 part 'family_recorded_fees_view.dart';
 part 'fee_plans_view.dart';
+part 'guardian_conference_view.dart';
 part 'guardian_exam_results_view.dart';
 part 'member_announcements_view.dart';
 part 'member_hostel_view.dart';
@@ -59,6 +60,7 @@ enum _WorkspaceArea {
   transport,
   notices,
   hostel,
+  conferences,
 }
 
 class WorkspaceScreen extends ConsumerWidget {
@@ -164,6 +166,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   AnnouncementChild? _noticeChild;
   ({MemberHostelAccess access, bool guardian})? _hostelAudience;
   HostelChild? _hostelChild;
+  final _conferences = GlobalKey<_GuardianConferenceViewState>();
   final _memberLibrary = GlobalKey<_MemberLibraryViewState>();
   final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
   bool _showInvite = false;
@@ -230,6 +233,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         // A sent request may have succeeded even when the form was left.
         _load();
       } else if (_familyAttendance.currentState?._returnToRange() ?? false) {
+        return;
+      } else if (_conferences.currentState?._back() ?? false) {
         return;
       } else if (_hostelChild != null) {
         _hostelChild = null;
@@ -425,6 +430,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.transport => _transportPage(school),
                 _WorkspaceArea.notices => _noticesPage(school),
                 _WorkspaceArea.hostel => _hostelPage(school),
+                _WorkspaceArea.conferences => _GuardianConferenceView(
+                  key: _conferences,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 null => _SchoolTools(
                   school: school,
                   students: () =>
@@ -451,6 +461,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   linkedAttendance: () =>
                       setState(() => _area = _WorkspaceArea.linkedAttendance),
                   library: () => setState(() => _area = _WorkspaceArea.library),
+                  conferences: () =>
+                      setState(() => _area = _WorkspaceArea.conferences),
                   hostel: () => setState(() => _area = _WorkspaceArea.hostel),
                   notices: () => setState(() => _area = _WorkspaceArea.notices),
                   transport: () =>

@@ -401,6 +401,19 @@ date. An unavailable allocation does not reveal whether it was released or
 never assigned. No resident directory, addresses, internal IDs, editing, or
 local persistence. Leaving or locking clears the view and cancels reads.
 
+### Class conferences
+
+**Class conferences** uses the optional private V55 module and an explicitly
+selected guardian-linked child. It checks the same school and active
+relationship before each page or action. The guardian can browse open
+class slots and their own reservations. Reservations and cancellations
+require review of the exact child and school-local date, time and time zone;
+a fresh school response verifies that choice before sending the action.
+Unconfirmed actions are not replayed automatically. The app has no calendar
+links or outbound messages. Closing or locking clears selections and cancels
+client requests; check reservations later if an action may already have reached
+the school.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

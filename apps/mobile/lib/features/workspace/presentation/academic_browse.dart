@@ -21,6 +21,7 @@ class _SchoolTools extends StatelessWidget {
     required this.transport,
     required this.notices,
     required this.hostel,
+    required this.conferences,
   });
   final SchoolMembership school;
   final VoidCallback students;
@@ -41,6 +42,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback transport;
   final VoidCallback notices;
   final VoidCallback hostel;
+  final VoidCallback conferences;
 
   @override
   Widget build(BuildContext context) {
@@ -182,6 +184,14 @@ class _SchoolTools extends StatelessWidget {
         description: 'View an assigned boarding bed.',
         allowed: true,
         open: hostel,
+      ),
+      _tool(
+        icon: Icons.event_available_outlined,
+        label: 'Class conferences',
+        description:
+            'Review conference slots and reservations for linked children.',
+        allowed: true,
+        open: conferences,
       ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);

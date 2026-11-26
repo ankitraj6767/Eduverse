@@ -17,6 +17,7 @@ part 'family_homework.dart';
 part 'family_invoices.dart';
 part 'family_recorded_fees.dart';
 part 'fee_plans.dart';
+part 'guardian_conferences.dart';
 part 'guardian_exam_results.dart';
 part 'linked_children.dart';
 part 'member_announcements.dart';
@@ -266,6 +267,7 @@ class SchoolDirectory {
   final Object _transportAuthority = Object();
   final Object _announcementsAuthority = Object();
   final Object _hostelAuthority = Object();
+  final Object _conferenceAuthority = Object();
   final Object _attendanceCorrectionAuthority = Object();
   final Object _schoolCalendarAuthority = Object();
   final Object _familyAttendanceAuthority = Object();
