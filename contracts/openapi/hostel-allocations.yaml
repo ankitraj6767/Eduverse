@@ -1,0 +1,442 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private boarding bed allocations
+  version: 0.1.0
+  description: Default-off private hostel allocation. A student and a bed may each
+    have only one active allocation. Learner/guardian projections show only the actively
+    assigned bed in the verified current scope. No full address, room roster, visitor
+    records or attendance.
+paths:
+  /api/v1/schools/{school}/hostel/allocation-capabilities:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readHostelAllocationCapability
+      summary: Read the independent allocation/students-read grants
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostelAllocationCapability'
+        '400':
+          description: Malformed request or cursor
+        '401':
+          description: Authentication required
+        '403':
+          description: Module disabled or required permission not present
+        '404':
+          description: Exact resource or verified active linkage unavailable
+  /api/v1/schools/{school}/hostel/available-beds:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: listAvailableHostelBeds
+      summary: List minimal available bed labels without information about other learners
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AvailableHostelBed'
+        '400':
+          description: Malformed request or cursor
+        '401':
+          description: Authentication required
+        '403':
+          description: Module disabled or required permission not present
+        '404':
+          description: Exact resource or verified active linkage unavailable
+      parameters:
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 40
+      - name: after
+        in: query
+        schema:
+          type: string
+          format: uuid
+  /api/v1/schools/{school}/hostel/students/{student}/allocation:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: student
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readStaffHostelAllocation
+      summary: Read one exact student’s active allocation
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffHostelAllocation'
+        '400':
+          description: Malformed request or cursor
+        '401':
+          description: Authentication required
+        '403':
+          description: Module disabled or required permission not present
+        '404':
+          description: Exact resource or verified active linkage unavailable
+    post:
+      operationId: createExactHostelAllocation
+      summary: Allocate an active exact unoccupied bed to a currently placed learner
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffHostelAllocation'
+        '400':
+          description: Malformed request or cursor
+        '401':
+          description: Authentication required
+        '403':
+          description: Module disabled or required permission not present
+        '404':
+          description: Exact resource or verified active linkage unavailable
+        '409':
+          description: Bed or learner already allocated, or exact space inactive
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewHostelAllocation'
+  /api/v1/schools/{school}/hostel/students/{student}/allocation-options:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: student
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readHostelEligibility
+      summary: Read current placement eligibility for one exact student
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostelEligibility'
+        '400':
+          description: Malformed request or cursor
+        '401':
+          description: Authentication required
+        '403':
+          description: Module disabled or required permission not present
+        '404':
+          description: Exact resource or verified active linkage unavailable
+  /api/v1/schools/{school}/hostel/students/{student}/allocation/{allocation}/release:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: student
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: allocation
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    put:
+      operationId: releaseExactHostelAllocation
+      summary: Idempotently release the exact allocated bed
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffHostelAllocation'
+        '400':
+          description: Malformed request or cursor
+        '401':
+          description: Authentication required
+        '403':
+          description: Module disabled or required permission not present
+        '404':
+          description: Exact resource or verified active linkage unavailable
+  /api/v1/schools/{school}/my-hostel/capabilities:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readMemberHostelCapability
+      summary: Read optional school module availability
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberHostelCapability'
+        '400':
+          description: Malformed request or cursor
+        '401':
+          description: Authentication required
+        '403':
+          description: Module disabled or required permission not present
+        '404':
+          description: Exact resource or verified active linkage unavailable
+  /api/v1/schools/{school}/my-hostel/allocation:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readOwnHostelAllocation
+      summary: Read only the verified learner’s active assigned bed
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateHostelAllocation'
+        '400':
+          description: Malformed request or cursor
+        '401':
+          description: Authentication required
+        '403':
+          description: Module disabled or required permission not present
+        '404':
+          description: Exact resource or verified active linkage unavailable
+  /api/v1/schools/{school}/my-hostel/children/{child}/allocation:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: child
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readLinkedChildHostelAllocation
+      summary: Read the active bed for one exactly linked child, without roommate
+        or contact information
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact authorized no-store projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateHostelAllocation'
+        '400':
+          description: Malformed request or cursor
+        '401':
+          description: Authentication required
+        '403':
+          description: Module disabled or required permission not present
+        '404':
+          description: Exact resource or verified active linkage unavailable
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    HostelAllocationCapability:
+      type: object
+      additionalProperties: false
+      required:
+      - canManage
+      properties:
+        canManage:
+          type: boolean
+    MemberHostelCapability:
+      type: object
+      additionalProperties: false
+      required:
+      - enabled
+      properties:
+        enabled:
+          type: boolean
+    HostelEligibility:
+      type: object
+      additionalProperties: false
+      required:
+      - eligible
+      properties:
+        eligible:
+          type: boolean
+    AvailableHostelBed:
+      type: object
+      additionalProperties: false
+      required:
+      - buildingId
+      - roomId
+      - bedId
+      - buildingLabel
+      - roomLabel
+      - bedCode
+      properties:
+        buildingId:
+          type: string
+          format: uuid
+        roomId:
+          type: string
+          format: uuid
+        bedId:
+          type: string
+          format: uuid
+        buildingLabel:
+          type: string
+        roomLabel:
+          type: string
+        bedCode:
+          type: string
+    NewHostelAllocation:
+      type: object
+      additionalProperties: false
+      required:
+      - buildingId
+      - roomId
+      - bedId
+      properties:
+        buildingId:
+          type: string
+          format: uuid
+        roomId:
+          type: string
+          format: uuid
+        bedId:
+          type: string
+          format: uuid
+    StaffHostelAllocation:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - buildingId
+      - roomId
+      - bedId
+      - buildingLabel
+      - roomLabel
+      - bedCode
+      - allocatedOn
+      - releasedOn
+      - active
+      properties:
+        id:
+          type: string
+          format: uuid
+        buildingId:
+          type: string
+          format: uuid
+        roomId:
+          type: string
+          format: uuid
+        bedId:
+          type: string
+          format: uuid
+        buildingLabel:
+          type: string
+        roomLabel:
+          type: string
+        bedCode:
+          type: string
+        allocatedOn:
+          type: string
+          format: date
+        releasedOn:
+          type:
+          - string
+          - 'null'
+          format: date
+        active:
+          type: boolean
+    PrivateHostelAllocation:
+      type: object
+      additionalProperties: false
+      required:
+      - buildingLabel
+      - roomLabel
+      - bedCode
+      - allocatedOn
+      properties:
+        buildingLabel:
+          type: string
+        roomLabel:
+          type: string
+        bedCode:
+          type: string
+        allocatedOn:
+          type: string
+          format: date

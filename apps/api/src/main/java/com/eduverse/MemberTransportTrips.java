@@ -1,6 +1,7 @@
 package com.eduverse;
 
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
@@ -34,7 +35,7 @@ class MemberTransportTrips {
 record PrivateTransportTrip(LocalDate serviceOn,String routeLabel,String stopLabel,String direction,String state,
                             String attendance,String scheduledTime,String timezone) {}
 record PrivateTransportTripWindow(LocalDate schoolToday,LocalDate earliestDay,String timezone) {}
-record MemberTransportTripAccess(UUID studentId,LocalDate schoolToday) {}
+record MemberTransportTripAccess(UUID studentId,OffsetDateTime linkedAt) {}
 
 @Service
 class MemberTransportTripService {
@@ -45,7 +46,7 @@ class MemberTransportTripService {
     PrivateTransportTripWindow window(String actor,UUID school) {
         module(school);
         var day=db.sql("""
-            select (now() at time zone s.timezone)::date as school_today,s.timezone
+            select (statement_timestamp() at time zone s.timezone)::date as school_today,s.timezone
             from school s join school_membership m on m.school_id=s.id and m.subject=:actor and m.active
             where s.id=:school and s.active
             """).param("school",school).param("actor",actor).query(TransportDay.class).optional()
@@ -56,10 +57,8 @@ class MemberTransportTripService {
     List<PrivateTransportTrip> trips(String actor,UUID school,UUID child,LocalDate day) {
         module(school);
         String relation=child==null?"student_account":"guardian_relationship";
-        var proof=db.sql("""
-            select link.student_id,(now() at time zone s.timezone)::date as school_today
-            from
-            """+relation+" "+"""
+        String linkedAt=child==null?"link.linked_at":"link.verified_at";
+        var proof=db.sql("select link.student_id,"+linkedAt+" as linked_at from "+relation+" "+"""
             link join school_membership m on m.school_id=link.school_id and m.subject=link.subject and m.active
             join school s on s.id=link.school_id and s.active
             where link.school_id=:school and link.subject=:actor and link.revoked_at is null
@@ -67,8 +66,12 @@ class MemberTransportTripService {
             .param("school",school).param("actor",actor);
         if(child!=null) proof.param("child",child);
         var access=proof.query(MemberTransportTripAccess.class).optional().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
-        if(day.isAfter(access.schoolToday())||day.isBefore(access.schoolToday().minusDays(31)))
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        // Fetch the actual school-local date only after the exact link lock.
+        // The data query independently rechecks active school and membership.
+        var today=db.sql("select (clock_timestamp() at time zone timezone)::date from school where id=:school and active")
+            .param("school",school).query(LocalDate.class).optional()
+            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if(day.isAfter(today)||day.isBefore(today.minusDays(31))) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         return db.sql("""
             select t.service_on,r.label as route_label,st.label as stop_label,t.direction,t.state,a.mark as attendance,
               to_char(date '2000-01-01'+(case when t.direction='PICKUP' then st.pickup else st.drop_off end),'HH24:MI') scheduled_time,
@@ -79,9 +82,9 @@ class MemberTransportTripService {
             join transport_stop st on st.school_id=a.school_id and st.route_id=a.route_id and st.id=a.stop_id
             join school s on s.id=a.school_id and s.active
             join school_membership m on m.school_id=a.school_id and m.subject=:actor and m.active
-            where a.school_id=:school and a.student_id=:student and t.service_on=:day
+            where a.school_id=:school and a.student_id=:student and t.service_on=:day and t.started_at>=:linkedAt
             order by t.started_at,t.direction,t.id limit 100
-            """).param("school",school).param("actor",actor).param("student",access.studentId()).param("day",day)
+            """).param("school",school).param("actor",actor).param("student",access.studentId()).param("day",day).param("linkedAt",access.linkedAt())
             .query(PrivateTransportTrip.class).list();
     }
     private void module(UUID school) {

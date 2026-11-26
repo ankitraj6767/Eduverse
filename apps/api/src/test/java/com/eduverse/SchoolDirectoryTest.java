@@ -2460,6 +2460,89 @@ class SchoolDirectoryTest {
     }
 
     @Test
+    void hostelAllocationsExposeOnlyTheExactCurrentPrivateBed() throws Exception {
+        var manager=jwt().jwt(j->j.subject("academics-manager"));
+        var self=jwt().jwt(j->j.subject("hostel-fixture-learner"));
+        var guardian=jwt().jwt(j->j.subject("hostel-fixture-guardian"));
+        var unrelated=jwt().jwt(j->j.subject("writer"));
+        String school="/api/v1/schools/"+B, hostel=school+"/hostel", family=school+"/my-hostel";
+        mvc.perform(get(hostel+"/allocation-capabilities").with(manager)).andExpect(status().isForbidden());
+        UUID year=UUID.randomUUID(), cls=UUID.randomUUID(), learner=UUID.randomUUID(), other=UUID.randomUUID();
+        UUID building=UUID.randomUUID(), room=UUID.randomUUID(), bed=UUID.randomUUID();
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("""
+                insert into role_permission values ('%1$s','%2$s','hostel.allocations.manage'),('%1$s','%2$s','hostel.inventory.manage');
+                insert into school_module_setting(school_id,module_key,enabled,revision) values ('%1$s','hostel',true,1);
+                insert into school_membership(school_id,subject) values ('%1$s','hostel-fixture-learner'),('%1$s','hostel-fixture-guardian');
+                insert into academic_year(school_id,id,label,starts_on,ends_on) values ('%1$s','%3$s','Synthetic hostel year',current_date-5,current_date+60);
+                insert into academic_class(school_id,year_id,id,label,section) values ('%1$s','%3$s','%4$s','Synthetic hostel cohort','A');
+                insert into student(school_id,id,student_number,display_name) values
+                  ('%1$s','%5$s','SYN-HOSTEL-ONE','Synthetic Hostel Learner'),('%1$s','%6$s','SYN-HOSTEL-TWO','Another Synthetic Learner');
+                insert into student_placement(school_id,year_id,student_id,class_id) values
+                  ('%1$s','%3$s','%5$s','%4$s'),('%1$s','%3$s','%6$s','%4$s');
+                insert into student_account(school_id,student_id,subject) values ('%1$s','%5$s','hostel-fixture-learner');
+                insert into guardian_relationship(school_id,student_id,subject) values ('%1$s','%5$s','hostel-fixture-guardian');
+                insert into hostel_building(school_id,id,code,label) values ('%1$s','%7$s','SYN-BOARDING','Synthetic Boarding House');
+                insert into hostel_room(school_id,building_id,id,code,label,floor_label,capacity)
+                  values ('%1$s','%7$s','%8$s','ROOM01','Synthetic Room','Floor 1',1);
+                insert into hostel_bed(school_id,building_id,room_id,id,code) values ('%1$s','%7$s','%8$s','%9$s','BED01');
+                """.formatted(B,MANAGER,year,cls,learner,other,building,room,bed));
+        }
+        try {
+            String known=hostel+"/students/"+learner+"/allocation", otherPath=hostel+"/students/"+other+"/allocation";
+            String child=family+"/children/"+learner+"/allocation", own=family+"/allocation";
+            String body="""
+                {"buildingId":"%s","roomId":"%s","bedId":"%s"}
+                """.formatted(building,room,bed);
+            mvc.perform(get(family+"/capabilities").with(self)).andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(true));
+            mvc.perform(get(known+"-options").with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.eligible").value(true));
+            mvc.perform(get(hostel+"/available-beds").with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$[0].bedId").value(bed.toString()));
+            mvc.perform(get(hostel+"/available-beds").with(self)).andExpect(status().isForbidden());
+            mvc.perform(post(known).with(unrelated).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isForbidden());
+            mvc.perform(post(known).with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content(body.replace(room.toString(),UUID.randomUUID().toString()))).andExpect(status().isNotFound());
+            String allocation=id(mvc.perform(post(known).with(manager).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.active").value(true)).andReturn().getResponse().getContentAsString());
+            String property=hostel+"/buildings/"+building, roomPath=property+"/rooms/"+room, bedPath=roomPath+"/beds/"+bed;
+            mvc.perform(put(property).with(manager).contentType(MediaType.APPLICATION_JSON).content("""
+                {"label":"Synthetic Boarding House","active":false,"expectedRevision":0}
+                """)).andExpect(status().isConflict());
+            mvc.perform(put(roomPath).with(manager).contentType(MediaType.APPLICATION_JSON).content("""
+                {"label":"Synthetic Room","floorLabel":"Floor 1","capacity":1,"active":false,"expectedRevision":0}
+                """)).andExpect(status().isConflict());
+            mvc.perform(put(bedPath).with(manager).contentType(MediaType.APPLICATION_JSON).content("""
+                {"active":false,"expectedRevision":0}
+                """)).andExpect(status().isConflict());
+            mvc.perform(post(otherPath).with(manager).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isConflict());
+            mvc.perform(get(hostel+"/available-beds").with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(get(child).with(guardian)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.bedCode").value("BED01")).andExpect(jsonPath("$.bedId").doesNotExist())
+                .andExpect(jsonPath("$.studentId").doesNotExist()).andExpect(jsonPath("$.roomId").doesNotExist());
+            mvc.perform(get(own).with(self)).andExpect(status().isOk()).andExpect(jsonPath("$.buildingLabel").value("Synthetic Boarding House"));
+            mvc.perform(get(own).with(guardian)).andExpect(status().isNotFound());
+            mvc.perform(get(child.replace(learner.toString(),other.toString())).with(guardian)).andExpect(status().isNotFound());
+            mvc.perform(put(otherPath+"/"+allocation+"/release").with(manager)).andExpect(status().isNotFound());
+            mvc.perform(put(known+"/"+allocation+"/release").with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.active").value(false));
+            mvc.perform(put(known+"/"+allocation+"/release").with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.active").value(false));
+            mvc.perform(post(otherPath).with(manager).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isCreated());
+            mvc.perform(get(child).with(guardian)).andExpect(status().isNotFound());
+            mvc.perform(get(own).with(self)).andExpect(status().isNotFound());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement();
+                var rs=sql.executeQuery("select count(*) from audit_event where action='hostel.allocation.released' and resource_id='"+allocation+"'")) {
+                rs.next(); assertThat(rs.getLong(1)).isEqualTo(1);
+            }
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("delete from school_module_setting where school_id='"+B+"' and module_key='hostel'");
+                sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission in ('hostel.allocations.manage','hostel.inventory.manage')");
+            }
+        }
+    }
+
+    @Test
     void inAppNoticesOnlyPublishToAnExactCurrentAudience() throws Exception {
         var manager=jwt().jwt(j->j.subject("academics-manager"));
         var staff=jwt().jwt(j->j.subject("announcement-teacher"));
@@ -2675,6 +2758,15 @@ class SchoolDirectoryTest {
             String start="""
                 {"state":"STARTED","expectedRevision":0}
                 """;
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("""
+                    insert into role_permission(school_id,role_id,permission)
+                    select '%1$s',id,'transport.trips.assigned' from school_role where school_id='%1$s' and label='Transport Supervisor';
+                    insert into transport_supervisor_grant(school_id,route_id,subject,id)
+                    values ('%1$s','%2$s','synthetic-transport-supervisor','%3$s');
+                    """.formatted(B,route,UUID.randomUUID()));
+            }
             mvc.perform(put(first+"/state").with(manager).contentType(MediaType.APPLICATION_JSON).content(start)).andExpect(status().isOk());
             mvc.perform(put(first+"/state").with(manager).contentType(MediaType.APPLICATION_JSON).content(start)).andExpect(status().isConflict());
             mvc.perform(get(first+"/riders").with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$[0].studentId").value(learner.toString()));
@@ -2688,15 +2780,6 @@ class SchoolDirectoryTest {
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
             String following=otherTrips+"/"+id(mvc.perform(post(otherTrips).with(manager).contentType(MediaType.APPLICATION_JSON).content(create))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
-            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
-                var sql=c.createStatement()) {
-                sql.execute("""
-                    insert into role_permission(school_id,role_id,permission)
-                    select '%1$s',id,'transport.trips.assigned' from school_role where school_id='%1$s' and label='Transport Supervisor';
-                    insert into transport_supervisor_grant(school_id,route_id,subject,id)
-                    values ('%1$s','%2$s','synthetic-transport-supervisor','%3$s');
-                    """.formatted(B,route,UUID.randomUUID()));
-            }
             mvc.perform(get(transport+"/trip-capabilities").with(unscoped)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.canPlan").value(false)).andExpect(jsonPath("$.schoolToday").value(today));
             mvc.perform(get(transport+"/trip-routes").with(unscoped)).andExpect(status().isOk())

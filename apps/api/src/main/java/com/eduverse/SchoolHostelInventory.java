@@ -220,6 +220,7 @@ class SchoolHostelInventoryService {
         var current=building(school,building,true," for update");
         schools.require(actor,school,MANAGE);
         revision(current.revision(),input.expectedRevision());
+        if(!input.active()&&occupied(school,building,null,null)) throw conflict();
         var item=db.sql("update hostel_building set label=:label,active=:active,revision=revision+1 where"+SCHOOL
             +" and id=:id returning "+BUILDING_FIELDS).param("school",school).param("id",building)
             .param("label",label(input.label())).param("active",input.active()).query(HostelBuilding.class).single();
@@ -252,6 +253,7 @@ class SchoolHostelInventoryService {
         schools.require(actor,school,MANAGE);
         requireActive(parent.active());
         revision(current.revision(),input.expectedRevision());
+        if(!input.active()&&occupied(school,building,room,null)) throw conflict();
         if(activeBeds(school,building,room)>input.capacity()) throw conflict();
         var item=db.sql("""
             update hostel_room set label=:label,floor_label=:floor,capacity=:capacity,active=:active,revision=revision+1
@@ -285,6 +287,7 @@ class SchoolHostelInventoryService {
         var parent=activeLockedRoom(actor,school,building,room);
         var current=bed(school,building,room,bed,true);
         revision(current.revision(),input.expectedRevision());
+        if(!input.active()&&occupied(school,building,room,bed)) throw conflict();
         if(input.active()&&!current.active()&&activeBeds(school,building,room)>=parent.capacity()) throw conflict();
         var item=db.sql("update hostel_bed set active=:active,revision=revision+1 where"+ROOM_SCOPE
             +" and id=:id returning "+BED_FIELDS).param("school",school).param("building",building).param("room",room)
@@ -304,6 +307,16 @@ class SchoolHostelInventoryService {
         return parent;
     }
 
+    private boolean occupied(UUID school,UUID building,UUID room,UUID bed) {
+        // Caller already holds the ancestor lock that serializes with allocation.
+        var query=db.sql("""
+            select exists(select 1 from hostel_allocation where school_id=:school and building_id=:building and released_at is null
+            """+(room==null?"":" and room_id=:room")+(bed==null?"":" and bed_id=:bed")+")")
+            .param("school",school).param("building",building);
+        if(room!=null) query.param("room",room);
+        if(bed!=null) query.param("bed",bed);
+        return query.query(Boolean.class).single();
+    }
     private long activeBeds(UUID school,UUID building,UUID room) {
         return db.sql("select count(*) from hostel_bed where"+ROOM_SCOPE+" and active")
             .param("school",school).param("building",building).param("room",room).query(Long.class).single();

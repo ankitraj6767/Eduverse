@@ -3,6 +3,7 @@ package com.eduverse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
@@ -76,7 +77,8 @@ record TransportRider(UUID studentId,String studentName,String stopLabel,String 
 record TransportTripCapabilities(boolean canRead,boolean canPlan,LocalDate schoolToday,String timezone) {}
 record TransportTripRoute(UUID id,String code,String label,String state) {}
 record TransportDay(LocalDate schoolToday,String timezone) {}
-record TransportTripAccess(boolean broad,String routeState,LocalDate schoolToday) {}
+record TransportTripAccess(boolean broad,String routeState,OffsetDateTime grantStartedAt) {}
+record TransportOperationTime(OffsetDateTime happenedAt,LocalDate schoolToday) {}
 
 @Service
 class TransportTripService {
@@ -100,7 +102,7 @@ class TransportTripService {
                 join transport_route r on r.school_id=g.school_id and r.id=g.route_id and r.state='PUBLISHED'
                 where g.school_id=:school and g.subject=:actor and g.revoked_at is null)
             """).param("school",school).param("actor",actor).query(Boolean.class).single()) throw forbidden();
-        var day=db.sql("select (now() at time zone timezone)::date as school_today,timezone from school where id=:school and active")
+        var day=db.sql("select (statement_timestamp() at time zone timezone)::date as school_today,timezone from school where id=:school and active")
             .param("school",school).query(TransportDay.class).optional().orElseThrow(TransportTripService::notFound);
         return new TransportTripCapabilities(true,broad,day.schoolToday(),day.timezone());
     }
@@ -122,37 +124,46 @@ class TransportTripService {
     }
     @Transactional
     List<TransportTrip> list(String actor,UUID school,UUID route,LocalDate from,LocalDate to,int limit,UUID after) {
-        access(actor,school,route);
+        var access=access(actor,school,route);
         if(to.isBefore(from)||java.time.temporal.ChronoUnit.DAYS.between(from,to)>31) throw invalid();
-        var q=route(db.sql(TRIPS+" and service_on between :from and :to"+(after==null?"":" and id>:after")+
-            " order by id limit :limit"),school,route).param("from",from).param("to",to).param("limit",limit);
+        var q=visibleTrips(db.sql(TRIPS+tripVisibility(access)+" and service_on between :from and :to"+
+            (after==null?"":" and id>:after")+" order by id limit :limit"),school,route,access)
+            .param("from",from).param("to",to).param("limit",limit);
         if(after!=null) q.param("after",after);
         return q.query(TransportTrip.class).list();
     }
     @Transactional
     TransportTrip exact(String actor,UUID school,UUID route,UUID trip) {
-        access(actor,school,route);
-        return find(school,route,trip,false);
+        var access=access(actor,school,route);
+        var row=find(school,route,trip,false,access);
+        recheck(actor,school,access);
+        return row;
     }
     @Transactional
     TransportTrip create(String actor,UUID school,UUID route,NewTransportTrip input) {
         var scope=access(actor,school,route);
         if(!scope.broad()) throw forbidden();
         if(!scope.routeState().equals("PUBLISHED")) throw conflict();
-        if(input.serviceOn().isBefore(scope.schoolToday())||input.serviceOn().isAfter(scope.schoolToday().plusDays(90))) throw invalid();
+        validatePlanningDay(input.serviceOn(),operationTime(school).schoolToday());
         UUID trip=UUID.randomUUID();
         if(route(db.sql("""
             insert into transport_trip(school_id,route_id,id,service_on,direction) values(:school,:route,:id,:day,:direction)
             on conflict do nothing
             """),school,route).param("id",trip).param("day",input.serviceOn()).param("direction",input.direction().name()).update()!=1)
             throw conflict();
-        audit(actor,school,route,trip,"transport.trip.created");
-        return find(school,route,trip,false);
+        // A conflicting insert can also wait. Re-evaluate after that wait, and
+        // roll back the proposed row if authority or the planning date changed.
+        recheck(actor,school,scope);
+        var when=operationTime(school);
+        validatePlanningDay(input.serviceOn(),when.schoolToday());
+        audit(actor,school,route,trip,"transport.trip.created",when.happenedAt());
+        return find(school,route,trip,false,scope);
     }
     @Transactional
     List<TransportRider> riders(String actor,UUID school,UUID route,UUID trip,int limit,UUID after) {
-        access(actor,school,route);
-        find(school,route,trip,false);
+        var access=access(actor,school,route);
+        find(school,route,trip,false,access);
+        recheck(actor,school,access);
         var q=route(db.sql(RIDERS+(after==null?"":" and a.student_id>:after")+" order by a.student_id limit :limit"),
             school,route).param("trip",trip).param("limit",limit);
         if(after!=null) q.param("after",after);
@@ -161,11 +172,13 @@ class TransportTripService {
     @Transactional
     TransportTrip transition(String actor,UUID school,UUID route,UUID trip,TransportTripTransition input) {
         var scope=access(actor,school,route);
-        var row=find(school,route,trip,true);
+        var row=find(school,route,trip,true,scope);
+        recheck(actor,school,scope);
+        var when=operationTime(school);
         if(row.revision()!=input.expectedRevision()) throw conflict();
         switch(input.state()) {
             case STARTED -> {
-                if(!row.state().equals("READY")||!scope.schoolToday().equals(row.serviceOn())||!scope.routeState().equals("PUBLISHED"))
+                if(!row.state().equals("READY")||!when.schoolToday().equals(row.serviceOn())||!scope.routeState().equals("PUBLISHED"))
                     throw conflict();
                 route(db.sql("""
                     insert into transport_trip_rider(school_id,route_id,trip_id,student_id,stop_id,assignment_id)
@@ -185,17 +198,18 @@ class TransportTripService {
         }
         route(db.sql("""
             update transport_trip set state=:state,revision=revision+1,
-             started_at=case when :state='STARTED' then now() else started_at end,
-             closed_at=case when :state in ('ENDED','CANCELLED') then greatest(now(),started_at) else null end
+             started_at=case when :state='STARTED' then cast(:when as timestamptz) else started_at end,
+             closed_at=case when :state in ('ENDED','CANCELLED') then greatest(cast(:when as timestamptz),started_at) else null end
             where school_id=:school and route_id=:route and id=:trip
-            """),school,route).param("trip",trip).param("state",input.state().name()).update();
-        audit(actor,school,route,trip,"transport.trip."+input.state().name().toLowerCase(java.util.Locale.ROOT));
-        return find(school,route,trip,false);
+            """),school,route).param("trip",trip).param("state",input.state().name()).param("when",when.happenedAt()).update();
+        audit(actor,school,route,trip,"transport.trip."+input.state().name().toLowerCase(java.util.Locale.ROOT),when.happenedAt());
+        return find(school,route,trip,false,scope);
     }
     @Transactional
     TransportRider mark(String actor,UUID school,UUID route,UUID trip,UUID student,TransportRiderMark input) {
-        access(actor,school,route);
-        var row=find(school,route,trip,true);
+        var access=access(actor,school,route);
+        var row=find(school,route,trip,true,access);
+        recheck(actor,school,access);
         if(!row.state().equals("STARTED")) throw conflict();
         var current=one(school,route,trip,student);
         if(current.revision()!=input.expectedRevision()) throw conflict();
@@ -206,19 +220,22 @@ class TransportTripService {
             update transport_trip_rider set mark=:mark,revision=revision+1
             where school_id=:school and route_id=:route and trip_id=:trip and student_id=:student
             """),school,route).param("trip",trip).param("student",student).param("mark",input.mark().name()).update();
-        audit(actor,school,trip,student,"transport.trip.rider_marked");
+        audit(actor,school,trip,student,"transport.trip.rider_marked",operationTime(school).happenedAt());
         return one(school,route,trip,student);
     }
     private TransportTripAccess access(String actor,UUID school,UUID route) {
         boolean broad=scope(actor,school);
         var q=route(db.sql("""
-            select :broad as broad,r.state as route_state,(now() at time zone s.timezone)::date as school_today
-            from transport_route r join school s on s.id=r.school_id and s.active
+            select :broad as broad,r.state as route_state,
+            """+(broad?" cast(null as timestamptz)":" g.created_at")+"""
+             as grant_started_at from transport_route r join school s on s.id=r.school_id and s.active
             """+(broad?"":" join transport_supervisor_grant g on g.school_id=r.school_id and g.route_id=r.id and g.subject=:actor and g.revoked_at is null ")+
-            " where r.school_id=:school and r.id=:route"+(broad?" for share of r":" and r.state='PUBLISHED' for share of r,g")),school,route)
-            .param("broad",broad);
+            " where r.school_id=:school and r.id=:route"+(broad?" and r.state in ('PUBLISHED','ARCHIVED') for share of r"
+                :" and r.state='PUBLISHED' for share of r,g")),school,route).param("broad",broad);
         if(!broad) q.param("actor",actor);
-        return q.query(TransportTripAccess.class).optional().orElseThrow(TransportTripService::notFound);
+        var access=q.query(TransportTripAccess.class).optional().orElseThrow(TransportTripService::notFound);
+        recheck(actor,school,access);
+        return access;
     }
     private boolean scope(String actor,UUID school) {
         schools.scope(school);
@@ -227,9 +244,33 @@ class TransportTripService {
         if(!broad&&!schools.hasPermission(actor,school,SCOPED)) throw forbidden();
         return broad;
     }
-    private TransportTrip find(UUID school,UUID route,UUID trip,boolean write) {
-        return route(db.sql(TRIPS+" and id=:id"+(write?" for update":" for share")),school,route).param("id",trip)
-            .query(TransportTrip.class).optional().orElseThrow(TransportTripService::notFound);
+    private void recheck(String actor,UUID school,TransportTripAccess access) {
+        // Never upgrade a scoped request or fall back from a lost broad grant.
+        // This rechecks after waits; role administration has no shared lock here.
+        schools.require(actor,school,access.broad()?MANAGE:SCOPED);
+    }
+    private static String tripVisibility(TransportTripAccess access) {
+        // READY has no rider snapshot. Exact grant row stays locked through
+        // the request, so revocation/regrant cannot retain historical access.
+        return access.broad()?"":" and (state='READY' or started_at>=:grantStartedAt)";
+    }
+    private static JdbcClient.StatementSpec visibleTrips(JdbcClient.StatementSpec q,UUID school,UUID route,TransportTripAccess access) {
+        route(q,school,route);
+        if(!access.broad()) q.param("grantStartedAt",access.grantStartedAt());
+        return q;
+    }
+    private TransportTrip find(UUID school,UUID route,UUID trip,boolean write,TransportTripAccess access) {
+        return visibleTrips(db.sql(TRIPS+" and id=:id"+tripVisibility(access)+(write?" for update":" for share")),school,route,access)
+            .param("id",trip).query(TransportTrip.class).optional().orElseThrow(TransportTripService::notFound);
+    }
+    private TransportOperationTime operationTime(UUID school) {
+        return db.sql("""
+            select op.happened_at,(op.happened_at at time zone s.timezone)::date as school_today
+            from school s cross join (select clock_timestamp() as happened_at) op where s.id=:school and s.active
+            """).param("school",school).query(TransportOperationTime.class).optional().orElseThrow(TransportTripService::notFound);
+    }
+    private static void validatePlanningDay(LocalDate planned,LocalDate today) {
+        if(planned.isBefore(today)||planned.isAfter(today.plusDays(90))) throw invalid();
     }
     private TransportRider one(UUID school,UUID route,UUID trip,UUID student) {
         return route(db.sql(RIDERS+" and a.student_id=:student"),school,route).param("trip",trip).param("student",student)
@@ -238,12 +279,12 @@ class TransportTripService {
     private static JdbcClient.StatementSpec route(JdbcClient.StatementSpec q,UUID school,UUID route) {
         return q.param("school",school).param("route",route);
     }
-    private void audit(String actor,UUID school,UUID scope,UUID record,String action) {
+    private void audit(String actor,UUID school,UUID scope,UUID record,String action,OffsetDateTime when) {
         db.sql("""
-            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
-            values(:audit,:school,:actor,:action,:record,:scope)
+            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id,occurred_at)
+            values(:audit,:school,:actor,:action,:record,:scope,:when)
             """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
-            .param("action",action).param("record",record).param("scope",scope).update();
+            .param("action",action).param("record",record).param("scope",scope).param("when",when).update();
     }
     private static ResponseStatusException invalid() { return new ResponseStatusException(HttpStatus.BAD_REQUEST); }
     private static ResponseStatusException forbidden() { return new ResponseStatusException(HttpStatus.FORBIDDEN); }

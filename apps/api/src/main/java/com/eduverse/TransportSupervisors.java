@@ -5,6 +5,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
@@ -58,7 +59,7 @@ class TransportSupervisorService {
     TransportSupervisorService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
     @Transactional
     List<TransportSupervisorGrant> list(String actor,UUID school,UUID route,int limit,UUID after) {
-        access(actor,school,route);
+        access(actor,school,route,false);
         var q=db.sql(SELECT+" and revoked_at is null"+(after==null?"":" and id>:after")+" order by id limit :limit")
             .param("school",school).param("route",route).param("limit",limit);
         if(after!=null) q.param("after",after);
@@ -68,46 +69,52 @@ class TransportSupervisorService {
     TransportSupervisorGrant grant(String actor,UUID school,UUID route,String subject) {
         if(subject.isBlank()||!subject.equals(subject.strip())||subject.codePoints().anyMatch(Character::isISOControl))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        if(!access(actor,school,route).equals("PUBLISHED")) throw new ResponseStatusException(HttpStatus.CONFLICT);
+        if(!access(actor,school,route,true).equals("PUBLISHED")) throw new ResponseStatusException(HttpStatus.CONFLICT);
         if(subject.equals(actor)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         if(!schools.hasPermission(subject,school,SCOPED)) throw notFound();
         UUID id=UUID.randomUUID();
-        if(db.sql("""
-            insert into transport_supervisor_grant(school_id,route_id,subject,id) values(:school,:route,:subject,:id)
-            on conflict do nothing
-            """).param("school",school).param("route",route).param("subject",subject).param("id",id).update()!=1)
-            throw new ResponseStatusException(HttpStatus.CONFLICT);
-        audit(actor,school,route,id,"transport.supervisor.granted");
+        var when=db.sql("""
+            insert into transport_supervisor_grant(school_id,route_id,subject,id,created_at)
+            values(:school,:route,:subject,:id,clock_timestamp())
+            on conflict do nothing returning created_at
+            """).param("school",school).param("route",route).param("subject",subject).param("id",id)
+            .query(OffsetDateTime.class).optional().orElseThrow(()->new ResponseStatusException(HttpStatus.CONFLICT));
+        audit(actor,school,route,id,"transport.supervisor.granted",when);
         return find(school,route,id);
     }
     @Transactional
     TransportSupervisorGrant revoke(String actor,UUID school,UUID route,UUID id) {
-        access(actor,school,route);
-        int changed=db.sql("""
-            update transport_supervisor_grant set revoked_at=now()
-            where school_id=:school and route_id=:route and id=:id and revoked_at is null
-            """).param("school",school).param("route",route).param("id",id).update();
-        if(changed==1) audit(actor,school,route,id,"transport.supervisor.revoked");
+        access(actor,school,route,true);
+        var changed=db.sql("""
+            update transport_supervisor_grant set revoked_at=clock_timestamp()
+            where school_id=:school and route_id=:route and id=:id and revoked_at is null returning revoked_at
+            """).param("school",school).param("route",route).param("id",id).query(OffsetDateTime.class).optional();
+        changed.ifPresent(when->audit(actor,school,route,id,"transport.supervisor.revoked",when));
         return find(school,route,id);
     }
-    private String access(String actor,UUID school,UUID route) {
+    private String access(String actor,UUID school,UUID route,boolean writing) {
         schools.scope(school);
         SchoolModuleService.lock(db,school,"transport",true);
         schools.require(actor,school,MANAGE);
-        return db.sql("select state from transport_route where school_id=:school and id=:route for share")
+        // Exact route writes serialize grant creation and revocation with
+        // each other, and with trip requests holding a shared route lock.
+        var state=db.sql("select state from transport_route where school_id=:school and id=:route"
+            +(writing?" for update":" for share"))
             .param("school",school).param("route",route).query(String.class).optional()
             .orElseThrow(TransportSupervisorService::notFound);
+        schools.require(actor,school,MANAGE);
+        return state;
     }
     private TransportSupervisorGrant find(UUID school,UUID route,UUID id) {
         return db.sql(SELECT+" and id=:id").param("school",school).param("route",route).param("id",id)
             .query(TransportSupervisorGrant.class).optional().orElseThrow(TransportSupervisorService::notFound);
     }
-    private void audit(String actor,UUID school,UUID route,UUID id,String action) {
+    private void audit(String actor,UUID school,UUID route,UUID id,String action,OffsetDateTime when) {
         db.sql("""
-            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
-            values(:audit,:school,:actor,:action,:resource,:target)
+            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id,occurred_at)
+            values(:audit,:school,:actor,:action,:resource,:target,:when)
             """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor).param("action",action)
-            .param("resource",id).param("target",route).update();
+            .param("resource",id).param("target",route).param("when",when).update();
     }
     private static ResponseStatusException notFound() { return new ResponseStatusException(HttpStatus.NOT_FOUND); }
 }
