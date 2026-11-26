@@ -167,7 +167,9 @@ class SchoolTransportService {
             boolean hasStops=db.sql("select exists(select 1 from transport_stop where school_id=:school and route_id=:route)")
                 .param("school",school).param("route",route).query(Boolean.class).single();
             if(!hasStops) throw conflict();
-        }
+        } else if(db.sql("""
+            select exists(select 1 from transport_assignment where school_id=:school and route_id=:route and revoked_at is null)
+            """).param("school",school).param("route",route).query(Boolean.class).single()) throw conflict();
         db.sql("update transport_route set state=:state,revision=revision+1 where school_id=:school and id=:route")
             .param("school",school).param("route",route).param("state",input.state().name()).update();
         audit(actor,school,route,null,publish?"transport.route.published":"transport.route.archived");

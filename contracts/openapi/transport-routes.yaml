@@ -2,8 +2,10 @@ openapi: 3.1.0
 info:
   title: Eduverse school transport route plans
   version: 0.1.0
-  description: Optional, default-off private route planning for authorized staff.
-    Stores no student assignments, personal routes, vehicle positions or live GPS.
+  description: Optional, default-off private transport planning. Authorized staff
+    select one published stop for a currently placed student. A verified student or
+    linked guardian sees only the exact assigned stop, never the full itinerary or
+    live coordinates.
 paths:
   /api/v1/schools/{school}/transport/route-capabilities:
     parameters:
@@ -353,13 +355,408 @@ paths:
         '404':
           description: Exact route or stop not visible
         '409':
-          description: Stale revision, duplicate code or frozen route
+          description: Stale revision, invalid transition, empty draft, or route with
+            active student assignments
       requestBody:
         required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/TransportPublication'
+  /api/v1/schools/{school}/transport/assignment-capabilities:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readTransportAssignmentCapability
+      summary: Read school transport assignment permission
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransportAssignmentCapability'
+        '400':
+          description: Invalid parameter or input
+        '401':
+          description: Missing credentials
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact current assigned stop or resource not visible
+  /api/v1/schools/{school}/transport/students/{student}/assignment:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - in: path
+      name: student
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readStaffTransportAssignment
+      summary: Read the current assignment for one exact learner
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffTransportAssignment'
+        '400':
+          description: Invalid parameter or input
+        '401':
+          description: Missing credentials
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact current assigned stop or resource not visible
+    post:
+      operationId: assignTransportStopToStudent
+      summary: Record one exact published stop for one currently placed learner
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffTransportAssignment'
+        '400':
+          description: Invalid parameter or input
+        '401':
+          description: Missing credentials
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact current assigned stop or resource not visible
+        '409':
+          description: Existing active assignment or route is not published
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewTransportAssignment'
+  /api/v1/schools/{school}/transport/students/{student}/assignment/{assignment}/revoke:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - in: path
+      name: student
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - in: path
+      name: assignment
+      required: true
+      schema:
+        type: string
+        format: uuid
+    put:
+      operationId: revokeExactTransportAssignment
+      summary: Idempotently revoke the exact recorded assignment
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffTransportAssignment'
+        '400':
+          description: Invalid parameter or input
+        '401':
+          description: Missing credentials
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact current assigned stop or resource not visible
+  /api/v1/schools/{school}/my-transport/capabilities:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readMemberTransportCapability
+      summary: Read transport module availability for an active member
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateTransportCapability'
+        '400':
+          description: Invalid parameter or input
+        '401':
+          description: Missing credentials
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact current assigned stop or resource not visible
+  /api/v1/schools/{school}/my-transport/assignment:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readOwnTransportAssignment
+      summary: Read the verified, currently placed student’s exact assigned stop
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateTransportStop'
+        '400':
+          description: Invalid parameter or input
+        '401':
+          description: Missing credentials
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact current assigned stop or resource not visible
+  /api/v1/schools/{school}/my-transport/children/{child}/assignment:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - in: path
+      name: child
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readLinkedChildTransportAssignment
+      summary: Read the verified guardian’s exact active child stop
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateTransportStop'
+        '400':
+          description: Invalid parameter or input
+        '401':
+          description: Missing credentials
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact current assigned stop or resource not visible
+  /api/v1/schools/{school}/transport/assignment-route-options:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: listAssignablePublishedTransportRoutes
+      summary: List published route identity and label for assignment managers
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TransportAssignmentRouteOption'
+        '400':
+          description: Invalid parameter or input
+        '401':
+          description: Missing credentials
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact current assigned stop or resource not visible
+      parameters:
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 40
+      - in: query
+        name: after
+        schema:
+          type: string
+          format: uuid
+  /api/v1/schools/{school}/transport/assignment-route-options/{route}/stops:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - in: path
+      name: route
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: listAssignableTransportStops
+      summary: List exact ordered stops of the selected published route
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TransportStop'
+        '400':
+          description: Invalid parameter or input
+        '401':
+          description: Missing credentials
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact current assigned stop or resource not visible
+  /api/v1/schools/{school}/transport/students/{student}/assignment-options:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - in: path
+      name: student
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: getTransportAssignmentEligibility
+      summary: Check current placement for one known student without widening roster
+        access
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransportStudentEligibility'
+        '400':
+          description: Invalid parameter or input
+        '401':
+          description: Missing credentials
+        '403':
+          description: Module disabled or missing permission
+        '404':
+          description: Exact current assigned stop or resource not visible
 components:
   securitySchemes:
     bearerAuth:
@@ -537,3 +934,126 @@ components:
           type: integer
           minimum: 0
           maximum: 9007199254740990
+    PrivateTransportCapability:
+      type: object
+      additionalProperties: false
+      required:
+      - enabled
+      properties:
+        enabled:
+          type: boolean
+    TransportAssignmentCapability:
+      type: object
+      additionalProperties: false
+      required:
+      - canManage
+      properties:
+        canManage:
+          type: boolean
+    PrivateTransportStop:
+      type: object
+      additionalProperties: false
+      required:
+      - routeLabel
+      - stopLabel
+      - pickup
+      - dropOff
+      - timezone
+      properties:
+        routeLabel:
+          type: string
+        stopLabel:
+          type: string
+        pickup:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+        dropOff:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+        timezone:
+          type: string
+    StaffTransportAssignment:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - routeId
+      - stopId
+      - routeLabel
+      - stopLabel
+      - pickup
+      - dropOff
+      - timezone
+      - assignedOn
+      - active
+      properties:
+        id:
+          type: string
+          format: uuid
+        routeId:
+          type: string
+          format: uuid
+        stopId:
+          type: string
+          format: uuid
+        routeLabel:
+          type: string
+        stopLabel:
+          type: string
+        pickup:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+        dropOff:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+        timezone:
+          type: string
+        assignedOn:
+          type: string
+          format: date
+        active:
+          type: boolean
+    NewTransportAssignment:
+      type: object
+      additionalProperties: false
+      required:
+      - routeId
+      - stopId
+      properties:
+        routeId:
+          type: string
+          format: uuid
+        stopId:
+          type: string
+          format: uuid
+    TransportAssignmentRouteOption:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - code
+      - label
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        label:
+          type: string
+    TransportStudentEligibility:
+      type: object
+      additionalProperties: false
+      required:
+      - eligible
+      properties:
+        eligible:
+          type: boolean

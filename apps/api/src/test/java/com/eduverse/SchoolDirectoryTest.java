@@ -2470,7 +2470,7 @@ class SchoolDirectoryTest {
         try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
             var sql=c.createStatement()) {
             sql.execute("""
-                insert into role_permission values ('%1$s','%2$s','transport.routes.manage');
+                insert into role_permission values ('%1$s','%2$s','transport.routes.manage'),('%1$s','%2$s','transport.assignments.manage');
                 insert into school_module_setting(school_id,module_key,enabled,revision) values ('%1$s','transport',true,1);
                 insert into school_membership(school_id,subject) values ('%1$s','transport-route-reader');
                 insert into school_role(school_id,id,label) values ('%1$s','%3$s','Synthetic Transport Reader');
@@ -2514,6 +2514,7 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$.stops[0].coordinates").doesNotExist());
             mvc.perform(post(stops).with(manager).contentType(MediaType.APPLICATION_JSON).content(stop.replace(":0}",":3}")))
                 .andExpect(status().isConflict());
+            verifyTransportScope(school,route,exact,manager,reader);
             mvc.perform(put(publication).with(manager).contentType(MediaType.APPLICATION_JSON)
                 .content(release.replace("PUBLISHED","ARCHIVED").replace(":0}",":3}"))).andExpect(status().isOk());
             mvc.perform(get(path).with(reader)).andExpect(status().isNotFound());
@@ -2522,9 +2523,70 @@ class SchoolDirectoryTest {
             try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
                 var sql=c.createStatement()) {
                 sql.execute("delete from school_module_setting where school_id='"+B+"' and module_key='transport'");
-                sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission='transport.routes.manage'");
+                sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission in ('transport.routes.manage','transport.assignments.manage')");
             }
         }
+    }
+
+    private void verifyTransportScope(String transport,String route,String stop,
+       org.springframework.test.web.servlet.request.RequestPostProcessor manager,
+       org.springframework.test.web.servlet.request.RequestPostProcessor reader) throws Exception {
+        var self=jwt().jwt(j->j.subject("transport-verified-learner"));
+        var guardian=jwt().jwt(j->j.subject("transport-linked-guardian"));
+        String root=transport.substring(0,transport.lastIndexOf("/transport"));
+        UUID year=UUID.randomUUID(), cls=UUID.randomUUID(), student=UUID.randomUUID(), unplaced=UUID.randomUUID();
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("""
+                insert into school_membership(school_id,subject) values ('%1$s','transport-verified-learner'),('%1$s','transport-linked-guardian');
+                insert into academic_year(school_id,id,label,starts_on,ends_on) values ('%1$s','%2$s','Synthetic transport year',current_date-5,current_date+90);
+                insert into academic_class(school_id,year_id,id,label,section) values ('%1$s','%2$s','%3$s','Synthetic transport cohort','A');
+                insert into student(school_id,id,student_number,display_name) values
+                  ('%1$s','%4$s','ZZ-TRANSPORT-LEARNER','Synthetic Transport Learner'), ('%1$s','%5$s','ZZ-TRANSPORT-UNPLACED','Unplaced Learner');
+                insert into student_placement(school_id,year_id,student_id,class_id) values ('%1$s','%2$s','%4$s','%3$s');
+                insert into student_account(school_id,student_id,subject) values ('%1$s','%4$s','transport-verified-learner');
+                insert into guardian_relationship(school_id,student_id,subject) values ('%1$s','%4$s','transport-linked-guardian');
+                """.formatted(B,year,cls,student,unplaced));
+        }
+        String staff=transport+"/students/"+student+"/assignment";
+        String child=root+"/my-transport/children/"+student+"/assignment", mine=root+"/my-transport/assignment";
+        String body="""
+            {"routeId":"%s","stopId":"%s"}
+            """.formatted(route,stop);
+        mvc.perform(get(root+"/my-transport/capabilities").with(self)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.enabled").value(true));
+        mvc.perform(get(transport+"/assignment-capabilities").with(manager)).andExpect(status().isOk());
+        String options=transport+"/assignment-route-options";
+        mvc.perform(get(options).with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(route))
+            .andExpect(jsonPath("$[0].revision").doesNotExist());
+        mvc.perform(get(options).with(reader)).andExpect(status().isForbidden());
+        mvc.perform(get(options+"/"+route+"/stops").with(manager)).andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].id").value(stop));
+        mvc.perform(get(transport+"/students/"+student+"/assignment-options").with(manager)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.eligible").value(true));
+        mvc.perform(get(transport+"/students/"+unplaced+"/assignment-options").with(manager)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.eligible").value(false));
+        mvc.perform(get(staff).with(reader)).andExpect(status().isForbidden());
+        mvc.perform(get(mine).with(self)).andExpect(status().isNotFound());
+        mvc.perform(post(staff.replace(student.toString(),unplaced.toString())).with(manager).contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isNotFound());
+        mvc.perform(post(staff).with(manager).contentType(MediaType.APPLICATION_JSON).content(body.replace(stop,UUID.randomUUID().toString())))
+            .andExpect(status().isNotFound());
+        String assignment=id(mvc.perform(post(staff).with(manager).contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isCreated()).andExpect(jsonPath("$.active").value(true)).andReturn().getResponse().getContentAsString());
+        mvc.perform(post(staff).with(manager).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isConflict());
+        mvc.perform(get(mine).with(self)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.pickup").value("08:05")).andExpect(jsonPath("$.studentId").doesNotExist())
+            .andExpect(jsonPath("$.stopId").doesNotExist()).andExpect(jsonPath("$.routeId").doesNotExist());
+        mvc.perform(get(child).with(guardian)).andExpect(status().isOk()).andExpect(jsonPath("$.stopLabel").value("Synthetic Stop"));
+        mvc.perform(get(mine).with(guardian)).andExpect(status().isNotFound());
+        mvc.perform(get(child.replace(student.toString(),unplaced.toString())).with(guardian)).andExpect(status().isNotFound());
+        mvc.perform(put(transport+"/routes/"+route+"/publication").with(manager).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"state\":\"ARCHIVED\",\"expectedRevision\":3}")).andExpect(status().isConflict());
+        mvc.perform(put(staff+"/"+assignment+"/revoke").with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.active").value(false));
+        mvc.perform(put(staff+"/"+assignment+"/revoke").with(manager)).andExpect(status().isOk()).andExpect(jsonPath("$.active").value(false));
+        mvc.perform(get(mine).with(self)).andExpect(status().isNotFound());
+        mvc.perform(get(child).with(guardian)).andExpect(status().isNotFound());
     }
 
     @Test
