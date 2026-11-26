@@ -1,0 +1,57 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound, redirect } from 'next/navigation';
+import { ApiError, memberships } from '../../../../../lib/api';
+import { sessionToken } from '../../../../../lib/auth';
+import { cursorSchema, schoolIdSchema } from '../../../../../lib/contracts';
+import { studentRecord } from '../../../../../lib/student-record-api';
+import { STUDENT_READ, STUDENT_UPDATE } from '../../../../../lib/student-record-contracts';
+import { EduverseMark } from '../../../../mark';
+import { StudentNameForm } from './form';
+
+export const metadata: Metadata = { title: 'Student record', robots: { index: false, follow: false } };
+
+export default async function StudentProfile({ params, searchParams }: {
+  params: Promise<{ schoolId: string; studentId: string }>;
+  searchParams: Promise<{ from?: string }>;
+}) {
+  const path = await params;
+  const schoolId = schoolIdSchema.safeParse(path.schoolId);
+  const studentId = schoolIdSchema.safeParse(path.studentId);
+  const from = cursorSchema.safeParse((await searchParams).from ?? '');
+  if (!schoolId.success || !studentId.success || !from.success) notFound();
+  const token = await sessionToken();
+  if (!token) redirect('/workspace');
+  const { school, record } = await (async () => {
+    try {
+      const school = (await memberships(token)).find(({ id }) => id === schoolId.data);
+      if (!school?.permissions.includes(STUDENT_READ)) notFound();
+      return { school, record: await studentRecord(token, schoolId.data, studentId.data) };
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) redirect('/workspace');
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) notFound();
+      throw error;
+    }
+  })();
+  const directoryPath = '/workspace/' + school.id + (from.data ? '?' + new URLSearchParams({ after: from.data }) : '');
+
+  return <div className="page-shell">
+    <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
+      <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
+    <main id="content" className="workspace-main">
+      <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link>
+        <span aria-hidden="true">/</span><Link href={directoryPath}>Student directory</Link>
+      </nav>
+      <p className="eyebrow">{school.displayName} · Student record</p><h1>{record.displayName}</h1>
+      <div className="academic-layout">
+        <section className="panel" aria-labelledby="student-identity">
+          <h2 id="student-identity">Student identity</h2>
+          <dl><dt className="hint">Student number</dt><dd>{record.studentNumber}</dd></dl>
+          {!school.permissions.includes(STUDENT_UPDATE) && <p className="hint">Your account can view this record but cannot edit it.</p>}
+        </section>
+        {school.permissions.includes(STUDENT_UPDATE) &&
+          <StudentNameForm key={record.id} schoolId={school.id} record={record} />}
+      </div>
+    </main>
+  </div>;
+}

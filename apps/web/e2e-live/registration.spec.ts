@@ -31,6 +31,15 @@ test('a synthetic registrar signs in through Keycloak and creates a tenant-scope
   await expect(page.getByRole('status').filter({ hasText: 'Student record created' })).toBeVisible();
   await expect(page.getByRole('cell', { name: number })).toBeVisible();
   if (process.env.EDUVERSE_SMOKE_ACADEMICS === '1') {
+    const student = page.getByRole('row').filter({hasText: number});
+    await student.getByRole('link', {name: 'Synthetic Smoke Learner'}).click();
+    const displayName = page.getByLabel('Student display name', {exact: true});
+    await expect(displayName).toBeEnabled();
+    await displayName.fill('Synthetic Renamed Learner');
+    await page.getByRole('button', {name: 'Save display name'}).click();
+    await expect(page.getByRole('status').filter({hasText: 'Display name saved'})).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole('heading', {name: 'Synthetic Renamed Learner'})).toBeVisible();
     const year = 'Live QA ' + crypto.randomUUID().slice(0, 8);
     await page.goto('/workspace/' + cedar + '/academics');
     await page.getByLabel('Year name').fill(year);
@@ -44,7 +53,7 @@ test('a synthetic registrar signs in through Keycloak and creates a tenant-scope
     await page.getByRole('button', {name: 'Create class'}).click();
     await expect(page.getByRole('status').filter({hasText: 'Class created'})).toBeVisible();
     await page.getByRole('link', {name: 'View roster for Synthetic Cohort section A'}).click();
-    await page.getByLabel('Student', {exact: true}).selectOption({label: number + ' · Synthetic Smoke Learner'});
+    await page.getByLabel('Student', {exact: true}).selectOption({label: number + ' · Synthetic Renamed Learner'});
     await page.getByRole('button', {name: 'Confirm placement'}).click();
     await expect(page.getByRole('status').filter({hasText: 'Student placed in this class'})).toBeVisible();
     await page.reload();
@@ -53,10 +62,24 @@ test('a synthetic registrar signs in through Keycloak and creates a tenant-scope
     await page.getByLabel('Attendance date', {exact: true}).fill('2025-02-12');
     await page.getByRole('button', {name: 'View attendance'}).click();
     await expect(page.getByText('Not marked', {exact: true})).toBeVisible();
-    await page.getByLabel('Attendance status for Synthetic Smoke Learner (' + number + ')').selectOption('PRESENT');
+    await page.getByLabel('Attendance status for Synthetic Renamed Learner (' + number + ')').selectOption('PRESENT');
     await page.getByRole('button', {name: 'Save mark'}).click();
     await expect(page.getByRole('status').filter({hasText: 'Attendance saved'})).toBeVisible();
     await page.reload();
+    await expect(page.locator('.attendance-status').filter({hasText: /^Present$/})).toBeVisible();
+    const attendanceUrl = page.url();
+    const modulesUrl = '/workspace/' + cedar + '/modules';
+    expect((await page.goto('/workspace/' + willow + '/modules'))?.status()).toBe(404);
+    await page.goto(modulesUrl);
+    await page.getByLabel('Attendance status', {exact: true}).selectOption('false');
+    await page.getByRole('button', {name: 'Save attendance settings'}).click();
+    await expect(page.getByRole('status').filter({hasText: 'Module settings saved'})).toBeVisible();
+    expect((await page.goto(attendanceUrl))?.status()).toBe(404);
+    await page.goto(modulesUrl);
+    await page.getByLabel('Attendance status', {exact: true}).selectOption('true');
+    await page.getByRole('button', {name: 'Save attendance settings'}).click();
+    await expect(page.getByRole('status').filter({hasText: 'Module settings saved'})).toBeVisible();
+    await page.goto(attendanceUrl);
     await expect(page.locator('.attendance-status').filter({hasText: /^Present$/})).toBeVisible();
   }
   const invitePassword = process.env.EDUVERSE_SMOKE_INVITE_PASSWORD;

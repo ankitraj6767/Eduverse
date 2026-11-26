@@ -41,6 +41,7 @@ export default async function Directory({ params, searchParams }: {
       {[BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, ACADEMICS_READ, ACADEMICS_MANAGE].some((permission) => school.permissions.includes(permission)) && <nav className="workspace-tools" aria-label="Workspace tools">
         {[ACADEMICS_READ, ACADEMICS_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/academics'}>Academic setup <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(BRAND_PERMISSION) && <Link className="button secondary" href={base + '/branding'}>Branding settings <span aria-hidden="true">→</span></Link>}
+        {school.permissions.includes('schools.modules.manage') && <Link className="button secondary" href={base + '/modules'}>School modules <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(ROLE_MANAGE_PERMISSION) && <Link className="button secondary" href={base + '/invitations'}>School invitations <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(ROLE_MANAGE_PERMISSION) && <Link className="button secondary" href={base + '/roles'}>School roles <span aria-hidden="true">→</span></Link>}
       </nav>}
@@ -48,7 +49,8 @@ export default async function Directory({ params, searchParams }: {
       {!currentRows ? <section className="panel"><h2>Directory access isn’t enabled for your account</h2><p>Contact your school administrator if you need access.</p></section>
         : <section className="panel directory-panel" aria-label="Students">
           {currentRows.length ? <div className="table-scroll" role="region" aria-label="Student records table" tabIndex={0}><table><thead><tr><th scope="col">Student number</th><th scope="col">Name</th></tr></thead>
-            <tbody>{currentRows.map((student) => <tr key={student.id}><td>{student.studentNumber}</td><td>{student.displayName}</td></tr>)}</tbody></table></div>
+            <tbody>{currentRows.map((student) => <tr key={student.id}><td>{student.studentNumber}</td><td><Link className="text-link" prefetch={false}
+              href={base + '/students/' + student.id + (cursor.data ? '?' + new URLSearchParams({ from: cursor.data }) : '')}>{student.displayName}</Link></td></tr>)}</tbody></table></div>
             : <div className="empty"><h2>No student records on this page</h2><p>{cursor.data ? 'Return to the first page to see more results.' : 'Student records will appear here after they are added.'}</p></div>}
           {(cursor.data || nextCursor) && <nav className="pagination" aria-label="Directory pages">
             {cursor.data && <Link className="button secondary" href={base}>First page</Link>}

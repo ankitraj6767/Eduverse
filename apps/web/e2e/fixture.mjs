@@ -36,6 +36,9 @@ const codes = new Map();
 const { publicKey, privateKey } = await generateKeyPair('RS256');
 const jwk = { ...await exportJWK(publicKey), kid: 'fixture-key', alg: 'RS256', use: 'sig' };
 const students = new Map([['CASE-1', { id: 'f4140406-c255-4030-832e-9e09760a5dbc', studentNumber: 'CASE-1', displayName: 'Synthetic Learner' }]]);
+const schoolProfile = { id: '2549d821-b379-45b5-8185-b5037e7d7b74', studentNumber: 'PROFILE-1', displayName: 'Synthetic Profile Learner', revision: 0 };
+const mapleProfile = { id: 'f3b262be-254c-47b0-a8a1-955d63ad944c', studentNumber: 'MAPLE-1', displayName: 'Maple Learner', revision: 0 };
+students.set(schoolProfile.studentNumber, schoolProfile);
 for (let index = 1; index <= 24; index++) {
   const studentNumber = 'PAGE-' + String(index).padStart(2, '0');
   const id = crypto.randomUUID();
@@ -100,7 +103,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname.startsWith('/api/v1/public/schools/')) return json(404, {});
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['students.read','students.create','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['students.read','students.create','students.update','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', 'academics.read', management] },
   ]);
@@ -238,6 +241,22 @@ const requestHandler = async (request, response) => {
     if (typeof publicEnabled !== 'boolean' || !displayName || !/^#[0-9a-f]{6}$/i.test(brandColor)) return json(400, {});
     orchard = { slug: orchard.slug, displayName, brandColor, timezone, locale, publicEnabled, brandRevision: orchard.brandRevision + 1 };
     return json(200, orchard);
+  }
+  const profilePath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/students\/([0-9a-f-]+)$/);
+  if (profilePath) {
+    const [, tenant, id] = profilePath;
+    if (tenant !== school && tenant !== limited) return json(403, {});
+    const row = tenant === school ? [...students.values()].find((item) => item.id === id) : mapleProfile.id === id ? mapleProfile : undefined;
+    if (!row) return json(404, {});
+    if (request.method === 'GET') return json(200, { revision: 0, ...row });
+    if (request.method !== 'PUT') return json(405, {});
+    if (tenant !== school) return json(403, {});
+    const { displayName, expectedRevision } = JSON.parse(await read(request));
+    if (typeof displayName !== 'string' || !displayName.trim() || displayName.length > 160) return json(400, {});
+    if (expectedRevision !== (row.revision ?? 0)) return json(409, {});
+    const updated = { id: row.id, studentNumber: row.studentNumber, displayName: displayName.trim(), revision: expectedRevision + 1 };
+    students.set(updated.studentNumber, updated);
+    return json(200, updated);
   }
   if (path.pathname === '/api/v1/schools/' + foreign + '/students') return json(403, {});
   if (path.pathname === '/api/v1/schools/' + school + '/students') {

@@ -1,6 +1,6 @@
 # Known limitations
 
-Eduverse is under development and is not deployed. The current implementation supports published school branding, protected role management for existing members, a student directory, initial class placement and audited web attendance and mobile attendance viewing.
+Eduverse is under development and is not deployed. The current implementation supports published school branding, protected role management for existing members, a student directory with name edits, per-school attendance settings, initial class placement and audited web attendance and mobile attendance viewing.
 
 School membership invitations can be issued and redeemed on the web but do not send email or create identity provider accounts. Classroom-specific staff permissions, guardians and admissions are not yet available. Transfers, academic rollover, file storage, email, payments, push notifications, secure offline sync, reporting and operational integrations are not enabled. Mobile sign-in is debug-only pending verified HTTPS callbacks, device integration tests and release signing.
 

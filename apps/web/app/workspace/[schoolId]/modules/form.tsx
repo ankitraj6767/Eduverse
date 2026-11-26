@@ -1,0 +1,34 @@
+'use client';
+
+import { useActionState, useEffect, useState } from 'react';
+import type { ModuleSetting } from '../../../../lib/school-modules';
+import { changeModule, type ModuleState } from './actions';
+
+export function ModuleForm({ school, module, label }: {school: string; module: ModuleSetting; label: string}) {
+  const [state, act, sending] = useActionState<ModuleState, FormData>(
+    (previous, form) => changeModule(school, module.key, previous, form), {kind: 'idle'},
+  );
+  const [ready, setReady] = useState(false);
+  useEffect(() => setReady(true), []);
+  const saved = state.setting && state.setting.revision > module.revision ? state.setting : module;
+  const current = saved.enabled ? 'true' : 'false';
+  return <section className="panel" aria-labelledby={'title-' + module.key}>
+    <h2 id={'title-' + module.key}>{label}</h2>
+    <p className="hint">Turning a module off blocks access for this school. Existing records are kept.</p>
+    <form action={act} className="academic-form">
+      <input type="hidden" name="revision" value={saved.revision} />
+      <fieldset className="academic-fields" disabled={!ready || sending || state.kind === 'conflict'} aria-label={label + ' options'}>
+        <div><label htmlFor={'config-' + module.key}>{label} status</label>
+          <select key={saved.revision} id={'config-' + module.key} name="enabled" defaultValue={current}>
+            <option value="true">Enabled</option><option value="false">Disabled</option>
+          </select></div>
+      </fieldset>
+      <button type="submit" disabled={!ready || sending || state.kind === 'conflict'} className="button">
+        {sending ? 'Saving…' : 'Save ' + label.toLowerCase() + ' settings'}
+      </button>
+      {state.message && <p className={state.kind === 'success' ? 'success' : 'alert'}
+        role={state.kind === 'success' ? 'status' : 'alert'}>{state.message}</p>}
+      {state.kind === 'conflict' && <button type="button" className="button secondary" onClick={() => window.location.reload()}>Reload settings</button>}
+    </form>
+  </section>;
+}
