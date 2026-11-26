@@ -19,6 +19,7 @@ class _SchoolTools extends StatelessWidget {
     required this.library,
     required this.learning,
     required this.transport,
+    required this.notices,
   });
   final SchoolMembership school;
   final VoidCallback students;
@@ -37,6 +38,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback library;
   final VoidCallback learning;
   final VoidCallback transport;
+  final VoidCallback notices;
 
   @override
   Widget build(BuildContext context) {
@@ -70,6 +72,7 @@ class _SchoolTools extends StatelessWidget {
         allowed: true,
         open: children,
       ),
+
       if (school.canReadAdmissions)
         _tool(
           icon: Icons.assignment_outlined,
@@ -87,6 +90,13 @@ class _SchoolTools extends StatelessWidget {
           allowed: true,
           open: fees,
         ),
+      _tool(
+        icon: Icons.campaign_outlined,
+        label: 'School notices',
+        description: 'Read published school and current class announcements.',
+        allowed: true,
+        open: notices,
+      ),
       _tool(
         icon: Icons.edit_note_outlined,
         label: 'My homework',

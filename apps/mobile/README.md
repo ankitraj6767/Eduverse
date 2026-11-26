@@ -369,6 +369,16 @@ shown, with the school’s time zone label. No maps, live location, vehicle
 telemetry, arrival predictions, other stops or identifier displays. Leaving,
 losing access or locking the workspace clears stale results.
 
+### Published school notices
+
+**School notices** is an optional private V50 view. It checks the school’s
+module availability and active membership before entry and every page.
+School-wide notices are available to members without requiring a student
+link. The API decides which current-class notices a verified learner or
+explicitly selected linked child may see. Notices are read-only, with
+plain text and no active links, push, SMS, email, or outbound actions.
+Leaving or locking the workspace clears the selection and cancels reads.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

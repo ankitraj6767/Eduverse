@@ -1,0 +1,478 @@
+import 'dart:async';
+import 'dart:ui' show Size;
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable;
+
+import 'my_children_test.dart'
+    show
+        activeMember,
+        child,
+        childrenPath,
+        fullPage,
+        membershipPath,
+        otherMember;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _root = '/api/v1/schools/$schoolId/my-announcements';
+const _cap = '$_root/capabilities';
+const _student = '/api/v1/schools/$schoolId/my-student';
+const _body = 'Read this notice.\n<b>Plain text</b> https://example.invalid/';
+String _linked(int n) => '$_root/children/${child(n)['studentId']}';
+
+Map<String, Object?> _notice(int n, {bool classOnly = false}) => {
+  'cursor': '4880eab4-4885-4970-b889-${n.toString().padLeft(12, '0')}',
+  'title': 'Synthetic notice $n',
+  'body': _body,
+  'audience': classOnly ? 'CLASS' : 'SCHOOL',
+  'publishedAt': '2028-02-29T12:34:56+05:30',
+};
+
+(int, Object?) _standard(RequestOptions r) => switch (r.path) {
+  membershipPath => (200, [activeMember]),
+  _cap => (200, {'enabled': true}),
+  _student => (200, {'displayName': 'Verified student'}),
+  _root => (200, [_notice(1)]),
+  childrenPath => (200, [child(1), child(2)]),
+  _ when r.path == _linked(1) => (200, [_notice(4, classOnly: true)]),
+  _ => (404, null),
+};
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(activeMember);
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn() async {
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<void> tapList(
+    WidgetTester tester,
+    String label, {
+    bool settle = true,
+  }) async {
+    final target = find.text(label).hitTestable();
+    await tester.scrollUntilVisible(
+      target,
+      140,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(target);
+    if (settle) await tester.pumpAndSettle();
+  }
+
+  Future<void> open(WidgetTester tester, DirectoryAdapter adapter) async {
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    await tapList(tester, 'School notices');
+  }
+
+  test(
+    'school-wide pages use active member capability, not a student or guardian requirement',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _root
+            ? (
+                200,
+                r.queryParameters['after'] == null
+                    ? List.generate(50, (i) => _notice(i + 1))
+                    : [_notice(51)],
+              )
+            : _standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.announcementsAccess(school);
+      final first = await directory.memberAnnouncements(school, access);
+      final last = await directory.memberAnnouncements(
+        school,
+        access,
+        after: first.next,
+      );
+      expect(
+        last.notices.single.publishedAt.toUtc(),
+        DateTime.utc(2028, 2, 29, 7, 4, 56),
+      );
+      expect(last.notices.single.audience, NoticeAudience.school);
+      expect(last.next, isNull);
+      expect(adapter.requests.map((r) => r.path), [
+        _cap,
+        _cap,
+        _root,
+        _cap,
+        _root,
+      ]);
+      expect(
+        adapter.requests.every((r) => r.method == 'GET' && !r.followRedirects),
+        isTrue,
+      );
+      expect(adapter.requests.last.headers['Cache-Control'], 'no-store');
+      expect(adapter.requests.last.queryParameters, {
+        'limit': 50,
+        'after': _notice(50)['cursor'],
+      });
+    },
+  );
+
+  test(
+    'own class notices require the current account link before delivery',
+    () async {
+      var revoked = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _root => (200, [_notice(1), _notice(2, classOnly: true)]),
+          _student when revoked => (404, null),
+          _ => _standard(r),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.announcementsAccess(school);
+      final result = await directory.memberAnnouncements(school, access);
+      expect(result.notices.map((row) => row.audience), [
+        NoticeAudience.school,
+        NoticeAudience.schoolClass,
+      ]);
+      revoked = true;
+      await expectLater(
+        directory.memberAnnouncements(school, access),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests.map((r) => r.path), [
+        _cap,
+        _cap,
+        _root,
+        _student,
+        _cap,
+        _root,
+        _student,
+      ]);
+    },
+  );
+
+  test(
+    'guardian child from exact second page is reverified per page; lost link skips notice request',
+    () async {
+      var revoked = false;
+      final path = _linked(51);
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          childrenPath when r.queryParameters['after'] == null => (
+            200,
+            fullPage(),
+          ),
+          childrenPath => (200, revoked ? [child(52)] : [child(51)]),
+          _ when r.path == path => (
+            200,
+            List.generate(50, (i) => _notice(i + 1, classOnly: true)),
+          ),
+          _ => _standard(r),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.announcementsAccess(school);
+      final first = await directory.announcementChildren(school, access);
+      final next = await directory.announcementChildren(
+        school,
+        access,
+        after: first.next,
+      );
+      final chosen = next.children.single;
+      final result = await directory.memberAnnouncements(
+        school,
+        access,
+        child: chosen,
+      );
+      expect(result.verifiedChildName, 'Linked child 51');
+      revoked = true;
+      await expectLater(
+        directory.memberAnnouncements(
+          school,
+          access,
+          child: chosen,
+          after: result.next,
+        ),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests.where((r) => r.path == path), hasLength(1));
+      expect(
+        adapter.requests.last.queryParameters['after'],
+        child(50)['studentId'],
+      );
+      expect(
+        adapter.requests.where((r) => r.path == _student || r.path == _root),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'changed child, school, directory, privacy epoch or module fail closed',
+    () async {
+      var disabled = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _cap when disabled => (200, {'enabled': false}),
+          _ when r.path == _linked(1) => (
+            200,
+            List.generate(50, (i) => _notice(i + 1)),
+          ),
+          _ => _standard(r),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.announcementsAccess(school);
+      final children = (await directory.announcementChildren(
+        school,
+        access,
+      )).children;
+      final page = await directory.memberAnnouncements(
+        school,
+        access,
+        child: children.first,
+      );
+      final count = adapter.requests.length;
+      final deny = failure(DirectoryFailureKind.forbidden);
+      await expectLater(
+        directory.memberAnnouncements(school, access, after: page.next),
+        deny,
+      );
+      await expectLater(
+        directory.memberAnnouncements(
+          school,
+          access,
+          child: children.last,
+          after: page.next,
+        ),
+        deny,
+      );
+      await expectLater(
+        directory.memberAnnouncements(
+          SchoolMembership.fromJson(otherMember),
+          access,
+          child: children.first,
+        ),
+        deny,
+      );
+      await expectLater(
+        SchoolDirectory(
+          dio,
+          session,
+        ).memberAnnouncements(school, access, child: children.first),
+        deny,
+      );
+      expect(adapter.requests.length, count);
+      disabled = true;
+      await expectLater(
+        directory.memberAnnouncements(school, access, child: children.first),
+        deny,
+      );
+      expect(adapter.requests.last.path, _cap);
+      session.suspendProtectedReads();
+      await expectLater(
+        directory.memberAnnouncements(school, access, child: children.first),
+        deny,
+      );
+      expect(adapter.requests.length, count + 1);
+    },
+  );
+
+  test(
+    'malformed chronology, nonpublished rows and invalid audience/IDs fail closed',
+    () async {
+      dio.httpClientAdapter = DirectoryAdapter(_standard);
+      await signIn();
+      final access = await directory.announcementsAccess(school);
+      for (final result in [
+        [_notice(1), _notice(1)],
+        [_notice(2), _notice(1)],
+        [
+          {..._notice(1), 'publishedAt': '2027-02-29T12:34:56Z'},
+        ],
+        [
+          {..._notice(1), 'publishedAt': '2028-02-29'},
+        ],
+        [
+          {..._notice(1), 'cursor': 'not-a-uuid'},
+        ],
+        [
+          {..._notice(1), 'body': 'Broken\u0000'},
+        ],
+        [
+          {..._notice(1), 'audience': 'STAFF'},
+        ],
+        [
+          {..._notice(1), 'state': 'WITHDRAWN'},
+        ],
+      ]) {
+        dio.httpClientAdapter = DirectoryAdapter(
+          (r) => r.path == _root ? (200, result) : _standard(r),
+        );
+        await expectLater(
+          directory.memberAnnouncements(school, access),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+    },
+  );
+
+  testWidgets('default-off module shows no chooser or private data', (
+    tester,
+  ) async {
+    final adapter = DirectoryAdapter(
+      (r) => r.path == _cap ? (200, {'enabled': false}) : _standard(r),
+    );
+    await open(tester, adapter);
+    expect(find.text('Access no longer available'), findsOneWidget);
+    expect(find.text('Notices for my account'), findsNothing);
+    expect(find.text('Notices for a linked child'), findsNothing);
+    expect(adapter.requests.map((r) => r.path), [membershipPath, _cap]);
+  });
+
+  testWidgets(
+    'guardian explicitly chooses a child; notice body is plain text under narrow enlarged layout',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 680);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _linked(1)
+            ? (
+                200,
+                [
+                  {
+                    ..._notice(4, classOnly: true),
+                    'studentId': child(1)['studentId'],
+                    'staffNote': 'Secret staff notice',
+                  },
+                ],
+              )
+            : _standard(r),
+      );
+      await open(tester, adapter);
+      await tapList(tester, 'Notices for a linked child');
+      expect(find.text('Choose a linked child'), findsOneWidget);
+      expect(
+        adapter.requests.where((r) => r.path.startsWith('$_root/children')),
+        isEmpty,
+      );
+      await tapList(tester, 'Linked child 1');
+      expect(find.textContaining('Current class'), findsOneWidget);
+      expect(find.text(_body), findsNothing);
+      await tapList(tester, 'Synthetic notice 4');
+      await tester.scrollUntilVisible(find.text(_body).hitTestable(), 100);
+      expect(find.text(_body), findsOneWidget);
+      expect(find.text(child(1)['studentId']!), findsNothing);
+      expect(find.text('Secret staff notice'), findsNothing);
+      expect(find.text('Publish'), findsNothing);
+      expect(
+        adapter.requests
+            .where((r) => r.path.startsWith('$_root/children'))
+            .map((r) => r.path),
+        [_linked(1)],
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'withdrawal replaces previously visible contents; capability loss hides empty result too',
+    (tester) async {
+      var mode = 0;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _root when mode == 1 => (200, []),
+          _cap when mode == 2 => (403, null),
+          _ => _standard(r),
+        },
+      );
+      await open(tester, adapter);
+      await tapList(tester, 'Notices for my account');
+      await tapList(tester, 'Synthetic notice 1');
+      expect(find.text(_body), findsOneWidget);
+      mode = 1;
+      await tapList(tester, 'Refresh notices');
+      expect(
+        find.text('No published notices are available for this account.'),
+        findsOneWidget,
+      );
+      expect(find.text(_body), findsNothing);
+      mode = 2;
+      await tapList(tester, 'Refresh notices');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(
+        find.text('No published notices are available for this account.'),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'app lock cancels outstanding exact child notices without later display or retry',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _linked(1) ? pending.future : _standard(r),
+      );
+      await open(tester, adapter);
+      await tapList(tester, 'Notices for a linked child');
+      await tapList(tester, 'Linked child 1', settle: false);
+      await tester.pump();
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      final late = adapter.requests.last;
+      expect(late.path, _linked(1));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(late.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, [_notice(4, classOnly: true)]));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic notice 4'), findsNothing);
+      expect(find.text('Linked child 1'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _linked(1)), hasLength(1));
+    },
+  );
+}

@@ -20,6 +20,7 @@ part 'family_invoices_view.dart';
 part 'family_recorded_fees_view.dart';
 part 'fee_plans_view.dart';
 part 'guardian_exam_results_view.dart';
+part 'member_announcements_view.dart';
 part 'member_learning_progress_view.dart';
 part 'member_learning_view.dart';
 part 'member_library_loans_view.dart';
@@ -54,6 +55,7 @@ enum _WorkspaceArea {
   library,
   learning,
   transport,
+  notices,
 }
 
 class WorkspaceScreen extends ConsumerWidget {
@@ -153,6 +155,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   PublishedLearningCourse? _learningCourse;
   ({MemberTransportAccess access, bool guardian})? _transportAudience;
   TransportChild? _transportChild;
+  ({MemberAnnouncementsAccess access, bool guardian})? _noticeAudience;
+  AnnouncementChild? _noticeChild;
   final _memberLibrary = GlobalKey<_MemberLibraryViewState>();
   final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
   bool _showInvite = false;
@@ -220,6 +224,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _load();
       } else if (_familyAttendance.currentState?._returnToRange() ?? false) {
         return;
+      } else if (_noticeChild != null) {
+        _noticeChild = null;
+      } else if (_noticeAudience != null) {
+        _noticeAudience = null;
       } else if (_transportChild != null) {
         _transportChild = null;
       } else if (_transportAudience != null) {
@@ -402,6 +410,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.library => _libraryPage(school),
                 _WorkspaceArea.learning => _learningPage(school),
                 _WorkspaceArea.transport => _transportPage(school),
+                _WorkspaceArea.notices => _noticesPage(school),
                 null => _SchoolTools(
                   school: school,
                   students: () =>
@@ -428,6 +437,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   linkedAttendance: () =>
                       setState(() => _area = _WorkspaceArea.linkedAttendance),
                   library: () => setState(() => _area = _WorkspaceArea.library),
+                  notices: () => setState(() => _area = _WorkspaceArea.notices),
                   transport: () =>
                       setState(() => _area = _WorkspaceArea.transport),
                   learning: () =>
@@ -437,6 +447,35 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 ),
               },
       ),
+    );
+  }
+
+  Widget _noticesPage(SchoolMembership school) {
+    final audience = _noticeAudience;
+    final child = _noticeChild;
+    final runtime = widget.runtime;
+    if (audience == null) {
+      return _AnnouncementsEntryView(
+        school: school,
+        runtime: runtime,
+        open: (access, {required guardian}) => setState(
+          () => _noticeAudience = (access: access, guardian: guardian),
+        ),
+      );
+    }
+    if (audience.guardian && child == null) {
+      return _AnnouncementChildrenView(
+        school: school,
+        runtime: runtime,
+        access: audience.access,
+        select: (child) => setState(() => _noticeChild = child),
+      );
+    }
+    return _MemberAnnouncementsView(
+      school: school,
+      runtime: runtime,
+      access: audience.access,
+      child: child,
     );
   }
 
