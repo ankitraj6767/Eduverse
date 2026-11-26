@@ -293,7 +293,7 @@ paths:
     get:
       operationId: listClassAttendance
       security: [{bearerAuth: []}]
-      description: Requires attendance.read. Returns marked students only, ordered by student ID.
+      description: Requires attendance.read or the caller’s active assignment to this class. Returns marked students only, ordered by student ID.
       parameters:
         - {in: query, name: after, schema: {type: string, format: uuid}}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
@@ -317,7 +317,7 @@ paths:
     put:
       operationId: markClassAttendance
       security: [{bearerAuth: []}]
-      description: Requires attendance.manage. Only rostered students can be marked. Future dates use the school time zone.
+      description: Requires attendance.manage or a class assignment that grants marking. Only rostered students can be marked. Future dates use the school time zone.
       requestBody:
         required: true
         content:
@@ -434,7 +434,7 @@ paths:
     get:
       operationId: listClassAttendanceRoster
       security: [{bearerAuth: []}]
-      description: Requires attendance.read and students.read. Includes unmarked roster members, ordered by student number.
+      description: Requires attendance.read plus students.read, or the caller’s active assignment to this class. Includes unmarked roster members, ordered by student number.
       parameters:
         - {in: query, name: after, schema: {type: string, maxLength: 40}}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
@@ -446,7 +446,7 @@ paths:
               schema: {type: array, items: {$ref: '#/components/schemas/AttendanceRosterRow'}}
         '400': {description: Date not within the academic year or invalid input}
         '401': {description: Authentication required}
-        '403': {description: Both attendance and student read permissions required}
+        '403': {description: Neither school-wide permission nor class access was granted}
         '404': {description: Class not found in this academic year}
   /api/v1/schools/{school}/students/{student}:
     parameters:
@@ -534,6 +534,65 @@ paths:
         '403': {description: Module management permission required}
         '404': {description: Optional module not available}
         '409': {description: Stale revision. Reload before retrying}
+  /api/v1/schools/{school}/my-classes:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listMyAssignedClasses
+      security: [{bearerAuth: []}]
+      description: Lists only the authenticated active member’s class staff assignments.
+      responses:
+        '200':
+          description: Up to 400 assigned classes, ordered by most recent academic year
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/AssignedClass'}}
+        '401': {description: Authentication required}
+        '403': {description: Active school membership required}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/staff:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: assignClassStaff
+      security: [{bearerAuth: []}]
+      description: Requires class staff management plus school-level academic, student and attendance access. Marking can be granted only by an actor who can mark attendance.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subject, canMarkAttendance]
+              properties:
+                subject: {type: string, minLength: 1, maxLength: 255}
+                canMarkAttendance: {type: boolean}
+      responses:
+        '204': {description: Existing active member has this single class assignment}
+        '400': {description: Invalid request}
+        '401': {description: Authentication required}
+        '403': {description: Missing required permissions}
+        '404': {description: Member or class was not found in this school}
+    delete:
+      operationId: revokeClassStaff
+      security: [{bearerAuth: []}]
+      description: Requires academics.class-staff.manage and academics.manage. Revocation preserves class records.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subject]
+              properties:
+                subject: {type: string, minLength: 1, maxLength: 255}
+      responses:
+        '204': {description: Class assignment removed or already absent}
+        '400': {description: Invalid request}
+        '401': {description: Authentication required}
+        '403': {description: Missing required permissions}
+        '404': {description: Class not found in this school}
 components:
   requestBodies:
     RoleMembership:
@@ -548,6 +607,19 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    AssignedClass:
+      type: object
+      required: [yearId, yearLabel, startsOn, endsOn, classId, label, section, attendanceAvailable, canMarkAttendance]
+      properties:
+        yearId: {type: string, format: uuid}
+        yearLabel: {type: string, maxLength: 100}
+        startsOn: {type: string, format: date}
+        endsOn: {type: string, format: date}
+        classId: {type: string, format: uuid}
+        label: {type: string, maxLength: 100}
+        section: {type: string, maxLength: 80}
+        attendanceAvailable: {type: boolean}
+        canMarkAttendance: {type: boolean}
     ModuleSetting:
       type: object
       required: [key, enabled, revision]

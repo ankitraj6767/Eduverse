@@ -197,7 +197,11 @@ class SchoolService {
     }
 
     void require(String subject, UUID school, String permission) {
-        boolean granted = db.sql("""
+        if (!hasPermission(subject,school,permission)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    }
+
+    boolean hasPermission(String subject, UUID school, String permission) {
+        return db.sql("""
             select exists(
                 select 1 from school_membership m
                 join school s on s.id=m.school_id and s.active
@@ -209,6 +213,5 @@ class SchoolService {
             )
             """).param("school",school).param("subject",subject).param("permission",permission)
             .query(Boolean.class).single();
-        if (!granted) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 }

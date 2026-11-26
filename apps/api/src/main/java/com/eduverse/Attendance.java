@@ -63,11 +63,14 @@ class AttendanceService {
     private final JdbcClient db;
     private final SchoolService schools;
 
-    AttendanceService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
+    private final ClassStaffService staff;
+    AttendanceService(JdbcClient db,SchoolService schools,ClassStaffService staff) {
+        this.db=db; this.schools=schools; this.staff=staff;
+    }
 
     @Transactional
     List<AttendanceMark> list(String actor,UUID school,UUID year,UUID classId,LocalDate date,int limit,UUID after) {
-        authorize(actor,school,year,classId,date,false);
+        authorize(actor,school,year,classId,date,false,false);
         String sql="""
             select student_id,status,revision from class_attendance
             where school_id=:school and year_id=:year and class_id=:class and session_date=:date
@@ -80,8 +83,7 @@ class AttendanceService {
 
     @Transactional
     List<AttendanceRosterRow> roster(String actor,UUID school,UUID year,UUID classId,LocalDate date,int limit,String after) {
-        schools.require(actor,school,"students.read");
-        authorize(actor,school,year,classId,date,false);
+        authorize(actor,school,year,classId,date,false,true);
         return scope("""
             select s.id as student_id,s.student_number,s.display_name,a.status,a.revision
             from student_placement p
@@ -96,7 +98,7 @@ class AttendanceService {
 
     @Transactional
     AttendanceMark mark(String actor,UUID school,UUID year,UUID classId,LocalDate date,UUID student,AttendanceInput body) {
-        authorize(actor,school,year,classId,date,true);
+        authorize(actor,school,year,classId,date,true,false);
         boolean onRoster=db.sql("""
             select exists(select 1 from student_placement where school_id=:school and year_id=:year
                 and class_id=:class and student_id=:student)
@@ -131,12 +133,12 @@ class AttendanceService {
         return db.sql(sql).param("school",school).param("year",year).param("class",classId).param("date",date);
     }
 
-    private void authorize(String actor,UUID school,UUID year,UUID classId,LocalDate date,boolean write) {
-        String permission=write?"attendance.manage":"attendance.read";
-        schools.require(actor,school,permission);
-        SchoolModuleService.lock(db,school,"attendance",true);
-        schools.require(actor,school,permission);
+    private void authorize(String actor,UUID school,UUID year,UUID classId,LocalDate date,boolean write,boolean named) {
         schools.scope(school);
+        if (!canAccess(actor,school,year,classId,write,named)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        SchoolModuleService.lock(db,school,"attendance",true);
+        ClassStaffService.scopedLock(db,school,year,classId,actor,true);
+        if (!canAccess(actor,school,year,classId,write,named)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         var window=db.sql("""
             select y.starts_on,y.ends_on,s.timezone from academic_class c
             join academic_year y on y.school_id=c.school_id and y.id=c.year_id
@@ -148,5 +150,14 @@ class AttendanceService {
                 (write && date.isAfter(LocalDate.now(ZoneId.of(window.timezone()))))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Date is outside the attendance window");
         }
+    }
+
+    private boolean canAccess(String actor,UUID school,UUID year,UUID classId,boolean write,boolean named) {
+        String permission=write?"attendance.manage":"attendance.read";
+        if (schools.hasPermission(actor,school,permission) && (!named || schools.hasPermission(actor,school,"students.read"))) return true;
+        return staff.assigned(actor,school,year,classId,write) && db.sql("""
+            select not exists(select 1 from school_module_setting
+                where school_id=:school and module_key='attendance' and not enabled)
+            """).param("school",school).query(Boolean.class).single();
     }
 }

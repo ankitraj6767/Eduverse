@@ -548,6 +548,79 @@ class SchoolDirectoryTest {
         }
     }
 
+    @Test
+    void classStaffCanSeeOnlyAssignedRosterAndCanBeRevoked() throws Exception {
+        var manager=jwt().jwt(j->j.subject("academics-manager"));
+        var teacher=jwt().jwt(j->j.subject("class-teacher"));
+        String schoolPath="/api/v1/schools/"+B;
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var s=c.createStatement()) {
+            s.execute("""
+                insert into school_membership(school_id,subject) values ('%s','class-teacher');
+                insert into role_permission values ('%s','%s','academics.class-staff.manage'),('%s','%s','attendance.manage'),('%s','%s','attendance.read');
+                """.formatted(B,B,MANAGER,B,MANAGER,B,MANAGER));
+        }
+        try {
+            String year=id(mvc.perform(post(schoolPath+"/academic-years").with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"label":"Teacher QA","startsOn":"2024-01-01","endsOn":"2025-12-31"}
+                    """)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String classes=schoolPath+"/academic-years/"+year+"/classes";
+            String cls1=id(mvc.perform(post(classes).with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"label\":\"Teacher QA\",\"section\":\"A\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String cls2=id(mvc.perform(post(classes).with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"label\":\"Teacher QA\",\"section\":\"B\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            String learner=id(mvc.perform(post(schoolPath+"/students").with(manager).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"studentNumber\":\"DEMO-TEACHER\",\"displayName\":\"Assigned Test Learner\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            mvc.perform(put(schoolPath+"/academic-years/"+year+"/students/"+learner+"/placement").with(manager)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"classId\":\""+cls1+"\"}"))
+                .andExpect(status().isOk());
+            String assign=classes+"/"+cls1+"/staff";
+            String roster=classes+"/"+cls1+"/students";
+            String attendance=classes+"/"+cls1+"/attendance/2025-02-15";
+            String assignView="{\"subject\":\"class-teacher\",\"canMarkAttendance\":false}";
+            String assignMark="{\"subject\":\"class-teacher\",\"canMarkAttendance\":true}";
+            String mark="{\"status\":\"PRESENT\",\"expectedRevision\":0}";
+            mvc.perform(get(roster).with(teacher)).andExpect(status().isForbidden());
+            mvc.perform(put(assign).with(teacher).contentType(MediaType.APPLICATION_JSON).content(assignMark))
+                .andExpect(status().isForbidden());
+            mvc.perform(put(assign).with(manager).contentType(MediaType.APPLICATION_JSON).content(assignView))
+                .andExpect(status().isNoContent());
+            mvc.perform(get(schoolPath+"/my-classes").with(teacher)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].classId").value(cls1))
+                .andExpect(jsonPath("$[0].canMarkAttendance").value(false));
+            mvc.perform(get(schoolPath.replace(B.toString(),A.toString())+"/my-classes").with(teacher))
+                .andExpect(status().isForbidden());
+            mvc.perform(get(schoolPath+"/students").with(teacher)).andExpect(status().isForbidden());
+            mvc.perform(get(roster).with(teacher)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].studentNumber").value("DEMO-TEACHER"));
+            mvc.perform(get(roster.replace(cls1,cls2)).with(teacher)).andExpect(status().isForbidden());
+            mvc.perform(get(attendance+"/roster").with(teacher)).andExpect(status().isOk());
+            mvc.perform(put(attendance+"/"+learner).with(teacher).contentType(MediaType.APPLICATION_JSON).content(mark))
+                .andExpect(status().isForbidden());
+            mvc.perform(put(assign).with(manager).contentType(MediaType.APPLICATION_JSON).content(assignMark))
+                .andExpect(status().isNoContent());
+            mvc.perform(put(attendance+"/"+learner).with(teacher).contentType(MediaType.APPLICATION_JSON).content(mark))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1));
+            mvc.perform(delete(assign).with(manager).contentType(MediaType.APPLICATION_JSON).content("{\"subject\":\"class-teacher\"}"))
+                .andExpect(status().isNoContent());
+            mvc.perform(get(attendance+"/roster").with(teacher)).andExpect(status().isForbidden());
+            mvc.perform(get(roster).with(teacher)).andExpect(status().isForbidden());
+            assertThat(app.queryForObject("select count(*) from class_staff",Long.class)).isZero();
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var s=c.createStatement()) {
+                s.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER
+                    +"' and permission in ('academics.class-staff.manage','attendance.manage','attendance.read')");
+            }
+        }
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }

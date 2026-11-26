@@ -76,7 +76,10 @@ record NewClass(@NotBlank @Size(max=100) String label,@NotBlank @Size(max=80) St
 class AcademicService {
     private final JdbcClient db;
     private final SchoolService schools;
-    AcademicService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
+    private final ClassStaffService staff;
+    AcademicService(JdbcClient db,SchoolService schools,ClassStaffService staff) {
+        this.db=db; this.schools=schools; this.staff=staff;
+    }
 
     @Transactional
     List<AcademicYear> years(String actor,UUID school) {
@@ -165,9 +168,12 @@ class AcademicService {
 
     @Transactional
     List<StudentSummary> roster(String actor,UUID school,UUID year,UUID classId,int limit,String after) {
-        schools.require(actor,school,"academics.read");
-        schools.require(actor,school,"students.read");
         schools.scope(school);
+        if (!(schools.hasPermission(actor,school,"academics.read") && schools.hasPermission(actor,school,"students.read"))) {
+            if (!staff.assigned(actor,school,year,classId,false)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            ClassStaffService.scopedLock(db,school,year,classId,actor,true);
+            if (!staff.assigned(actor,school,year,classId,false)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
         requireClass(school,year,classId);
         return db.sql("""
             select s.id,s.student_number,s.display_name from student_placement p
