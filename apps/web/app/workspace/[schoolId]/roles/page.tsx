@@ -6,6 +6,7 @@ import { sessionToken } from '../../../../lib/auth';
 import { canEditRole, ROLE_MANAGE_PERMISSION, rolePermissionLabel, schoolIdSchema } from '../../../../lib/contracts';
 import { EduverseMark } from '../../../mark';
 import { RoleForm } from './form';
+import { RoleAssignment } from './assignment';
 
 export const metadata: Metadata = { title: 'School roles', robots: { index: false, follow: false } };
 
@@ -41,8 +42,8 @@ export default async function SchoolRoles({ params, searchParams }: {
         {role && <><span aria-hidden="true">/</span><Link href={rolesPath}>School roles</Link></>}
       </nav>
       <p className="eyebrow">Permissions</p><h1>{role ? 'Edit role' : 'School roles'}</h1>
-      <p className="lead">{role ? 'Changes affect accounts that already have this role. Check the permissions before saving.' :
-        'Build roles from the permissions you already hold. You can’t assign roles to people from this page yet.'}</p>
+      <p className="lead">{role ? 'Changes affect accounts that already have this role. Edit its permissions or change who has it.' :
+        'Build roles from the permissions you already hold, then open a role to grant or revoke it.'}</p>
       <div className={role ? 'role-edit' : 'role-layout'}>
         {!role && <section aria-labelledby="role-catalog-label" className="panel">
           <h2 id="role-catalog-label">Role catalog</h2>
@@ -59,6 +60,7 @@ export default async function SchoolRoles({ params, searchParams }: {
           {entries.length === 200 && <p className="hint">Showing the first 200 roles.</p>}
         </section>}
         <RoleForm key={role?.id ?? 'new-role'} schoolId={school.id} effective={school.permissions} role={role} />
+        {role && <RoleAssignment key={'assignment-' + role.id} schoolId={school.id} roleId={role.id} roleLabel={role.label} />}
       </div>
     </main>
   </div>;

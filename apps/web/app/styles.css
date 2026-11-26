@@ -107,3 +107,5 @@ th{font-size:.82rem;background:#eef1e9}
 .role-checkbox input{height:1.1rem;min-height:0;width:1.1rem;min-width:0;accent-color:var(--brand)}
 .role-form .alert,.role-form .success{margin-top:1rem}
 @media(max-width:760px){.role-layout{grid-template-columns:1fr}}
+.role-assignment{margin-top:1rem}
+.role-fields input[type="radio"]{height:1.1rem;min-height:0;width:1.1rem;min-width:0;accent-color:var(--brand)}

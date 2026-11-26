@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canEditRole, createRoleSchema, reviseRoleSchema, brandConfigurationSchema, brandSchema, readableAccent, reviseBrandSchema, slugSchema } from '../lib/contracts.ts';
+import { roleAssignmentSchema, canEditRole, createRoleSchema, reviseRoleSchema, brandConfigurationSchema, brandSchema, readableAccent, reviseBrandSchema, slugSchema } from '../lib/contracts.ts';
 import { seal, sessionKey, sessionSchema, unseal } from '../lib/session-crypto.ts';
 
 test('public tenant slug and brand exclude injection, PII, and arbitrary CSS', () => {
@@ -54,4 +54,12 @@ test('role saving excludes protected, duplicate and unheld permissions', () => {
   assert.equal(createRoleSchema.safeParse({ label: 'New role', permissions: [manage] }).success, false);
   assert.equal(createRoleSchema.safeParse({ label: 'New role', permissions: ['students.read', 'students.read'] }).success, false);
   assert.equal(reviseRoleSchema.parse({ label: ' New role ', permissions: ['students.read'], expectedRevision: '1' }).expectedRevision, 1);
+});
+
+test('role assignments preserve exact identity subjects and restrict operations', () => {
+  assert.deepEqual(roleAssignmentSchema.parse({ subject: 'Exact-Subject', operation: 'revoke' }), { subject: 'Exact-Subject', operation: 'revoke' });
+  for (const subject of ['', ' misleading ', ' ', 'line\nfeed', 'x'.repeat(256)]) {
+    assert.equal(roleAssignmentSchema.safeParse({ subject, operation: 'grant' }).success, false);
+  }
+  assert.equal(roleAssignmentSchema.safeParse({ subject: 'Exact-Subject', operation: 'provision' }).success, false);
 });

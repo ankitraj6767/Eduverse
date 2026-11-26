@@ -50,6 +50,8 @@ export const DELEGABLE_PERMISSIONS = {
   'students.read': 'View student records',
   'students.create': 'Create student records',
   'schools.brand.configure': 'Configure school branding',
+  'academics.read': 'View academic setup',
+  'academics.manage': 'Manage academic setup',
 } as const;
 type DelegablePermission = keyof typeof DELEGABLE_PERMISSIONS;
 
@@ -61,7 +63,7 @@ export const roleSchema = z.object({
 export const createRoleSchema = z.object({
   label: roleSchema.shape.label,
   permissions: z.array(z.enum(Object.keys(DELEGABLE_PERMISSIONS) as DelegablePermission[]))
-    .max(3).refine((values) => new Set(values).size === values.length),
+    .max(Object.keys(DELEGABLE_PERMISSIONS).length).refine((values) => new Set(values).size === values.length),
 });
 export const reviseRoleSchema = createRoleSchema.extend({ expectedRevision: reviseBrandSchema.shape.expectedRevision });
 
@@ -73,3 +75,8 @@ export function rolePermissionLabel(key: string) {
   if (key === ROLE_MANAGE_PERMISSION) return 'Manage school roles';
   return Object.hasOwn(DELEGABLE_PERMISSIONS, key) ? DELEGABLE_PERMISSIONS[key as DelegablePermission] : key;
 }
+
+export const roleAssignmentSchema = z.object({
+  subject: z.string().min(1).max(255).refine((value) => value.trim() === value && !/[\x00-\x1F\x7F]/.test(value)),
+  operation: z.enum(['grant', 'revoke']),
+});

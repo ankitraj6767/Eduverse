@@ -1,0 +1,199 @@
+import 'package:dio/dio.dart';
+
+import '../../schools/domain/school_brand.dart';
+import '../auth/workspace_session.dart';
+
+enum DirectoryFailureKind {
+  signInRequired,
+  forbidden,
+  unavailable,
+  invalidResponse,
+}
+
+class DirectoryFailure implements Exception {
+  const DirectoryFailure(this.kind);
+  final DirectoryFailureKind kind;
+}
+
+const _invalid = DirectoryFailure(DirectoryFailureKind.invalidResponse);
+const _signedOut = DirectoryFailure(DirectoryFailureKind.signInRequired);
+const _forbidden = DirectoryFailure(DirectoryFailureKind.forbidden);
+const _unavailable = DirectoryFailure(DirectoryFailureKind.unavailable);
+final _uuid = RegExp(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
+final _studentNumber = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$');
+
+String _field(Map<String, Object?> json, String key, int max) {
+  final value = json[key];
+  if (value is! String || value.trim().isEmpty || value.length > max) {
+    throw _invalid;
+  }
+  return value;
+}
+
+String _id(Map<String, Object?> json) {
+  final id = _field(json, 'id', 36);
+  if (!_uuid.hasMatch(id)) throw _invalid;
+  return id;
+}
+
+class SchoolMembership {
+  const SchoolMembership._(
+    this.id,
+    this.slug,
+    this.displayName,
+    this.permissions,
+  );
+  final String id;
+  final SchoolSlug slug;
+  final String displayName;
+  final Set<String> permissions;
+
+  bool get canReadStudents => permissions.contains('students.read');
+
+  factory SchoolMembership.fromJson(Map<String, Object?> json) {
+    final rawSlug = _field(json, 'slug', 63);
+    final slug = SchoolSlug.tryParse(rawSlug);
+    final permissions = json['permissions'];
+    if (slug == null ||
+        slug.value != rawSlug ||
+        permissions is! List ||
+        !permissions.every(
+          (v) => v is String && v.isNotEmpty && v.length <= 120,
+        )) {
+      throw _invalid;
+    }
+    return SchoolMembership._(
+      _id(json),
+      slug,
+      _field(json, 'displayName', 160),
+      Set.unmodifiable(permissions.cast<String>()),
+    );
+  }
+}
+
+class StudentSummary {
+  const StudentSummary._(this.id, this.number, this.displayName);
+  final String id;
+  final String number;
+  final String displayName;
+
+  factory StudentSummary.fromJson(Map<String, Object?> json) {
+    final number = _field(json, 'studentNumber', 40);
+    if (!_studentNumber.hasMatch(number)) throw _invalid;
+    return StudentSummary._(
+      _id(json),
+      number,
+      _field(json, 'displayName', 160),
+    );
+  }
+}
+
+class StudentPage {
+  const StudentPage(this.students, this.next);
+  final List<StudentSummary> students;
+  final String? next;
+}
+
+class SchoolDirectory {
+  const SchoolDirectory(this._dio, this._session);
+  final Dio _dio;
+  final WorkspaceSession _session;
+  static const pageSize = 50;
+
+  Future<List<SchoolMembership>> memberships({CancelToken? cancel}) async {
+    final result = await _get(
+      '/api/v1/me/schools',
+      cancel: cancel,
+      parse: SchoolMembership.fromJson,
+    );
+    if (result.map((school) => school.id).toSet().length != result.length) {
+      throw _invalid;
+    }
+    return result;
+  }
+
+  Future<StudentPage> students(
+    SchoolMembership school, {
+    String? after,
+    CancelToken? cancel,
+  }) async {
+    if (!school.canReadStudents) throw _forbidden;
+    if (after != null && !_studentNumber.hasMatch(after)) throw _invalid;
+    final result = await _get(
+      '/api/v1/schools/${school.id}/students',
+      query: {'limit': pageSize, 'after': ?after},
+      cancel: cancel,
+      parse: StudentSummary.fromJson,
+    );
+    if (result.length > pageSize ||
+        result.any((student) => student.number == after) ||
+        result.map((student) => student.id).toSet().length != result.length ||
+        result.map((student) => student.number).toSet().length !=
+            result.length) {
+      throw _invalid;
+    }
+    return StudentPage(
+      result,
+      result.length == pageSize ? result.last.number : null,
+    );
+  }
+
+  Future<List<T>> _get<T>(
+    String path, {
+    Map<String, Object>? query,
+    CancelToken? cancel,
+    required T Function(Map<String, Object?>) parse,
+  }) async {
+    AccessLease? rejected;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      if (cancel?.isCancelled ?? false) throw _unavailable;
+      final AccessLease lease;
+      try {
+        lease = await _session.access(rejected: rejected);
+      } on NoWorkspaceSession {
+        throw _signedOut;
+      } catch (_) {
+        throw _unavailable;
+      }
+      try {
+        if (!_session.isCurrent(lease)) throw _signedOut;
+        if (cancel?.isCancelled ?? false) throw _unavailable;
+        final response = await _dio.get<Object?>(
+          path,
+          queryParameters: query,
+          cancelToken: cancel,
+          options: Options(
+            followRedirects: false,
+            headers: {
+              'Authorization': 'Bearer ${lease.token}',
+              'Accept': 'application/json',
+              'Cache-Control': 'no-store',
+            },
+          ),
+        );
+        if (!_session.isCurrent(lease)) throw _signedOut;
+        final data = response.data;
+        if (data is! List) throw _invalid;
+        return List<T>.unmodifiable(
+          data.map((item) {
+            if (item is! Map<String, Object?>) throw _invalid;
+            return parse(item);
+          }),
+        );
+      } on DioException catch (error) {
+        if (!_session.isCurrent(lease)) throw _signedOut;
+        final status = error.response?.statusCode;
+        if (status == 401 && attempt == 0) {
+          rejected = lease;
+          continue;
+        }
+        if (status == 401) throw _signedOut;
+        if (status == 403 || status == 404) throw _forbidden;
+        throw _unavailable;
+      } on FormatException {
+        throw _invalid;
+      }
+    }
+    throw _signedOut;
+  }
+}

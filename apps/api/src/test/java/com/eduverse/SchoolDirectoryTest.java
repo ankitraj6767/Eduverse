@@ -78,9 +78,10 @@ class SchoolDirectoryTest {
                 insert into school_membership(school_id,subject) values ('%s','academics-manager');
                 insert into school_role(school_id,id,label) values ('%s','%s','Academic manager');
                 insert into role_permission(school_id,role_id,permission)
-                values ('%s','%s','academics.read'),('%s','%s','academics.manage');
+                values ('%s','%s','academics.read'),('%s','%s','academics.manage'),
+                ('%s','%s','students.read'),('%s','%s','students.create');
                 insert into membership_role values ('%s','academics-manager','%s');
-                """.formatted(B,B,MANAGER,B,MANAGER,B,MANAGER,B,MANAGER));
+                """.formatted(B,B,MANAGER,B,MANAGER,B,MANAGER,B,MANAGER,B,MANAGER,B,MANAGER));
 
         }
     }
@@ -242,5 +243,46 @@ class SchoolDirectoryTest {
         mvc.perform(get(path+"/{year}/classes",B,id).with(auth))
             .andExpect(status().isOk()).andExpect(jsonPath("$[0].section").value("Blue"));
         assertThat(app.queryForObject("select count(*) from academic_year",Long.class)).isZero();
+    }
+
+    @Test
+    void studentPlacementIsIdempotentAndRosterCannotLeakAcrossSchools() throws Exception {
+        var admin=jwt().jwt(j->j.subject("academics-manager"));
+        String path="/api/v1/schools/"+B+"/academic-years";
+        String student=id(mvc.perform(post("/api/v1/schools/{school}/students",B).with(admin)
+            .contentType(MediaType.APPLICATION_JSON).content("""
+              {"studentNumber":"DEMO-ENROLL","displayName":"Synthetic Roster Student"}
+              """)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String year=id(mvc.perform(post(path).with(admin).contentType(MediaType.APPLICATION_JSON).content("""
+              {"label":"Enrollment pilot","startsOn":"2027-01-08","endsOn":"2027-11-29"}
+              """)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String cls1=id(mvc.perform(post(path+"/"+year+"/classes").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("""
+              {"label":"Design cohort","section":"A"}
+              """)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String cls2=id(mvc.perform(post(path+"/"+year+"/classes").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("""
+              {"label":"Design cohort","section":"B"}
+              """)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String placement=path+"/"+year+"/students/"+student+"/placement";
+        String body = """
+            {"classId":"%s"}
+            """;
+        mvc.perform(put(placement).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(body.formatted(UUID.randomUUID()))).andExpect(status().isNotFound());
+        for(int i=0;i<2;i++) mvc.perform(put(placement).with(admin)
+            .contentType(MediaType.APPLICATION_JSON).content(body.formatted(cls1)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.studentId").value(student));
+        mvc.perform(put(placement).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(body.formatted(cls2))).andExpect(status().isConflict());
+        String roster=path+"/"+year+"/classes/"+cls1+"/students";
+        mvc.perform(get(roster).with(admin)).andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].studentNumber").value("DEMO-ENROLL"));
+        mvc.perform(get(roster).with(jwt().jwt(j->j.subject("writer")))).andExpect(status().isForbidden());
+        assertThat(app.queryForObject("select count(*) from student_placement",Long.class)).isZero();
+    }
+
+    private static String id(String json) throws Exception {
+        return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }
 }

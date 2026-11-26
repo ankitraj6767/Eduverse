@@ -2,9 +2,9 @@
 
 import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
-import { ApiError, createRole, memberships, reviseRole, roles } from '../../../../lib/api';
+import { ApiError, changeRoleAssignment, createRole, memberships, reviseRole, roles } from '../../../../lib/api';
 import { appOrigin, sessionToken } from '../../../../lib/auth';
-import { canEditRole, createRoleSchema, reviseRoleSchema, ROLE_MANAGE_PERMISSION, schoolIdSchema } from '../../../../lib/contracts';
+import { canEditRole, createRoleSchema, reviseRoleSchema, roleAssignmentSchema, ROLE_MANAGE_PERMISSION, schoolIdSchema } from '../../../../lib/contracts';
 
 export type RoleSaveState = {
   kind: 'idle' | 'error' | 'conflict' | 'success';
@@ -61,5 +61,42 @@ export async function saveRole(rawSchoolId: string, rawRoleId: string | undefine
       if (error.status === 403 || error.status === 404) return denied;
     }
     return { kind: 'error', message: 'We could not confirm the save. Reload the role catalog to check before trying again.' };
+  }
+}
+
+export type AssignmentState = { kind: 'idle' | 'success' | 'error'; message?: string };
+
+export async function assignSchoolRole(rawSchoolId: string, rawRoleId: string, form: FormData): Promise<AssignmentState> {
+  if ((await headers()).get('origin') !== appOrigin()) return { kind: 'error', message: 'Request not permitted.' };
+  const schoolId = schoolIdSchema.safeParse(rawSchoolId);
+  const roleId = schoolIdSchema.safeParse(rawRoleId);
+  if (!schoolId.success || !roleId.success) return { kind: 'error', message: 'This role is not available in this school.' };
+  const input = roleAssignmentSchema.safeParse({ subject: form.get('subject'), operation: form.get('operation') });
+  if (!input.success) return { kind: 'error', message: 'Enter the exact identity subject and choose whether to grant or revoke.' };
+  const token = await sessionToken();
+  const expired: AssignmentState = { kind: 'error', message: 'Sign in again before changing role access.' };
+  const denied: AssignmentState = { kind: 'error', message: 'You do not have permission to change access to this role.' };
+  const unavailable: AssignmentState = { kind: 'error', message: 'The role or existing school membership was not found. Check the identity subject and school.' };
+  if (!token) return expired;
+  try {
+    const school = (await memberships(token)).find(({ id }) => id === schoolId.data);
+    if (!school?.permissions.includes(ROLE_MANAGE_PERMISSION)) return denied;
+    const role = (await roles(token, schoolId.data)).find(({ id }) => id === roleId.data);
+    if (!role) return unavailable;
+    if (!canEditRole(school.permissions, role.permissions)) return denied;
+
+    await changeRoleAssignment(token, schoolId.data, roleId.data, input.data);
+    revalidatePath('/workspace');
+    revalidatePath('/workspace/' + schoolId.data);
+    revalidatePath('/workspace/' + schoolId.data + '/roles');
+    return { kind: 'success', message: input.data.operation === 'grant' ? 'The member now has this role.' : 'The member no longer has this role.' };
+  } catch (error) {
+    if (error instanceof ApiError) {
+      if (error.status === 400) return { kind: 'error', message: 'Check the identity subject before trying again.' };
+      if (error.status === 401) return expired;
+      if (error.status === 403) return denied;
+      if (error.status === 404) return unavailable;
+    }
+    return { kind: 'error', message: 'We could not confirm the change. Check the identity subject before retrying the same action.' };
   }
 }

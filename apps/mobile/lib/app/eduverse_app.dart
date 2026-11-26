@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 
 import '../design_system/edu_theme.dart';
 import '../features/schools/presentation/school_screens.dart';
+import '../features/workspace/presentation/workspace_screen.dart';
 
 class EduverseApp extends StatefulWidget {
   const EduverseApp({super.key, this.initialLocation});
@@ -18,6 +19,7 @@ class _EduverseAppState extends State<EduverseApp> {
     initialLocation: widget.initialLocation,
     routes: [
       GoRoute(path: '/', builder: (_, _) => const FindSchoolScreen()),
+      GoRoute(path: '/workspace', builder: (_, _) => const WorkspaceScreen()),
       GoRoute(
         path: '/schools/:slug',
         builder: (_, state) =>

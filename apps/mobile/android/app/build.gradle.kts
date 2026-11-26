@@ -27,6 +27,8 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // AppAuth debug callback. Non-debug manifests remove its receiver.
+        manifestPlaceholders["appAuthRedirectScheme"] = "com.eduverse.mobile"
     }
 
     // No debug key for release builds. Release signing belongs to secure CI.

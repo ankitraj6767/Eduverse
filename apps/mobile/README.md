@@ -1,6 +1,6 @@
 # Eduverse mobile
 
-One Flutter codebase for Android and iOS. This milestone implements the public school lookup: enter the school code, retrieve a published profile, and render the school-specific brand from the API. It stores no student records or authentication tokens.
+One Flutter codebase for Android and iOS. The app implements the public school lookup: enter the school code, retrieve a published profile, and render the school-specific brand from the API. The public lookup stores no student records or authentication tokens.
 
 ## Run locally
 
@@ -19,5 +19,37 @@ The origin is environment configuration, not something supplied by a school. The
 
 - Public API: `GET /api/v1/public/schools/{slug}`; validates the returned school code and brand settings. No authentication or sensitive data is sent.
 - Separate cache and cancellation per school, safe transport error states, and dynamic Material 3 colors.
-- Next slices: OIDC/PKCE, tenant membership, permission-based navigation, student workflows, offline storage. The public profile does not assert school membership or expose a private workspace.
+- Next slices: verified production callbacks, additional permission-based workflows, and privacy-reviewed offline storage. The public profile does not assert school membership or expose a private workspace.
 - Native build, simulator/device, app links, and store signing need platform-specific verification. No stores or release deployment are configured.
+
+## Private workspace (development only)
+
+The Android/iOS **debug** app can sign in using the device browser, select a
+server-authorized school, and read its paginated student directory. It sends only
+access tokens to the configured HTTPS API for those requests. The API must
+enforce tenant and permission checks; the app's controls are not authorization.
+Only the refresh token is persisted, in the Android protected store or
+device-only iOS Keychain. Sign-out blocks the workspace immediately, clears
+local credentials, and then attempts Keycloak browser logout.
+
+```sh
+flutter run --debug \
+  --dart-define=EDU_API_ORIGIN=https://api.dev.example \
+  --dart-define=EDU_OIDC_ISSUER=https://identity.dev.example/realms/eduverse
+```
+
+The Keycloak development realm needs an OpenID Connect public client named
+`eduverse-mobile`: standard flow enabled, PKCE method required S256, client
+authentication/implicit/password/direct grants disabled, and an audience mapper
+for `eduverse-api`. Register exactly `com.eduverse.mobile:/oauth2redirect`
+as both the login and post-logout callback. No wildcard redirect, client secret,
+or cleartext sign-in is supported. Use synthetic student records for testing.
+The public lookup can still use its debug-only local HTTP configuration; that
+origin is never allowed for the private workspace.
+
+Profile and release builds do not register the development callback and do not
+enable private sign-in. Before graduation, set up and verify an exact
+`https://<owned-domain>/oauth2redirect` with Android App Links (Digital Asset
+Links) and iOS Universal Links (Associated Domains), its exact Keycloak redirect
+and post-logout URLs in a separate production public client, and use real
+device checks of sign-in, tenant isolation, session restore and logout.

@@ -239,6 +239,51 @@ paths:
         '403': {description: Academic manage permission absent}
         '404': {description: Year not found in this school}
         '409': {description: Duplicate class and section}
+  /api/v1/schools/{school}/academic-years/{year}/students/{student}/placement:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: placeStudentInClass
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [classId]
+              properties:
+                classId: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Student placed in this class for the year
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StudentPlacement'}
+        '403': {description: Academic management or student read permission absent}
+        '404': {description: Student or class not found in school/year scope}
+        '409': {description: Student already placed in a different class for this year}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/students:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listClassStudents
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {in: query, name: after, schema: {type: string, maxLength: 40}}
+      responses:
+        '200':
+          description: Class roster ordered by student number
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/StudentSummary'}}
+        '403': {description: Academic read or student read permission absent}
+        '404': {description: Class not found in school/year scope}
 components:
   requestBodies:
     RoleMembership:
@@ -350,3 +395,11 @@ components:
           properties:
             id: {type: string, format: uuid}
             yearId: {type: string, format: uuid}
+
+    StudentPlacement:
+      type: object
+      required: [studentId, yearId, classId]
+      properties:
+        studentId: {type: string, format: uuid}
+        yearId: {type: string, format: uuid}
+        classId: {type: string, format: uuid}

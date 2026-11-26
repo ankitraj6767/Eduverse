@@ -75,6 +75,11 @@ class _FindSchoolScreenState extends State<FindSchoolScreen> {
               icon: const Icon(Icons.arrow_forward_rounded),
               label: const Text('Open school'),
             ),
+            TextButton.icon(
+              onPressed: () => context.push('/workspace'),
+              icon: const Icon(Icons.lock_outline),
+              label: const Text('Private school workspace'),
+            ),
           ],
         ),
       ),

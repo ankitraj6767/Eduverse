@@ -2,6 +2,8 @@ package com.eduverse;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.time.LocalDate;
@@ -47,11 +49,27 @@ class Academics {
         try { return academics.addClass(SchoolDirectory.subject(jwt),school,year,body); }
         catch (DuplicateKeyException ignored) { throw new ResponseStatusException(HttpStatus.CONFLICT,"Class and section already exist"); }
     }
+    @PutMapping("/{year}/students/{student}/placement")
+    StudentPlacement place(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+                           @PathVariable UUID student,@Valid @RequestBody PlacementInput body) {
+        return academics.place(SchoolDirectory.subject(jwt),school,year,student,body.classId());
+    }
+
+    @GetMapping("/{year}/classes/{classId}/students")
+    List<StudentSummary> roster(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+            @PathVariable UUID classId,
+            @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,
+            @RequestParam(defaultValue="") @Size(max=40) String after) {
+        return academics.roster(SchoolDirectory.subject(jwt),school,year,classId,limit,after);
+    }
+
 }
 
 record AcademicYear(UUID id,String label,LocalDate startsOn,LocalDate endsOn) {}
 record AcademicClass(UUID id,UUID yearId,String label,String section) {}
 record NewYear(@NotBlank @Size(max=100) String label,@NotNull LocalDate startsOn,@NotNull LocalDate endsOn) {}
+record StudentPlacement(UUID studentId,UUID yearId,UUID classId) {}
+record PlacementInput(@NotNull UUID classId) {}
 record NewClass(@NotBlank @Size(max=100) String label,@NotBlank @Size(max=80) String section) {}
 
 @Service
@@ -114,6 +132,57 @@ class AcademicService {
             .param("label",result.label()).param("section",result.section()).update();
         audit(actor,school,result.id(),"academic.class.created");
         return result;
+    }
+
+    @Transactional
+    StudentPlacement place(String actor,UUID school,UUID year,UUID student,UUID classId) {
+        schools.require(actor,school,"academics.manage");
+        schools.require(actor,school,"students.read");
+        schools.scope(school);
+        requireClass(school,year,classId);
+        boolean exists=db.sql("select exists(select 1 from student where school_id=:school and id=:student)")
+            .param("school",school).param("student",student).query(Boolean.class).single();
+        if (!exists) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        int inserted=db.sql("""
+            insert into student_placement(school_id,year_id,student_id,class_id)
+            values(:school,:year,:student,:class) on conflict do nothing
+            """).param("school",school).param("year",year).param("student",student).param("class",classId).update();
+        if (inserted==0) {
+            UUID existing=db.sql("""
+                select class_id from student_placement where school_id=:school and year_id=:year and student_id=:student
+                """).param("school",school).param("year",year).param("student",student).query(UUID.class).single();
+            if (!existing.equals(classId)) throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "Student is already placed in a different class for this academic year");
+        } else {
+            db.sql("""
+                insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
+                values(:audit,:school,:actor,'academic.student.placed',:student,:class)
+                """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
+                .param("student",student).param("class",classId).update();
+        }
+        return new StudentPlacement(student,year,classId);
+    }
+
+    @Transactional
+    List<StudentSummary> roster(String actor,UUID school,UUID year,UUID classId,int limit,String after) {
+        schools.require(actor,school,"academics.read");
+        schools.require(actor,school,"students.read");
+        schools.scope(school);
+        requireClass(school,year,classId);
+        return db.sql("""
+            select s.id,s.student_number,s.display_name from student_placement p
+            join student s on s.school_id=p.school_id and s.id=p.student_id
+            where p.school_id=:school and p.year_id=:year and p.class_id=:class and s.student_number>:after
+            order by s.student_number limit :limit
+            """).param("school",school).param("year",year).param("class",classId).param("after",after)
+            .param("limit",limit).query(StudentSummary.class).list();
+    }
+
+    private void requireClass(UUID school,UUID year,UUID classId) {
+        boolean exists=db.sql("""
+            select exists(select 1 from academic_class where school_id=:school and year_id=:year and id=:class)
+            """).param("school",school).param("year",year).param("class",classId).query(Boolean.class).single();
+        if (!exists) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
 
     private void requireYear(UUID school,UUID year) {

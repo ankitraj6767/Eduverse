@@ -150,3 +150,36 @@ test('role catalog restricts management, supports revision-safe edits and handle
   await second.getByRole('link', { name: 'School roles', exact: true }).click();
   await expect(second.getByRole('link', { name: 'Edit Trusted Directory Assistant' })).toBeVisible();
 });
+test('role access grants and revokes an existing member idempotently and handles missing members', async ({ page, request }) => {
+  const base = '/workspace/4b015a56-bceb-48ae-bdcd-536e529ee9e6/roles';
+  const roleId = '22a2bc75-3b94-4427-bde4-cc46b70cfd58';
+  const stats = 'http://127.0.0.1:8024/health/role-assignments';
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+
+  expect((await page.goto(base + '?edit=9759de50-def7-4033-96e7-a07655b789f9'))?.status()).toBe(404);
+  await expect(page.getByRole('form', { name: 'Change role access' })).toHaveCount(0);
+  await page.goto(base + '?edit=' + roleId);
+  const form = page.getByRole('form', { name: 'Change role access' });
+  const subject = form.getByLabel('Member identity subject');
+  await expect(form).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+
+  await subject.fill('missing-member');
+  await form.getByRole('radio', { name: 'Grant this role' }).check();
+  await form.getByRole('button', { name: 'Update role access' }).click();
+  await expect(form.getByRole('alert')).toContainText('existing school membership was not found');
+  await expect(subject).toHaveValue('missing-member');
+  for (const operation of ['Grant', 'Grant', 'Revoke', 'Revoke']) {
+    await subject.fill('synthetic-member');
+    await form.getByRole('radio', { name: operation + ' this role' }).check();
+    await form.getByRole('button', { name: 'Update role access' }).click();
+    await expect(form.getByRole('status')).toHaveText(operation === 'Grant' ? 'The member now has this role.' : 'The member no longer has this role.');
+    await expect(subject).toHaveValue('');
+    const snapshot = await (await request.get(stats)).json();
+    expect(snapshot.active).toEqual(operation === 'Grant' ? [roleId + ':synthetic-member'] : []);
+  }
+  expect((await (await request.get(stats)).json()).requests).toEqual(['PUT', 'PUT', 'DELETE', 'DELETE']);
+});

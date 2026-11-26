@@ -8,7 +8,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path: string, accessToken?: string, body?: unknown, method: 'GET' | 'POST' | 'PUT' = 'GET') {
+async function response(path: string, accessToken?: string, body?: unknown, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET') {
   const base = new URL(process.env.EDUVERSE_API_ORIGIN ?? 'http://localhost:8080');
   if (!['https:', 'http:'].includes(base.protocol)) throw new Error('Invalid API origin');
   const res = await fetch(new URL(path, base.origin), {
@@ -24,7 +24,11 @@ async function request(path: string, accessToken?: string, body?: unknown, metho
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) throw new ApiError(res.status);
-  return res.json();
+  return res;
+}
+
+async function request(...args: Parameters<typeof response>) {
+  return (await response(...args)).json();
 }
 
 export async function schoolBrand(slug: string) {
@@ -59,4 +63,10 @@ export async function createRole(token: string, schoolId: string, body: z.output
 }
 export async function reviseRole(token: string, schoolId: string, roleId: string, body: z.output<typeof import('./contracts').reviseRoleSchema>) {
   return roleSchema.parse(await request(schoolRolesPath(schoolId) + '/' + roleId, token, body, 'PUT'));
+}
+
+export async function changeRoleAssignment(token: string, schoolId: string, roleId: string, input: z.output<typeof import('./contracts').roleAssignmentSchema>) {
+  const path = schoolRolesPath(schoolId) + '/' + roleId + '/members';
+  const result = await response(path, token, { subject: input.subject }, input.operation === 'grant' ? 'PUT' : 'DELETE');
+  if (result.status !== 204) throw new ApiError(result.status);
 }

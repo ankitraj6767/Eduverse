@@ -12,13 +12,16 @@ const foreign = '18fb5383-c059-4782-b33f-052a73d8f850';
 let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
 const management = 'schools.roles.manage';
-const delegation = ['students.read', 'students.create', 'schools.brand.configure'];
+const delegation = ['students.read', 'students.create', 'schools.brand.configure', 'academics.read', 'academics.manage'];
 const protectedRole = '9759de50-def7-4033-96e7-a07655b789f9';
 const seedRoles = [
   { id: protectedRole, label: 'Administrator', permissions: [management, ...delegation], revision: 0 },
   { id: '22a2bc75-3b94-4427-bde4-cc46b70cfd58', label: 'Registrar', permissions: ['students.read'], revision: 0 },
 ];
 const roleRecords = new Map(seedRoles.map((role) => [role.id, role]));
+const assignments = new Set();
+const assignmentRequests = [];
+const activeMember = 'synthetic-member';
 const accessToken = 'synthetic-fixture-bearer';
 const codes = new Map();
 const { publicKey, privateKey } = await generateKeyPair('RS256');
@@ -34,6 +37,7 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health') return json(200, { ready: true });
+  if (path.pathname === '/health/role-assignments') return json(200, { active: [...assignments], requests: assignmentRequests });
   if (path.pathname === '/.well-known/openid-configuration') return json(200, {
     issuer, authorization_endpoint: issuer + '/authorize', token_endpoint: issuer + '/token',
     jwks_uri: issuer + '/jwks', end_session_endpoint: issuer + '/end-session',
@@ -80,10 +84,27 @@ const requestHandler = async (request, response) => {
   if (path.pathname.startsWith('/api/v1/public/schools/')) return json(404, {});
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['students.read','students.create','schools.brand.configure', management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['students.read','students.create','schools.brand.configure', 'academics.read', 'academics.manage', management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', management] },
   ]);
+  const memberPath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/roles\/([0-9a-f-]+)\/members$/);
+  if (memberPath) {
+    const [, tenant, roleId] = memberPath;
+    if (tenant !== school) return json(403, {});
+    if (!['PUT', 'DELETE'].includes(request.method)) return json(405, {});
+    const role = roleRecords.get(roleId);
+    if (!role) return json(404, {});
+    if (role.permissions.includes(management)) return json(403, {});
+    const { subject } = JSON.parse(await read(request));
+    if (subject !== activeMember) return json(404, {});
+    const key = roleId + ':' + subject;
+    assignmentRequests.push(request.method);
+    if (request.method === 'PUT') assignments.add(key); else assignments.delete(key);
+    response.writeHead(204);
+    response.end();
+    return;
+  }
   const rolePath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/roles(?:\/([0-9a-f-]+))?$/);
   if (rolePath) {
     const [, tenant, roleId] = rolePath;
