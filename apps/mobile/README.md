@@ -146,6 +146,18 @@ session and privacy epoch. Leaving or backgrounding the workspace cancels
 requests and removes private rows. No case creation, editing, public
 application, or enrollment actions are available in this screen.
 
+### Student placement history
+
+The school-wide Student directory opens a student's recorded academic-year
+placement history only when the account has both `students.read` and
+`academics.read`. The read-only V24 request
+`GET /api/v1/schools/{schoolId}/students/{studentId}/placements` uses an
+opaque selection from the directory. It shows up to 100 entries, newest
+academic year first, with year dates, class and section. Class rosters and
+guardian views do not link to placement history. The screen cancels reads and
+clears its records on navigation, sign-out, lock, or rejected access. It does
+not change placements or promote students.
+
 ### School fee plans
 
 The private school workspace shows **Fee plans** only for effective `fees.read`

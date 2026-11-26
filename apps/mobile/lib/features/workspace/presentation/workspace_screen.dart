@@ -16,6 +16,7 @@ part 'fee_plans_view.dart';
 part 'my_children_view.dart';
 part 'paged_students.dart';
 part 'school_invite_form.dart';
+part 'student_placements_view.dart';
 part 'workspace_pager.dart';
 
 enum _WorkspaceArea {
@@ -100,6 +101,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   AssignedTimetableTerm? _timetableTerm;
   AdmissionCaseLink? _admission;
   FeePlanLink? _feePlan;
+  StudentPlacementLink? _studentPlacement;
   _ClassTool? _classTool;
   bool _showInvite = false;
   bool _inviteAccepted = false;
@@ -164,6 +166,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _showInvite = false;
         // A sent request may have succeeded even when the form was left.
         _load();
+      } else if (_studentPlacement != null) {
+        _studentPlacement = null;
       } else if (_admission != null) {
         _admission = null;
       } else if (_feePlan != null) {
@@ -267,19 +271,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 },
               )
             : switch (_area) {
-                _WorkspaceArea.students => _PagedStudents(
-                  key: ValueKey(('students', school.id)),
-                  title: school.displayName,
-                  subtitle: 'Student directory · Read only',
-                  empty: 'No students are listed.',
-                  unavailableTitle: 'Directory unavailable',
-                  signOut: session.signOut,
-                  load: (after, cancel) => widget.runtime.directory.students(
-                    school,
-                    after: after,
-                    cancel: cancel,
-                  ),
-                ),
+                _WorkspaceArea.students => _studentPage(school),
                 _WorkspaceArea.academics => _academicPage(school),
                 _WorkspaceArea.assigned => _assignedPage(school),
                 _WorkspaceArea.children => _MyChildrenView(
@@ -305,6 +297,34 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 ),
               },
       ),
+    );
+  }
+
+  Widget _studentPage(SchoolMembership school) {
+    final placement = _studentPlacement;
+    if (placement != null) {
+      return _StudentPlacementsView(
+        key: ObjectKey(placement),
+        school: school,
+        student: placement,
+        runtime: widget.runtime,
+      );
+    }
+    return _PagedStudents(
+      key: ValueKey(('students', school.id)),
+      title: school.displayName,
+      subtitle: 'Student directory · Read only',
+      empty: 'No students are listed.',
+      unavailableTitle: 'Directory unavailable',
+      signOut: widget.runtime.session.signOut,
+      load: (after, cancel) => widget.runtime.directory.students(
+        school,
+        after: after,
+        cancel: cancel,
+      ),
+      openPlacement: school.canReadPlacements
+          ? (student) => setState(() => _studentPlacement = student)
+          : null,
     );
   }
 

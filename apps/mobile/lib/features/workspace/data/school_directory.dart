@@ -11,6 +11,7 @@ part 'class_attendance.dart';
 part 'fee_plans.dart';
 part 'linked_children.dart';
 part 'school_invitation.dart';
+part 'student_placements.dart';
 
 enum DirectoryFailureKind {
   signInRequired,
@@ -65,6 +66,7 @@ class SchoolMembership {
   bool get canReadStudents => permissions.contains('students.read');
   bool get canReadAcademics => permissions.contains('academics.read');
   bool get canReadRosters => canReadAcademics && canReadStudents;
+  bool get canReadPlacements => canReadAcademics && canReadStudents;
   bool get canReadClassAttendance =>
       canReadRosters && permissions.contains('attendance.read');
 
@@ -90,18 +92,34 @@ class SchoolMembership {
 }
 
 class StudentSummary {
-  const StudentSummary._(this.id, this.number, this.displayName);
+  const StudentSummary._(
+    this.id,
+    this.number,
+    this.displayName,
+    this.placement,
+  );
   final String id;
   final String number;
   final String displayName;
+  final StudentPlacementLink? placement;
 
-  factory StudentSummary.fromJson(Map<String, Object?> json) {
+  factory StudentSummary.fromJson(Map<String, Object?> json) => _parse(json);
+
+  static StudentSummary _parse(
+    Map<String, Object?> json, {
+    _PlacementScope? placements,
+  }) {
+    final id = _id(json);
     final number = _field(json, 'studentNumber', 40);
+    final name = _field(json, 'displayName', 160);
     if (!_studentNumber.hasMatch(number)) throw _invalid;
     return StudentSummary._(
-      _id(json),
+      id,
       number,
-      _field(json, 'displayName', 160),
+      name,
+      placements == null
+          ? null
+          : StudentPlacementLink._(placements, id, name, number),
     );
   }
 }
@@ -196,6 +214,7 @@ class SchoolDirectory {
   final Object _admissionsAuthority = Object();
   final Object _feeAuthority = Object();
   final Object _childrenAuthority = Object();
+  final Object _placementsAuthority = Object();
   final Dio _dio;
   final WorkspaceSession _session;
   static const pageSize = 50;
@@ -222,6 +241,7 @@ class SchoolDirectory {
       '/api/v1/schools/${school.id}/students',
       after: after,
       cancel: cancel,
+      placements: school.canReadPlacements ? _placementScope(school) : null,
     );
   }
 
@@ -246,13 +266,14 @@ class SchoolDirectory {
     String path, {
     String? after,
     CancelToken? cancel,
+    _PlacementScope? placements,
   }) async {
     if (after != null && !_studentNumber.hasMatch(after)) throw _invalid;
     final result = await _get(
       path,
       query: {'limit': pageSize, 'after': ?after},
       cancel: cancel,
-      parse: StudentSummary.fromJson,
+      parse: (json) => StudentSummary._parse(json, placements: placements),
     );
     if (result.length > pageSize ||
         result.any((student) => student.number == after) ||

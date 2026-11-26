@@ -10,6 +10,7 @@ class _PagedStudents extends StatefulWidget {
     required this.signOut,
     required this.load,
     required this.unavailableTitle,
+    this.openPlacement,
     super.key,
   });
 
@@ -17,6 +18,7 @@ class _PagedStudents extends StatefulWidget {
   final String subtitle;
   final String empty;
   final String unavailableTitle;
+  final ValueChanged<StudentPlacementLink>? openPlacement;
   final VoidCallback signOut;
   final Future<StudentPage> Function(String? after, CancelToken cancel) load;
 
@@ -111,11 +113,19 @@ class _PagedStudentsState extends State<_PagedStudents> {
         if (i == 0) return _Heading(widget.title, widget.subtitle);
         if (i <= _students.length) {
           final student = _students[i - 1];
+          final place = student.placement;
+          final open = widget.openPlacement;
+          final hasHistory = place != null && open != null;
           return Card(
             child: ListTile(
               leading: const Icon(Icons.person_outline),
               title: Text(student.displayName),
-              subtitle: Text('Student number: ${student.number}'),
+              subtitle: Text(
+                'Student number: ${student.number}'
+                '${hasHistory ? '\nView placement history' : ''}',
+              ),
+              onTap: hasHistory ? () => open(place) : null,
+              trailing: hasHistory ? const Icon(Icons.chevron_right) : null,
             ),
           );
         }
