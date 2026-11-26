@@ -11,8 +11,8 @@ for (const account of ['family', 'student']) {
     await page.goto('/workspace');
     await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
     await page.goto(orchard);
-    await page.getByRole('link', { name: 'Exam calendar' }).click();
-    await expect(page.getByRole('heading', { name: 'Exam calendar' })).toBeVisible();
+    await page.getByRole('link', { name: 'Exam calendar', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Exam calendar', exact: true })).toBeVisible();
     const science = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Linked science exam' }) });
     await expect(science).toBeVisible();
     await expect(science.getByText('09:00 to 10:30', { exact: true })).toBeVisible();
@@ -35,7 +35,7 @@ test('unlinked staff and families in schools with calendar disabled cannot open 
   await page.goto('/workspace');
   await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
   await page.goto(orchard);
-  await expect(page.getByRole('link', { name: 'Exam calendar' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Exam calendar', exact: true })).toHaveCount(0);
   expect((await page.goto(route))?.status()).toBe(404);
 
   // Sign-in fixture only: model a linked account at a school that disabled the module.
@@ -48,7 +48,7 @@ test('unlinked staff and families in schools with calendar disabled cannot open 
     expect((await request.post(control, { data: { enabled: false } })).ok()).toBeTruthy();
     await linked.goto(orchard);
     await expect(linked.getByRole('link', { name: 'My children' })).toBeVisible();
-    await expect(linked.getByRole('link', { name: 'Exam calendar' })).toHaveCount(0);
+    await expect(linked.getByRole('link', { name: 'Exam calendar', exact: true })).toHaveCount(0);
     expect((await linked.goto(route))?.status()).toBe(404);
   } finally {
     await request.post(control, { data: { enabled: true } });

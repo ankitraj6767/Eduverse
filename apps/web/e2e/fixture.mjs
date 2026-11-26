@@ -91,6 +91,13 @@ const fixtureStudentId = 'f4140406-c255-4030-832e-9e09760a5dbc';
 const fixtureInvoiceId = '35f545da-a4d1-4238-89e9-52d772b95ec2';
 const familyAccessToken = 'synthetic-family-fixture-bearer';
 const fixtureCurrencies = [{code: 'INR', currencyMinorDigits: 2}, {code: 'JPY', currencyMinorDigits: 0}, {code: 'KWD', currencyMinorDigits: 3}];
+const examRead = 'exams.read';
+const examManage = 'exams.manage';
+const examReadSchool = 'f64bf769-1e02-4b0b-80e7-d99180f7720d';
+const examManageSchool = '391634b0-0598-4316-a43e-972ff3f4d12e';
+const disabledExamSchool = '2cffcb83-b838-423e-8a96-be0ead77340f';
+const fixtureExamTerm = { id: '77eb8e86-9899-4c23-8e7a-997737eedbcc', label: 'Fixture Exam Term', startsOn: '2025-07-01', endsOn: '2025-09-30' };
+const fixtureExamSubject = { id: '33d0aa58-6898-43ba-8832-adde3d53da97', code: 'EXAM', label: 'Fixture Exam Science' };
 const management = 'schools.roles.manage';
 const roleCatalog = [
   ['academics.read', 'Academics', 'View school academic records'],
@@ -99,6 +106,8 @@ const roleCatalog = [
   [homeworkManage, 'Academics', 'Create and publish class homework'],
   [submissionRead, 'Academics', 'Review submitted homework'],
   [submissionGrade, 'Academics', 'Score and release homework feedback'],
+  [examRead, 'Examinations', 'View school examination sessions'],
+  [examManage, 'Examinations', 'Manage and publish examination sessions'],
   ['attendance.read', 'Attendance', 'View school-wide attendance'],
   ['attendance.manage', 'Attendance', 'Mark school-wide attendance'],
   ['fees.read', 'Fees', 'View school fees and invoices'],
@@ -136,6 +145,16 @@ homeworkRecords.push(
     id: adminReviewHomeworkId, title: 'Fixture review assignment', published: false, revision: 2 },
   { ...homeworkRecords[0], id: readerReviewHomeworkId, title: 'Fixture read-only review assignment' },
 );
+curriculumTerms.set(seedYear, [fixtureExamTerm]);
+curriculumSubjects.set(seedYear, [fixtureExamSubject]);
+const fixtureStaffExams = [
+  [examReadSchool, 'Fixture Reader Exam'],
+  [examManageSchool, 'Fixture Manager Exam'],
+].map(([tenant, title]) => ({
+  tenant, id: crypto.randomUUID(), title, classLabel: 'Fixture Exam Class', section: 'A', yearId: seedYear,
+  termId: fixtureExamTerm.id, classId: seedGrade, subjectId: fixtureExamSubject.id, subjectLabel: fixtureExamSubject.label,
+  examOn: '2025-08-03', startsAt: '10:00', endsAt: '11:00', room: null, state: 'DRAFT', revision: 0,
+}));
 const placements = new Map([[seedYear + ':f4140406-c255-4030-832e-9e09760a5dbc', seedGrade]]);
 const attendanceMarks = new Map();
 const accessToken = 'synthetic-fixture-bearer';
@@ -367,7 +386,7 @@ const requestHandler = async (request, response) => {
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-classes') return json(200, []);
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', homeworkRead, homeworkManage, submissionRead, submissionGrade, management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
     { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },
@@ -375,8 +394,51 @@ const requestHandler = async (request, response) => {
     { id: guardianSchool, slug: 'cedar-guardians', displayName: 'Cedar Guardian School', permissions: [] },
     { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [homeworkManage] },
     { id: homeworkReader, slug: 'fixture-homework-read', displayName: 'Fixture Homework Reader School', permissions: [homeworkRead, submissionRead] },
+    { id: examReadSchool, slug: 'fixture-exam-read', displayName: 'Fixture Exam Reader School', permissions: [examRead] },
+    { id: examManageSchool, slug: 'fixture-exam-manage', displayName: 'Fixture Exam Manager School', permissions: [examManage] },
+    { id: disabledExamSchool, slug: 'fixture-exam-disabled', displayName: 'Fixture Exams Disabled School', permissions: ['academics.read', examManage] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', 'academics.read', management] },
   ]);
+  const staffExamRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/exam-sessions(?:\/([0-9a-f-]+)\/state)?$/);
+  if (staffExamRoute) {
+    const [, tenant, id] = staffExamRoute;
+    if (![school, examReadSchool, examManageSchool].includes(tenant)) return json(403, {});
+    const show = ({ tenant: _tenant, ...row }) => row;
+    if (!id && request.method === 'GET') {
+      const after = path.searchParams.get('after') || '';
+      const limit = Number(path.searchParams.get('limit') || '50');
+      return json(200, fixtureStaffExams.filter((row) => row.tenant === tenant && row.id > after)
+        .sort((a,b) => a.id.localeCompare(b.id)).slice(0, limit).map(show));
+    }
+    if (![school, examManageSchool].includes(tenant)) return json(403, {});
+    if (!id && request.method === 'POST') {
+      const target = JSON.parse(await read(request));
+      const { yearId, termId, classId, subjectId, title, examOn, startsAt, endsAt, room } = target;
+      const cls = classes.get(classId);
+      const term = curriculumTerms.get(yearId)?.find((row) => row.id === termId);
+      const subject = curriculumSubjects.get(yearId)?.find((row) => row.id === subjectId);
+      if (tenant !== school || !cls || cls.yearId !== yearId || !term || !subject) return json(404, {});
+      if (!title?.trim() || examOn < term.startsOn || examOn > term.endsOn || startsAt >= endsAt) return json(400, {});
+      if (fixtureStaffExams.some((row) => row.tenant === tenant && row.examOn === examOn && row.state !== 'CANCELLED' &&
+        row.startsAt < endsAt && row.endsAt > startsAt &&
+        (row.classId === classId || (room && row.room?.toLowerCase() === room.toLowerCase())))) return json(409, {});
+      const created = { ...target, id: crypto.randomUUID(), tenant, title: title.trim(), classLabel: cls.label, section: cls.section,
+        subjectLabel: subject.label, state: 'DRAFT', revision: 0 };
+      fixtureStaffExams.push(created);
+      return json(201, show(created));
+    }
+    if (id && request.method === 'PUT') {
+      const row = fixtureStaffExams.find((value) => value.tenant === tenant && value.id === id);
+      if (!row) return json(404, {});
+      const { state, expectedRevision } = JSON.parse(await read(request));
+      if (!['DRAFT','PUBLISHED','CANCELLED'].includes(state)) return json(400, {});
+      if (row.state === 'CANCELLED' || row.revision !== expectedRevision) return json(409, {});
+      row.state = state;
+      row.revision++;
+      return json(200, show(row));
+    }
+    return json(405, {});
+  }
   const draftRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/fee-plans\/([0-9a-f-]+)\/draft-invoices\/([0-9a-f-]+)$/);
   if (draftRoute) {
     const [, tenant, planId, studentId] = draftRoute;
