@@ -1476,6 +1476,7 @@ class SchoolDirectoryTest {
             String family=school+"/my-fee-invoices";
             mvc.perform(get(family).with(guardian)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
             mvc.perform(get(family+"/"+invoice).with(guardian)).andExpect(status().isNotFound());
+            mvc.perform(get(school+"/fee-invoices/"+invoice+"/recorded-payments").with(finance)).andExpect(status().isNotFound());
             String issue=school+"/fee-invoices/"+invoice+"/issue";
             String revision="{\"expectedRevision\":0}";
             mvc.perform(put(issue).with(guardian).contentType(MediaType.APPLICATION_JSON).content(revision))
@@ -1492,6 +1493,7 @@ class SchoolDirectoryTest {
             mvc.perform(get(family+"/"+invoice).with(guardian)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.lines.length()").value(2));
             mvc.perform(get(family+"/"+invoice).with(finance)).andExpect(status().isNotFound());
+            verifyRecordedFeeLedger(school,invoice,finance,guardian);
             mvc.perform(get(family.replace(B.toString(),A.toString())).with(guardian))
                 .andExpect(status().isForbidden());
             try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
@@ -1500,6 +1502,7 @@ class SchoolDirectoryTest {
                 sql.execute("update guardian_relationship set revoked_at=now() where school_id='"+B+"' and subject='fee-guardian'");
             }
             mvc.perform(get(family+"/"+invoice).with(guardian)).andExpect(status().isNotFound());
+            mvc.perform(get(family+"/"+invoice+"/recorded-payments").with(guardian)).andExpect(status().isNotFound());
             assertThat(app.queryForObject("select count(*) from fee_invoice",Long.class)).isZero();
             assertThat(app.queryForObject("select count(*) from fee_plan",Long.class)).isZero();
             assertThat(app.queryForObject("select count(*) from fee_plan_line",Long.class)).isZero();
@@ -1508,6 +1511,70 @@ class SchoolDirectoryTest {
                 System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
                 var sql=c.createStatement()) { sql.execute("delete from role_permission where school_id='"+B
                     +"' and role_id='"+MANAGER+"' and permission in ('fees.manage','fees.read','fees.issue')"); }
+        }
+    }
+
+    private void verifyRecordedFeeLedger(String school,String invoice,
+            org.springframework.test.web.servlet.request.RequestPostProcessor finance,
+            org.springframework.test.web.servlet.request.RequestPostProcessor family) throws Exception {
+        String ledger=school+"/fee-invoices/"+invoice+"/recorded-payments";
+        String report=school+"/my-fee-invoices/"+invoice+"/recorded-payments";
+        String zone=app.queryForObject("select timezone from school where id=?",String.class,B);
+        String today=java.time.LocalDate.now(java.time.ZoneId.of(zone)).toString();
+        String operation=UUID.randomUUID().toString();
+        String record="""
+            {"operationId":"%s","method":"BANK_TRANSFER","amountMinor":100000,"receivedOn":"%s"}
+            """.formatted(operation,today);
+        mvc.perform(get(ledger).with(family)).andExpect(status().isForbidden());
+        mvc.perform(get(report).with(finance)).andExpect(status().isNotFound());
+        mvc.perform(get(report).with(family)).andExpect(status().isOk()).andExpect(jsonPath("$.payments.length()").value(0));
+        mvc.perform(get(ledger).with(finance)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.balance.remainingMinor").value(350000)).andExpect(jsonPath("$.balance.currencyMinorDigits").value(2));
+        mvc.perform(post(ledger).with(finance).contentType(MediaType.APPLICATION_JSON).content(record)).andExpect(status().isForbidden());
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var sql=c.createStatement()) {
+            sql.execute("""
+                insert into role_permission values ('%1$s','%2$s','fees.payments.record'),('%1$s','%2$s','fees.payments.reverse');
+                """.formatted(B,MANAGER));
+        }
+        try {
+            mvc.perform(post(ledger).with(finance).contentType(MediaType.APPLICATION_JSON)
+                .content(record.replace(today,"2000-01-01"))).andExpect(status().isBadRequest());
+            String payment=id(mvc.perform(post(ledger).with(finance).contentType(MediaType.APPLICATION_JSON).content(record))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.method").value("BANK_TRANSFER"))
+                .andExpect(jsonPath("$.amountMinor").value(100000)).andExpect(jsonPath("$.reversed").value(false))
+                .andExpect(jsonPath("$.operationId").doesNotExist()).andReturn().getResponse().getContentAsString());
+            mvc.perform(post(ledger).with(finance).contentType(MediaType.APPLICATION_JSON).content(record))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(payment));
+            mvc.perform(post(ledger).with(finance).contentType(MediaType.APPLICATION_JSON)
+                .content(record.replace("100000","100001"))).andExpect(status().isConflict());
+            mvc.perform(post(ledger).with(finance).contentType(MediaType.APPLICATION_JSON)
+                .content(record.replace("100000","250001").replace(operation,UUID.randomUUID().toString())))
+                .andExpect(status().isConflict());
+            mvc.perform(get(ledger).with(finance)).andExpect(status().isOk()).andExpect(jsonPath("$.payments.length()").value(1))
+                .andExpect(jsonPath("$.balance.recordedMinor").value(100000))
+                .andExpect(jsonPath("$.balance.remainingMinor").value(250000));
+            mvc.perform(get(report).with(family)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.payments[0].id").value(payment)).andExpect(jsonPath("$.payments[0].operationId").doesNotExist())
+                .andExpect(jsonPath("$.balance.remainingMinor").value(250000));
+            String cancel=ledger+"/"+payment+"/reverse", reason="{\"reason\":\"Synthetic duplicate cashbook record\"}";
+            mvc.perform(put(cancel).with(family).contentType(MediaType.APPLICATION_JSON).content(reason)).andExpect(status().isForbidden());
+            mvc.perform(put(cancel).with(finance).contentType(MediaType.APPLICATION_JSON).content(reason)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.reversed").value(true)).andExpect(jsonPath("$.reason").doesNotExist());
+            mvc.perform(put(cancel).with(finance).contentType(MediaType.APPLICATION_JSON).content(reason)).andExpect(status().isOk());
+            mvc.perform(put(cancel).with(finance).contentType(MediaType.APPLICATION_JSON)
+                .content(reason.replace("duplicate","different"))).andExpect(status().isConflict());
+            mvc.perform(get(ledger).with(finance)).andExpect(status().isOk()).andExpect(jsonPath("$.payments.length()").value(1))
+                .andExpect(jsonPath("$.balance.recordedMinor").value(0)).andExpect(jsonPath("$.balance.remainingMinor").value(350000));
+            assertThat(app.queryForObject("select count(*) from fee_recorded_payment",Long.class)).isZero();
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER
+                    +"' and permission in ('fees.payments.record','fees.payments.reverse')");
+            }
         }
     }
 

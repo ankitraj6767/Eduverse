@@ -84,6 +84,18 @@ class FamilyFeeService {
         return new FamilyInvoiceDetail(summary,lines);
     }
 
+    void requireInvoice(String actor,UUID school,UUID invoice) {
+        scope(actor,school);
+        boolean authorized=db.sql("""
+            select exists(select 1 from fee_invoice i join guardian_relationship g on g.school_id=i.school_id
+                and g.student_id=i.student_id and g.subject=:actor and g.revoked_at is null
+                join school_membership m on m.school_id=g.school_id and m.subject=g.subject and m.active
+                join school sh on sh.id=m.school_id and sh.active
+                where i.school_id=:school and i.id=:invoice and i.state='ISSUED')
+            """).param("school",school).param("actor",actor).param("invoice",invoice).query(Boolean.class).single();
+        if(!authorized) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    }
+
     private void scope(String actor,UUID school) {
         boolean member=db.sql("""
             select exists(select 1 from school_membership m join school s on s.id=m.school_id and s.active

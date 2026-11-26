@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Local synthetic logical restore rehearsal. Never accepts a connection string,
+# an existing PGDATA, or an input backup. No application processes are started.
+set +x
+set -euo pipefail
+umask 077
+
+die() { echo "Recovery drill: $*" >&2; exit 1; }
+apply=0
+case "${1-}:$#" in
+  :0) ;;
+  --apply-reviewed-synthetic:1) apply=1 ;;
+  --help:1)
+    cat <<'USAGE'
+Usage: bash scripts/test-recovery.sh [--apply-reviewed-synthetic]
+
+Default: restore a freshly generated synthetic dump and preview one Cedar row.
+The explicit flag applies only that reviewed row to a separate disposable copy.
+Requires PostgreSQL 17 server and client executables (PG_BINDIR is optional).
+No existing database, user-provided archive, app, or network listener is used.
+USAGE
+    exit 0
+    ;;
+  *) die 'unsupported arguments; use --help' ;;
+esac
+[[ $(id -u) != 0 ]] || die 'run as an unprivileged user'
+[[ -z ${PGDATA:-}${PGHOST:-}${PGHOSTADDR:-}${PGPORT:-}${PGSERVICE:-}${PGSERVICEFILE:-}${PGDATABASE:-}${PGUSER:-}${DATABASE_URL:-}${EDU_DB_URL:-} ]] ||
+  die 'unset existing database connection/data settings; this uses a private Unix socket'
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+fixtures="$repo/infra/postgres/recovery"
+migrations="$repo/apps/api/src/main/resources/db/migration"
+for utility in initdb pg_ctl postgres psql pg_dump pg_restore createdb; do
+  if [[ -n ${PG_BINDIR:-} ]]; then
+    [[ $PG_BINDIR = /* && -x $PG_BINDIR/$utility ]] || die "missing trusted PostgreSQL binary: $utility"
+    declare "$utility=$PG_BINDIR/$utility"
+  else
+    binary=$(type -P "$utility") || die "missing PostgreSQL 17 tool: $utility"
+    declare "$utility=$binary"
+  fi
+  version=$(env -i PATH="$PATH" LC_ALL=C "${!utility}" --version)
+  [[ $version =~ \(PostgreSQL\)\ 17\. ]] || die "$utility must be PostgreSQL 17"
+done
+
+work=$(mktemp -d /tmp/eduverse-recovery.XXXXXXXX)
+mkdir -m 700 -- "$work/socket"
+cd -- "$work"
+started=0
+clean() {
+  code=$?
+  trap - EXIT
+  trap '' INT TERM
+  if ((started)); then
+    if ! timeout -k 3s 20s env -i PATH="$PATH" HOME="$work" LC_ALL=C "$pg_ctl" --pgdata="$work/pg" -m fast -w stop >/dev/null 2>&1; then
+      echo 'Recovery drill could not stop its private server; kept its local workspace for cleanup.' >&2
+      exit 1
+    fi
+  fi
+  rm -rf -- "$work"
+  exit "$code"
+}
+trap clean EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+safe=(env -i PATH="$PATH" HOME="$work" LC_ALL=C PGCONNECT_TIMEOUT=5 PGTZ=UTC)
+conn=(--host="$work/socket" --port=5432 --username=drill_admin --no-password)
+sql() { timeout -k 2s 45s "${safe[@]}" "$psql" "${conn[@]}" -X -q -v ON_ERROR_STOP=1 --dbname="$1" "${@:2}"; }
+db() {
+  case "$1" in drill_source|drill_backup|drill_current) ;; *) die 'unexpected target';; esac
+  timeout -k 2s 15s "${safe[@]}" "$createdb" "${conn[@]}" "$1"
+}
+elapsed=$SECONDS
+timeout -k 2s 30s "${safe[@]}" "$initdb" -D "$work/pg" --username=drill_admin --auth-local=trust --auth-host=reject   --no-locale --encoding=UTF8 --no-instructions >"$work/init.log" 2>&1 || die 'private cluster initialization failed'
+started=1
+timeout -k 2s 30s "${safe[@]}" "$pg_ctl" --pgdata="$work/pg" -l "$work/postgres.log" -w -t 20 start   -o "-c listen_addresses='' -c unix_socket_directories='$work/socket' -c unix_socket_permissions=0700 -c port=5432"   >"$work/start.log" 2>&1 || die 'private cluster did not start'
+listener=$(sql postgres -At -c "select current_setting('listen_addresses')") || die 'could not verify listener'
+data_dir=$(sql postgres -At -c "select current_setting('data_directory')") || die 'could not verify data directory'
+socket_dir=$(sql postgres -At -c "select current_setting('unix_socket_directories')") || die 'could not verify socket directory'
+[[ -z $listener && $data_dir == "$work/pg" && $socket_dir == "$work/socket" ]] || die 'unexpected listener or cluster paths'
+sql postgres -c 'create role edu_app login nosuperuser nobypassrls'
+db drill_source
+db drill_backup
+db drill_current
+
+# Migrate only the new source DB; the restored copies get their schema/ACLs
+# exclusively from this run's dump. Flyway history itself is not exercised.
+mapfile -t ordered < <(printf '%s\n' "$migrations"/V[0-9]*__*.sql | sort -V)
+[[ ${#ordered[@]} -ge 41 ]] || die 'fixture requires V41 or later migrations'
+for migration in "${ordered[@]}"; do
+  sql drill_source --single-transaction -f "$migration" >/dev/null || die "migration failed: ${migration##*/}"
+done
+sql drill_source -v registrar_subject=qa-restore-registrar -f "$repo/infra/postgres/demo-school.sql"
+sql drill_source -v registrar_subject=qa-restore-registrar -v reviewer_subject=qa-restore-reviewer   -v publisher_subject=qa-restore-publisher -v guardian_subject=qa-restore-guardian   -v student_subject=qa-restore-student -f "$repo/infra/postgres/live-report-card.sql"
+sql drill_source -f "$fixtures/before.sql"
+sql drill_source -v expected_guardian=t -v expected_clean=t -v expected_willow=f -v expected_history=t -f "$fixtures/assert.sql"
+echo "Synthetic backup point: $(sql drill_source -At -c 'select clock_timestamp()')"
+timeout -k 3s 45s "${safe[@]}" "$pg_dump" "${conn[@]}" --format=custom --file="$work/rehearsal.dump" drill_source
+for target in drill_backup drill_current; do
+  timeout -k 3s 45s "${safe[@]}" "$pg_restore" "${conn[@]}" --exit-on-error --single-transaction     --dbname="$target" "$work/rehearsal.dump"
+done
+sql drill_backup -v expected_guardian=t -v expected_clean=t -v expected_willow=f -v expected_history=t -f "$fixtures/assert.sql"
+sql drill_current -f "$fixtures/current.sql"
+sql drill_current -v expected_guardian=f -v expected_clean=f -v expected_willow=t -v expected_history=f -f "$fixtures/assert.sql"
+# Export only the one reviewed missing revision, never identity/ACL/verdict
+# state, current publication pointers, binary objects or another tenant's rows.
+sql drill_backup -f "$fixtures/preview.sql" >"$work/cedar-preview.csv"
+[[ -s cedar-preview.csv && $(wc -l < cedar-preview.csv) -eq 1 ]] || die 'expected exactly one reviewed preview row'
+echo 'Verified synthetic preview: Cedar report-card history, revision 1 only.'
+if ((apply)); then
+  sql drill_current -f "$fixtures/apply.sql"
+  sql drill_current -v expected_guardian=f -v expected_clean=f -v expected_willow=t -v expected_history=t -f "$fixtures/assert.sql"
+  echo 'Reviewed repair verified: Cedar history recovered; Willow activity and newer Cedar access denials retained.'
+else
+  echo 'Preview only. Use --apply-reviewed-synthetic for the isolated single-row repair.'
+fi
+echo "Elapsed local drill: $((SECONDS-elapsed))s. This does not validate production RPO or RTO."

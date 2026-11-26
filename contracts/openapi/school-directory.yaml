@@ -2970,6 +2970,95 @@ paths:
         '400': {description: Invalid cursor or date window}
         '403': {description: Attendance module disabled}
         '404': {description: No active exact student or child link}
+  /api/v1/schools/{school}/fee-invoices/{invoice}/recorded-payments:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: invoice, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readRecordedInvoicePayments
+      description: Authorized staff ledger for an issued invoice. Reports money entered as already received outside Eduverse.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Exact minor-unit balance and paginated receipts
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordedFeeLedger'}
+        '403': {description: Staff fee read grant required}
+        '404': {description: Issued invoice not in scope}
+    post:
+      operationId: recordPreviouslyReceivedFeePayment
+      description: Records funds already received outside Eduverse, with idempotency and overpayment protection. Does not move money.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NewRecordedFeePayment'}
+      responses:
+        '200':
+          description: Existing exact idempotency replay
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordedFeePayment'}
+        '201':
+          description: Newly recorded internal receipt
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordedFeePayment'}
+        '400': {description: Invalid date, method or amount}
+        '403': {description: Separate recording grant required}
+        '404': {description: Issued invoice not in scope}
+        '409': {description: Payment exceeds remaining balance or operation key has different details}
+  /api/v1/schools/{school}/fee-invoices/{invoice}/recorded-payments/{payment}/reverse:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: invoice, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: payment, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: reverseRecordedFeePayment
+      description: Appends a separately authorized internal reversal. Keeps the original receipt and does not send a refund.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: {type: string, minLength: 1, maxLength: 300}
+      responses:
+        '200':
+          description: Preserved original receipt marked reversed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordedFeePayment'}
+        '403': {description: Separate reversal grant required}
+        '404': {description: Receipt not present for the issued invoice}
+        '409': {description: Receipt already reversed using a different request}
+  /api/v1/schools/{school}/my-fee-invoices/{invoice}/recorded-payments:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: invoice, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readLinkedInvoiceRecordedPayments
+      description: Read-only balance and receipts for an exact issued invoice linked to the current guardian. No account details or staff metadata.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Exact private balance and internal receipts; does not offer payment actions
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordedFeeLedger'}
+        '403': {description: Active school membership required}
+        '404': {description: Issued invoice not linked to this guardian}
 components:
   requestBodies:
     RoleMembership:
@@ -3538,6 +3627,42 @@ components:
         endsOn: {type: string, format: date}
         classLabel: {type: [string, 'null']}
         section: {type: [string, 'null']}
+    NewRecordedFeePayment:
+      type: object
+      required: [operationId, method, amountMinor, receivedOn]
+      properties:
+        operationId: {type: string, format: uuid}
+        method: {type: string, enum: [CASH, BANK_TRANSFER, CHEQUE, OTHER]}
+        amountMinor: {type: integer, minimum: 1, maximum: 9007199254740991}
+        receivedOn: {type: string, format: date}
+    RecordedFeePayment:
+      type: object
+      required: [id, receiptReference, method, receivedOn, amountMinor, createdAt, reversed]
+      properties:
+        id: {type: string, format: uuid}
+        receiptReference: {type: string}
+        method: {type: string, enum: [CASH, BANK_TRANSFER, CHEQUE, OTHER]}
+        receivedOn: {type: string, format: date}
+        amountMinor: {type: integer, minimum: 1, maximum: 9007199254740991}
+        createdAt: {type: string, format: date-time}
+        reversed: {type: boolean}
+        reversedAt: {type: [string, 'null'], format: date-time}
+    RecordedFeeLedger:
+      type: object
+      required: [balance, payments]
+      properties:
+        balance:
+          type: object
+          required: [currency, currencyMinorDigits, invoiceMinor, recordedMinor, remainingMinor]
+          properties:
+            currency: {type: string}
+            currencyMinorDigits: {type: integer, minimum: 0, maximum: 4}
+            invoiceMinor: {type: integer, minimum: 0}
+            recordedMinor: {type: integer, minimum: 0}
+            remainingMinor: {type: integer, minimum: 0}
+        payments:
+          type: array
+          items: {$ref: '#/components/schemas/RecordedFeePayment'}
     FamilyAttendanceEntry:
       type: object
       required: [cursor, date, status, classLabel, section, yearLabel]

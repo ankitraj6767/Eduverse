@@ -19,3 +19,7 @@ not deployed. Start rollout with synthetic staging after a target is approved.
 Use [the requirements](PRODUCT_REQUIREMENTS.md) and
 [implementation tracker](IMPLEMENTATION_TRACKER.md) for module-level scope and
 current verification.
+
+## Local logical-restore rehearsal
+
+On an approved disposable development machine with a full PostgreSQL 17 toolchain, run `bash scripts/test-recovery.sh`. Preview is the default. The deliberate `--apply-reviewed-synthetic` path restores one exact Cedar historical report revision into a completely new disposable current database and verifies that newer Willow attendance and Cedar link/quarantine restrictions survive. The script refuses existing database connection/runtime state, starts only a private Unix socket, and does not take externally supplied backups. Shell and mocked boundary checks passed; the current cloud image lacked PostgreSQL clients, so a native dump/restore run is still pending. This local logical script does not prove production recovery targets of 15 minutes (RPO) and four hours (RTO), identity recovery, or document decryption.
