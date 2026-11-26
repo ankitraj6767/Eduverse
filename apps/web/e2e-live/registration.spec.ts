@@ -30,4 +30,24 @@ test('a synthetic registrar signs in through Keycloak and creates a tenant-scope
   await page.getByRole('button', { name: 'Create student record' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Student record created' })).toBeVisible();
   await expect(page.getByRole('cell', { name: number })).toBeVisible();
+  if (process.env.EDUVERSE_SMOKE_ACADEMICS === '1') {
+    const year = 'Live QA ' + crypto.randomUUID().slice(0, 8);
+    await page.goto('/workspace/' + cedar + '/academics');
+    await page.getByLabel('Year name').fill(year);
+    await page.getByLabel('Start date').fill('2025-01-01');
+    await page.getByLabel('End date').fill('2025-12-31');
+    await page.getByRole('button', {name: 'Create year'}).click();
+    await expect(page.getByRole('status').filter({hasText: 'Academic year created'})).toBeVisible();
+    await page.getByRole('link', {name: 'View classes for ' + year}).click();
+    await page.getByLabel('Class name').fill('Synthetic Cohort');
+    await page.getByLabel('Section', {exact: true}).fill('A');
+    await page.getByRole('button', {name: 'Create class'}).click();
+    await expect(page.getByRole('status').filter({hasText: 'Class created'})).toBeVisible();
+    await page.getByRole('link', {name: 'View roster for Synthetic Cohort section A'}).click();
+    await page.getByLabel('Student', {exact: true}).selectOption({label: number + ' · Synthetic Smoke Learner'});
+    await page.getByRole('button', {name: 'Confirm placement'}).click();
+    await expect(page.getByRole('status').filter({hasText: 'Student placed in this class'})).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole('cell', {name: number})).toBeVisible();
+  }
 });
