@@ -1,0 +1,34 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { schoolIdSchema } from '../../../../lib/contracts';
+import { INVOICE_PAGE_SIZE } from '../../../../lib/fee-invoice-contracts';
+import { familyInvoices } from '../../../../lib/fee-invoices';
+import { showMinorAmount } from '../../../../lib/fee-plan-contracts';
+import { FamilyInvoiceFrame } from './frame';
+
+export const metadata: Metadata = { title: 'My invoices', robots: { index: false, follow: false } };
+
+export default async function FamilyInvoicesPage({ params, searchParams }: {
+  params: Promise<{ schoolId: string }>; searchParams: Promise<{ after?: string }>;
+}) {
+  const { school, token } = await signedSchool((await params).schoolId);
+  const { after } = await searchParams;
+  if (after !== undefined && !schoolIdSchema.safeParse(after).success) notFound();
+  const rows = await academicView(familyInvoices(token, school.id, after));
+  const base = '/workspace/' + school.id + '/my-invoices';
+  return <FamilyInvoiceFrame schoolId={school.id} schoolName={school.displayName} title="My invoices">
+    <p className="lead">Only issued invoices for students linked to your account appear here. Eduverse does not collect payments from this page.</p>
+    <section className="panel" aria-labelledby="family-invoice-list"><h2 id="family-invoice-list">Issued invoices</h2>
+      {rows.length ? <ul className="academic-list">{rows.slice(0, INVOICE_PAGE_SIZE).map((row) => <li key={row.id}>
+        <div><strong>{row.reference}</strong><p>{row.studentName}</p><p className="hint">{showMinorAmount(row.totalMinor, row.currencyMinorDigits, row.currency)}</p></div>
+        <Link className="button secondary" href={base + '/' + row.id} aria-label={'View invoice ' + row.reference}>View invoice</Link>
+      </li>)}</ul> : <p className="hint">No issued invoices are available for your linked students on this page.</p>}
+      {(after || rows.length > INVOICE_PAGE_SIZE) && <nav className="workspace-tools academic-pages" aria-label="Family invoice pages">
+        {after && <Link className="button secondary" href={base}>First page</Link>}
+        {rows.length > INVOICE_PAGE_SIZE && <Link className="button secondary" href={base + '?' + new URLSearchParams({ after: rows[INVOICE_PAGE_SIZE - 1].id })}>Next page</Link>}
+      </nav>}
+    </section>
+  </FamilyInvoiceFrame>;
+}

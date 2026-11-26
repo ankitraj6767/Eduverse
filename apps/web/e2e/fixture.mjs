@@ -57,7 +57,14 @@ const feesReader = '9fcae20e-72b9-49aa-8a9f-df6d53ff84c8';
 const seededFee = {plan: { id: '6e2a470a-47d3-4dad-b966-459203471db7', yearId: 'a45a84dd-4bfe-44e7-aa5b-88652b3be272', classId: null,
   label: 'Fixture Reader Plan', currency: 'JPY', currencyMinorDigits: 0, published: false, revision: 0 },
   lines: [{label: 'Fixture line', amountMinor: 150, dueOn: '2025-09-01'}], totalMinor: 150};
-const fixtureFeePlans = new Map();
+const feePlanForInvoices = {plan: { id: 'bb837545-7105-4d4b-a545-68c045886174', yearId: 'dc8631a2-0982-43d0-aa14-5c945dbfb16b',
+  classId: '77ffbbe7-bd89-4554-802e-ea34ea4715fa', label: 'Fixture Published Invoice Plan', currency: 'KWD', currencyMinorDigits: 3, published: true, revision: 1 },
+  lines: [{label: 'Fixture tuition', amountMinor: 1234, dueOn: '2025-07-01'}], totalMinor: 1234};
+const fixtureFeePlans = new Map([[feePlanForInvoices.plan.id, feePlanForInvoices]]);
+const fixtureInvoiceRecords = new Map();
+const fixtureStudentId = 'f4140406-c255-4030-832e-9e09760a5dbc';
+const fixtureInvoiceId = '35f545da-a4d1-4238-89e9-52d772b95ec2';
+const familyAccessToken = 'synthetic-family-fixture-bearer';
 const fixtureCurrencies = [{code: 'INR', currencyMinorDigits: 2}, {code: 'JPY', currencyMinorDigits: 0}, {code: 'KWD', currencyMinorDigits: 3}];
 const management = 'schools.roles.manage';
 const delegation = ['students.read', 'students.create', 'schools.brand.configure', 'academics.read', 'academics.manage'];
@@ -125,7 +132,8 @@ const requestHandler = async (request, response) => {
       !q.get('state') || !q.get('nonce') || !q.get('code_challenge')) return json(400, { error: 'invalid_request' });
     const code = crypto.randomUUID();
     const platform = (request.headers.cookie || '').split(/;\s*/).includes('fixture-operator=enabled');
-    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform });
+    const family = (request.headers.cookie || '').split(/;\s*/).includes('fixture-family=enabled');
+    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family });
     return go(callback + '?' + new URLSearchParams({ code, state: q.get('state') }));
   }
   if (path.pathname === '/token') {
@@ -144,8 +152,8 @@ const requestHandler = async (request, response) => {
     }
     const idToken = await new SignJWT({ nonce: details.nonce })
       .setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).setAudience('fixture').setIssuer(issuer)
-      .setSubject(details.platform ? 'synthetic-platform-operator' : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
-    return json(200, { access_token: details.platform ? platformToken : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
+      .setSubject(details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    return json(200, { access_token: details.platform ? platformToken : details.family ? familyAccessToken : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
   }
   if (path.pathname === '/end-session') return go(origin + '/workspace');
   if (path.pathname === '/api/v1/public/schools/orchard') {
@@ -184,9 +192,28 @@ const requestHandler = async (request, response) => {
     return json(201, { id: '5cf4c4fe-4761-4e36-a085-d50857b1dfbb', expiresAt: '2026-11-27T13:15:00Z', token: 'R'.repeat(43) });
   }
   if (platform && path.pathname === '/api/v1/me/schools') return json(200, []);
+  const family = request.headers.authorization === 'Bearer ' + familyAccessToken;
+  const familyRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-fee-invoices(?:\/([0-9a-f-]+))?$/);
+  if (familyRoute && (family || request.headers.authorization === 'Bearer ' + accessToken)) {
+    const [, tenant, id] = familyRoute;
+    if (family && tenant !== school) return json(403, {});
+    if (request.method !== 'GET') return json(405, {});
+    const rows = family ? [...fixtureInvoiceRecords.values()].filter(({invoice}) => invoice.state === 'ISSUED' && invoice.studentId === fixtureStudentId) : [];
+    const toFamily = ({invoice, totalMinor}) => ({id: invoice.id, reference: invoice.reference, studentName: 'Synthetic Learner',
+      currency: invoice.currency, currencyMinorDigits: invoice.currencyMinorDigits, issuedAt: invoice.issuedAt, totalMinor,
+      studentId: 'do-not-expose-student-id', applicantEmail: 'do-not-expose@example.test'});
+    if (!id) return json(200, rows.map(toFamily));
+    const visible = rows.find(({invoice}) => invoice.id === id);
+    return visible ? json(200, { invoice: toFamily(visible), lines: visible.lines }) : json(404, {});
+  }
+  if (family && path.pathname === '/api/v1/me/schools')
+    return json(200, [{ id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [] }]);
+  if (family && path.pathname === '/api/v1/schools/' + school + '/my-children')
+    return json(200, [{ studentId: fixtureStudentId, displayName: 'Synthetic Learner' }]);
+  if (family && path.pathname === '/api/v1/schools/' + school + '/my-classes') return json(200, []);
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (path.pathname === '/api/v1/me/schools') return json(200, [
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['fees.manage','students.read','students.create','students.update','students.guardians.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: ['fees.manage','fees.read','fees.issue','students.read','students.create','students.update','students.guardians.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
     { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },
@@ -195,6 +222,40 @@ const requestHandler = async (request, response) => {
     { id: instructorSchool, slug: 'pine', displayName: 'Pine Teacher School', permissions: [] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: ['students.read', 'academics.read', management] },
   ]);
+  const draftRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/fee-plans\/([0-9a-f-]+)\/draft-invoices\/([0-9a-f-]+)$/);
+  if (draftRoute) {
+    const [, tenant, planId, studentId] = draftRoute;
+    if (tenant !== school || request.method !== 'PUT') return json(403, {});
+    const current = [...fixtureInvoiceRecords.values()].find(({invoice}) => invoice.planId === planId && invoice.studentId === studentId);
+    if (current) return json(200, current);
+    const feePlan = fixtureFeePlans.get(planId);
+    if (!feePlan) return json(404, {});
+    const {expectedPlanRevision} = JSON.parse(await read(request));
+    if (feePlan.plan.revision !== expectedPlanRevision) return json(409, {});
+    if (!feePlan.plan.published || studentId !== fixtureStudentId) return json(422, {});
+    const { currency, currencyMinorDigits } = feePlan.plan;
+    const value = { invoice: { id: fixtureInvoiceId, planId, studentId, reference: 'FEE-FIXTURE-01', state: 'DRAFT',
+      currency, currencyMinorDigits, createdAt: '2026-11-26T08:00:00Z', issuedAt: null, revision: 0 },
+      lines: feePlan.lines, totalMinor: feePlan.totalMinor };
+    fixtureInvoiceRecords.set(value.invoice.id, value);
+    return json(200, value);
+  }
+  const staffInvoicesRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/fee-invoices(?:\/([0-9a-f-]+)(\/issue)?)?$/);
+  if (staffInvoicesRoute) {
+    const [, tenant, id, issuance] = staffInvoicesRoute;
+    if (tenant !== school && tenant !== feesReader) return json(403, {});
+    const rows = tenant === school ? fixtureInvoiceRecords : new Map();
+    if (request.method === 'GET' && !id) return json(200, [...rows.values()].map(({invoice}) => invoice));
+    if (request.method === 'GET' && id && !issuance) return rows.has(id) ? json(200, rows.get(id)) : json(404, {});
+    if (tenant !== school || request.method !== 'PUT' || !id || !issuance) return json(403, {});
+    const current = rows.get(id);
+    if (!current) return json(404, {});
+    const { expectedRevision } = JSON.parse(await read(request));
+    if (current.invoice.revision !== expectedRevision || current.invoice.state !== 'DRAFT') return json(409, {});
+    const value = {...current, invoice: {...current.invoice, state: 'ISSUED', issuedAt: '2026-11-26T08:05:00Z', revision: current.invoice.revision + 1}};
+    rows.set(id, value);
+    return json(200, value);
+  }
   const feePath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/fee-plans(?:\/(currencies|[0-9a-f-]+)(\/publication)?)?$/);
   if (feePath) {
     const [, tenant, id, publication] = feePath;

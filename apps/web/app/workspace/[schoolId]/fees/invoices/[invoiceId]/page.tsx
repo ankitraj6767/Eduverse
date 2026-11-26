@@ -1,0 +1,43 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { academicView } from '../../../../../../lib/academic-view';
+import { ApiError } from '../../../../../../lib/api';
+import { schoolIdSchema } from '../../../../../../lib/contracts';
+import { staffInvoice } from '../../../../../../lib/fee-invoices';
+import { showMinorAmount } from '../../../../../../lib/fee-plan-contracts';
+import { studentRecord } from '../../../../../../lib/student-record-api';
+import { FeeFrame } from '../../frame';
+import { invoiceAccess } from '../access';
+import { InvoiceLines } from '../lines';
+import { IssueDraftControl } from './issue';
+
+export const metadata: Metadata = { title: 'School invoice', robots: { index: false, follow: false } };
+
+export default async function StaffInvoicePage({ params }: { params: Promise<{ schoolId: string; invoiceId: string }> }) {
+  const raw = await params;
+  const id = schoolIdSchema.safeParse(raw.invoiceId);
+  if (!id.success) notFound();
+  const { school, token, canIssue, base } = await invoiceAccess(raw.schoolId);
+  const { invoice, lines, totalMinor } = await academicView(staffInvoice(token, school.id, id.data));
+  const student = school.permissions.includes('students.read') ?
+    await academicView(studentRecord(token, school.id, invoice.studentId).catch((error: unknown) => {
+      if (error instanceof ApiError && error.status === 401) throw error;
+      return null;
+    })) : null;
+  return <FeeFrame schoolName={school.displayName} schoolId={school.id} title={invoice.reference} detail>
+    <nav className="workspace-tools" aria-label="Invoice navigation"><Link className="button secondary" href={base}>Back to invoices</Link></nav>
+    <div className="academic-layout">
+      <section className="panel" aria-labelledby="invoice-summary">
+        <h2 id="invoice-summary">Invoice summary</h2>
+        <p><strong>Status:</strong> {invoice.state === 'DRAFT' ? 'Staff draft' : 'Issued to linked families'}</p>
+        {student ? <p><strong>Student:</strong> {student.displayName} · {student.studentNumber}</p> :
+          <p><strong>Student ID:</strong> <code className="break-all">{invoice.studentId}</code></p>}
+        <p><strong>Total:</strong> {showMinorAmount(totalMinor, invoice.currencyMinorDigits, invoice.currency)}</p>
+        <p className="hint">This is a fixed snapshot of the fee plan. Issuing it does not send a notice or charge a payment.</p>
+      </section>
+      {canIssue && <IssueDraftControl key={invoice.id} schoolId={school.id} summary={invoice} />}
+    </div>
+    <InvoiceLines lines={lines} currency={invoice.currency} digits={invoice.currencyMinorDigits} />
+  </FeeFrame>;
+}

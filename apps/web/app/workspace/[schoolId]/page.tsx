@@ -48,6 +48,7 @@ export default async function Directory({ params, searchParams }: {
       {(hasAssignedClasses || hasChildren || [BRAND_PERMISSION, ROLE_MANAGE_PERMISSION, ACADEMICS_READ, ACADEMICS_MANAGE, FEES_MANAGE, FEES_READ, 'schools.modules.manage'].some((permission) => school.permissions.includes(permission))) && <nav className="workspace-tools" aria-label="Workspace tools">
         {[FEES_READ, FEES_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/fees'}>Fee plans <span aria-hidden="true">→</span></Link>}
         {hasChildren && <Link className="button secondary" href={base + '/my-children'}>My children <span aria-hidden="true">→</span></Link>}
+        {hasChildren && <Link className="button secondary" href={base + '/my-invoices'}>My invoices <span aria-hidden="true">→</span></Link>}
         {hasAssignedClasses && <Link className="button secondary" href={base + '/my-classes'}>My classes <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(ACADEMICS_READ) && <Link className="button secondary" href={base + '/curriculum'}>Curriculum <span aria-hidden="true">→</span></Link>}
         {(hasAssignedClasses || school.permissions.includes(ACADEMICS_READ)) && <Link className="button secondary" href={base + '/timetable'}>Timetable <span aria-hidden="true">→</span></Link>}

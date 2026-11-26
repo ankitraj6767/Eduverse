@@ -1,0 +1,40 @@
+import 'server-only';
+import { z } from 'zod';
+import { response } from './api';
+import { familyInvoiceSchema, familyInvoiceSummarySchema, feeInvoiceSchema, INVOICE_PAGE_SIZE, invoiceSummarySchema } from './fee-invoice-contracts';
+
+const school = (id: string) => '/api/v1/schools/' + z.uuid().parse(id);
+const staffBase = (schoolId: string) => school(schoolId) + '/fee-invoices';
+const familyBase = (schoolId: string) => school(schoolId) + '/my-fee-invoices';
+const item = (root: string, id: string) => root + '/' + z.uuid().parse(id);
+const page = (after?: string) => '?' + new URLSearchParams({ limit: String(INVOICE_PAGE_SIZE + 1), ...(after ? { after: z.uuid().parse(after) } : {}) });
+
+export async function staffInvoices(token: string, schoolId: string, after?: string) {
+  return z.array(invoiceSummarySchema).max(INVOICE_PAGE_SIZE + 1).parse(await (await response(staffBase(schoolId) + page(after), token)).json());
+}
+export async function staffInvoice(token: string, schoolId: string, invoiceId: string) {
+  const value = feeInvoiceSchema.parse(await (await response(item(staffBase(schoolId), invoiceId), token)).json());
+  if (value.invoice.id !== invoiceId) throw new Error('Unexpected invoice record');
+  return value;
+}
+export async function draftInvoice(token: string, schoolId: string, planId: string, studentId: string, expectedPlanRevision: number) {
+  const path = school(schoolId) + '/fee-plans/' + z.uuid().parse(planId) + '/draft-invoices/' + z.uuid().parse(studentId);
+  const value = feeInvoiceSchema.parse(await (await response(path, token, { expectedPlanRevision }, 'PUT')).json());
+  if (value.invoice.planId !== planId || value.invoice.studentId !== studentId) throw new Error('Unexpected invoice draft');
+  return value;
+}
+export async function issueInvoice(token: string, schoolId: string, invoiceId: string, expectedRevision: number) {
+  const path = item(staffBase(schoolId), invoiceId) + '/issue';
+  const value = feeInvoiceSchema.parse(await (await response(path, token, { expectedRevision }, 'PUT')).json());
+  if (value.invoice.id !== invoiceId || value.invoice.state !== 'ISSUED' || value.invoice.revision !== expectedRevision + 1)
+    throw new Error('Unexpected issued invoice');
+  return value;
+}
+export async function familyInvoices(token: string, schoolId: string, after?: string) {
+  return z.array(familyInvoiceSummarySchema).max(INVOICE_PAGE_SIZE + 1).parse(await (await response(familyBase(schoolId) + page(after), token)).json());
+}
+export async function familyInvoice(token: string, schoolId: string, invoiceId: string) {
+  const value = familyInvoiceSchema.parse(await (await response(item(familyBase(schoolId), invoiceId), token)).json());
+  if (value.invoice.id !== invoiceId) throw new Error('Unexpected family invoice');
+  return value;
+}

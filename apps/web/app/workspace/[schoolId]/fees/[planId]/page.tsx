@@ -1,9 +1,11 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicClasses, academicYears } from '../../../../../lib/api';
 import { academicView } from '../../../../../lib/academic-view';
 import { ACADEMICS_READ, schoolIdSchema } from '../../../../../lib/contracts';
-import { showMinorAmount } from '../../../../../lib/fee-plan-contracts';
+import { FEES_ISSUE } from '../../../../../lib/fee-invoice-contracts';
+import { FEES_READ, showMinorAmount } from '../../../../../lib/fee-plan-contracts';
 import { feePlan } from '../../../../../lib/fee-plans';
 import { feeAccess } from '../access';
 import { FeeFrame } from '../frame';
@@ -25,6 +27,9 @@ export default async function FeePlanDetail({ params }: { params: Promise<{ scho
   const amount = (minor: number) => showMinorAmount(minor, plan.currencyMinorDigits, plan.currency);
   return <FeeFrame schoolName={school.displayName} schoolId={school.id} title={plan.label} detail>
     <p className="lead">This plan is a fixed fee schedule. It does not charge families or collect money.</p>
+    {plan.published && [FEES_READ, FEES_ISSUE].every((key) => school.permissions.includes(key)) &&
+      <nav className="workspace-tools" aria-label="Fee plan invoice tools"><Link className="button secondary"
+        href={'/workspace/' + school.id + '/fees/invoices/new?' + new URLSearchParams({ plan: plan.id })}>Generate invoice draft</Link></nav>}
     <div className="academic-layout">
       <section className="panel" aria-labelledby="fee-summary"><h2 id="fee-summary">Fee schedule summary</h2>
         <p><strong>Total:</strong> {amount(totalMinor)}</p>

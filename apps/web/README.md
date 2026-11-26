@@ -17,6 +17,7 @@ Copy `.env.example` to `.env.local` and configure valid values. The Keycloak con
 - **Curriculum** manages each academic year’s terms and subjects. **Timetable** shows weekly periods in school-local time; academic managers can schedule periods and assigned teachers can view their own classes.
 - **Admissions forms** allows configuration staff to build closed forms from a saved pipeline, preview their structured questions, and explicitly open or close intake. Applicants can reach an open form only when school branding is also public.
 - **Fee plans** lets authorized staff prepare and publish fixed fee schedules with exact minor-unit amounts and currency precision supplied by the API. Creating or publishing a plan neither issues a bill nor charges or collects money.
+- **School invoices** generates a fixed draft from a published plan, then separately issues it to linked guardians. **My invoices** shows issued records only. These actions do not send notices or collect payments.
 - Browser code never sees the API access token in JavaScript. Web stores an encrypted HttpOnly short-lived session cookie, with no refresh token; a fresh authorization is required on expiry, and oversized cookies are rejected. The IdP can still have its own SSO session.
 - Run `npm test`, `npm run typecheck`, and `npm run build`. For fixture-driven browser tests, first run `npx playwright install chromium`, then `npm run test:e2e`. The fixture tests use local synthetic data only, and do not replace real Keycloak/PostgreSQL acceptance.
 

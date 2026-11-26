@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView } from '../../../../lib/academic-view';
 import { schoolIdSchema } from '../../../../lib/contracts';
-import { FEE_PAGE_SIZE } from '../../../../lib/fee-plan-contracts';
+import { FEE_PAGE_SIZE, FEES_READ } from '../../../../lib/fee-plan-contracts';
 import { feePlans } from '../../../../lib/fee-plans';
 import { feeAccess } from './access';
 import { FeeFrame } from './frame';
@@ -18,7 +18,10 @@ export default async function FeeList({ params, searchParams }: {
   const records = await academicView(feePlans(token, school.id, after));
   return <FeeFrame schoolName={school.displayName} schoolId={school.id} title="Fee plans">
     <p className="lead">Review fee schedules for this school. Creating or publishing a fee plan does not send invoices, charge families or collect payments.</p>
-    {canManage && <nav className="workspace-tools" aria-label="Fee plan tools"><Link className="button" href={url + '/new'}>New fee plan</Link></nav>}
+    {(canManage || school.permissions.includes(FEES_READ)) && <nav className="workspace-tools" aria-label="Fee plan tools">
+      {canManage && <Link className="button" href={url + '/new'}>New fee plan</Link>}
+      {school.permissions.includes(FEES_READ) && <Link className="button secondary" href={url + '/invoices'}>School invoices</Link>}
+    </nav>}
     <section className="panel" aria-labelledby="plan-list"><h2 id="plan-list">School fee plans</h2>
       {records.length ? <ul className="academic-list">{records.slice(0, FEE_PAGE_SIZE).map((row) => <li key={row.id}>
         <div><strong>{row.label}</strong><p className="hint">{row.currency} · {row.published ? 'Published' : 'Unpublished'}</p></div>
