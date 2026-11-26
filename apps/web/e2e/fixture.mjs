@@ -56,6 +56,29 @@ const fixtureHostelBeds=Array.from({length:23},(_,i)=>({
 const fixtureHostelAllocationEvents=[];
 const fixtureHostelAllocationRows=new Map();
 let fixtureHostelBecameUnavailable=false;
+const fixtureConferenceStaffSchool='60507e0a-4c78-41d2-8388-d5d2df220ef4';
+const fixtureConferenceManagerSchool='fbc68755-977f-4bfc-bd60-3b546d84e18d';
+const fixtureConferenceOffSchool='00f4d742-935a-4cd5-8ce1-95e86a0ad05d';
+const fixtureConferenceYear='1e907289-e962-4aba-b29b-cbf1917ddf32';
+const fixtureConferenceClass='6636a7d5-e532-46ec-9253-bcdfb37641ab';
+const fixtureConferenceSibling='74a09ca3-c0d1-4766-a6ae-7700508147f6';
+const fixtureConferenceStaffTenants=[fixtureConferenceStaffSchool,fixtureConferenceManagerSchool,fixtureConferenceOffSchool];
+const fixtureConferenceYearData={id:fixtureConferenceYear,label:'Fictional school year',startsOn:'2020-01-01',endsOn:'2099-12-31'};
+const fixtureConferenceClasses=[
+  {id:fixtureConferenceClass,yearId:fixtureConferenceYear,label:'Fictional Maple Class',section:'A'},
+  {id:fixtureConferenceSibling,yearId:fixtureConferenceYear,label:'Fictional Sibling Class',section:'B'},
+];
+const fixtureConferenceReserved='021aaa19-eb4d-4e5d-83c4-82219ae4f17b';
+const fixtureConferenceChanges=[];
+const fixtureConferenceRows=new Map();
+const fixtureConferenceSeed=(reserved,zone='Asia/Kolkata')=>{
+  const now=Math.floor(Date.now()/60_000)*60_000;
+  return {id:fixtureConferenceReserved,label:'Synthetic reserved slot',facilitatorLabel:'Fictional Facilitator',timezone:zone,
+    startsAt:new Date(now+86_400_000).toISOString(),endsAt:new Date(now+88_200_000).toISOString(),state:'OPEN',revision:2,reserved};
+};
+for(const tenant of fixtureConferenceStaffTenants.slice(0,2)){
+  fixtureConferenceRows.set(tenant,new Map([[fixtureConferenceReserved,fixtureConferenceSeed(true,'America/New_York')]]));
+}
 let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
 const instructorSchool = '8554818c-eb0d-41af-8c34-e89ed704ac82';
@@ -538,6 +561,16 @@ const memberHostelCalls = [];
 const memberHostelChildren = Array.from({ length: 24 }, (_, i) => ({
   studentId: '19491618-8139-4874-ab3f-' + String(i+1).padStart(12, '0'), displayName: 'Fixture linked boarding child ' + (i+1),
 }));
+let memberConferenceMode = null;
+let memberConferenceActive = false, memberConferenceEverBooked = false;
+const memberConferenceReads = [], memberConferenceWrites = [], memberConferenceTransitions = [];
+const memberConferenceBookingId = 'fa3eec55-1f4d-48b6-b6e9-000000000099';
+const memberConferenceSlots = Array.from({ length: 25 }, (_, i) => ({
+  id: 'fa3eec55-1f4d-48b6-b6e9-' + String(i+1).padStart(12, '0'),
+  label: 'Conference slot ' + String(i+1).padStart(2, '0'), facilitatorLabel: '<b>Fixture teacher</b>',
+  startsAt: '2026-11-27T10:00:00Z', endsAt: '2026-11-27T10:15:00Z', timezone: 'Asia/Kolkata',
+  classId: 'fixture-private-conference', guardianSubject: 'fixture-private-conference', meetingUrl: 'fixture-private-conference',
+}));
 let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
@@ -634,6 +667,13 @@ const requestHandler = async (request, response) => {
       if(typeof unavailable==='boolean')fixtureHostelBecameUnavailable=unavailable;
     }
     return json(200,fixtureHostelAllocationEvents);
+  }
+  if(path.pathname==='/health/staff-conferences'){
+    if(request.method==='POST'){
+      const {replacement}=JSON.parse(await read(request));
+      if(replacement){const row=fixtureConferenceRows.get(fixtureConferenceManagerSchool).get(fixtureConferenceReserved);row.revision+=2;}
+    }
+    return json(200,fixtureConferenceChanges);
   }
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
@@ -931,6 +971,55 @@ const requestHandler = async (request, response) => {
     const children = memberHostelMode === 'revoked' ? [] :
       [...memberHostelChildren, { studentId: fixtureStudentId, displayName: 'Synthetic Learner' }];
     return json(200, children.filter(({ studentId }) => studentId > after).slice(0, limit));
+  }
+  if (path.pathname === '/health/member-conferences') {
+    if (request.method === 'GET') return json(200, { reads: memberConferenceReads, writes: memberConferenceWrites,
+      active: memberConferenceActive, transitions: memberConferenceTransitions });
+    if (request.method !== 'POST') return json(405, {});
+    const { mode, reset } = JSON.parse(await read(request));
+    if (![null, 'on', 'off', 'lost-book', 'lost-cancel', 'conflict', 'revoked', 'ongoing'].includes(mode)) return json(400, {});
+    memberConferenceMode = mode;
+    if (reset) {
+      memberConferenceReads.length = 0; memberConferenceWrites.length = 0; memberConferenceTransitions.length = 0;
+      memberConferenceActive = false; memberConferenceEverBooked = false;
+    }
+    return json(200, { mode });
+  }
+  const fixtureMemberConference = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-conferences\/(capabilities|children\/([0-9a-f-]+)\/(slots|reservations)(?:\/([0-9a-f-]+)\/(reservation|cancel))?)$/);
+  if (fixtureMemberConference && memberConferenceMode !== null) {
+    const [, tenant, operation, child, list, item, mutation] = fixtureMemberConference;
+    const bearer = request.headers.authorization;
+    if (tenant !== school || ![familyAccessToken, studentToken, accessToken].some((token) => bearer === 'Bearer ' + token))
+      return json(403, {});
+    if (operation === 'capabilities') return request.method === 'GET' ? json(200, { enabled: memberConferenceMode !== 'off' }) : json(405, {});
+    if (memberConferenceMode === 'off') return json(403, {});
+    if (bearer !== 'Bearer ' + familyAccessToken || child !== fixtureStudentId || memberConferenceMode === 'revoked') return json(404, {});
+    const booking = () => ({ ...memberConferenceSlots[0], id: memberConferenceBookingId, active: memberConferenceActive,
+      canCancel: memberConferenceActive && memberConferenceMode !== 'ongoing' });
+    if (!mutation) {
+      if (request.method !== 'GET') return json(405, {});
+      const after = path.searchParams.get('after') || '', limit = Number(path.searchParams.get('limit') || '40');
+      memberConferenceReads.push({ child, list, after, limit });
+      const rows = list === 'slots' ? memberConferenceSlots.slice(memberConferenceActive ? 1 : 0) : memberConferenceActive ? [booking()] : [];
+      return json(200, rows.filter(({ id }) => id > after).slice(0, limit));
+    }
+    if (mutation === 'reservation' && list === 'slots' && request.method === 'POST') {
+      memberConferenceWrites.push('book');
+      if (item !== memberConferenceSlots[0].id || memberConferenceMode === 'conflict') return json(409, {});
+      const existing = memberConferenceActive;
+      if (!existing) { memberConferenceActive = true; memberConferenceEverBooked = true; memberConferenceTransitions.push('book'); }
+      if (memberConferenceMode === 'lost-book') return json(503, {});
+      return json(existing ? 200 : 201, booking());
+    }
+    if (mutation === 'cancel' && list === 'reservations' && request.method === 'PUT') {
+      memberConferenceWrites.push('cancel');
+      if (item !== memberConferenceBookingId || !memberConferenceEverBooked) return json(404, {});
+      if (memberConferenceActive && memberConferenceMode === 'ongoing') return json(409, {});
+      if (memberConferenceActive) { memberConferenceActive = false; memberConferenceTransitions.push('cancel'); }
+      if (memberConferenceMode === 'lost-cancel') return json(503, {});
+      return json(200, booking());
+    }
+    return json(405, {});
   }
   if (path.pathname === '/health/my-calendar') return json(200, personalCalendarCalls);
   if (path.pathname === '/health/calendar-events') return json(200, { states: calendarChanges, creates: calendarCreates,
@@ -1442,7 +1531,56 @@ const requestHandler = async (request, response) => {
     }
     return json(404,{});
   }
+  const staffConferenceApi=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/(.*)$/);
+  if(staffConferenceApi&&fixtureConferenceStaffTenants.includes(staffConferenceApi[1])){
+    const [,tenant,tail]=staffConferenceApi,manager=tenant===fixtureConferenceManagerSchool;
+    if(tail==='conference-capabilities')return tenant===fixtureConferenceOffSchool?json(403,{}):json(200,{canPlanForOthers:manager,timezone:'Asia/Kolkata'});
+    if(tail==='my-classes'){
+      return json(200,manager?[]:[{classId:fixtureConferenceClass,yearId:fixtureConferenceYear,yearLabel:fixtureConferenceYearData.label,
+        label:'Fictional Maple Class',section:'A',startsOn:fixtureConferenceYearData.startsOn,endsOn:fixtureConferenceYearData.endsOn,
+        attendanceAvailable:false,canMarkAttendance:false}]);
+    }
+    if(tail==='academic-years')return manager?json(200,[fixtureConferenceYearData]):json(403,{});
+    if(tail==='academic-years/'+fixtureConferenceYear+'/classes')return manager?json(200,fixtureConferenceClasses):json(403,{});
+    const slotPath=tail.match(/^academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/conference-slots(?:\/([0-9a-f-]+)\/(cancel|release-reservation))?$/);
+    if(slotPath){
+      response.setHeader('Cache-Control','no-store');
+      const [,year,cls,slot,operation]=slotPath;
+      if(year!==fixtureConferenceYear||(cls!==fixtureConferenceClass&&(!manager||cls!==fixtureConferenceSibling)))return json(404,{});
+      if(cls===fixtureConferenceSibling)return json(200,[]);
+      const rows=fixtureConferenceRows.get(tenant);
+      if(request.method==='GET'&&!slot){
+        const after=path.searchParams.get('after')??'';
+        return json(200,[...rows.values()].filter(row=>row.id>after).sort((a,b)=>a.id.localeCompare(b.id)).slice(0,Number(path.searchParams.get('limit')??40)));
+      }
+      if(request.method==='POST'&&!slot){
+        if(manager)return json(404,{});
+        const body=JSON.parse(await read(request));
+        if('facilitatorSubject' in body)return json(400,{});
+        const row={...body,id:crypto.randomUUID(),timezone:'Asia/Kolkata',state:'OPEN',revision:0,reserved:false};
+        rows.set(row.id,row);
+        fixtureConferenceChanges.push({event:'planned',tenant,body,id:row.id});
+        return json(201,row);
+      }
+      if(request.method==='PUT'&&slot){
+        if(operation==='release-reservation'&&!manager)return json(403,{});
+        const body=JSON.parse(await read(request));
+        const row=rows.get(slot);
+        if(!row)return json(404,{});
+        if(row.revision!==body.expectedRevision||row.state!=='OPEN'||row.reserved!==(operation==='release-reservation'))return json(409,{});
+        row.revision++;
+        if(operation==='release-reservation')row.reserved=false;
+        else row.state='CANCELLED';
+        fixtureConferenceChanges.push({event:operation,tenant,id:slot,body});
+        return json(200,row);
+      }
+      return json(405,{});
+    }
+  }
   if (path.pathname === '/api/v1/me/schools') return json(200, [
+    ...fixtureConferenceStaffTenants.map((id,i)=>({id,slug:'fictional-staff-conferences-'+i,displayName:'Fictional Conference School '+i,
+      permissions:i===1?['conferences.slots.manage','academics.read']:['conferences.slots.assigned']})),
+
     ...fixtureHostelAllocationTenants.map((id,i)=>({id,slug:'fictional-boarding-'+i,displayName:'Fictional Boarding Campus '+i,
       permissions:[...(id!==fixtureHostelAllocationNoStudent?['students.read']:[]),
         ...(id!==fixtureHostelAllocationReadOnly?['hostel.allocations.manage']:[])],

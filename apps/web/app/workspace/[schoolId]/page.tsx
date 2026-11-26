@@ -5,6 +5,7 @@ import { AUDIT_EVENTS_READ } from '../../../lib/school-audit-contracts';
 import { ApiError, DIRECTORY_LIMIT, memberships, students } from '../../../lib/api';
 import { sessionToken } from '../../../lib/auth';
 import { memberHostelEnabled } from '../../../lib/member-hostel-api';
+import { memberConferencesEnabled } from '../../../lib/member-conference-api';
 import { memberTransportEnabled } from '../../../lib/member-transport-api';
 import { memberAnnouncementsEnabled } from '../../../lib/member-announcement-api';
 import { memberLearningEnabled } from '../../../lib/member-learning-api';
@@ -22,6 +23,8 @@ import { staffTripCapability } from '../../../lib/transport-trip-api';
 import { TRANSPORT_TRIP_GRANTS } from '../../../lib/transport-trip-contracts';
 import { hostelInventoryCapabilities } from '../../../lib/hostel-inventory-api';
 import { HOSTEL_GRANTS, hostelPermissions } from '../../../lib/hostel-inventory-contracts';
+import { staffConferenceCapabilities } from '../../../lib/staff-conference-api';
+import { CONFERENCE_ASSIGNED, CONFERENCE_GRANTS, CONFERENCE_MANAGE } from '../../../lib/staff-conference-contracts';
 import { ownStudent } from '../../../lib/student-homework-api';
 import { assignedClasses } from '../../../lib/assigned-class-api';
 import { linkedChildren } from '../../../lib/guardian-api';
@@ -68,6 +71,7 @@ export default async function Directory({ params, searchParams }: {
   const hasMemberTransport = (hasChildren || hasOwnStudent) && await memberTransportEnabled(token, school.id).catch(() => false);
   const hasMemberAnnouncements = await memberAnnouncementsEnabled(token, school.id).catch(() => false);
   const hasMemberHostel = (hasChildren || hasOwnStudent) && await memberHostelEnabled(token, school.id).catch(() => false);
+  const hasMemberConferences = hasChildren && await memberConferencesEnabled(token, school.id).catch(() => false);
   const hasMemberLearning = (hasChildren || hasOwnStudent) && await memberLearningEnabled(token, school.id).catch(() => false);
   const hasExamCalendar = (hasChildren || hasOwnStudent) && await personalExamsAvailable(token, school.id);
   const hasStaffLearning = [LEARNING_READ, LEARNING_MANAGE].some((grant) => school.permissions.includes(grant)) &&
@@ -83,6 +87,9 @@ export default async function Directory({ params, searchParams }: {
       const access = hostelPermissions(school.permissions, caps);
       return access.canRead || access.canManage;
     }).catch(() => false);
+  const hasStaffConferences = CONFERENCE_GRANTS.some((grant) => school.permissions.includes(grant)) &&
+    await staffConferenceCapabilities(token, school.id).then((caps) =>
+      school.permissions.includes(CONFERENCE_ASSIGNED) || (caps.canPlanForOthers && school.permissions.includes(CONFERENCE_MANAGE))).catch(() => false);
   const hasHomework = [HOMEWORK_READ, HOMEWORK_MANAGE].some((key) => school.permissions.includes(key));
   const hasMarks = [EXAMS_MANAGE, ...MARK_GRANTS].some((key) => school.permissions.includes(key));
   const hasStaffExams = [EXAMS_READ, EXAMS_MANAGE].some((key) => school.permissions.includes(key));
@@ -110,6 +117,7 @@ export default async function Directory({ params, searchParams }: {
         {hasMemberTransport && <a className="button secondary" href={base + '/my-transport'}>My transport stop <span aria-hidden="true">→</span></a>}
         {hasMemberAnnouncements && <a className="button secondary" href={base + '/my-announcements'}>School announcements <span aria-hidden="true">→</span></a>}
         {hasMemberHostel && <a className="button secondary" href={base + '/my-hostel'}>My boarding bed <span aria-hidden="true">→</span></a>}
+        {hasMemberConferences && <a className="button secondary" href={base + '/my-conferences'}>Parent–teacher conferences <span aria-hidden="true">→</span></a>}
         {hasMemberLearning && <a className="button secondary" href={base + '/my-learning'}>School learning <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-attendance'}>My attendance <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-report-cards'}>My report cards <span aria-hidden="true">→</span></a>}
@@ -125,6 +133,7 @@ export default async function Directory({ params, searchParams }: {
         {hasCalendarEvents && <Link className="button secondary" href={base + '/calendar-events'} prefetch={false}>School calendar events <span aria-hidden="true">→</span></Link>}
         {hasTransportTrips && <a className="button secondary" href={base + '/transport-trips'}>Transport trips <span aria-hidden="true">→</span></a>}
         {hasHostelInventory && <a className="button secondary" href={base + '/hostel-inventory'}>Hostel inventory <span aria-hidden="true">→</span></a>}
+        {hasStaffConferences && <a className="button secondary" href={base + '/conference-slots'}>Class conference slots <span aria-hidden="true">→</span></a>}
         {hasTransportStaff && <a className="button secondary" href={base + '/transport-routes'}>Staff transport routes <span aria-hidden="true">→</span></a>}
         {hasStaffExams && <Link className="button secondary" href={base + '/exams'}>School exam calendar <span aria-hidden="true">→</span></Link>}
         {hasReportTemplates && <Link className="button secondary" href={base + '/report-card-templates'} prefetch={false}>Report card templates <span aria-hidden="true">→</span></Link>}
