@@ -1236,6 +1236,48 @@ class SchoolDirectoryTest {
         }
     }
 
+    @Test
+    void promotionUsesNextSchoolYearAndPreservesPreviousEnrollment() throws Exception {
+        var admin=jwt().jwt(j->j.subject("academics-manager"));
+        var unassigned=jwt().jwt(j->j.subject("writer"));
+        String school="/api/v1/schools/"+B, years=school+"/academic-years";
+        String yearBody="{\"label\":\"Year %d\",\"startsOn\":\"%d-04-01\",\"endsOn\":\"%d-03-31\"}";
+        var ordered=new java.util.ArrayList<String>();
+        for(int year=2002;year<=2004;year++) ordered.add(id(mvc.perform(post(years).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(yearBody.formatted(year,year,year+1))).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()));
+        String currentYear=years+"/"+ordered.getFirst(), nextYear=years+"/"+ordered.get(1);
+        String classBody="{\"label\":\"Promotion QA\",\"section\":\"A\"}";
+        String current=id(mvc.perform(post(currentYear+"/classes").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(classBody)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String next=id(mvc.perform(post(nextYear+"/classes").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(classBody)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String student=id(mvc.perform(post(school+"/students").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"studentNumber\":\"ROLLOVER-01\",\"displayName\":\"Synthetic Learner\"}"))
+            .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        mvc.perform(put(currentYear+"/students/"+student+"/placement").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"classId\":\""+current+"\"}")).andExpect(status().isOk());
+        String path=currentYear+"/students/"+student+"/promotion";
+        String body="{\"targetYearId\":\"%s\",\"targetClassId\":\"%s\"}";
+        mvc.perform(put(path).with(admin).contentType(MediaType.APPLICATION_JSON).content(body.formatted(ordered.get(2),next)))
+            .andExpect(status().isUnprocessableEntity());
+        mvc.perform(put(path).with(unassigned).contentType(MediaType.APPLICATION_JSON).content(body.formatted(ordered.get(1),next)))
+            .andExpect(status().isForbidden());
+        String result=mvc.perform(put(path).with(admin).contentType(MediaType.APPLICATION_JSON).content(body.formatted(ordered.get(1),next)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.targetClassId").value(next))
+            .andReturn().getResponse().getContentAsString();
+        mvc.perform(put(path).with(admin).contentType(MediaType.APPLICATION_JSON).content(body.formatted(ordered.get(1),next)))
+            .andExpect(status().isOk()).andExpect(content().json(result));
+        mvc.perform(put(path).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content(body.formatted(ordered.get(1),UUID.randomUUID())))
+            .andExpect(status().isConflict());
+        mvc.perform(get(school+"/students/"+student+"/placements").with(admin)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(2))
+            .andExpect(jsonPath("$[0].classId").value(next)).andExpect(jsonPath("$[1].classId").value(current));
+        mvc.perform(get(currentYear+"/classes/"+current+"/students").with(admin))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[0].studentNumber").value("ROLLOVER-01"));
+        assertThat(app.queryForObject("select count(*) from student_promotion",Long.class)).isZero();
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }

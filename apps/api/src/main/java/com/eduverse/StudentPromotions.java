@@ -1,0 +1,105 @@
+package com.eduverse;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api/v1/schools/{school}")
+class StudentPromotions {
+    private final StudentPromotionService promotions;
+    StudentPromotions(StudentPromotionService promotions) { this.promotions=promotions; }
+
+    @GetMapping("/students/{student}/placements")
+    List<StudentYearPlacement> placements(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID student) {
+        return promotions.placements(SchoolDirectory.subject(jwt),school,student);
+    }
+
+    @PutMapping("/academic-years/{source}/students/{student}/promotion")
+    StudentPromotion promote(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID source,
+            @PathVariable UUID student,@Valid @RequestBody PromotionInput body) {
+        return promotions.promote(SchoolDirectory.subject(jwt),school,source,student,body);
+    }
+}
+
+record StudentYearPlacement(UUID yearId,String yearLabel,LocalDate startsOn,LocalDate endsOn,
+                            UUID classId,String classLabel,String section) {}
+record StudentPromotion(UUID studentId,UUID sourceYearId,UUID targetYearId,UUID targetClassId,OffsetDateTime promotedAt) {}
+record PromotionInput(@NotNull UUID targetYearId,@NotNull UUID targetClassId) {}
+
+@Service
+class StudentPromotionService {
+    private final JdbcClient db;
+    private final SchoolService schools;
+    private final AcademicService academics;
+    StudentPromotionService(JdbcClient db,SchoolService schools,AcademicService academics) {
+        this.db=db; this.schools=schools; this.academics=academics;
+    }
+
+    @Transactional
+    List<StudentYearPlacement> placements(String actor,UUID school,UUID student) {
+        schools.require(actor,school,"academics.read");
+        schools.require(actor,school,"students.read");
+        schools.scope(school);
+        if(!db.sql("select exists(select 1 from student where school_id=:school and id=:student)")
+            .param("school",school).param("student",student).query(Boolean.class).single())
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return db.sql("""
+            select y.id as year_id,y.label as year_label,y.starts_on,y.ends_on,c.id as class_id,c.label as class_label,c.section
+            from student_placement p join academic_year y on y.school_id=p.school_id and y.id=p.year_id
+            join academic_class c on c.school_id=p.school_id and c.year_id=p.year_id and c.id=p.class_id
+            where p.school_id=:school and p.student_id=:student order by y.starts_on desc,y.id limit 100
+            """).param("school",school).param("student",student).query(StudentYearPlacement.class).list();
+    }
+
+    @Transactional
+    StudentPromotion promote(String actor,UUID school,UUID source,UUID student,PromotionInput body) {
+        schools.require(actor,school,"academics.manage");
+        schools.require(actor,school,"students.read");
+        schools.scope(school);
+        db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as promotion_lock")
+            .param("key","eduverse:promotion:"+school+":"+source+":"+student).query(Integer.class).single();
+        var existing=db.sql("""
+            select student_id,source_year_id,target_year_id,target_class_id,promoted_at from student_promotion
+            where school_id=:school and source_year_id=:source and student_id=:student
+            """).param("school",school).param("source",source).param("student",student).query(StudentPromotion.class).optional();
+        if(existing.isPresent()) {
+            if(!existing.get().targetYearId().equals(body.targetYearId()) || !existing.get().targetClassId().equals(body.targetClassId()))
+                throw new ResponseStatusException(HttpStatus.CONFLICT);
+            return existing.get();
+        }
+        LocalDate previousEnd=db.sql("""
+            select y.ends_on from student_placement p join academic_year y on y.school_id=p.school_id and y.id=p.year_id
+            where p.school_id=:school and p.year_id=:source and p.student_id=:student
+            """).param("school",school).param("source",source).param("student",student).query(LocalDate.class).optional()
+            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        var next=db.sql("""
+            select id from academic_year where school_id=:school and starts_on=(
+                select min(starts_on) from academic_year where school_id=:school and starts_on>:end)
+            """).param("school",school).param("end",previousEnd).query(UUID.class).list();
+        if(!next.contains(body.targetYearId())) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
+        academics.place(actor,school,body.targetYearId(),student,body.targetClassId());
+        var result=db.sql("""
+            insert into student_promotion(school_id,student_id,source_year_id,target_year_id,target_class_id)
+            values(:school,:student,:source,:target,:class) returning student_id,source_year_id,target_year_id,target_class_id,promoted_at
+            """).param("school",school).param("student",student).param("source",source).param("target",body.targetYearId())
+            .param("class",body.targetClassId()).query(StudentPromotion.class).single();
+        db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
+            values(:audit,:school,:actor,'academic.student.promoted',:student,:class)
+            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
+            .param("student",student).param("class",body.targetClassId()).update();
+        return result;
+    }
+}

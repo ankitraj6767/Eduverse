@@ -1499,6 +1499,51 @@ paths:
                     code: {type: string, pattern: '^[A-Z]{3}$'}
                     currencyMinorDigits: {type: integer, minimum: 0, maximum: 3}
         '403': {description: School fee plan access required}
+  /api/v1/schools/{school}/students/{student}/placements:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readStudentYearPlacements
+      description: Requires students.read and academics.read. Returns the student’s placements newest academic year first.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Student placement history
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/StudentYearPlacement'}}
+        '403': {description: Student and academic read permissions required}
+        '404': {description: Student not found in this school}
+  /api/v1/schools/{school}/academic-years/{source}/students/{student}/promotion:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: source, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: promotePlacedStudent
+      description: Requires academics.manage and students.read. Places the student in the next scheduled year without changing earlier records. An identical request is safe to repeat.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targetYearId, targetClassId]
+              properties:
+                targetYearId: {type: string, format: uuid}
+                targetClassId: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Recorded promotion
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StudentPromotion'}
+        '403': {description: Academic management and student read permission required}
+        '404': {description: Source placement or target class not found}
+        '409': {description: A different target placement or promotion already exists}
+        '422': {description: Selected year is not the next scheduled academic year}
 components:
   requestBodies:
     RoleMembership:
@@ -1513,6 +1558,26 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    StudentYearPlacement:
+      type: object
+      required: [yearId, yearLabel, startsOn, endsOn, classId, classLabel, section]
+      properties:
+        yearId: {type: string, format: uuid}
+        yearLabel: {type: string, maxLength: 100}
+        startsOn: {type: string, format: date}
+        endsOn: {type: string, format: date}
+        classId: {type: string, format: uuid}
+        classLabel: {type: string, maxLength: 100}
+        section: {type: string, maxLength: 80}
+    StudentPromotion:
+      type: object
+      required: [studentId, sourceYearId, targetYearId, targetClassId, promotedAt]
+      properties:
+        studentId: {type: string, format: uuid}
+        sourceYearId: {type: string, format: uuid}
+        targetYearId: {type: string, format: uuid}
+        targetClassId: {type: string, format: uuid}
+        promotedAt: {type: string, format: date-time}
     FeeDraftSummary:
       type: object
       required: [id, planId, studentId, reference, currency, currencyMinorDigits, state, createdAt]
