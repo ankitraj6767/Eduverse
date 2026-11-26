@@ -76,6 +76,7 @@ class _FamilyInvoiceDetailView extends StatelessWidget {
     required this.runtime,
     required this.family,
     required this.invoice,
+    required this.openReceipts,
     super.key,
   });
 
@@ -83,6 +84,7 @@ class _FamilyInvoiceDetailView extends StatelessWidget {
   final WorkspaceRuntime runtime;
   final FamilyAccess family;
   final FamilyInvoiceLink invoice;
+  final VoidCallback openReceipts;
 
   @override
   Widget build(
@@ -97,7 +99,7 @@ class _FamilyInvoiceDetailView extends StatelessWidget {
     signOut: runtime.session.signOut,
     errorTitle: 'Family invoice could not be loaded',
     content: (data, page, first, _) => _List(
-      count: data.lines.length + 4,
+      count: data.lines.length + 5,
       item: (context, index) {
         final record = data.invoice;
         final locale = MaterialLocalizations.of(context);
@@ -135,12 +137,22 @@ class _FamilyInvoiceDetailView extends StatelessWidget {
           );
         }
         if (index == 3) {
+          return Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton.icon(
+              onPressed: openReceipts,
+              icon: const Icon(Icons.receipt_long_outlined),
+              label: const Text('View recorded receipts'),
+            ),
+          );
+        }
+        if (index == 4) {
           return const _Heading(
             'Installments',
             'Due dates are the school’s calendar dates.',
           );
         }
-        final line = data.lines[index - 4];
+        final line = data.lines[index - 5];
         final due = locale.formatFullDate(line.dueOn);
         return Card(
           child: ListTile(

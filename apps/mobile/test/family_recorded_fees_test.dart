@@ -1,0 +1,428 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/fee_currency.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show AppLifecycleState;
+
+import 'my_children_test.dart'
+    show activeMember, child, childrenPath, membershipPath, otherMember;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _invoices = '/api/v1/schools/$schoolId/my-fee-invoices';
+const _firstId = 'a32255c2-b489-4a79-96ee-000000000001';
+const _secondId = 'a32255c2-b489-4a79-96ee-000000000002';
+const _detail = '$_invoices/$_firstId';
+const _otherDetail = '$_invoices/$_secondId';
+const _ledger = '$_detail/recorded-payments';
+
+Map<String, Object?> _invoice(String id, int index) => {
+  'id': id,
+  'reference': 'FEE-${index.toString().padLeft(32, '0')}',
+  'studentName': 'Synthetic linked student $index',
+  'currency': 'KWD',
+  'currencyMinorDigits': 3,
+  'issuedAt': '2028-01-12T00:12:11+05:30',
+  'totalMinor': 10001,
+};
+
+Map<String, Object?> _detailFor(String id, int index) => {
+  'invoice': _invoice(id, index),
+  'lines': [
+    {'label': 'First term', 'amountMinor': 10001, 'dueOn': '2028-02-29'},
+  ],
+};
+
+Map<String, Object?> _receipt(int index, {bool reversed = false}) => {
+  'id': 'c32255c2-b489-4a79-96ee-${index.toString().padLeft(12, '0')}',
+  'receiptReference': 'RCPT-${index.toString().padLeft(32, '0')}',
+  'method': reversed ? 'CASH' : 'BANK_TRANSFER',
+  'receivedOn': '2028-02-29',
+  'amountMinor': reversed ? 1 : 9999,
+  'createdAt': '2028-02-29T23:59:00+05:30',
+  'reversed': reversed,
+  'reversedAt': reversed ? '2028-03-01T00:01:00+05:30' : null,
+};
+
+const _balance = {
+  'currency': 'KWD',
+  'currencyMinorDigits': 3,
+  'invoiceMinor': 10001,
+  'recordedMinor': 9999,
+  'remainingMinor': 2,
+};
+
+Map<String, Object?> _page(
+  List<Object?> payments, [
+  Map<String, Object?> balance = _balance,
+]) => {'balance': balance, 'payments': payments};
+
+(int, Object?) _standard(RequestOptions r) => switch (r.path) {
+  membershipPath => (200, [activeMember]),
+  childrenPath => (200, [child(1)]),
+  _invoices => (200, [_invoice(_firstId, 1), _invoice(_secondId, 2)]),
+  _detail => (200, _detailFor(_firstId, 1)),
+  _otherDetail => (200, _detailFor(_secondId, 2)),
+  _ledger => (200, _page([_receipt(1, reversed: true), _receipt(2)])),
+  _ => (404, null),
+};
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(activeMember);
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn() async {
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<(FamilyAccess, List<FamilyInvoice>)> authorized() async {
+    await signIn();
+    final family = (await directory.myChildren(school)).familyAccess!;
+    return (family, (await directory.myFeeInvoices(school, family)).invoices);
+  }
+
+  Future<void> tapList(
+    WidgetTester tester,
+    String label, {
+    bool settle = true,
+  }) async {
+    final target = find.text(label).hitTestable();
+    await tester.scrollUntilVisible(target, 120);
+    await tester.tap(target);
+    if (settle) await tester.pumpAndSettle();
+  }
+
+  Future<void> openInvoice(
+    WidgetTester tester,
+    DirectoryAdapter adapter,
+  ) async {
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    await tapList(tester, 'My children');
+    await tapList(tester, 'View family invoices');
+    await tapList(tester, 'Synthetic linked student 1');
+  }
+
+  test(
+    'exact issued guardian invoice is reverified before each read and paging uses only the last UUID',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _ledger
+            ? (
+                200,
+                _page(
+                  r.queryParameters['after'] == null
+                      ? List.generate(
+                          50,
+                          (i) => _receipt(i + 1, reversed: true),
+                        )
+                      : [_receipt(51)],
+                ),
+              )
+            : _standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      final (family, invoices) = await authorized();
+      final first = await directory.myRecordedFeeReceipts(
+        school,
+        family,
+        invoices.first.link,
+      );
+      expect(first.receipts.length, 50);
+      expect(first.receipts.first.reversed, isTrue);
+      expect(first.formattedInvoiceTotal, 'KWD 10.001');
+      expect(first.formattedRecordedTotal, 'KWD 9.999');
+      expect(first.formattedRemaining, 'KWD 0.002');
+      expect(first.formattedReceipt(first.receipts.first), 'KWD 0.001');
+      final last = await directory.myRecordedFeeReceipts(
+        school,
+        family,
+        invoices.first.link,
+        after: first.next!,
+      );
+      expect(last.next, isNull);
+      expect(last.receipts.single.receivedOn, DateTime.utc(2028, 2, 29));
+      expect(last.receipts.single.method, RecordedFeeMethod.transfer);
+      expect(adapter.requests.map((r) => r.path), [
+        childrenPath,
+        _invoices,
+        _detail,
+        _ledger,
+        _detail,
+        _ledger,
+      ]);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(adapter.requests.last.queryParameters, {
+        'limit': 50,
+        'after': _receipt(50)['id'],
+      });
+      expect(adapter.requests.last.headers['Cache-Control'], 'no-store');
+    },
+  );
+
+  test(
+    'foreign invoice, school, authority or privacy epoch cannot reuse a receipt cursor',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _ledger
+            ? (
+                200,
+                _page(
+                  List.generate(50, (i) => _receipt(i + 1, reversed: true)),
+                ),
+              )
+            : _standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      final (family, invoices) = await authorized();
+      final page = await directory.myRecordedFeeReceipts(
+        school,
+        family,
+        invoices.first.link,
+      );
+      final deny = failure(DirectoryFailureKind.forbidden);
+      await expectLater(
+        directory.myRecordedFeeReceipts(
+          school,
+          family,
+          invoices.last.link,
+          after: page.next,
+        ),
+        deny,
+      );
+      await expectLater(
+        directory.myRecordedFeeReceipts(
+          SchoolMembership.fromJson(otherMember),
+          family,
+          invoices.first.link,
+        ),
+        deny,
+      );
+      await expectLater(
+        SchoolDirectory(
+          dio,
+          session,
+        ).myRecordedFeeReceipts(school, family, invoices.first.link),
+        deny,
+      );
+      session.suspendProtectedReads();
+      await expectLater(
+        directory.myRecordedFeeReceipts(
+          school,
+          family,
+          invoices.first.link,
+          after: page.next,
+        ),
+        deny,
+      );
+      expect(adapter.requests.map((r) => r.path), [
+        childrenPath,
+        _invoices,
+        _detail,
+        _ledger,
+      ]);
+    },
+  );
+
+  test(
+    'invoice proof 404 or mismatched child invoice response makes no ledger request',
+    () async {
+      var altered = false;
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _detail
+            ? (altered ? (200, _detailFor(_secondId, 2)) : (404, null))
+            : _standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      final (family, invoices) = await authorized();
+      await expectLater(
+        directory.myRecordedFeeReceipts(school, family, invoices.first.link),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      altered = true;
+      await expectLater(
+        directory.myRecordedFeeReceipts(school, family, invoices.first.link),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      expect(adapter.requests.map((r) => r.path), [
+        childrenPath,
+        _invoices,
+        _detail,
+        _detail,
+      ]);
+    },
+  );
+
+  test(
+    'malformed balances, amounts, dates, flags and cursor order fail closed',
+    () async {
+      dio.httpClientAdapter = DirectoryAdapter(_standard);
+      final (family, invoices) = await authorized();
+      for (final result in [
+        _page([], {..._balance, 'recordedMinor': 1}),
+        _page([], {..._balance, 'invoiceMinor': 10001.0}),
+        _page([], {..._balance, 'currencyMinorDigits': 2}),
+        _page([], {..._balance, 'currency': 'EUR'}),
+        _page([
+          {..._receipt(1), 'amountMinor': 9007199254740992},
+        ]),
+        _page([
+          {..._receipt(1), 'amountMinor': 0},
+        ]),
+        _page([
+          {..._receipt(1), 'receivedOn': '2027-02-29'},
+        ]),
+        _page([
+          {..._receipt(1), 'method': 'ONLINE'},
+        ]),
+        _page([
+          {..._receipt(1), 'reversed': true},
+        ]),
+        _page([_receipt(1), _receipt(1)]),
+        _page([_receipt(2), _receipt(1)]),
+      ]) {
+        dio.httpClientAdapter = DirectoryAdapter(
+          (r) => r.path == _ledger ? (200, result) : _standard(r),
+        );
+        await expectLater(
+          directory.myRecordedFeeReceipts(school, family, invoices.first.link),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+    },
+  );
+
+  test(
+    'BigInt currency formatting is exact even beyond native int/JSON bounds',
+    () {
+      final kwd = FeeCurrency.tryParse('KWD', 3)!;
+      expect(
+        kwd.formatBigMinor(BigInt.parse('90123456789012344567')),
+        'KWD 90,123,456,789,012,344.567',
+      );
+      expect(kwd.formatBigMinor(BigInt.from(-1)), 'KWD −0.001');
+      expect(
+        FeeCurrency.tryParse('JPY', 0)!.formatBigMinor(BigInt.from(101)),
+        'JPY 101',
+      );
+    },
+  );
+
+  testWidgets(
+    'explicit invoice link; exact amounts, local dates and reversal without staff data',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _ledger
+            ? (
+                200,
+                _page([
+                  {
+                    ..._receipt(1, reversed: true),
+                    'reason': 'Never render reason',
+                  },
+                  _receipt(2),
+                ]),
+              )
+            : _standard(r),
+      );
+      await openInvoice(tester, adapter);
+      expect(adapter.requests.where((r) => r.path == _ledger), isEmpty);
+      await tapList(tester, 'View recorded receipts');
+      expect(find.text('Recorded fee receipts'), findsOneWidget);
+      expect(find.text('Remaining balance: KWD 0.002'), findsOneWidget);
+      expect(find.textContaining('February 29, 2028'), findsWidgets);
+      await tester.scrollUntilVisible(
+        find.text('Status: Reversed').hitTestable(),
+        120,
+      );
+      expect(find.text('Amount: KWD 0.001'), findsOneWidget);
+      expect(find.text('Never render reason'), findsNothing);
+      expect(find.text(_receipt(1)['id']! as String), findsNothing);
+      expect(find.text('Pay now'), findsNothing);
+      expect(find.text('Refund'), findsNothing);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Issued invoice'), findsOneWidget);
+      expect(find.text('Recorded fee receipts'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'denial clears previously visible amounts instead of showing an empty ledger',
+    (tester) async {
+      var revoked = false;
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _detail && revoked ? (404, null) : _standard(r),
+      );
+      await openInvoice(tester, adapter);
+      await tapList(tester, 'View recorded receipts');
+      expect(find.text('Remaining balance: KWD 0.002'), findsOneWidget);
+      revoked = true;
+      await tapList(tester, 'Refresh receipts');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Remaining balance: KWD 0.002'), findsNothing);
+      expect(find.textContaining('No offline payments'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _ledger), hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'app lock cancels an outstanding ledger and ignores a late response',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _ledger ? pending.future : _standard(r),
+      );
+      await openInvoice(tester, adapter);
+      await tapList(tester, 'View recorded receipts', settle: false);
+      await tester.pump();
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      final old = adapter.requests.last;
+      expect(old.path, _ledger);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(old.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, _page([_receipt(1)])));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Recorded fee receipts'), findsNothing);
+      expect(find.text('Remaining balance: KWD 0.002'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _ledger), hasLength(1));
+    },
+  );
+}

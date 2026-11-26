@@ -16,6 +16,7 @@ part 'class_attendance_view.dart';
 part 'family_attendance_view.dart';
 part 'family_homework_view.dart';
 part 'family_invoices_view.dart';
+part 'family_recorded_fees_view.dart';
 part 'fee_plans_view.dart';
 part 'guardian_exam_results_view.dart';
 part 'my_children_view.dart';
@@ -129,6 +130,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   FamilyAccess? _familyFees;
   FamilyAccess? _familyHomework;
   FamilyInvoiceLink? _familyInvoice;
+  bool _showFamilyReceipts = false;
   _ClassTool? _classTool;
   _StudentWorkSelection? _studentWork;
   final _submissionForm = GlobalKey<_StudentHomeworkSubmissionViewState>();
@@ -218,6 +220,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_studentWork != null) {
         _submissionForm.currentState?._forget();
         _studentWork = null;
+      } else if (_showFamilyReceipts) {
+        _showFamilyReceipts = false;
       } else if (_familyInvoice != null) {
         _familyInvoice = null;
       } else if (_familyFees != null) {
@@ -541,12 +545,22 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         select: (item) => setState(() => _familyInvoice = item),
       );
     }
+    if (_showFamilyReceipts) {
+      return _FamilyRecordedFeesView(
+        key: ObjectKey(invoice),
+        school: school,
+        runtime: widget.runtime,
+        family: access,
+        invoice: invoice,
+      );
+    }
     return _FamilyInvoiceDetailView(
       key: ObjectKey(invoice),
       school: school,
       runtime: widget.runtime,
       family: access,
       invoice: invoice,
+      openReceipts: () => setState(() => _showFamilyReceipts = true),
     );
   }
 

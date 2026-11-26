@@ -178,10 +178,18 @@ an active guardian link. It reads the V25 `/my-fee-invoices` list and detail for
 the selected school; the API rechecks school membership and guardian access on
 every request. The app shows only issued invoices with the linked child's
 name, invoice reference, exact original amount and installment dates. No
-drafts, payments, balances, internal student IDs, or collection actions are
-shown. Due dates are school calendar dates, while the issue date is rendered
+drafts, internal student IDs, or collection actions are shown. Due dates are school calendar dates, while the issue date is rendered
 in the device's time zone. Leaving the view or locking the workspace cancels
 reads; refresh clears old rows before rechecking access.
+
+**View recorded receipts** on a verified issued invoice opens that invoice's
+private V42 `/recorded-payments` ledger. Every page rechecks the exact issued
+invoice and its active guardian link. Amounts use exact minor units and the
+invoice's currency precision. The view shows school-local received dates,
+offline payment methods, school-issued receipt references, reversal status,
+and the school ledger's balance (which excludes reversals). No online
+collection, refunds, staff notes, downloads, or internal record identifiers
+are exposed. Leaving or locking clears results and cancels outstanding reads.
 
 ### Family homework
 
