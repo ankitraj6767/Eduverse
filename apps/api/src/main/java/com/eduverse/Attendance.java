@@ -43,6 +43,22 @@ class Attendance {
         return attendance.roster(SchoolDirectory.subject(jwt),school,year,classId,date,limit,after);
     }
 
+    @GetMapping("/batch/capabilities")
+    org.springframework.http.ResponseEntity<AttendanceBatchOptions> batchCapabilities(@AuthenticationPrincipal Jwt jwt,
+            @PathVariable UUID school,@PathVariable UUID year,@PathVariable UUID classId,
+            @PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate date) {
+        return org.springframework.http.ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+            .body(attendance.batchCapabilities(SchoolDirectory.subject(jwt),school,year,classId,date));
+    }
+
+    @PutMapping("/batch")
+    org.springframework.http.ResponseEntity<AttendanceBatchResult> batch(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @PathVariable UUID year,@PathVariable UUID classId,
+            @PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate date,@Valid @RequestBody AttendanceBatchInput body) {
+        return org.springframework.http.ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+            .body(attendance.batch(SchoolDirectory.subject(jwt),school,year,classId,date,body));
+    }
+
     @PutMapping("/{student}")
     AttendanceMark mark(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
             @PathVariable UUID classId,@PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate date,
@@ -55,7 +71,12 @@ enum AttendanceStatus { PRESENT, ABSENT, LATE, EXCUSED }
 record AttendanceMark(UUID studentId,AttendanceStatus status,long revision) {}
 record AttendanceRosterRow(UUID studentId,String studentNumber,String displayName,AttendanceStatus status,Long revision) {}
 record AttendanceInput(@NotNull @Pattern(regexp="PRESENT|ABSENT|LATE|EXCUSED") String status,
-                       @NotNull @Min(0) Long expectedRevision) {}
+                       @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+record AttendanceBatchItem(@NotNull UUID studentId,@NotNull @Pattern(regexp="PRESENT|ABSENT|LATE|EXCUSED") String status,
+                           @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+record AttendanceBatchInput(@NotNull @Size(min=1,max=50) List<@NotNull @Valid AttendanceBatchItem> marks) {}
+record AttendanceBatchResult(List<AttendanceMark> marks) {}
+record AttendanceBatchOptions(boolean requiresApprovalForExisting,boolean closed) {}
 record AttendanceWindow(LocalDate startsOn,LocalDate endsOn,String timezone) {}
 
 @Service
@@ -99,10 +120,40 @@ class AttendanceService {
     @Transactional
     AttendanceMark mark(String actor,UUID school,UUID year,UUID classId,LocalDate date,UUID student,AttendanceInput body) {
         authorize(actor,school,year,classId,date,true,false);
+        verifyDirectEdit(school,year,classId,date,body.expectedRevision()!=0);
+        return applyMark(actor,school,year,classId,date,student,body);
+    }
+
+    @Transactional
+    AttendanceBatchOptions batchCapabilities(String actor,UUID school,UUID year,UUID classId,LocalDate date) {
+        authorize(actor,school,year,classId,date,true,false);
+        boolean closed=SchoolCalendarService.closed(db,school,year,classId,date);
+        return new AttendanceBatchOptions(requiresCorrectionApproval(db,school),closed);
+    }
+
+    @Transactional
+    AttendanceBatchResult batch(String actor,UUID school,UUID year,UUID classId,LocalDate date,AttendanceBatchInput body) {
+        authorize(actor,school,year,classId,date,true,false);
+        verifyDirectEdit(school,year,classId,date,body.marks().stream().anyMatch(item->item.expectedRevision()!=0));
+        var known=new java.util.HashSet<UUID>();
+        if(!body.marks().stream().map(AttendanceBatchItem::studentId).allMatch(known::add))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Each learner may be marked only once per batch");
+        var result=new java.util.HashMap<UUID,AttendanceMark>();
+        // A stable write order avoids opposite-order locks across concurrent batches.
+        var ordered=body.marks().stream().sorted(java.util.Comparator.comparing(AttendanceBatchItem::studentId)).toList();
+        for(var item:ordered) result.put(item.studentId(),applyMark(actor,school,year,classId,date,item.studentId(),
+            new AttendanceInput(item.status(),item.expectedRevision())));
+        return new AttendanceBatchResult(body.marks().stream().map(item->result.get(item.studentId())).toList());
+    }
+
+    private void verifyDirectEdit(UUID school,UUID year,UUID classId,LocalDate date,boolean editsExisting) {
         if(SchoolCalendarService.closed(db,school,year,classId,date))
             throw new ResponseStatusException(HttpStatus.LOCKED,"Published school calendar closure blocks direct attendance marking");
-        if(body.expectedRevision()!=0&&requiresCorrectionApproval(db,school))
+        if(editsExisting&&requiresCorrectionApproval(db,school))
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"This school requires an approved correction to change a recorded mark");
+    }
+
+    private AttendanceMark applyMark(String actor,UUID school,UUID year,UUID classId,LocalDate date,UUID student,AttendanceInput body) {
         boolean onRoster=db.sql("""
             select exists(select 1 from student_placement where school_id=:school and year_id=:year
                 and class_id=:class and student_id=:student)

@@ -384,6 +384,7 @@ class SchoolDirectoryTest {
                 .content("{\"status\":\"PRESENT\",\"expectedRevision\":6}")).andExpect(status().isLocked());
             mvc.perform(get(roster).with(admin)).andExpect(jsonPath("$[0].revision").value(6));
             verifyFamilyAttendanceHistory(student);
+            verifyAttendanceBatch(classes,cohort,student,roster,admin);
         } finally {
             try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
                 System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
@@ -391,6 +392,51 @@ class SchoolDirectoryTest {
                 s.execute("delete from role_permission where school_id='"+B+"' and role_id='"+MANAGER+"' and permission in ('attendance.read','attendance.manage','attendance.corrections.decide','calendar.manage')");
             }
         }
+    }
+
+    private void verifyAttendanceBatch(String yearPath,String classId,String regularStudent,String publishedClosureDay,
+            org.springframework.test.web.servlet.request.RequestPostProcessor admin) throws Exception {
+        String school="/api/v1/schools/"+B;
+        String learner=id(mvc.perform(post(school+"/students").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"studentNumber\":\"ZZ-ATTENDANCE-BATCH\",\"displayName\":\"Synthetic Batch Learner\"}"))
+            .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        mvc.perform(put(yearPath+"/students/"+learner+"/placement").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"classId\":\""+classId+"\"}")).andExpect(status().isOk());
+        String open=publishedClosureDay.replace("2025-01-20","2025-01-22"), endpoint=open+"/batch";
+        String item="{\"studentId\":\"%s\",\"status\":\"%s\",\"expectedRevision\":%d}";
+        String payload="{\"marks\":[%s,%s]}";
+        var unauthorized=jwt().jwt(j->j.subject("writer"));
+        mvc.perform(get(endpoint+"/capabilities").with(unauthorized)).andExpect(status().isForbidden());
+        mvc.perform(get(endpoint+"/capabilities").with(admin)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.closed").value(false)).andExpect(jsonPath("$.requiresApprovalForExisting").value(false));
+        mvc.perform(get(publishedClosureDay+"/batch/capabilities").with(admin)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.closed").value(true));
+        String first=item.formatted(regularStudent,"PRESENT",0);
+        String second=item.formatted(learner,"ABSENT",0);
+        mvc.perform(put(endpoint).with(unauthorized).contentType(MediaType.APPLICATION_JSON).content(payload.formatted(first,second)))
+            .andExpect(status().isForbidden());
+        mvc.perform(put(publishedClosureDay+"/batch").with(admin).contentType(MediaType.APPLICATION_JSON).content(payload.formatted(first,second)))
+            .andExpect(status().isLocked());
+        mvc.perform(put(endpoint).with(admin).contentType(MediaType.APPLICATION_JSON).content(payload.formatted(first,first)))
+            .andExpect(status().isBadRequest());
+        mvc.perform(put(endpoint).with(admin).contentType(MediaType.APPLICATION_JSON).content(
+            payload.formatted(first,item.formatted("7fffffff-ffff-7fff-7fff-ffffffffffff","ABSENT",0))))
+            .andExpect(status().isNotFound());
+        mvc.perform(get(open).with(admin)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(put(endpoint).with(admin).contentType(MediaType.APPLICATION_JSON).content(payload.formatted(first,second)))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.marks[0].studentId").value(regularStudent))
+            .andExpect(jsonPath("$.marks[1].studentId").value(learner))
+            .andExpect(jsonPath("$.marks[0].revision").value(1));
+        String earlier=UUID.fromString(regularStudent).compareTo(UUID.fromString(learner))<0?regularStudent:learner;
+        String later=earlier.equals(learner)?regularStudent:learner;
+        mvc.perform(put(endpoint).with(admin).contentType(MediaType.APPLICATION_JSON).content(
+            payload.formatted(item.formatted(earlier,"EXCUSED",1),item.formatted(later,"LATE",11))))
+            .andExpect(status().isConflict());
+        mvc.perform(get(open).with(admin)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2))
+            .andExpect(jsonPath("$[?(@.studentId == '"+regularStudent+"')].status").value(org.hamcrest.Matchers.contains("PRESENT")))
+            .andExpect(jsonPath("$[?(@.studentId == '"+learner+"')].status").value(org.hamcrest.Matchers.contains("ABSENT")))
+            .andExpect(jsonPath("$[*].revision").value(org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.is(1))));
     }
 
     private void verifyFamilyAttendanceHistory(String student) throws Exception {
