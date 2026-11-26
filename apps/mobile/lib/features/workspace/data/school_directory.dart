@@ -8,6 +8,7 @@ part 'admissions_cases.dart';
 part 'assigned_classes.dart';
 part 'assigned_timetable.dart';
 part 'class_attendance.dart';
+part 'family_invoices.dart';
 part 'fee_plans.dart';
 part 'linked_children.dart';
 part 'school_invitation.dart';
@@ -132,6 +133,33 @@ class StudentPage {
 
 final _calendarDate = RegExp(r'^([0-9]{4})-([0-9]{2})-([0-9]{2})$');
 
+final _offsetDateTime = RegExp(
+  r'^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})'
+  r'(?::([0-9]{2})(?:\.[0-9]{1,9})?)?(?:Z|[+-]([0-9]{2}):([0-9]{2}))$',
+);
+
+DateTime _directoryInstant(Map<String, Object?> json, String key) {
+  final raw = _field(json, key, 48);
+  final matched = _offsetDateTime.firstMatch(raw);
+  if (matched == null) throw _invalid;
+  int part(int index) => int.tryParse(matched[index] ?? '') ?? 0;
+  final date = DateTime.utc(part(1), part(2), part(3));
+  final time = DateTime.tryParse(raw);
+  if (time == null ||
+      date.year != part(1) ||
+      date.month != part(2) ||
+      date.day != part(3) ||
+      part(4) > 23 ||
+      part(5) > 59 ||
+      part(6) > 59 ||
+      part(7) > 18 ||
+      part(8) > 59 ||
+      (part(7) == 18 && part(8) != 0)) {
+    throw _invalid;
+  }
+  return time;
+}
+
 DateTime _date(Map<String, Object?> json, String key) {
   final parts = _calendarDate.firstMatch(_field(json, key, 10));
   if (parts == null) throw _invalid;
@@ -213,6 +241,7 @@ class SchoolDirectory {
   final Object _assignmentAuthority = Object();
   final Object _admissionsAuthority = Object();
   final Object _feeAuthority = Object();
+  final Object _familyInvoiceAuthority = Object();
   final Object _childrenAuthority = Object();
   final Object _placementsAuthority = Object();
   final Dio _dio;

@@ -18,33 +18,6 @@ typedef _AdmissionsScope = (
 );
 final _admissionStageKey = RegExp(r'^[a-z][a-z0-9-]{0,23}$');
 final _admissionReference = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$');
-final _admissionTimestamp = RegExp(
-  r'^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})'
-  r'(?::([0-9]{2})(?:\.[0-9]{1,9})?)?(?:Z|[+-]([0-9]{2}):([0-9]{2}))$',
-);
-
-DateTime _admissionsTime(Map<String, Object?> json) {
-  final raw = _field(json, 'occurredAt', 48);
-  final matched = _admissionTimestamp.firstMatch(raw);
-  if (matched == null) throw _invalid;
-  int part(int index) => int.tryParse(matched[index] ?? '') ?? 0;
-  final date = DateTime.utc(part(1), part(2), part(3));
-  final time = DateTime.tryParse(raw);
-  if (time == null ||
-      date.year != part(1) ||
-      date.month != part(2) ||
-      date.day != part(3) ||
-      part(4) > 23 ||
-      part(5) > 59 ||
-      part(6) > 59 ||
-      part(7) > 18 ||
-      part(8) > 59 ||
-      (part(7) == 18 && part(8) != 0)) {
-    throw _invalid;
-  }
-  return time;
-}
-
 const _maxRevision = 9007199254740991;
 
 int _admissionsRevision(Map<String, Object?> json) {
@@ -152,7 +125,7 @@ class AdmissionHistoryRecord {
       revision,
       previous,
       _stageKey(json, 'nextStage'),
-      _admissionsTime(json),
+      _directoryInstant(json, 'occurredAt'),
     );
   }
 }

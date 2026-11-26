@@ -28,10 +28,11 @@ class LinkedChildCursor {
 }
 
 class LinkedChildPage {
-  const LinkedChildPage(this.children, this.next);
+  const LinkedChildPage._(this.children, this.next, this.invoiceAccess);
 
   final List<LinkedChild> children;
   final LinkedChildCursor? next;
+  final FamilyFeeAccess? invoiceAccess;
 }
 
 extension LinkedChildrenDirectory on SchoolDirectory {
@@ -42,6 +43,7 @@ extension LinkedChildrenDirectory on SchoolDirectory {
   }) async {
     final generation = _session.generation;
     final readEpoch = _session.protectedReadEpoch;
+    final familyScope = _familyInvoiceScope(school);
     if (after != null &&
         (!identical(after._authority, _childrenAuthority) ||
             after._schoolId != school.id ||
@@ -66,7 +68,7 @@ extension LinkedChildrenDirectory on SchoolDirectory {
       previous = child._studentId;
     }
     if (children.length > SchoolDirectory.pageSize) throw _invalid;
-    return LinkedChildPage(
+    return LinkedChildPage._(
       children,
       children.length == SchoolDirectory.pageSize
           ? LinkedChildCursor._(
@@ -77,6 +79,7 @@ extension LinkedChildrenDirectory on SchoolDirectory {
               children.last._studentId,
             )
           : null,
+      children.isEmpty ? null : FamilyFeeAccess._(familyScope),
     );
   }
 }

@@ -12,6 +12,7 @@ part 'admissions_view.dart';
 part 'assigned_classes_view.dart';
 part 'assigned_timetable_view.dart';
 part 'class_attendance_view.dart';
+part 'family_invoices_view.dart';
 part 'fee_plans_view.dart';
 part 'my_children_view.dart';
 part 'paged_students.dart';
@@ -102,6 +103,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   AdmissionCaseLink? _admission;
   FeePlanLink? _feePlan;
   StudentPlacementLink? _studentPlacement;
+  FamilyFeeAccess? _familyFees;
+  FamilyInvoiceLink? _familyInvoice;
   _ClassTool? _classTool;
   bool _showInvite = false;
   bool _inviteAccepted = false;
@@ -166,6 +169,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _showInvite = false;
         // A sent request may have succeeded even when the form was left.
         _load();
+      } else if (_familyInvoice != null) {
+        _familyInvoice = null;
+      } else if (_familyFees != null) {
+        _familyFees = null;
       } else if (_studentPlacement != null) {
         _studentPlacement = null;
       } else if (_admission != null) {
@@ -274,11 +281,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.students => _studentPage(school),
                 _WorkspaceArea.academics => _academicPage(school),
                 _WorkspaceArea.assigned => _assignedPage(school),
-                _WorkspaceArea.children => _MyChildrenView(
-                  key: ValueKey(('children', school.id)),
-                  school: school,
-                  runtime: widget.runtime,
-                ),
+                _WorkspaceArea.children => _familyPage(school),
                 _WorkspaceArea.admissions => _admissionsPage(school),
                 _WorkspaceArea.fees => _feesPage(school),
                 null => _SchoolTools(
@@ -297,6 +300,35 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 ),
               },
       ),
+    );
+  }
+
+  Widget _familyPage(SchoolMembership school) {
+    final access = _familyFees;
+    final invoice = _familyInvoice;
+    if (access == null) {
+      return _MyChildrenView(
+        key: ValueKey(('children', school.id)),
+        school: school,
+        runtime: widget.runtime,
+        openFees: (family) => setState(() => _familyFees = family),
+      );
+    }
+    if (invoice == null) {
+      return _FamilyInvoicesView(
+        key: ObjectKey(access),
+        school: school,
+        runtime: widget.runtime,
+        family: access,
+        select: (item) => setState(() => _familyInvoice = item),
+      );
+    }
+    return _FamilyInvoiceDetailView(
+      key: ObjectKey(invoice),
+      school: school,
+      runtime: widget.runtime,
+      family: access,
+      invoice: invoice,
     );
   }
 

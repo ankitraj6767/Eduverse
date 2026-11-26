@@ -248,7 +248,7 @@ void main() {
       await mount(tester, adapter);
       await open(tester, 'Oak Grove');
       await tester.pumpAndSettle();
-      final next = find.text('Next page');
+      final next = find.text('Next page').hitTestable();
       await tester.scrollUntilVisible(next, 240);
       expect(find.text('Linked child 50'), findsOneWidget);
       await tester.tap(next);

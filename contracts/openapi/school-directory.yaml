@@ -1625,6 +1625,106 @@ paths:
                     groupName: {type: string, maxLength: 80}
                     label: {type: string, maxLength: 100}
         '403': {description: School role manager authority required}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/homework-options:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: cls, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: loadClassHomeworkOptions
+      description: Requires class homework authority and either school academic or exact assigned-class access.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: School-year term and subject options for authorized class
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [terms, subjects, canManage]
+                properties:
+                  terms: {type: array, items: {$ref: '#/components/schemas/AcademicTerm'}}
+                  subjects: {type: array, items: {$ref: '#/components/schemas/AcademicSubject'}}
+                  canManage: {type: boolean}
+        '403': {description: Class homework access required}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/homework:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: cls, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listClassHomework
+      description: Staff can only list authorized classes. Staff without management permission see published work only.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Class homework records ordered by ID
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/HomeworkView'}}
+        '403': {description: Class homework access required}
+    post:
+      operationId: createClassHomework
+      description: Requires homework management with school academic authority or active assignment to this class. Creates an unpublished draft.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NewHomework'}
+      responses:
+        '201':
+          description: Draft created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HomeworkView'}
+        '400': {description: Invalid input or due date outside the term}
+        '403': {description: Class homework management required}
+        '404': {description: Class term or subject not found}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/homework/{id}/publication:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: cls, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: changeHomeworkPublication
+      description: Publishes or withdraws the draft for eligible families. No notifications are sent.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [published, expectedRevision], properties: {published: {type: boolean}, expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}}}
+      responses:
+        '200':
+          description: Updated homework
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HomeworkView'}
+        '403': {description: Class homework management required}
+        '404': {description: Homework not found in the selected class}
+        '409': {description: Homework revision changed}
+  /api/v1/schools/{school}/my-homework:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listFamilyHomework
+      description: Includes published items for classes where a student linked to the active guardian is placed.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Published homework for linked families
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/FamilyHomework'}}
+        '403': {description: Active membership for this school required}
 components:
   requestBodies:
     RoleMembership:
@@ -1639,6 +1739,36 @@ components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    NewHomework:
+      type: object
+      required: [termId, subjectId, title, instructions, dueOn]
+      properties:
+        termId: {type: string, format: uuid}
+        subjectId: {type: string, format: uuid}
+        title: {type: string, minLength: 1, maxLength: 140}
+        instructions: {type: string, minLength: 1, maxLength: 4000}
+        dueOn: {type: string, format: date}
+    HomeworkView:
+      allOf:
+        - {$ref: '#/components/schemas/NewHomework'}
+        - type: object
+          required: [id, subjectLabel, published, revision]
+          properties:
+            id: {type: string, format: uuid}
+            subjectLabel: {type: string, maxLength: 100}
+            published: {type: boolean}
+            revision: {type: integer, minimum: 0, maximum: 9007199254740991}
+    FamilyHomework:
+      type: object
+      required: [id, classLabel, section, subjectLabel, title, instructions, dueOn]
+      properties:
+        id: {type: string, format: uuid}
+        classLabel: {type: string, maxLength: 100}
+        section: {type: string, maxLength: 80}
+        subjectLabel: {type: string, maxLength: 100}
+        title: {type: string, maxLength: 140}
+        instructions: {type: string, maxLength: 4000}
+        dueOn: {type: string, format: date}
     FamilyInvoice:
       type: object
       required: [id, reference, studentName, currency, currencyMinorDigits, issuedAt, totalMinor]

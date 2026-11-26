@@ -1,0 +1,154 @@
+part of 'workspace_screen.dart';
+
+class _FamilyInvoicesView extends StatelessWidget {
+  const _FamilyInvoicesView({
+    required this.school,
+    required this.runtime,
+    required this.family,
+    required this.select,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final FamilyFeeAccess family;
+  final ValueChanged<FamilyInvoiceLink> select;
+
+  @override
+  Widget build(
+    BuildContext context,
+  ) => _WorkspacePager<FamilyInvoicesPage, FamilyInvoiceCursor>(
+    load: (after, cancel) => runtime.directory.myFeeInvoices(
+      school,
+      family,
+      after: after,
+      cancel: cancel,
+    ),
+    signOut: runtime.session.signOut,
+    errorTitle: 'Family invoices could not be loaded',
+    content: (data, page, first, next) => _List(
+      count: data.invoices.length + 3,
+      item: (_, index) {
+        if (index == 0) {
+          return _Heading(
+            'Family invoices',
+            '${school.displayName} · Issued invoices only',
+          );
+        }
+        if (index == 1) {
+          return _WorkspacePageStart(
+            page: page,
+            first: first,
+            label: 'Refresh invoices',
+          );
+        }
+        if (index < data.invoices.length + 2) {
+          final invoice = data.invoices[index - 2];
+          return Card(
+            child: ListTile(
+              leading: const Icon(Icons.receipt_long_outlined),
+              title: Text(invoice.studentName),
+              subtitle: Text(
+                '${invoice.reference}\nInvoice total: ${invoice.formattedTotal}',
+              ),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => select(invoice.link),
+            ),
+          );
+        }
+        return _WorkspacePageEnd(
+          page: page,
+          empty: data.invoices.isEmpty
+              ? (page == 1
+                    ? 'No issued invoices are shared with this account.'
+                    : 'No more issued invoices were found.')
+              : null,
+          onNext: data.next == null ? null : () => next(data.next!),
+        );
+      },
+    ),
+  );
+}
+
+class _FamilyInvoiceDetailView extends StatelessWidget {
+  const _FamilyInvoiceDetailView({
+    required this.school,
+    required this.runtime,
+    required this.family,
+    required this.invoice,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final FamilyFeeAccess family;
+  final FamilyInvoiceLink invoice;
+
+  @override
+  Widget build(
+    BuildContext context,
+  ) => _WorkspacePager<FamilyInvoiceDetail, Never>(
+    load: (_, cancel) => runtime.directory.readMyFeeInvoice(
+      school,
+      family,
+      invoice,
+      cancel: cancel,
+    ),
+    signOut: runtime.session.signOut,
+    errorTitle: 'Family invoice could not be loaded',
+    content: (data, page, first, _) => _List(
+      count: data.lines.length + 4,
+      item: (context, index) {
+        final record = data.invoice;
+        final locale = MaterialLocalizations.of(context);
+        if (index == 0) {
+          return _Heading(
+            'Issued invoice',
+            '${record.studentName} · ${school.displayName}',
+          );
+        }
+        if (index == 1) {
+          return _WorkspacePageStart(
+            page: page,
+            first: first,
+            label: 'Refresh invoice',
+          );
+        }
+        if (index == 2) {
+          final issued = locale.formatFullDate(record.issuedAt.toLocal());
+          return Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                spacing: 8,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Reference: ${record.reference}'),
+                  Text('Issued (device time): $issued'),
+                  Text('Invoice total: ${record.formattedTotal}'),
+                  const Text(
+                    'This is the issued amount. It does not show payments or an outstanding balance.',
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+        if (index == 3) {
+          return const _Heading(
+            'Installments',
+            'Due dates are the school’s calendar dates.',
+          );
+        }
+        final line = data.lines[index - 4];
+        final due = locale.formatFullDate(line.dueOn);
+        return Card(
+          child: ListTile(
+            title: Text(line.label),
+            subtitle: Text('Due: $due\n${data.formattedAmount(line)}'),
+          ),
+        );
+      },
+    ),
+  );
+}
