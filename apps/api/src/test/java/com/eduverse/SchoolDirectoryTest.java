@@ -74,6 +74,13 @@ class SchoolDirectoryTest {
                 insert into membership_role values ('%s','role-manager','%s');
                 """.formatted(C,C,MANAGER,C,MANAGER,C,MANAGER,C,MANAGER));
             s.execute("insert into school_membership(school_id,subject) values ('"+C+"','role-recipient')");
+            s.execute("""
+                insert into school_membership(school_id,subject) values ('%s','academics-manager');
+                insert into school_role(school_id,id,label) values ('%s','%s','Academic manager');
+                insert into role_permission(school_id,role_id,permission)
+                values ('%s','%s','academics.read'),('%s','%s','academics.manage');
+                insert into membership_role values ('%s','academics-manager','%s');
+                """.formatted(B,B,MANAGER,B,MANAGER,B,MANAGER,B,MANAGER));
 
         }
     }
@@ -202,5 +209,38 @@ class SchoolDirectoryTest {
         for(int i=0;i<2;i++) mvc.perform(delete(path,C,id).with(manager)
             .contentType(MediaType.APPLICATION_JSON).content(target)).andExpect(status().isNoContent());
         mvc.perform(get("/api/v1/schools/{id}/students",C).with(recipient)).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void academicYearsAndClassesAreTenantScopedAndValidateDates() throws Exception {
+        var auth=jwt().jwt(j->j.subject("academics-manager"));
+        String path="/api/v1/schools/{school}/academic-years";
+        var year="""
+            {"label":"Fall 2026 to Spring 2027","startsOn":"2026-08-10","endsOn":"2027-06-20"}
+            """;
+        mvc.perform(post(path,A).with(auth).contentType(MediaType.APPLICATION_JSON)
+            .content(year)).andExpect(status().isForbidden());
+        mvc.perform(post(path,B).with(auth).contentType(MediaType.APPLICATION_JSON)
+            .content(year.replace("2027-06-20","2025-06-20"))).andExpect(status().isBadRequest());
+        var created=mvc.perform(post(path,B).with(auth).contentType(MediaType.APPLICATION_JSON)
+            .content(year)).andExpect(status().isCreated()).andReturn();
+        var id=new com.fasterxml.jackson.databind.ObjectMapper().readTree(created.getResponse().getContentAsString())
+            .get("id").asText();
+        mvc.perform(get(path,B).with(auth)).andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].id").value(id));
+        mvc.perform(get(path,A).with(auth)).andExpect(status().isForbidden());
+        var group="""
+            {"label":"Foundation cohort","section":"Blue"}
+            """;
+        mvc.perform(post(path+"/{year}/classes",B,UUID.randomUUID()).with(auth)
+            .contentType(MediaType.APPLICATION_JSON).content(group)).andExpect(status().isNotFound());
+        mvc.perform(post(path+"/{year}/classes",B,id).with(auth)
+            .contentType(MediaType.APPLICATION_JSON).content(group)).andExpect(status().isCreated())
+            .andExpect(jsonPath("$.yearId").value(id));
+        mvc.perform(post(path+"/{year}/classes",B,id).with(auth)
+            .contentType(MediaType.APPLICATION_JSON).content(group)).andExpect(status().isConflict());
+        mvc.perform(get(path+"/{year}/classes",B,id).with(auth))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[0].section").value("Blue"));
+        assertThat(app.queryForObject("select count(*) from academic_year",Long.class)).isZero();
     }
 }

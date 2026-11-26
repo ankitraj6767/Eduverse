@@ -71,15 +71,15 @@ class SchoolRoles {
 record RoleMember(@NotBlank @Size(max=255) String subject) {}
 record RoleRecord(UUID id,String label,List<String> permissions,long revision) {}
 record NewRole(@NotBlank @Size(max=100) String label,
-               @NotNull @Size(max=3) List<@NotBlank @Size(max=80) String> permissions) {}
+               @NotNull @Size(max=5) List<@NotBlank @Size(max=80) String> permissions) {}
 record ReviseRole(@NotBlank @Size(max=100) String label,
-                  @NotNull @Size(max=3) List<@NotBlank @Size(max=80) String> permissions,
+                  @NotNull @Size(max=5) List<@NotBlank @Size(max=80) String> permissions,
                   @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
 
 @Service
 class SchoolRoleService {
     private static final String MANAGE="schools.roles.manage";
-    private static final Set<String> DELEGABLE=Set.of("students.read","students.create","schools.brand.configure");
+    private static final Set<String> DELEGABLE=Set.of("students.read","students.create","schools.brand.configure","academics.read","academics.manage");
     private static final String ROLE_SELECT="""
         select r.id,r.label,r.revision,
             coalesce(array_agg(distinct p.permission order by p.permission)

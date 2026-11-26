@@ -176,6 +176,69 @@ paths:
         '204': {description: Role assignment does not exist}
         '403': {description: Actor cannot revoke this role}
         '404': {description: Role or membership not found in this school}
+  /api/v1/schools/{school}/academic-years:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listAcademicYears
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Academic years in the authorized school
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/AcademicYear'}}
+        '403': {description: Academic read permission absent}
+    post:
+      operationId: createAcademicYear
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AcademicYearInput'}
+      responses:
+        '201':
+          description: Created academic year
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademicYear'}
+        '400': {description: Invalid year input or date order}
+        '403': {description: Academic manage permission absent}
+        '409': {description: Duplicate label}
+  /api/v1/schools/{school}/academic-years/{year}/classes:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listAcademicClasses
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Classes in the authorized academic year
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/AcademicClass'}}
+        '403': {description: Academic read permission absent}
+        '404': {description: Year not found in this school}
+    post:
+      operationId: createAcademicClass
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AcademicClassInput'}
+      responses:
+        '201':
+          description: Created class and section
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AcademicClass'}
+        '400': {description: Invalid class input}
+        '403': {description: Academic manage permission absent}
+        '404': {description: Year not found in this school}
+        '409': {description: Duplicate class and section}
 components:
   requestBodies:
     RoleMembership:
@@ -255,6 +318,35 @@ components:
         label: {type: string, minLength: 1, maxLength: 100}
         permissions:
           type: array
-          maxItems: 3
+          maxItems: 5
           uniqueItems: true
-          items: {type: string, enum: [students.read, students.create, schools.brand.configure]}
+          items: {type: string, enum: [students.read, students.create, schools.brand.configure, academics.read, academics.manage]}
+
+    AcademicYearInput:
+      type: object
+      required: [label, startsOn, endsOn]
+      properties:
+        label: {type: string, minLength: 1, maxLength: 100}
+        startsOn: {type: string, format: date}
+        endsOn: {type: string, format: date}
+    AcademicYear:
+      allOf:
+        - $ref: '#/components/schemas/AcademicYearInput'
+        - type: object
+          required: [id]
+          properties:
+            id: {type: string, format: uuid}
+    AcademicClassInput:
+      type: object
+      required: [label, section]
+      properties:
+        label: {type: string, minLength: 1, maxLength: 100}
+        section: {type: string, minLength: 1, maxLength: 80}
+    AcademicClass:
+      allOf:
+        - $ref: '#/components/schemas/AcademicClassInput'
+        - type: object
+          required: [id, yearId]
+          properties:
+            id: {type: string, format: uuid}
+            yearId: {type: string, format: uuid}
