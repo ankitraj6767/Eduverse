@@ -491,6 +491,63 @@ class SchoolDirectoryTest {
         }
     }
 
+    @Test
+    void moduleSettingsSuppressOnlyTenantCapabilitiesAndEnforceStaleWriteProtection() throws Exception {
+        var admin=jwt().jwt(j->j.subject("academics-manager"));
+        String base="/api/v1/schools/"+B+"/modules";
+        String marks="/api/v1/schools/"+B+"/academic-years/"+UUID.randomUUID()+"/classes/"+UUID.randomUUID()
+            +"/attendance/2025-01-15";
+        String off="""
+            {"enabled":false,"expectedRevision":0}
+            """;
+        String on="""
+            {"enabled":true,"expectedRevision":1}
+            """;
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var s=c.createStatement()) {
+            s.execute("""
+                insert into role_permission values
+                ('%s','%s','schools.modules.manage'),('%s','%s','attendance.read'),
+                ('%s','%s','schools.modules.manage'),('%s','%s','attendance.read')
+                """.formatted(B,MANAGER,B,MANAGER,A,ROLE,A,ROLE));
+        }
+        try {
+            mvc.perform(get(base).with(admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].key").value("attendance"))
+                .andExpect(jsonPath("$[0].enabled").value(true))
+                .andExpect(jsonPath("$[0].revision").value(0));
+            mvc.perform(get(marks).with(admin)).andExpect(status().isNotFound());
+            mvc.perform(put(base+"/exams").with(admin).contentType(MediaType.APPLICATION_JSON).content(off))
+                .andExpect(status().isNotFound());
+            mvc.perform(put(base+"/attendance").with(admin).contentType(MediaType.APPLICATION_JSON).content(off))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1))
+                .andExpect(jsonPath("$.enabled").value(false));
+            mvc.perform(get("/api/v1/me/schools").with(admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].permissions[?(@ == 'attendance.read')]").isEmpty())
+                .andExpect(jsonPath("$[0].permissions[?(@ == 'students.read')]").isNotEmpty());
+            mvc.perform(get(marks).with(admin)).andExpect(status().isForbidden());
+            mvc.perform(put(base+"/attendance").with(admin).contentType(MediaType.APPLICATION_JSON).content(off))
+                .andExpect(status().isConflict());
+            mvc.perform(get(base.replace(B.toString(),A.toString())).with(admin))
+                .andExpect(status().isForbidden());
+            mvc.perform(get(base.replace(B.toString(),A.toString())).with(jwt().jwt(j->j.subject("writer"))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].enabled").value(true))
+                .andExpect(jsonPath("$[0].revision").value(0));
+            assertThat(app.update("update school_module_setting set enabled=true where school_id=?",B)).isZero();
+            mvc.perform(put(base+"/attendance").with(admin).contentType(MediaType.APPLICATION_JSON).content(on))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2));
+            mvc.perform(get(marks).with(admin)).andExpect(status().isNotFound());
+        } finally {
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var s=c.createStatement()) {
+                s.execute("delete from school_module_setting where school_id='"+B+"'");
+                s.execute("delete from role_permission where school_id in ('"+B+"','"+A+"') and permission in ('schools.modules.manage','attendance.read')");
+            }
+        }
+    }
+
     private static String id(String json) throws Exception {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json).get("id").asText();
     }

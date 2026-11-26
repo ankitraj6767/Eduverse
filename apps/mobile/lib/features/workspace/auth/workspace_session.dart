@@ -32,9 +32,10 @@ class NoWorkspaceSession implements Exception {
 }
 
 class AccessLease {
-  const AccessLease._(this.token, this.generation);
+  const AccessLease._(this.token, this.generation, this._readEpoch);
   final String token;
   final int generation;
+  final int _readEpoch;
 }
 
 class WorkspaceSession extends ChangeNotifier {
@@ -46,6 +47,8 @@ class WorkspaceSession extends ChangeNotifier {
   final DateTime Function() _now;
   static final _bearer = RegExp(r'^[A-Za-z0-9._~+/-]+=*$');
   int _generation = 0;
+  int _readEpoch = 0;
+  bool _readsSuspended = false;
   bool _disposed = false;
   bool _restoring = false;
   SessionPhase _phase = SessionPhase.loading;
@@ -146,15 +149,50 @@ class WorkspaceSession extends ChangeNotifier {
     _expiresAt = result.expiresAt;
   }
 
+  bool get protectedReadsSuspended => _readsSuspended;
+
+  /// Invalidate protected read leases without cancelling browser auth or a
+  /// secure-store refresh-token rotation already in progress.
+  int suspendProtectedReads() {
+    _readsSuspended = true;
+    return ++_readEpoch;
+  }
+
+  Future<void> resumeProtectedReads(
+    int epoch, {
+    required bool revalidate,
+  }) async {
+    if (_disposed || epoch != _readEpoch) throw const NoWorkspaceSession();
+    final generation = _generation;
+    if (revalidate && _phase == SessionPhase.signedIn) {
+      final refresh = _refreshToken;
+      if (refresh == null) throw const NoWorkspaceSession();
+      await _coalescedRefresh(refresh, generation);
+      final expiry = _expiresAt;
+      if (expiry == null || !expiry.isAfter(_now())) {
+        throw const NoWorkspaceSession();
+      }
+    }
+    if (!_active(generation) || epoch != _readEpoch) {
+      throw const NoWorkspaceSession();
+    }
+    _readsSuspended = false;
+  }
+
   bool isCurrent(AccessLease lease) =>
-      _active(lease.generation) && _phase == SessionPhase.signedIn;
+      _active(lease.generation) &&
+      _phase == SessionPhase.signedIn &&
+      !_readsSuspended &&
+      lease._readEpoch == _readEpoch;
 
   Future<AccessLease> access({AccessLease? rejected}) async {
     final generation = _generation;
+    final readEpoch = _readEpoch;
     final access = _accessToken;
     final refresh = _refreshToken;
     final expiry = _expiresAt;
     if (!_active(generation) ||
+        _readsSuspended ||
         _phase != SessionPhase.signedIn ||
         (rejected != null && !isCurrent(rejected)) ||
         access == null ||
@@ -165,23 +203,29 @@ class WorkspaceSession extends ChangeNotifier {
     if (!expiry.isAfter(_now().add(const Duration(seconds: 30))) ||
         rejected?.token == access ||
         _refreshing != null) {
-      final refreshTask = _refreshing ??= _refresh(refresh, generation);
-      try {
-        await refreshTask;
-      } finally {
-        if (identical(_refreshing, refreshTask)) _refreshing = null;
-      }
+      await _coalescedRefresh(refresh, generation);
     }
     final token = _accessToken;
     final expiresAt = _expiresAt;
     if (!_active(generation) ||
+        _readsSuspended ||
+        readEpoch != _readEpoch ||
         _phase != SessionPhase.signedIn ||
         token == null ||
         expiresAt == null ||
         !expiresAt.isAfter(_now())) {
       throw const NoWorkspaceSession();
     }
-    return AccessLease._(token, generation);
+    return AccessLease._(token, generation, readEpoch);
+  }
+
+  Future<void> _coalescedRefresh(String token, int generation) async {
+    final task = _refreshing ??= _refresh(token, generation);
+    try {
+      await task;
+    } finally {
+      if (identical(_refreshing, task)) _refreshing = null;
+    }
   }
 
   Future<void> _refresh(String token, int generation) async {

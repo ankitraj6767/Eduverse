@@ -132,7 +132,10 @@ class AttendanceService {
     }
 
     private void authorize(String actor,UUID school,UUID year,UUID classId,LocalDate date,boolean write) {
-        schools.require(actor,school,write?"attendance.manage":"attendance.read");
+        String permission=write?"attendance.manage":"attendance.read";
+        schools.require(actor,school,permission);
+        SchoolModuleService.lock(db,school,"attendance",true);
+        schools.require(actor,school,permission);
         schools.scope(school);
         var window=db.sql("""
             select y.starts_on,y.ends_on,s.timezone from academic_class c
