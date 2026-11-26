@@ -16,6 +16,7 @@ class _SchoolTools extends StatelessWidget {
     required this.calendar,
     required this.myAttendance,
     required this.linkedAttendance,
+    required this.library,
   });
   final SchoolMembership school;
   final VoidCallback students;
@@ -31,6 +32,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback calendar;
   final VoidCallback myAttendance;
   final VoidCallback linkedAttendance;
+  final VoidCallback library;
 
   @override
   Widget build(BuildContext context) {
@@ -134,6 +136,14 @@ class _SchoolTools extends StatelessWidget {
         description: 'Choose a linked child to view their recorded marks.',
         allowed: true,
         open: linkedAttendance,
+      ),
+      _tool(
+        icon: Icons.local_library_outlined,
+        label: 'Library catalog',
+        description:
+            'Browse titles and active copy counts shared by the school.',
+        allowed: true,
+        open: library,
       ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);

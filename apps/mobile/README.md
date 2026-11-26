@@ -321,6 +321,17 @@ The date range is bounded to 366 days apart. Changing it, leaving the view,
 or locking the workspace clears prior results and cancels reads. There are no
 editing, export, or internal identifier displays.
 
+### Published library catalog
+
+**Library catalog** checks the selected school’s private V44
+`/my-library/capability` before showing search, and checks it again before
+each explicitly requested catalog page. Browse all published books with a
+blank entry, or search by the literal beginning of a title, author name or
+ISBN (at most 80 characters). Results show book metadata and aggregate active
+copy counts, not loans or borrowing availability. The catalog has no staff
+inventory, accession codes, editing, borrowing controls, or public access.
+School changes and app lock clear the search and results and cancel reads.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

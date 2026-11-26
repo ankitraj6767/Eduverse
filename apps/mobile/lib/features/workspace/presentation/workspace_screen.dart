@@ -20,6 +20,7 @@ part 'family_invoices_view.dart';
 part 'family_recorded_fees_view.dart';
 part 'fee_plans_view.dart';
 part 'guardian_exam_results_view.dart';
+part 'member_library_view.dart';
 part 'my_children_view.dart';
 part 'paged_students.dart';
 part 'personal_exam_result_view.dart';
@@ -46,6 +47,7 @@ enum _WorkspaceArea {
   calendar,
   myAttendance,
   linkedAttendance,
+  library,
 }
 
 class WorkspaceScreen extends ConsumerWidget {
@@ -138,6 +140,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _assignedAttendance = GlobalKey<_ClassAttendanceViewState>();
   AttendanceChild? _attendanceChild;
   final _familyAttendance = GlobalKey<_FamilyAttendanceViewState>();
+  final _memberLibrary = GlobalKey<_MemberLibraryViewState>();
   final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
   bool _showInvite = false;
   bool _inviteAccepted = false;
@@ -252,6 +255,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_year != null) {
         _year = null;
       } else if (_area != null) {
+        if (_memberLibrary.currentState?._returnToSearch() ?? false) return;
         if (_schoolCalendar.currentState?._returnToRange() ?? false) return;
         _area = null;
       } else {
@@ -368,6 +372,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school,
                   guardian: true,
                 ),
+                _WorkspaceArea.library => _MemberLibraryView(
+                  key: _memberLibrary,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 null => _SchoolTools(
                   school: school,
                   students: () =>
@@ -393,6 +402,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.myAttendance),
                   linkedAttendance: () =>
                       setState(() => _area = _WorkspaceArea.linkedAttendance),
+                  library: () => setState(() => _area = _WorkspaceArea.library),
                   calendar: () =>
                       setState(() => _area = _WorkspaceArea.calendar),
                 ),

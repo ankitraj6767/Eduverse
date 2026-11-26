@@ -19,6 +19,7 @@ part 'family_recorded_fees.dart';
 part 'fee_plans.dart';
 part 'guardian_exam_results.dart';
 part 'linked_children.dart';
+part 'member_library.dart';
 part 'personal_exam_results.dart';
 part 'personal_exams.dart';
 part 'released_report_cards.dart';
@@ -253,6 +254,7 @@ bool _matchesClass(
 class SchoolDirectory {
   SchoolDirectory(this._dio, this._session);
   final Object _assignmentAuthority = Object();
+  final Object _memberLibraryAuthority = Object();
   final Object _attendanceCorrectionAuthority = Object();
   final Object _schoolCalendarAuthority = Object();
   final Object _familyAttendanceAuthority = Object();
