@@ -1,0 +1,238 @@
+part of 'workspace_screen.dart';
+
+class _SchoolStockView extends StatefulWidget {
+  const _SchoolStockView({
+    required this.school,
+    required this.runtime,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+
+  @override
+  State<_SchoolStockView> createState() => _SchoolStockViewState();
+}
+
+class _SchoolStockViewState extends State<_SchoolStockView> {
+  SchoolStockAccess? _access;
+  SchoolStockItem? _selection;
+  bool _ledger = false;
+
+  bool _back() {
+    if (_access == null) return false;
+    setState(() {
+      if (_ledger) {
+        _ledger = false;
+      } else if (_selection != null) {
+        _selection = null;
+      } else {
+        _access = null;
+      }
+    });
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final access = _access;
+    final selected = _selection;
+    if (access == null) return _entry();
+    if (selected == null) return _list(access);
+    return _ledger ? _movements(access, selected) : _detail(access, selected);
+  }
+
+  Widget _entry() => _WorkspacePager<SchoolStockAccess, Never>(
+    load: (_, cancel) => widget.runtime.directory.schoolStockAccess(
+      widget.school,
+      cancel: cancel,
+    ),
+    signOut: widget.runtime.session.signOut,
+    errorTitle: 'Stock register access could not be verified',
+    content: (access, _, _, _) => _List(
+      count: 3,
+      item: (_, index) => switch (index) {
+        0 => _Heading('Stock register', widget.school.displayName),
+        1 => const Text(
+          'Read current recorded quantities and the receipt and usage history for each item.',
+        ),
+        _ => Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: FilledButton(
+            onPressed: () => setState(() => _access = access),
+            child: const Text('Browse stock items'),
+          ),
+        ),
+      },
+    ),
+  );
+
+  Widget _list(
+    SchoolStockAccess access,
+  ) => _WorkspacePager<StockItemsPage, StockItemsCursor>(
+    load: (after, cancel) => widget.runtime.directory.schoolStockItems(
+      widget.school,
+      access,
+      after: after,
+      cancel: cancel,
+    ),
+    signOut: widget.runtime.session.signOut,
+    errorTitle: 'Stock items could not be loaded',
+    content: (data, page, first, next) => _List(
+      count: data.items.length + 3,
+      item: (context, index) {
+        if (index == 0) {
+          return _Heading('Stock items', widget.school.displayName);
+        }
+        if (index == 1) {
+          return _WorkspacePageStart(
+            page: page,
+            first: first,
+            label: 'Refresh stock items',
+          );
+        }
+        if (index == data.items.length + 2) {
+          return _WorkspacePageEnd(
+            page: page,
+            empty: data.items.isEmpty
+                ? (page == 1
+                      ? 'No stock items are recorded.'
+                      : 'No more stock items were found.')
+                : null,
+            onNext: data.next == null ? null : () => next(data.next!),
+          );
+        }
+        final row = data.items[index - 2];
+        return Card(
+          child: ListTile(
+            title: Text(row.label),
+            subtitle: Text(
+              '${row.code} · ${row.active ? 'Active' : 'Retired'}\n'
+              'On hand: ${_stockQuantity(context, row.quantity, row.unitLabel)}',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => setState(() => _selection = row),
+          ),
+        );
+      },
+    ),
+  );
+
+  Widget _detail(
+    SchoolStockAccess access,
+    SchoolStockItem selected,
+  ) => _WorkspacePager<SchoolStockItem, Never>(
+    load: (_, cancel) => widget.runtime.directory.schoolStockItem(
+      widget.school,
+      access,
+      selected,
+      cancel: cancel,
+    ),
+    signOut: widget.runtime.session.signOut,
+    errorTitle: 'Stock item could not be loaded',
+    content: (row, page, first, _) => _List(
+      count: 4,
+      item: (context, index) => switch (index) {
+        0 => _Heading(row.label, widget.school.displayName),
+        1 => Text(
+          'Item code: ${row.code}\n'
+          'Status: ${row.active ? 'Active' : 'Retired'}\n'
+          'On hand at last check: ${_stockQuantity(context, row.quantity, row.unitLabel)}',
+        ),
+        2 => _WorkspacePageStart(
+          page: page,
+          first: first,
+          label: 'Refresh stock item',
+        ),
+        _ => Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton(
+            onPressed: () => setState(() {
+              _selection = row;
+              _ledger = true;
+            }),
+            child: const Text('View movement history'),
+          ),
+        ),
+      },
+    ),
+  );
+
+  Widget _movements(
+    SchoolStockAccess access,
+    SchoolStockItem selected,
+  ) => _WorkspacePager<StockMovementsPage, StockMovementsCursor>(
+    load: (after, cancel) => widget.runtime.directory.schoolStockMovements(
+      widget.school,
+      access,
+      selected,
+      after: after,
+      cancel: cancel,
+    ),
+    signOut: widget.runtime.session.signOut,
+    errorTitle: 'Stock movements could not be loaded',
+    content: (data, page, first, next) => _List(
+      count: data.movements.length + 4,
+      item: (context, index) {
+        if (index == 0) {
+          return _Heading(
+            'Movement history',
+            '${data.item.label} · ${data.item.code}',
+          );
+        }
+        if (index == 1) {
+          return const Text('Recorded school calendar dates, in ledger order.');
+        }
+        if (index == 2) {
+          return _WorkspacePageStart(
+            page: page,
+            first: first,
+            label: 'Refresh movement history',
+          );
+        }
+        if (index == data.movements.length + 3) {
+          return _WorkspacePageEnd(
+            page: page,
+            empty: data.movements.isEmpty
+                ? (page == 1
+                      ? 'No movements are recorded for this item.'
+                      : 'No more stock movements were found.')
+                : null,
+            onNext: data.next == null ? null : () => next(data.next!),
+          );
+        }
+        final movement = data.movements[index - 3];
+        final locale = MaterialLocalizations.of(context);
+        final unit = data.item.unitLabel;
+        return Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 6,
+              children: [
+                Semantics(
+                  header: true,
+                  child: Text(
+                    '${movement.direction.label}: ${_stockQuantity(context, movement.amount, unit)}',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+                Text(locale.formatFullDate(movement.schoolDay)),
+                Text(
+                  'Before: ${_stockQuantity(context, movement.previousQuantity, unit)}',
+                ),
+                Text(
+                  'After: ${_stockQuantity(context, movement.resultingQuantity, unit)}',
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+String _stockQuantity(BuildContext context, int value, String unit) =>
+    '${MaterialLocalizations.of(context).formatDecimal(value)} $unit';

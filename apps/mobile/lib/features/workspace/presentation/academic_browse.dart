@@ -25,6 +25,7 @@ class _SchoolTools extends StatelessWidget {
     required this.operations,
     required this.certificates,
     required this.helpdesk,
+    required this.stock,
     required this.staffLeave,
   });
   final SchoolMembership school;
@@ -50,6 +51,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback operations;
   final VoidCallback certificates;
   final VoidCallback helpdesk;
+  final VoidCallback stock;
   final VoidCallback staffLeave;
 
   @override
@@ -230,6 +232,15 @@ class _SchoolTools extends StatelessWidget {
           description: 'Request leave or view your own private requests.',
           allowed: true,
           open: staffLeave,
+        ),
+      if (school.canReadStock)
+        _tool(
+          icon: Icons.inventory_2_outlined,
+          label: 'Stock register',
+          description:
+              'Read item balances and their recorded movement history.',
+          allowed: true,
+          open: stock,
         ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);

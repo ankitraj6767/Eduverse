@@ -112,3 +112,15 @@ other allowlisted regional scripts are optional only when both weights are
 installed. Mixed Tamil, Telugu and Bengali certificate text was visually and
 textually checked on an A4 synthetic page; an unconfigured script fails closed.
 Private PDF has no public identifier lookup or digital signature.
+
+## Private staff leave permissions
+
+The standalone V61 signed staff-leave API check passed in 711 ms against fresh
+PostgreSQL 17.12 and five synthetic Keycloak actors. It proved that an
+authorized school can replay an exact request without creating a duplicate,
+that a reviewer cannot decide their own request, and that another authorized
+reviewer can decide the exact pending revision. Default-off and cross-school
+denials held, and the owner's terminal read did not expose staff identity or
+medical details. Use the synthetic setup and command at the top of
+[the SQL fixture](../infra/postgres/live-staff-leave.sql). This is not a
+browser, physical-device, or hosted release gate.

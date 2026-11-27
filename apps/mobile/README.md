@@ -481,6 +481,18 @@ private records, dates and the pending review when leaving or locking.
 No reason text, health or payroll fields, attachments, staff-wide review
 or outbound notifications are included.
 
+### Read-only stock register
+
+**Stock register** is a V62 view for active school members with the
+independent `inventory.stock.read` permission. The app revalidates the
+server capability before item queries and rechecks the exact selected item
+before opening or paging its movement ledger. It shows active and retired
+items with their recorded integer quantities, and lists each receipt or use
+with before and after quantities. The movement date is the school calendar
+day recorded by the server, not a conversion to device time. Leaving or
+locking clears the records and cancels requests. There are no inventory
+writes, exports, payment fields or supplier data in this view.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge
