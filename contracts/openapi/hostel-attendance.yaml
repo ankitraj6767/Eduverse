@@ -1,0 +1,350 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private hostel resident roll call
+  version: 0.1.0
+  description: Staff-only manual roll call for the existing default-off hostel module. Independent
+    hostel.attendance.read and hostel.attendance.manage permissions. Only current exact allocations
+    can receive an immutable school-local attendance mark (PRESENT or ABSENT), one per resident per
+    school day. Returning a receipt does not grant read access. Transfers do not copy, overwrite,
+    or create a second mark. No staff or student identifiers, student names, free text, location
+    tracking, incidents, family visibility, or notifications are returned or accepted.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/hostel/buildings/{building}/rooms/{room}/attendance/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/building'
+    - $ref: '#/components/parameters/room'
+    get:
+      operationId: readExactRoomHostelAttendanceCapabilities
+      summary: Read independent mark/read flags and school-local dates for the exact room
+      description: Requires either effective hostel.attendance.read or hostel.attendance.manage.
+        No labels, roster, or recorded marks.
+      responses:
+        '200':
+          description: Authorized flags and dates only
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostelAttendanceCapability'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/hostel/buildings/{building}/rooms/{room}/attendance/roster:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/building'
+    - $ref: '#/components/parameters/room'
+    get:
+      operationId: listActiveHostelRollCall
+      summary: List actual current allocations per room; no names or student identifiers
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Authorized exact-room result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/HostelRollCallBed'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/hostel/buildings/{building}/rooms/{room}/attendance:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/building'
+    - $ref: '#/components/parameters/room'
+    get:
+      operationId: listRecordedHostelAttendance
+      summary: List immutable recorded marks for one recent school-local day, not a historical occupancy
+        roster
+      parameters:
+      - $ref: '#/components/parameters/day'
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Authorized exact-room result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/HostelAttendanceMark'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/hostel/buildings/{building}/rooms/{room}/attendance/allocations/{allocation}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/building'
+    - $ref: '#/components/parameters/room'
+    - $ref: '#/components/parameters/allocation'
+    put:
+      operationId: recordHostelAttendance
+      summary: Record one immutable mark for the reviewed exact school-local day, or replay the same
+        original operation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MarkHostelAttendance'
+      responses:
+        '201':
+          description: New mark
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostelAttendanceReceipt'
+        '200':
+          description: Replay of original actor, operation, status and day on the same still-active
+            allocation.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostelAttendanceReceipt'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    school:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    building:
+      name: building
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    room:
+      name: room
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    allocation:
+      name: allocation
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 30
+    after:
+      name: after
+      in: query
+      schema:
+        type: string
+        format: uuid
+      description: Exclusive allocation ID for the exact room, surface, and date; use the final entry.
+    day:
+      name: day
+      in: query
+      required: true
+      schema:
+        type: string
+        format: date
+      description: From school-local today minus 30 days through today inclusive.
+  schemas:
+    HostelAttendanceCapability:
+      type: object
+      required:
+      - canRead
+      - canManage
+      - schoolToday
+      - earliestDay
+      - timezone
+      properties:
+        canRead:
+          type: boolean
+        canManage:
+          type: boolean
+        schoolToday:
+          type: string
+          format: date
+        earliestDay:
+          type: string
+          format: date
+          description: School-local date 30 days before schoolToday, inclusive.
+        timezone:
+          type: string
+          description: Actual configured school timezone.
+      additionalProperties: false
+    HostelRollCallBed:
+      type: object
+      required:
+      - allocationId
+      - bedCode
+      - status
+      properties:
+        allocationId:
+          type: string
+          format: uuid
+        bedCode:
+          type: string
+          maxLength: 32
+        status:
+          type: string
+          enum:
+          - UNMARKED
+          - PRESENT
+          - ABSENT
+          - MARKED_ELSEWHERE
+          description: MARKED_ELSEWHERE means a mark exists on a prior allocation today. It never
+            reveals the prior room, bed, or mark.
+      additionalProperties: false
+    HostelAttendanceMark:
+      type: object
+      required:
+      - id
+      - allocationId
+      - bedCode
+      - attendanceDay
+      - status
+      - recordedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        allocationId:
+          type: string
+          format: uuid
+        bedCode:
+          type: string
+          maxLength: 32
+        attendanceDay:
+          type: string
+          format: date
+        status:
+          type: string
+          enum:
+          - PRESENT
+          - ABSENT
+        recordedAt:
+          type: string
+          format: date-time
+      additionalProperties: false
+    HostelAttendanceReceipt:
+      type: object
+      required:
+      - id
+      - attendanceDay
+      properties:
+        id:
+          type: string
+          format: uuid
+        attendanceDay:
+          type: string
+          format: date
+      additionalProperties: false
+    MarkHostelAttendance:
+      type: object
+      required:
+      - status
+      - operationId
+      - expectedDay
+      properties:
+        status:
+          type: string
+          enum:
+          - PRESENT
+          - ABSENT
+        operationId:
+          type: string
+          format: uuid
+          description: Required UUID scoped to this exact allocation and caller; expected exact status
+            on retry.
+        expectedDay:
+          type: string
+          format: date
+          description: Required reviewed school-local day. New marks must match the actual school
+            day after acquiring the allocation lock. Exact replay must use its original recorded
+            day and does not create a new mark.
+      additionalProperties: false
+  responses:
+    Invalid:
+      description: Invalid identifier, status, unexpected input field, date or range.
+    Unauthenticated:
+      description: Missing or invalid authentication.
+    Forbidden:
+      description: Module disabled, school or membership inactive, or the independent read/manage
+        grant is missing.
+    NotFound:
+      description: Exact room or allocation not visible in the authorized school and ancestry.
+    Conflict:
+      description: Stale or mismatched school-local day, already marked, released/inactive allocation,
+        or mismatched replay.
