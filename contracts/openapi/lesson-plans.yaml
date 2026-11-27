@@ -1,0 +1,320 @@
+openapi: 3.0.3
+info:
+  title: Eduverse private dated lesson drafts
+  version: 1.0.0
+  description: Online planning for one exact configured base timetable occurrence. Does not record completed teaching
+    or attendance, assign a teacher, change cover, or disclose plans outside the authorized staff scope. A cover
+    assignment never gives read or draft access. No roster, external links/materials, analytics, school-wide navigation,
+    or published family content. Avoid names and other personal details; plain text restrictions are not personal-data
+    detection.
+security:
+- bearerAuth: []
+paths:
+  ? /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/terms/{term}/timetable/{period}/lesson-plans/{date}/context
+  : parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/classId'
+    - $ref: '#/components/parameters/term'
+    - $ref: '#/components/parameters/period'
+    - $ref: '#/components/parameters/date'
+    get:
+      operationId: readExactLessonPlanningContext
+      description: Current authorized exact scheduled occurrence and school timing, with no saved plan content or
+        teacher identity. canDraft is false on closure, ambiguous timing, outside window or read-only access.
+      responses:
+        '200':
+          description: Exact authorized and no-store projection.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Context'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '400':
+          $ref: '#/components/responses/Invalid'
+      parameters:
+      - $ref: '#/components/parameters/OriginalAssignmentOnly'
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/terms/{term}/timetable/{period}/lesson-plans/{date}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/classId'
+    - $ref: '#/components/parameters/term'
+    - $ref: '#/components/parameters/period'
+    - $ref: '#/components/parameters/date'
+    get:
+      operationId: readExactDatedLessonPlan
+      description: Current saved draft for this one known occurrence only. Prior private drafts remain historical
+        even if cover or closure changes. Superseded revisions have no API index.
+      responses:
+        '200':
+          description: Exact authorized and no-store projection.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plan'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '400':
+          $ref: '#/components/responses/Invalid'
+      parameters:
+      - $ref: '#/components/parameters/OriginalAssignmentOnly'
+    put:
+      operationId: saveReviewedExactDatedLessonPlan
+      description: Exact CAS; use revision zero for first draft. Seal reviewed schoolToday and exact timezone from
+        context. Only today through the next 30 school-local dates, strictly before an occurrence with unambiguous
+        time and no published closure. Creates an immutable snapshot while retaining old revisions; no other system
+        changes.
+      responses:
+        '200':
+          description: Exact authorized and no-store projection.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '409':
+          description: Exact revision, reviewed school day or timezone changed, or scheduled occurrence is beyond
+            the write window. No changes.
+        '423':
+          description: Published school or exact class closure applies to this occurrence. No changes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DraftInput'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    school:
+      in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    year:
+      in: path
+      name: year
+      required: true
+      schema:
+        type: string
+        format: uuid
+    classId:
+      in: path
+      name: classId
+      required: true
+      schema:
+        type: string
+        format: uuid
+    term:
+      in: path
+      name: term
+      required: true
+      schema:
+        type: string
+        format: uuid
+    period:
+      in: path
+      name: period
+      required: true
+      schema:
+        type: string
+        format: uuid
+    date:
+      in: path
+      name: date
+      required: true
+      schema:
+        type: string
+        format: date
+    OriginalAssignmentOnly:
+      name: originalAssignmentOnly
+      in: query
+      required: false
+      schema:
+        type: string
+        enum:
+        - 'true'
+      description: Omit for normal exact staff scope. Literal true, supplied once, requires the currently attached
+        original base teacher with lesson_plans.assigned even if the actor has broad academic grants. A nonmatching
+        exact occurrence returns 404. Other values and repetition are invalid.
+  headers:
+    NoStore:
+      schema:
+        type: string
+        enum:
+        - no-store
+  responses:
+    Denied:
+      description: Current active school and explicit lesson role required. Broad roles additionally require academics.read;
+        exact original assigned scope requires current class-staff membership.
+    NotFound:
+      description: No exact authorized base occurrence, current assignment, or saved lesson draft.
+    Invalid:
+      description: Invalid route/strict fields/plain text, or a transition or ambiguous/nonexistent local period
+        time.
+  schemas:
+    Context:
+      type: object
+      additionalProperties: false
+      required:
+      - lessonOn
+      - startsAt
+      - endsAt
+      - timezone
+      - schoolToday
+      - classLabel
+      - subjectLabel
+      - closed
+      - canDraft
+      properties:
+        lessonOn:
+          type: string
+          format: date
+        startsAt:
+          type: string
+          pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+          description: School wall time, not a separate time zone or accepted client clock.
+        endsAt:
+          type: string
+          pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+          description: School wall time, not a separate time zone or accepted client clock.
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+        schoolToday:
+          type: string
+          format: date
+        classLabel:
+          type: string
+        subjectLabel:
+          type: string
+        closed:
+          type: boolean
+        canDraft:
+          type: boolean
+    DraftInput:
+      type: object
+      additionalProperties: false
+      required:
+      - expectedRevision
+      - expectedSchoolDay
+      - expectedTimezone
+      - objective
+      - activities
+      properties:
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740990
+        expectedSchoolDay:
+          type: string
+          format: date
+        expectedTimezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+        objective:
+          type: string
+          minLength: 1
+          maxLength: 240
+          description: Neutral, single-line Unicode plain text; trimmed and NFC normalized.
+        activities:
+          $ref: '#/components/schemas/Activities'
+        wrapUp:
+          type: string
+          minLength: 1
+          maxLength: 240
+          description: Neutral, single-line Unicode plain text; trimmed and NFC normalized.
+          nullable: true
+    Plan:
+      type: object
+      additionalProperties: false
+      required:
+      - snapshotId
+      - revision
+      - lessonOn
+      - plannedTimezone
+      - objective
+      - activities
+      - wrapUp
+      properties:
+        snapshotId:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+        lessonOn:
+          type: string
+          format: date
+        plannedTimezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+        objective:
+          type: string
+          minLength: 1
+          maxLength: 240
+          description: Neutral, single-line Unicode plain text; trimmed and NFC normalized.
+        activities:
+          $ref: '#/components/schemas/Activities'
+        wrapUp:
+          type: string
+          minLength: 1
+          maxLength: 240
+          description: Neutral, single-line Unicode plain text; trimmed and NFC normalized.
+          nullable: true
+    Activities:
+      type: array
+      minItems: 1
+      maxItems: 8
+      items:
+        type: string
+        minLength: 1
+        maxLength: 240
+        description: Neutral, single-line Unicode plain text; trimmed and NFC normalized.
+    Receipt:
+      type: object
+      additionalProperties: false
+      required:
+      - snapshotId
+      - revision
+      properties:
+        snapshotId:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
