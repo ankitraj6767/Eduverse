@@ -42,6 +42,7 @@ part 'released_report_cards_view.dart';
 part 'school_calendar_view.dart';
 part 'school_invite_form.dart';
 part 'school_operations_view.dart';
+part 'school_assets_view.dart';
 part 'school_stock_view.dart';
 part 'staff_leave_view.dart';
 part 'student_homework_feedback_view.dart';
@@ -73,6 +74,7 @@ enum _WorkspaceArea {
   certificates,
   helpdesk,
   stock,
+  assets,
   hostelAttendance,
   staffLeave,
 }
@@ -188,6 +190,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   ReleasedBonafide? _certificateRecord;
   final _helpdesk = GlobalKey<_MemberHelpdeskViewState>();
   final _stock = GlobalKey<_SchoolStockViewState>();
+  final _assets = GlobalKey<_SchoolAssetsViewState>();
   final _hostelAttendance = GlobalKey<_StaffHostelAttendanceViewState>();
   final _staffLeave = GlobalKey<_StaffLeaveViewState>();
   final _memberLibrary = GlobalKey<_MemberLibraryViewState>();
@@ -264,6 +267,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_staffLeave.currentState?._back() ?? false) {
         return;
       } else if (_hostelAttendance.currentState?._back() ?? false) {
+        return;
+      } else if (_assets.currentState?._back() ?? false) {
         return;
       } else if (_stock.currentState?._back() ?? false) {
         return;
@@ -486,6 +491,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.assets => _SchoolAssetsView(
+                  key: _assets,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.stock => _SchoolStockView(
                   key: _stock,
                   school: school,
@@ -531,6 +541,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.staffLeave),
                   hostelAttendance: () =>
                       setState(() => _area = _WorkspaceArea.hostelAttendance),
+                  assets: () => setState(() => _area = _WorkspaceArea.assets),
                   stock: () => setState(() => _area = _WorkspaceArea.stock),
                   helpdesk: () =>
                       setState(() => _area = _WorkspaceArea.helpdesk),

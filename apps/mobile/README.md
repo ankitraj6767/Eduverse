@@ -509,6 +509,20 @@ Leaving or locking clears the selection and cancels private requests.
 There are no names, displayed identifiers, edits, location tracking, family
 attendance or exports in this view.
 
+### Read-only fixed assets
+
+**Fixed assets** is a V64 view for active members with independent
+`inventory.assets.read` permission in the selected school. Consumable
+stock permissions and asset manage-only access do not disclose records.
+Browse current categories, including those closed to registrations,
+then open an exact physical asset. Details distinguish its recorded state
+and school registration date from the category label captured at registration.
+State history rechecks the precise category and asset and validates the
+append-only sequence, including revision gaps and continuity between pages.
+Dates are the school’s recorded calendar dates. Leaving or locking clears
+records and cancels reads. No mutations, assignments, financial or supplier
+data, staff or student identities, or exports are provided.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

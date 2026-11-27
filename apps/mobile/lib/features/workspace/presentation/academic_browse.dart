@@ -26,6 +26,7 @@ class _SchoolTools extends StatelessWidget {
     required this.certificates,
     required this.helpdesk,
     required this.stock,
+    required this.assets,
     required this.hostelAttendance,
     required this.staffLeave,
   });
@@ -53,6 +54,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback certificates;
   final VoidCallback helpdesk;
   final VoidCallback stock;
+  final VoidCallback assets;
   final VoidCallback hostelAttendance;
   final VoidCallback staffLeave;
 
@@ -252,6 +254,14 @@ class _SchoolTools extends StatelessWidget {
               'Read today’s exact-room roll call or recent recorded marks.',
           allowed: true,
           open: hostelAttendance,
+        ),
+      if (school.canReadAssets)
+        _tool(
+          icon: Icons.category_outlined,
+          label: 'Fixed assets',
+          description: 'Read registered assets and their state history.',
+          allowed: true,
+          open: assets,
         ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);
