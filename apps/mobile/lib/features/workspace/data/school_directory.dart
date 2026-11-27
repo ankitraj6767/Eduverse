@@ -8,6 +8,7 @@ import '../auth/workspace_session.dart';
 import 'fee_currency.dart';
 
 part 'academic_rollover_preview.dart';
+part 'curriculum_objectives.dart';
 part 'admissions_cases.dart';
 part 'assigned_classes.dart';
 part 'assigned_timetable.dart';
@@ -139,6 +140,8 @@ class SchoolMembership {
       permissions.contains('fees.read') || permissions.contains('fees.manage');
   bool get canReadStudents => permissions.contains('students.read');
   bool get canReadAcademics => permissions.contains('academics.read');
+  bool get canReadCurriculumObjectives =>
+      canReadAcademics && permissions.contains('curriculum_objectives.read');
   bool get canReadRosters => canReadAcademics && canReadStudents;
   bool get canPreviewAcademicRollover =>
       canReadAcademics &&
@@ -330,6 +333,7 @@ class SchoolDirectory {
   final Object _canteenAuthority = Object();
   final Object _teacherCoverAuthority = Object();
   final Object _rolloverAuthority = Object();
+  final Object _curriculumAuthority = Object();
   final Object _certificateAuthority = Object();
   final Object _recognitionAuthority = Object();
   final Object _helpdeskAuthority = Object();

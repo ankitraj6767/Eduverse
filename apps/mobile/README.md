@@ -772,3 +772,16 @@ year/class labels and no learner name, number, raw ID or credential.
 Nothing changes enrollment, placement or attendance. No roster, family
 entry point, other-record lookup, cancellation, draft/release action,
 export, local cache or offline access is added.
+
+### Exact published curriculum objectives
+
+V82 **Published curriculum objectives** is private, read-only and requires
+both academics read and the independent curriculum objectives read grant.
+Staff select an authorized academic year and its configured class, term
+and subject, then explicitly open only that exact published snapshot. The
+app rechecks the exact same-school capability and metadata, shows ordered
+plain statements, and drops old content on refresh, navigation and app
+lock. No draft, published history, learner/guardian access, roster, writing,
+cache or offline access is provided. A configured selection does not
+establish class allocation, subject delivery, attendance or learner progress.
+The format checks do not certify that school-authored text has no personal details.

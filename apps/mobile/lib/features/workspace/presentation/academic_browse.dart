@@ -28,6 +28,7 @@ class _SchoolTools extends StatelessWidget {
     required this.canteen,
     required this.teacherCover,
     required this.academicRollover,
+    required this.curriculumObjectives,
     required this.helpdesk,
     required this.stock,
     required this.stockAlerts,
@@ -65,6 +66,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback canteen;
   final VoidCallback teacherCover;
   final VoidCallback academicRollover;
+  final VoidCallback curriculumObjectives;
   final VoidCallback helpdesk;
   final VoidCallback stock;
   final VoidCallback stockAlerts;
@@ -355,6 +357,15 @@ class _SchoolTools extends StatelessWidget {
               'View your own school-day entry or review a time action.',
           allowed: true,
           open: staffTime,
+        ),
+      if (school.canReadCurriculumObjectives)
+        _tool(
+          icon: Icons.menu_book_outlined,
+          label: 'Published curriculum objectives',
+          description:
+              'Read private planning objectives for an exact configured selection.',
+          allowed: true,
+          open: curriculumObjectives,
         ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);

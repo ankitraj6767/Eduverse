@@ -386,3 +386,16 @@ released record. Owner-only SQL verified two records, three minimal
 graduation audits and two manual promotions. See the
 [synthetic fixture](../infra/postgres/live-graduation.sql). A dated record
 does not change enrollment, and no diploma or alumni directory is created.
+
+## Private curriculum objective snapshot integrity
+
+The V82 signed curriculum check passed in 995 ms with five genuine synthetic
+Keycloak accounts and fresh PostgreSQL 17.12 after 80 migrations. Wrong
+tuples and schools, disabled modules and mismatched roles were denied.
+Different authorized staff authored and published the ordered snapshot.
+Concurrent revisions, publication and withdrawal each accepted one exact
+change without editing a previous snapshot or substituting a newer draft.
+Independent SQL verified two immutable snapshots, one revision-four pointer
+with no publication, four minimal audit rows and no new learner records.
+See [the synthetic fixture](../infra/postgres/live-curriculum-objectives.sql).
+The configured tuple does not prove teaching allocation or progress.

@@ -72,6 +72,8 @@ import { getHomepageCmsDiscovery } from '../../../lib/homepage-cms-api';
 import { canHomepageManage, homepageCmsPath } from '../../../lib/homepage-cms-contracts';
 import { getOperationalChecklistCapabilities } from '../../../lib/operational-checklist-capability-api';
 import { CHECKLIST_GRANTS, operationalChecklistGrants } from '../../../lib/operational-checklist-capability-contracts';
+import { getObjectiveCapability } from '../../../lib/curriculum-objective-api';
+import { hasObjectiveAccess, objectiveGrants } from '../../../lib/curriculum-objective-contracts';
 import { CALENDAR_MANAGE, CALENDAR_READ } from '../../../lib/calendar-event-contracts';
 import { REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT } from '../../../lib/report-template-contracts';
 import { REPORT_CARD_DRAFT } from '../../../lib/report-card-draft-contracts';
@@ -184,6 +186,9 @@ export default async function Directory({ params, searchParams }: {
     await getHomepageCmsDiscovery(token, school.id).then(caps => caps.enabled).catch(() => false);
   const operationalChecklistAccess = CHECKLIST_GRANTS.some((grant) => school.permissions.includes(grant)) ?
     await getOperationalChecklistCapabilities(token, school.id).then((caps) => operationalChecklistGrants(school.permissions, caps)).catch(() => undefined) : undefined;
+  const hasPrivateObjectives = hasObjectiveAccess(school.permissions) &&
+    await getObjectiveCapability(token, school.id).then(caps =>
+      Object.values(objectiveGrants(school.permissions, caps)).some(Boolean)).catch(() => false);
   const hasCalendarEvents = [CALENDAR_READ, CALENDAR_MANAGE].some((key) => school.permissions.includes(key));
   const hasReportTemplates = [REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT].some((key) => school.permissions.includes(key));
   const hasReportDrafts = school.permissions.includes(REPORT_CARD_DRAFT);
@@ -244,6 +249,7 @@ export default async function Directory({ params, searchParams }: {
           <a className="button secondary" href={base + '/operational-checklist-admin'}>Operational checklist administration <span aria-hidden="true">→</span></a>}
         {(operationalChecklistAccess?.canRead || operationalChecklistAccess?.canComplete) &&
           <a className="button secondary" href={base + '/operational-checklists'}>Daily operational checklists <span aria-hidden="true">→</span></a>}
+        {hasPrivateObjectives && <a className="button secondary" href={base + '/curriculum-objectives'}>Curriculum objectives <span aria-hidden="true">→</span></a>}
         {hasCalendarEvents && <Link className="button secondary" href={base + '/calendar-events'} prefetch={false}>School calendar events <span aria-hidden="true">→</span></Link>}
         {hasTransportTrips && <a className="button secondary" href={base + '/transport-trips'}>Transport trips <span aria-hidden="true">→</span></a>}
         {hasHostelInventory && <a className="button secondary" href={base + '/hostel-inventory'}>Hostel inventory <span aria-hidden="true">→</span></a>}
