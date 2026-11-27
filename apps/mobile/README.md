@@ -602,6 +602,22 @@ no write controls or names in the seat view. No attendee lists,
 capacity counts, fees, consent documents or notifications are exposed.
 Leaving or locking clears selected events and pending reviews.
 
+### Confidential staff survey ballots
+
+V70 **Staff surveys** is for explicitly entitled staff with
+`surveys.respond`. The app rechecks the selected school’s respondent
+capability before reading an exact invitation or submitting. The
+disclosure says **confidential, not anonymous** before answering and
+again on review. Participation is optional, with one choice per frozen
+question and no typed answers. Nothing is submitted without an explicit
+review and confirmation. If a write is unconfirmed, an exact ballot
+lookup checks only the current form and own submission status. One
+explicit retry can reuse the same sealed request if the form is still
+open, unchanged and unsubmitted. Confirmed submission leaves only the
+account’s status; choices clear on submission, navigation or lock.
+No survey administration, results, identity lists, exports or outbound
+actions are exposed in the app.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

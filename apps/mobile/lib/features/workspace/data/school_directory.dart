@@ -42,6 +42,7 @@ part 'personal_exam_results.dart';
 part 'personal_exams.dart';
 part 'released_report_cards.dart';
 part 'school_calendar.dart';
+part 'staff_surveys.dart';
 part 'school_invitation.dart';
 part 'school_operations.dart';
 part 'school_assets.dart';
@@ -107,6 +108,7 @@ class SchoolMembership {
   bool get canReportFacilityMaintenance =>
       canReadFacilityCatalogue &&
       permissions.contains('facilities.maintenance.report');
+  bool get canRespondStaffSurveys => permissions.contains('surveys.respond');
   bool get canReadFacilityCatalogue =>
       permissions.contains('facilities.catalog.read');
   bool get canReadFacilitySchedule =>
@@ -309,6 +311,7 @@ class SchoolDirectory {
   final Object _facilitiesAuthority = Object();
   final Object _staffHostelAuthority = Object();
   final Object _staffLeaveAuthority = Object();
+  final Object _staffSurveyAuthority = Object();
   final Object _attendanceCorrectionAuthority = Object();
   final Object _schoolCalendarAuthority = Object();
   final Object _familyAttendanceAuthority = Object();

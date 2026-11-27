@@ -1,0 +1,668 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private positive student recognition
+  version: 0.1.0
+  description: Default-off recognition module. School-scoped, independent records.read, draft, review, publish grants.
+    The reviewed result is visible only through verified learner/guardian scope. No marks, rankings, behaviour records,
+    uploads, certificates, public publication or outgoing communications.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/recognition/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readSchoolRecognitionStaffCapabilities
+      summary: Discover independent staff grants and school day
+      responses:
+        '200':
+          description: Private scoped result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffCapabilities'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /api/v1/schools/{school}/my-recognition/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readSchoolRecognitionFamilyCapabilities
+      summary: Discover independent verified student and guardian flags only
+      description: Both false when the default-off module is disabled or no active verified relationship. No student
+        IDs or records.
+      responses:
+        '200':
+          description: Private scoped result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FamilyCapabilities'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /api/v1/schools/{school}/students/{student}/recognition:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/student'
+    get:
+      operationId: listExactStudentStaffRecognition
+      summary: List exact student honours only under separate read grant
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Private scoped result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffHonourPage'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+    post:
+      operationId: draftExactPositiveRecognition
+      summary: Submit an immutable positive recognition title for exact current placement
+      description: Requires recognition.draft. The school-local recorded day and authoritative current year/class labels
+        are captured once. No editable notes or free-form details.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HonourDraft'
+      responses:
+        '201':
+          description: Private scoped result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/students/{student}/recognition/draft-context:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/student'
+    get:
+      operationId: readExactStudentRecognitionDraftContext
+      summary: Draft staff review current eligible placement only
+      description: Requires recognition.draft. Returns up to 20 current placements for the exact known learner; no name,
+        learner ID or honours.
+      responses:
+        '200':
+          description: Private scoped result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DraftContext'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/students/{student}/recognition/{record}/actions:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/student'
+    - $ref: '#/components/parameters/record'
+    get:
+      operationId: readExactRecognitionActionFlags
+      summary: Read only current applicable reviewed transition flags
+      description: Requires recognition.records.read plus recognition.review and/or recognition.publish. Exact current
+        placement, state and actor separation are rechecked; withdrawal does not require the same placement. Never returns
+        the record body. Writes independently revalidate.
+      responses:
+        '200':
+          description: Private scoped result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Actions'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/students/{student}/recognition/{record}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/student'
+    - $ref: '#/components/parameters/record'
+    get:
+      operationId: readExactStaffRecognition
+      summary: Read a scoped staff positive honour record
+      responses:
+        '200':
+          description: Private scoped result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffHonour'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/students/{student}/recognition/{record}/state:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/student'
+    - $ref: '#/components/parameters/record'
+    put:
+      operationId: reviewOrReleaseExactRecognition
+      summary: Apply a reviewed private recognition transition
+      description: A distinct reviewer approves or declines DRAFT; a third actor with publish grant releases APPROVED.
+        Review and release require the same current placement as drafted. Publisher can withdraw a released honour after
+        a move. Declined and withdrawn states are terminal. No notes or content changes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewedState'
+      responses:
+        '200':
+          description: Private scoped result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/my-recognition:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: listOwnReleasedRecognition
+      summary: Verified learner lists only own positive honours released after link
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Private scoped result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateHonourPage'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/my-recognition/{record}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/record'
+    get:
+      operationId: readOwnExactReleasedRecognition
+      summary: Verified learner reads one exact current-link private honour
+      responses:
+        '200':
+          description: Private scoped result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateHonour'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/my-recognition/children/{child}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/child'
+    get:
+      operationId: listLinkedChildReleasedRecognition
+      summary: Verified guardian lists only exact child honours released after verification
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Private scoped result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateHonourPage'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/my-recognition/children/{child}/{record}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/child'
+    - $ref: '#/components/parameters/record'
+    get:
+      operationId: readLinkedChildExactReleasedRecognition
+      summary: Verified guardian reads one eligible exact child honour
+      responses:
+        '200':
+          description: Private scoped result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateHonour'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  headers:
+    NoStore:
+      schema:
+        type: string
+        const: no-store
+  parameters:
+    school:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    student:
+      name: student
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    record:
+      name: record
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    child:
+      name: child
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    after:
+      name: after
+      in: query
+      description: Exclusive UUID cursor from the same exact projection
+      schema:
+        type: string
+        format: uuid
+    limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 30
+  responses:
+    Error400:
+      description: Unsupported state, positive kind, title, body field or pagination.
+    Error401:
+      description: Missing or invalid authentication.
+    Error403:
+      description: Recognition module disabled or exact school grant absent.
+    Error404:
+      description: No exact current placement, linked learner, authorized record, or eligible release in scope.
+    Error409:
+      description: Stale revision, invalid/terminal state, non-distinct actors, or recorded placement no longer current.
+  schemas:
+    StaffCapabilities:
+      type: object
+      required:
+      - canRead
+      - canDraft
+      - canReview
+      - canPublish
+      - schoolToday
+      - titleGuidance
+      properties:
+        canRead:
+          type: boolean
+        canDraft:
+          type: boolean
+        canReview:
+          type: boolean
+        canPublish:
+          type: boolean
+        schoolToday:
+          type: string
+          format: date
+        titleGuidance:
+          type: string
+          minLength: 1
+          maxLength: 300
+      additionalProperties: false
+    FamilyCapabilities:
+      type: object
+      required:
+      - canReadSelf
+      - canReadLinkedChildren
+      properties:
+        canReadSelf:
+          type: boolean
+        canReadLinkedChildren:
+          type: boolean
+      additionalProperties: false
+    CurrentPlacement:
+      type: object
+      required:
+      - academicYearId
+      - academicYearLabel
+      - classLabel
+      - section
+      properties:
+        academicYearId:
+          type: string
+          format: uuid
+        academicYearLabel:
+          type: string
+          minLength: 1
+          maxLength: 100
+        classLabel:
+          type: string
+          minLength: 1
+          maxLength: 100
+        section:
+          type: string
+          maxLength: 80
+      additionalProperties: false
+    DraftContext:
+      type: object
+      required:
+      - placements
+      properties:
+        placements:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/CurrentPlacement'
+      additionalProperties: false
+    Actions:
+      type: object
+      required:
+      - canApprove
+      - canDecline
+      - canRelease
+      - canWithdraw
+      properties:
+        canApprove:
+          type: boolean
+        canDecline:
+          type: boolean
+        canRelease:
+          type: boolean
+        canWithdraw:
+          type: boolean
+      additionalProperties: false
+    HonourDraft:
+      type: object
+      required:
+      - academicYearId
+      - kind
+      - title
+      properties:
+        academicYearId:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+          - ACADEMIC
+          - SPORT
+          - ARTS
+          - SERVICE
+          - TEAMWORK
+          - OTHER_POSITIVE
+        title:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: One positive achievement title on one plain line only. No names, sensitive details, rankings,
+            scores, or discipline.
+      additionalProperties: false
+    ReviewedState:
+      type: object
+      required:
+      - state
+      - expectedRevision
+      properties:
+        state:
+          type: string
+          enum:
+          - APPROVED
+          - DECLINED
+          - RELEASED
+          - WITHDRAWN
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 3
+      additionalProperties: false
+    Receipt:
+      type: object
+      required:
+      - id
+      - state
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum:
+          - DRAFT
+          - APPROVED
+          - DECLINED
+          - RELEASED
+          - WITHDRAWN
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 3
+      additionalProperties: false
+    StaffHonour:
+      type: object
+      required:
+      - id
+      - kind
+      - title
+      - academicYearLabel
+      - classLabel
+      - section
+      - recordedOn
+      - releasedOn
+      - state
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+          - ACADEMIC
+          - SPORT
+          - ARTS
+          - SERVICE
+          - TEAMWORK
+          - OTHER_POSITIVE
+        title:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: One positive achievement title on one plain line only. No names, sensitive details, rankings,
+            scores, or discipline.
+        academicYearLabel:
+          type: string
+          minLength: 1
+          maxLength: 100
+        classLabel:
+          type: string
+          minLength: 1
+          maxLength: 100
+        section:
+          type: string
+          maxLength: 80
+        recordedOn:
+          type: string
+          format: date
+        releasedOn:
+          type:
+          - string
+          - 'null'
+          format: date
+        state:
+          type: string
+          enum:
+          - DRAFT
+          - APPROVED
+          - DECLINED
+          - RELEASED
+          - WITHDRAWN
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 3
+      additionalProperties: false
+    PrivateHonour:
+      type: object
+      required:
+      - id
+      - kind
+      - title
+      - recordedOn
+      - releasedOn
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+          - ACADEMIC
+          - SPORT
+          - ARTS
+          - SERVICE
+          - TEAMWORK
+          - OTHER_POSITIVE
+        title:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: One positive achievement title on one plain line only. No names, sensitive details, rankings,
+            scores, or discipline.
+        recordedOn:
+          type: string
+          format: date
+        releasedOn:
+          type: string
+          format: date
+      additionalProperties: false
+    StaffHonourPage:
+      type: array
+      maxItems: 100
+      items:
+        $ref: '#/components/schemas/StaffHonour'
+    PrivateHonourPage:
+      type: array
+      maxItems: 100
+      items:
+        $ref: '#/components/schemas/PrivateHonour'

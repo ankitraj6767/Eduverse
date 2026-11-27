@@ -31,6 +31,7 @@ class _SchoolTools extends StatelessWidget {
     required this.facilities,
     required this.hostelAttendance,
     required this.staffLeave,
+    required this.staffSurveys,
   });
   final SchoolMembership school;
   final VoidCallback students;
@@ -61,6 +62,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback facilities;
   final VoidCallback hostelAttendance;
   final VoidCallback staffLeave;
+  final VoidCallback staffSurveys;
 
   @override
   Widget build(BuildContext context) {
@@ -282,6 +284,15 @@ class _SchoolTools extends StatelessWidget {
           description: 'Read private room details and permitted schedules.',
           allowed: true,
           open: facilities,
+        ),
+      if (school.canRespondStaffSurveys)
+        _tool(
+          icon: Icons.poll_outlined,
+          label: 'Staff surveys',
+          description:
+              'View and respond to optional confidential staff surveys.',
+          allowed: true,
+          open: staffSurveys,
         ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);

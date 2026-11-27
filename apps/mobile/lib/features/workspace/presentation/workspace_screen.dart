@@ -44,6 +44,7 @@ part 'personal_exam_result_view.dart';
 part 'personal_exams_view.dart';
 part 'released_report_cards_view.dart';
 part 'school_calendar_view.dart';
+part 'staff_surveys_view.dart';
 part 'school_invite_form.dart';
 part 'school_operations_view.dart';
 part 'school_assets_view.dart';
@@ -85,6 +86,7 @@ enum _WorkspaceArea {
   facilities,
   hostelAttendance,
   staffLeave,
+  staffSurveys,
 }
 
 class WorkspaceScreen extends ConsumerWidget {
@@ -204,6 +206,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _facilities = GlobalKey<_SchoolFacilitiesViewState>();
   final _hostelAttendance = GlobalKey<_StaffHostelAttendanceViewState>();
   final _staffLeave = GlobalKey<_StaffLeaveViewState>();
+  final _staffSurveys = GlobalKey<_StaffSurveysViewState>();
   final _memberLibrary = GlobalKey<_MemberLibraryViewState>();
   final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
   bool _showInvite = false;
@@ -274,6 +277,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_operations.currentState?._returnToDate() ?? false) {
         return;
       } else if (_conferences.currentState?._back() ?? false) {
+        return;
+      } else if (_staffSurveys.currentState?._back() ?? false) {
         return;
       } else if (_staffLeave.currentState?._back() ?? false) {
         return;
@@ -497,6 +502,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.staffSurveys => _StaffSurveysView(
+                  key: _staffSurveys,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.staffLeave => _StaffLeaveView(
                   key: _staffLeave,
                   school: school,
@@ -562,6 +572,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   linkedAttendance: () =>
                       setState(() => _area = _WorkspaceArea.linkedAttendance),
                   library: () => setState(() => _area = _WorkspaceArea.library),
+                  staffSurveys: () =>
+                      setState(() => _area = _WorkspaceArea.staffSurveys),
                   staffLeave: () =>
                       setState(() => _area = _WorkspaceArea.staffLeave),
                   hostelAttendance: () =>
