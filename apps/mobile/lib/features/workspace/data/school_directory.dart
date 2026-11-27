@@ -13,6 +13,7 @@ part 'admissions_cases.dart';
 part 'assigned_classes.dart';
 part 'assigned_timetable.dart';
 part 'assigned_lesson_plan.dart';
+part 'staff_class_agenda.dart';
 part 'attendance_batch.dart';
 part 'reviewed_attendance.dart';
 part 'attendance_corrections.dart';
@@ -141,6 +142,14 @@ class SchoolMembership {
       permissions.contains('fees.read') || permissions.contains('fees.manage');
   bool get canReadStudents => permissions.contains('students.read');
   bool get canReadAcademics => permissions.contains('academics.read');
+  bool get _hasStaffCalendar =>
+      permissions.contains('calendar.read') ||
+      permissions.contains('calendar.manage');
+  bool get _hasStaffExams =>
+      permissions.contains('exams.read') ||
+      permissions.contains('exams.manage');
+  bool get canReadStaffClassAgenda =>
+      canReadAcademics && (_hasStaffCalendar || _hasStaffExams);
   bool get canReadAssignedLessonPlans =>
       permissions.contains('lesson_plans.assigned');
   bool get canReadCurriculumObjectives =>
@@ -261,6 +270,7 @@ DateTime _date(Map<String, Object?> json, String key) {
 
 class AcademicYear {
   const AcademicYear._(
+    this._discoveryScope,
     this._schoolId,
     this.id,
     this.label,
@@ -273,11 +283,18 @@ class AcademicYear {
   final DateTime startsOn;
   final DateTime endsOn;
 
-  static AcademicYear _parse(String schoolId, Map<String, Object?> json) {
+  final _AcademicDiscoveryScope _discoveryScope;
+
+  static AcademicYear _parse(
+    _AcademicDiscoveryScope scope,
+    String schoolId,
+    Map<String, Object?> json,
+  ) {
     final start = _date(json, 'startsOn');
     final end = _date(json, 'endsOn');
     if (end.isBefore(start)) throw _invalid;
     return AcademicYear._(
+      scope,
       schoolId,
       _id(json),
       _field(json, 'label', 100),
@@ -289,6 +306,7 @@ class AcademicYear {
 
 class AcademicClass {
   const AcademicClass._(
+    this._selectedYear,
     this._schoolId,
     this._yearId,
     this.id,
@@ -301,9 +319,12 @@ class AcademicClass {
   final String label;
   final String section;
 
+  final AcademicYear _selectedYear;
+
   static AcademicClass _parse(AcademicYear year, Map<String, Object?> json) {
     if (_id(json, 'yearId') != year.id) throw _invalid;
     return AcademicClass._(
+      year,
       year._schoolId,
       year.id,
       _id(json),
@@ -325,6 +346,7 @@ bool _matchesClass(
 class SchoolDirectory {
   SchoolDirectory(this._dio, this._session);
   final Object _assignmentAuthority = Object();
+  final Object _academicDiscoveryAuthority = Object();
   final Object _memberLibraryAuthority = Object();
   final Object _learningAuthority = Object();
   final Object _transportAuthority = Object();
@@ -437,10 +459,11 @@ class SchoolDirectory {
     CancelToken? cancel,
   }) async {
     if (!school.canReadAcademics) throw _forbidden;
+    final scope = _academicDiscoveryScope(school);
     final result = await _get(
       '/api/v1/schools/${school.id}/academic-years',
       cancel: cancel,
-      parse: (item) => AcademicYear._parse(school.id, item),
+      parse: (item) => AcademicYear._parse(scope, school.id, item),
     );
     if (result.length > 200 ||
         result.map((item) => item.id).toSet().length != result.length) {

@@ -10,6 +10,7 @@ class _ClassTools extends StatelessWidget {
     required this.attendanceAvailable,
     required this.open,
     this.openTimetable,
+    this.openAgenda,
     this.attendanceDeniedMessage = 'Access not assigned to your account.',
   });
   final String title;
@@ -19,10 +20,11 @@ class _ClassTools extends StatelessWidget {
   final String attendanceDeniedMessage;
   final ValueChanged<_ClassTool> open;
   final VoidCallback? openTimetable;
+  final VoidCallback? openAgenda;
 
   @override
   Widget build(BuildContext context) => _List(
-    count: openTimetable == null ? 3 : 4,
+    count: 3 + (openTimetable == null ? 0 : 1) + (openAgenda == null ? 0 : 1),
     item: (_, i) => switch (i) {
       0 => _Heading(title, 'Section: $section'),
       1 => _option(
@@ -40,13 +42,22 @@ class _ClassTools extends StatelessWidget {
         _ClassTool.attendance,
         denied: attendanceDeniedMessage,
       ),
-      _ => Card(
+      3 when openTimetable != null => Card(
         child: ListTile(
           leading: const Icon(Icons.calendar_month_outlined),
           title: const Text('Weekly timetable'),
           subtitle: const Text('See scheduled periods in school local time.'),
           trailing: const Icon(Icons.chevron_right),
           onTap: openTimetable,
+        ),
+      ),
+      _ => Card(
+        child: ListTile(
+          leading: const Icon(Icons.date_range_outlined),
+          title: const Text('Class agenda'),
+          subtitle: const Text('Browse published calendar entries and exams.'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: openAgenda,
         ),
       ),
     },

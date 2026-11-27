@@ -801,3 +801,5 @@ zone and private plain-text content are shown only for the exact verified
 occurrence. A plan does not confirm teaching or change attendance. No
 write, offline storage, family disclosure, learner roster or lookup by
 typed identifier is added.
+
+The staff **Class agenda** requires the academic class picker and at least one of the existing calendar or exam staff grants. It uses an exact selected school/class/year, an explicit 1–31 day school-date range, and distinct calendar/exam panels (unavailable does not mean empty). It shows only published agenda titles, original dates or school wall times, and the school time zone. No roster, room, identities, assigned-class/family fallback, reminders, offline cache, or editing is included.

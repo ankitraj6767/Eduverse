@@ -12,6 +12,7 @@ part 'admissions_view.dart';
 part 'assigned_classes_view.dart';
 part 'assigned_timetable_view.dart';
 part 'assigned_lesson_plan_view.dart';
+part 'staff_class_agenda_view.dart';
 part 'attendance_batch_view.dart';
 part 'reviewed_attendance_entry.dart';
 part 'attendance_corrections_view.dart';
@@ -174,6 +175,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   _WorkspaceArea? _area;
   AcademicYear? _year;
   AcademicClass? _course;
+  StaffClassAgendaAccess? _classAgenda;
+  final _agendaKey = GlobalKey<_StaffClassAgendaViewState>();
   AssignedClass? _assigned;
   bool _showTimetable = false;
   AssignedTimetableTerm? _timetableTerm;
@@ -412,6 +415,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _timetableTerm = null;
       } else if (_showTimetable) {
         _showTimetable = false;
+      } else if (_classAgenda != null) {
+        if (_agendaKey.currentState?._back() ?? false) return;
+        _classAgenda = null;
       } else if (_classTool != null) {
         if (_assignedAttendance.currentState?._closeBatch() ?? false) return;
         if (_assignedAttendance.currentState?._closeCorrections() ?? false) {
@@ -1176,6 +1182,15 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     final course = _course;
     final runtime = widget.runtime;
     if (course != null && year != null) {
+      final agenda = _classAgenda;
+      if (agenda != null) {
+        return _StaffClassAgendaView(
+          key: _agendaKey,
+          access: agenda,
+          school: school,
+          runtime: runtime,
+        );
+      }
       return switch (_classTool) {
         _ClassTool.roster => _PagedStudents(
           key: ValueKey(('roster', school.id, year.id, course.id)),
@@ -1214,10 +1229,21 @@ class _SchoolPickerState extends State<_SchoolPicker> {
           rosterAvailable: school.canReadRosters,
           attendanceAvailable: school.canReadClassAttendance,
           open: _selectClassTool,
+          openAgenda: school.canReadStaffClassAgenda
+              ? () => setState(() {
+                  _classAgenda = runtime.directory.staffClassAgendaAccess(
+                    school,
+                    year,
+                    course,
+                  );
+                })
+              : null,
         ),
       };
     }
     if (year != null) {
+      final canOpenTools =
+          school.canReadRosters || school.canReadStaffClassAgenda;
       return _AcademicBrowse<AcademicClass>(
         key: ValueKey(('classes', school.id, year.id)),
         title: year.label,
@@ -1235,18 +1261,14 @@ class _SchoolPickerState extends State<_SchoolPicker> {
               children: [
                 Text('Section: ${course.section}'),
                 Text(
-                  school.canReadRosters
+                  canOpenTools
                       ? 'Open class tools'
                       : 'Class roster access not assigned.',
                 ),
               ],
             ),
-            trailing: school.canReadRosters
-                ? const Icon(Icons.chevron_right)
-                : null,
-            onTap: school.canReadRosters
-                ? () => setState(() => _course = course)
-                : null,
+            trailing: canOpenTools ? const Icon(Icons.chevron_right) : null,
+            onTap: canOpenTools ? () => setState(() => _course = course) : null,
           ),
         ),
       );

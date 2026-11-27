@@ -2,7 +2,9 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { academicClasses, academicYears, ApiError, classRoster, DIRECTORY_LIMIT, memberships, students } from '../../../../lib/api';
-import { sessionToken } from '../../../../lib/auth';
+import { key, sessionToken } from '../../../../lib/auth';
+import { classAgendaPath } from '../../../../lib/class-agenda-contracts';
+import { sealClassAgenda } from '../../../../lib/class-agenda-ticket';
 import { canAccessAttendance } from '../../../../lib/attendance-contracts';
 import { ACADEMICS_MANAGE, ACADEMICS_READ, cursorSchema, schoolIdSchema } from '../../../../lib/contracts';
 import { EduverseMark } from '../../../mark';
@@ -60,6 +62,15 @@ export default async function AcademicSetup({ params, searchParams }: {
     ])
     : [[], []];
 
+  const exactAgendaLink = async (yearId: string, classId: string) => classAgendaPath(school.id,
+    await sealClassAgenda(key(),token,{school:school.id,year:yearId,cls:classId}));
+  const visibleYear = year?.id;
+  const classAgendaLinks = canRead && visibleYear && !selectedClass
+    ? new Map(await Promise.all(classList.map(async(row)=>[row.id,await exactAgendaLink(visibleYear,row.id)] as const)))
+    : new Map<string,string>();
+  const selectedAgendaLink = canRead && visibleYear && selectedClass
+    ? await exactAgendaLink(visibleYear,selectedClass.id) : null;
+
   const base = '/workspace/' + school.id + '/academics';
   const url = (values: Record<string, string>) => base + '?' + new URLSearchParams(values);
   const yearQuery = year ? { year: year.id } : null;
@@ -76,8 +87,9 @@ export default async function AcademicSetup({ params, searchParams }: {
       </nav>
       <p className="eyebrow">{year ? year.label : school.displayName}</p>
       <h1>{selectedClass ? selectedClass.label + ' · ' + selectedClass.section : year ? 'Classes' : 'Academic setup'}</h1>
-      {classQuery && canAccessAttendance(school.permissions) && <nav className="workspace-tools" aria-label="Class tools">
-        <Link className="button secondary" href={'/workspace/' + school.id + '/attendance?' + new URLSearchParams(classQuery)}>Class attendance <span aria-hidden="true">→</span></Link>
+      {classQuery && (selectedAgendaLink || canAccessAttendance(school.permissions)) && <nav className="workspace-tools" aria-label="Class tools">
+        {canAccessAttendance(school.permissions) && <Link className="button secondary" href={'/workspace/' + school.id + '/attendance?' + new URLSearchParams(classQuery)}>Class attendance <span aria-hidden="true">→</span></Link>}
+        {selectedAgendaLink && <a className="button secondary" href={selectedAgendaLink}>Class agenda <span aria-hidden="true">→</span></a>}
       </nav>}
       {!year && <div className="academic-layout">
         <section className="panel" aria-labelledby="years-heading">
@@ -100,8 +112,12 @@ export default async function AcademicSetup({ params, searchParams }: {
           <h2 id="classes-heading">Class and section list</h2>
           {classList.length ? <ul className="academic-list">{classList.map((row) => <li key={row.id}>
             <div><strong>{row.label}</strong><p className="hint">Section {row.section}</p></div>
-            {canSeeStudents && <Link className="button secondary" aria-label={'View roster for ' + row.label + ' section ' + row.section}
-              href={url({ ...yearQuery, class: row.id })}>View roster</Link>}
+            <div className="workspace-tools">
+              {canSeeStudents && <Link className="button secondary" aria-label={'View roster for ' + row.label + ' section ' + row.section}
+                href={url({ ...yearQuery, class: row.id })}>View roster</Link>}
+              {classAgendaLinks.has(row.id) && <a className="button secondary" href={classAgendaLinks.get(row.id)}
+                aria-label={'Class agenda for ' + row.label + ' section ' + row.section}>Class agenda</a>}
+            </div>
           </li>)}</ul> : <p className="hint">No classes have been added for this year yet.</p>}
           {!canSeeStudents && <p className="hint">Viewing rosters requires access to student records.</p>}
           {classList.length === 400 && <p className="hint">Showing the first 400 classes.</p>}

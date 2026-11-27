@@ -414,3 +414,16 @@ and no attendance or learner writes. The first attempt used a mistaken
 fixture expectation for an actor who was the actual original teacher in
 another school; only the assertion changed. See
 [the synthetic fixture](../infra/postgres/live-lesson-plans.sql).
+
+## Private exact class agenda source isolation
+
+The V84 signed agenda check passed in 623 ms with five genuine synthetic
+Keycloak accounts and fresh PostgreSQL 17.12 (81 migrations; this slice adds no
+schema change). Calendar and exam grants and module pauses were independent.
+The exact class and year, 31-day request and 50-row source cap held. Same-title
+and same-ID rows stayed distinct across sources, and no room or actor data
+was returned. Owner-only SQL verified the two source tables were unchanged
+and the only audits were four intentional module changes, not reads. The
+targeted API suite also verified an exact source permission revoked while a
+request waited no longer exposed rows from that source. See
+[the synthetic fixture](../infra/postgres/live-class-agenda.sql).
