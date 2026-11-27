@@ -47,6 +47,7 @@ part 'member_learning_progress.dart';
 part 'member_learning_quizzes.dart';
 part 'member_library.dart';
 part 'member_library_loans.dart';
+part 'staff_library_circulation.dart';
 part 'member_library_reservation_actions.dart';
 part 'member_library_reservations.dart';
 part 'member_transport.dart';
@@ -148,6 +149,9 @@ class SchoolMembership {
       permissions.contains('facilities.catalog.read');
   bool get canReadFacilitySchedule =>
       permissions.contains('facilities.reservations.read');
+  bool get canReadStaffCirculation =>
+      permissions.contains('library.loans.read') ||
+      permissions.contains('library.loans.manage');
   bool get canReadAssets => permissions.contains('inventory.assets.read');
   bool get canReadStockAlerts =>
       permissions.contains('inventory.stock.alerts.read');
@@ -418,6 +422,7 @@ class SchoolDirectory {
   final Object _familyAuthority = Object();
   final Object _childrenAuthority = Object();
   final Object _placementsAuthority = Object();
+  final Object _staffCirculationAuthority = Object();
   final Object _ownHomeworkAuthority = Object();
   final Object _personalExamAuthority = Object();
   final Object _reportsAuthority = Object();

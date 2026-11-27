@@ -17,6 +17,7 @@ class _SchoolTools extends StatelessWidget {
     required this.myAttendance,
     required this.linkedAttendance,
     required this.library,
+    required this.staffCirculation,
     required this.learning,
     required this.transport,
     required this.assignedTransportRoutes,
@@ -58,6 +59,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback myAttendance;
   final VoidCallback linkedAttendance;
   final VoidCallback library;
+  final VoidCallback staffCirculation;
   final VoidCallback learning;
   final VoidCallback transport;
   final VoidCallback assignedTransportRoutes;
@@ -203,6 +205,14 @@ class _SchoolTools extends StatelessWidget {
         allowed: true,
         open: library,
       ),
+      if (school.canReadStaffCirculation)
+        _tool(
+          icon: Icons.inventory_2_outlined,
+          label: 'Staff library circulation',
+          description: 'Read recorded loans for this school.',
+          allowed: true,
+          open: staffCirculation,
+        ),
       _tool(
         icon: Icons.menu_book_outlined,
         label: 'Learning courses',

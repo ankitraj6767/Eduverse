@@ -1,0 +1,505 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable, Size;
+
+import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _base = '/api/v1/schools/$schoolId/library';
+const _list = '$_base/loans';
+const _cap = '$_base/loan-capabilities';
+const _readGrant = 'library.loans.read';
+const _manageGrant = 'library.loans.manage';
+const _menu = 'Staff library circulation';
+const _exactName = 'Recorded library loan';
+const _title = 'Synthetic circulation volume 1';
+const _borrower = 'Synthetic borrower 1';
+
+String _id(int n) =>
+    '30000000-0000-4000-8000-${n.toRadixString(16).padLeft(12, "0")}';
+final _exact = '$_list/${_id(1)}';
+Map<String, Object?> _member([String grant = _readGrant]) => {
+  ...activeMember,
+  'permissions': [grant],
+};
+Map<String, Object?> _record(int n, {String? returned}) => {
+  'id': _id(n),
+  'bookId': _id(200 + n),
+  'copyId': _id(300 + n),
+  'studentId': _id(400 + n),
+  'title': 'Synthetic circulation volume $n',
+  'accessionCode': 'SYN-$n',
+  'studentName': 'Synthetic borrower $n',
+  'issuedOn': '2029-02-01',
+  'dueOn': '2029-02-10',
+  'returnedOn': returned,
+};
+Map<String, Object?> _capability({bool read = true, bool issue = false}) => {
+  'canRead': read,
+  'canIssue': issue,
+  'schoolToday': '2029-02-11',
+};
+
+(int, Object?) _standard(RequestOptions request) => switch (request.path) {
+  membershipPath => (200, [_member()]),
+  _cap => (200, _capability()),
+  _list => (200, [_record(1)]),
+  _ when request.path == _exact => (200, _record(1)),
+  _ => (404, null),
+};
+
+class _RawCirculationAdapter extends DirectoryAdapter {
+  _RawCirculationAdapter() : super(_standard);
+
+  final bodies = <String, String>{};
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    final body = bodies[options.path];
+    if (body == null) return super.fetch(options, data, cancel);
+    requests.add(options);
+    final bytes = utf8.encode(body);
+    final split = bytes.length ~/ 2;
+    return ResponseBody(
+      Stream.fromIterable([
+        Uint8List.fromList(bytes.sublist(0, split)),
+        Uint8List.fromList(bytes.sublist(split)),
+      ]),
+      200,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+      },
+    );
+  }
+}
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(_member());
+  final other = SchoolMembership.fromJson(otherMember);
+  final forbidden = failure(DirectoryFailureKind.forbidden);
+  final invalid = failure(DirectoryFailureKind.invalidResponse);
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signin(DirectoryAdapter adapter) async {
+    dio.httpClientAdapter = adapter;
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<StaffCirculationPage> list({StaffCirculationCursor? after}) =>
+      directory.staffCirculationLoans(
+        school,
+        after: after,
+        cancel: CancelToken(),
+      );
+
+  Future<void> openSchool(WidgetTester tester, DirectoryAdapter adapter) async {
+    await signin(adapter);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tap(
+    WidgetTester tester,
+    String label, {
+    bool settle = true,
+  }) async {
+    final target = find.text(label).hitTestable();
+    await tester.scrollUntilVisible(
+      target,
+      180,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(target);
+    if (settle) await tester.pumpAndSettle();
+  }
+
+  test(
+    'exact published read capability and only GET/no-store with opaque ordered cursors',
+    () async {
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _list) {
+          return r.queryParameters['after'] == null
+              ? (200, [for (var n = 1; n <= 20; n++) _record(n)])
+              : (200, [_record(21)]);
+        }
+        return _standard(r);
+      });
+      await signin(adapter);
+      final first = await list();
+      expect(first.loans, hasLength(20));
+      expect(first.schoolToday, DateTime.utc(2029, 2, 11));
+      final next = await list(after: first.next);
+      expect(next.loans.single.borrower, 'Synthetic borrower 21');
+      expect(next.next, isNull);
+      final exact = await directory.exactStaffCirculationLoan(
+        school,
+        first.loans.first,
+        cancel: CancelToken(),
+      );
+      expect(exact.loan.title, _title);
+      expect(adapter.requests.map((r) => r.path), [
+        membershipPath,
+        _cap,
+        _list,
+        membershipPath,
+        _cap,
+        membershipPath,
+        _cap,
+        _list,
+        membershipPath,
+        _cap,
+        membershipPath,
+        _cap,
+        _exact,
+        membershipPath,
+        _cap,
+      ]);
+      expect(adapter.requests[2].queryParameters, {'limit': 20});
+      expect(adapter.requests[7].queryParameters, {
+        'limit': 20,
+        'after': _id(20),
+      });
+      for (final r in adapter.requests) {
+        expect(r.method, 'GET');
+        expect(r.data, isNull);
+        expect(r.followRedirects, isFalse);
+        expect(r.headers['Cache-Control'], 'no-store');
+      }
+    },
+  );
+
+  test(
+    'member catalog alone is not authority; manage is accepted as read-only',
+    () async {
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == membershipPath) return (200, [_member(_manageGrant)]);
+        if (r.path == _cap) return (200, _capability(issue: true));
+        return _standard(r);
+      });
+      await signin(adapter);
+      await expectLater(
+        directory.staffCirculationLoans(
+          SchoolMembership.fromJson(_member('library.read')),
+          cancel: CancelToken(),
+        ),
+        forbidden,
+      );
+      expect(adapter.requests, isEmpty);
+      final rows = await directory.staffCirculationLoans(
+        SchoolMembership.fromJson(_member(_manageGrant)),
+        cancel: CancelToken(),
+      );
+      expect(rows.loans.single.borrower, _borrower);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  test(
+    'current capability denial blocks list; revocation after body drops pending rows',
+    () async {
+      var capabilityDenied = true;
+      var listRan = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == membershipPath && listRan) return (200, []);
+        if (r.path == _cap && capabilityDenied) {
+          return (200, _capability(read: false));
+        }
+        if (r.path == _list) listRan = true;
+        return _standard(r);
+      });
+      await signin(adapter);
+      await expectLater(list(), forbidden);
+      expect(listRan, isFalse);
+      capabilityDenied = false;
+      await expectLater(list(), forbidden);
+      expect(listRan, isTrue);
+    },
+  );
+
+  test(
+    'foreign school, directory and resumed epoch cannot submit row or cursor',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _list
+            ? (200, [for (var n = 1; n <= 20; n++) _record(n)])
+            : _standard(r),
+      );
+      await signin(adapter);
+      final page = await list();
+      final row = page.loans.first;
+      final before = adapter.requests.length;
+      await expectLater(
+        directory.exactStaffCirculationLoan(other, row, cancel: CancelToken()),
+        forbidden,
+      );
+      await expectLater(
+        SchoolDirectory(
+          dio,
+          session,
+        ).exactStaffCirculationLoan(school, row, cancel: CancelToken()),
+        forbidden,
+      );
+      final epoch = session.suspendProtectedReads();
+      await session.resumeProtectedReads(epoch, revalidate: true);
+      await expectLater(
+        directory.exactStaffCirculationLoan(school, row, cancel: CancelToken()),
+        forbidden,
+      );
+      await expectLater(list(after: page.next), forbidden);
+      expect(adapter.requests, hasLength(before));
+    },
+  );
+
+  test(
+    'malformed projection, unordered list and mismatched exact relationship fail closed',
+    () async {
+      var rows = <Object?>[_record(1)];
+      var detail = _record(1);
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _list => (200, rows),
+          _ when r.path == _exact => (200, detail),
+          _ => _standard(r),
+        },
+      );
+      await signin(adapter);
+      final loan = (await list()).loans.single;
+      for (final items in [
+        [_record(2), _record(1)],
+        [_record(1), _record(1)],
+        [
+          {..._record(1), 'issuedOn': '2029-02-29'},
+        ],
+        [
+          {..._record(1), 'campusId': _id(8)},
+        ],
+      ]) {
+        rows = items;
+        await expectLater(list(), invalid);
+      }
+      for (final invalidExact in [
+        _record(2),
+        {..._record(1), 'studentId': _id(8)},
+        {..._record(1), 'copyId': _id(8)},
+        {..._record(1), 'dueOn': '2029-02-12'},
+      ]) {
+        detail = invalidExact;
+        await expectLater(
+          directory.exactStaffCirculationLoan(
+            school,
+            loan,
+            cancel: CancelToken(),
+          ),
+          invalid,
+        );
+      }
+    },
+  );
+
+  test(
+    'raw streams accept exact ordered page and reject duplicate capability, list and detail keys',
+    () async {
+      final adapter = _RawCirculationAdapter();
+      await signin(adapter);
+      final validCap = jsonEncode(_capability());
+      final validRow = jsonEncode(_record(1));
+      adapter.bodies[_cap] = validCap.replaceFirst(
+        '"canRead"',
+        r'"can\u0052ead"',
+      );
+      adapter.bodies[_list] = jsonEncode([_record(1), _record(2)]);
+      adapter.bodies[_exact] = validRow.replaceFirst(
+        '"studentName"',
+        r'"student\u004eame"',
+      );
+      final page = await list();
+      expect(page.loans.map((x) => x.borrower), [
+        _borrower,
+        'Synthetic borrower 2',
+      ]);
+      Future<({StaffCirculationLoan loan, DateTime schoolToday})> exact() =>
+          directory.exactStaffCirculationLoan(
+            school,
+            page.loans.first,
+            cancel: CancelToken(),
+          );
+      expect((await exact()).loan.borrower, _borrower);
+
+      for (final key in ['"canRead"', r'"can\u0052ead"']) {
+        adapter.bodies[_cap] = '{$key:false,${validCap.substring(1)}';
+        final before = adapter.requests.length;
+        await expectLater(list(), invalid);
+        expect(adapter.requests.skip(before).map((r) => r.path), [
+          membershipPath,
+          _cap,
+        ]);
+      }
+      adapter.bodies[_cap] = validCap;
+      for (final key in ['"studentName"', r'"student\u004eame"']) {
+        final smuggled = '{$key:"Wrong borrower",${validRow.substring(1)}';
+        adapter.bodies[_list] = '[$smuggled]';
+        await expectLater(list(), invalid);
+        adapter.bodies[_exact] = smuggled;
+        await expectLater(exact(), invalid);
+      }
+    },
+  );
+
+  test(
+    'staff stream limits cap, count and row length and cancels overflow',
+    () async {
+      final adapter = _RawCirculationAdapter();
+      await signin(adapter);
+      final page = await list();
+      adapter.bodies[_cap] = jsonEncode(_capability()).padRight(513);
+      final capToken = CancelToken();
+      await expectLater(
+        directory.staffCirculationLoans(school, cancel: capToken),
+        invalid,
+      );
+      expect(capToken.isCancelled, isTrue);
+      adapter.bodies.remove(_cap);
+
+      adapter.bodies[_list] = jsonEncode([
+        for (var i = 1; i <= 21; i++) _record(i),
+      ]);
+      await expectLater(list(), invalid);
+      adapter.bodies[_list] = '[]'.padRight(96 * 1024 + 1);
+      final listToken = CancelToken();
+      await expectLater(
+        directory.staffCirculationLoans(school, cancel: listToken),
+        invalid,
+      );
+      expect(listToken.isCancelled, isTrue);
+
+      adapter.bodies[_exact] = jsonEncode(_record(1)).padRight(4097);
+      final exactToken = CancelToken();
+      await expectLater(
+        directory.exactStaffCirculationLoan(
+          school,
+          page.loans.first,
+          cancel: exactToken,
+        ),
+        invalid,
+      );
+      expect(exactToken.isCancelled, isTrue);
+    },
+  );
+
+  testWidgets(
+    'loan detail uses school dates, shows no raw identifiers or circulation commands',
+    (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.45;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.binding.setSurfaceSize(const Size(390, 790));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final adapter = DirectoryAdapter(_standard);
+      await openSchool(tester, adapter);
+      await tap(tester, _menu);
+      expect(find.textContaining('On loan, past due'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path == _exact), isEmpty);
+      await tap(tester, _title);
+      expect(find.text(_exactName), findsOneWidget);
+      expect(find.text('Borrower: $_borrower'), findsOneWidget);
+      expect(find.text('Status: On loan, past due'), findsOneWidget);
+      expect(find.text(_id(1)), findsNothing);
+      expect(find.text('Return copy'), findsNothing);
+      expect(find.text('Issue copy'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'returned detail never regresses on refresh, then role denial clears old data',
+    (tester) async {
+      var detail = _record(1, returned: '2029-02-12');
+      var denied = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _ when r.path == _exact => (200, detail),
+          _cap when denied => (403, null),
+          _ => _standard(r),
+        },
+      );
+      await openSchool(tester, adapter);
+      await tap(tester, _menu);
+      await tap(tester, _title);
+      expect(find.text('Status: Returned'), findsOneWidget);
+      detail = _record(1);
+      await tap(tester, 'Refresh exact library loan');
+      expect(find.text('Status: On loan, past due'), findsNothing);
+      expect(find.text('Status: Returned'), findsNothing);
+      denied = true;
+      await tap(tester, 'Try again');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.textContaining(_borrower), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _exact), hasLength(2));
+    },
+  );
+
+  testWidgets(
+    'locking cancels an exact pending response and no late labels reappear',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _exact ? pending.future : _standard(r),
+      );
+      await openSchool(tester, adapter);
+      await tap(tester, _menu);
+      await tap(tester, _title, settle: false);
+      for (var i = 0; i < 25 && adapter.requests.last.path != _exact; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final exact = adapter.requests.last;
+      expect(exact.path, _exact);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(exact.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, _record(1)));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(_borrower), findsNothing);
+      expect(find.text(_exactName), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _exact), hasLength(1));
+    },
+  );
+}

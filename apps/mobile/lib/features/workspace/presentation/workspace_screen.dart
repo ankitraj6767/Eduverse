@@ -38,6 +38,7 @@ part 'member_learning_progress_view.dart';
 part 'member_learning_quizzes_view.dart';
 part 'member_learning_view.dart';
 part 'member_library_loans_view.dart';
+part 'staff_library_circulation_view.dart';
 part 'member_library_reservation_action_view.dart';
 part 'member_library_reservations_view.dart';
 part 'member_library_view.dart';
@@ -91,6 +92,7 @@ enum _WorkspaceArea {
   myAttendance,
   linkedAttendance,
   library,
+  staffCirculation,
   learning,
   transport,
   assignedTransportRoutes,
@@ -249,6 +251,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _staffTime = GlobalKey<_OwnStaffTimeScreenState>();
   final _staffFollowups = GlobalKey<_OwnStaffFollowupsViewState>();
   final _campusCatalogue = GlobalKey<_CampusCatalogueViewState>();
+  final _staffCirculation = GlobalKey<_StaffCirculationViewState>();
   final _assignedTransportRoutes =
       GlobalKey<_AssignedTransportRoutesViewState>();
   final _operationalChecklists = GlobalKey<_OperationalChecklistsViewState>();
@@ -334,6 +337,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_conferences.currentState?._back() ?? false) {
         return;
       } else if (_operationalChecklists.currentState?._back() ?? false) {
+        return;
+      } else if (_staffCirculation.currentState?._back() ?? false) {
         return;
       } else if (_campusCatalogue.currentState?._back() ?? false) {
         return;
@@ -584,6 +589,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   guardian: true,
                 ),
                 _WorkspaceArea.library => _libraryPage(school),
+                _WorkspaceArea.staffCirculation => _StaffCirculationView(
+                  key: _staffCirculation,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.learning => _learningPage(school),
                 _WorkspaceArea.transport => _transportPage(school),
                 _WorkspaceArea.campusCatalogue => _CampusCatalogueView(
@@ -717,6 +727,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   linkedAttendance: () =>
                       setState(() => _area = _WorkspaceArea.linkedAttendance),
                   library: () => setState(() => _area = _WorkspaceArea.library),
+                  staffCirculation: () =>
+                      setState(() => _area = _WorkspaceArea.staffCirculation),
                   staffSurveys: () =>
                       setState(() => _area = _WorkspaceArea.staffSurveys),
                   staffTime: () =>
