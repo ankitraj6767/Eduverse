@@ -3,6 +3,8 @@ import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
 import {exactHostelInventory,listHostelInventory} from '../../../../../lib/hostel-inventory-api';
 import {HOSTEL_PAGE,hostelInventoryPath,hostelKinds,hostelPathParts,hostelView,type HostelRecord} from '../../../../../lib/hostel-inventory-contracts';
+import {roomRollCallCapability} from '../../../../../lib/hostel-attendance-api';
+import {HOSTEL_ATTENDANCE_GRANTS,rollCallGrants,roomRollCallPath} from '../../../../../lib/hostel-attendance-contracts';
 import {HomeworkFrame} from '../../homework/frame';
 import styles from '../../homework/homework.module.css';
 import {staffHostelAccess} from '../access';
@@ -32,6 +34,12 @@ export default async function Inventory({params,searchParams}:{
   const activeParents=chain.slice(0,-1).every(row=>row.active),activeChain=chain.every(row=>row.active);
   const canReviewHiddenHere=includeInactive&&Boolean(current)&&!activeChain;
   const href=(ids:string[]=[],activeView=includeInactive)=>hostelInventoryPath(school.id,ids,{includeInactive:activeView});
+  const roomScope=path.length===2?{school:school.id,building:path[0],room:path[1]}:null;
+  const roomAttendanceLink=roomScope&&HOSTEL_ATTENDANCE_GRANTS.some(grant=>school.permissions.includes(grant))&&
+    await roomRollCallCapability(token,roomScope).then(caps=>{
+      const grants=rollCallGrants(school.permissions,caps);
+      return grants.canRead||grants.canManage?roomRollCallPath(roomScope):null;
+    }).catch(()=>null);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Hostel inventory" caption="Private staff inventory">
     <p className="lead">Manage physical buildings, rooms and beds. Do not enter names or other personal details.</p>
     {!canRead&&<p>You can add a building. Your current access does not include browsing existing inventory.</p>}
@@ -47,6 +55,7 @@ export default async function Inventory({params,searchParams}:{
         <h2>{labelOf(current)}</h2>
         <p>Code {current.code} · {current.active?'Active':'Inactive'}{!activeParents?' · Hidden by inactive parent':''}</p>
         {'floorLabel' in current&&<p>Floor: {current.floorLabel} · Bed capacity: {current.capacity}</p>}
+        {roomAttendanceLink&&<p><a className="button secondary" href={roomAttendanceLink}>Open exact room attendance</a></p>}
         {!activeParents&&<p>Reactivate the parent inventory before editing this {kind}.</p>}
       </section>}
       {childKind&&<section className={'panel '+styles.panel} aria-labelledby="hostel-children">

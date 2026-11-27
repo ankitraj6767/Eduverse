@@ -17,6 +17,7 @@ part 'family_attendance.dart';
 part 'family_homework.dart';
 part 'family_invoices.dart';
 part 'family_recorded_fees.dart';
+part 'hostel_attendance.dart';
 part 'fee_plans.dart';
 part 'guardian_conferences.dart';
 part 'guardian_exam_results.dart';
@@ -93,6 +94,9 @@ class SchoolMembership {
   final Set<String> permissions;
 
   bool get canRequestStaffLeave => permissions.contains('leave.request');
+  bool get canBrowseHostelAttendance =>
+      permissions.contains('hostel.inventory.read') &&
+      permissions.contains('hostel.attendance.read');
   bool get canReadStock => permissions.contains('inventory.stock.read');
   bool get canReadOperations => permissions.contains('analytics.overview.read');
   bool get canReadAdmissions => permissions.contains('admissions.read');
@@ -283,6 +287,7 @@ class SchoolDirectory {
   final Object _certificateAuthority = Object();
   final Object _helpdeskAuthority = Object();
   final Object _stockAuthority = Object();
+  final Object _staffHostelAuthority = Object();
   final Object _staffLeaveAuthority = Object();
   final Object _attendanceCorrectionAuthority = Object();
   final Object _schoolCalendarAuthority = Object();

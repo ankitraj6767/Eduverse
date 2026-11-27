@@ -493,6 +493,22 @@ day recorded by the server, not a conversion to device time. Leaving or
 locking clears the records and cancels requests. There are no inventory
 writes, exports, payment fields or supplier data in this view.
 
+### Read-only hostel roll call
+
+**Hostel roll call** is a V63 staff view separate from the student and
+guardian boarding views. Staff need both `hostel.attendance.read` and
+`hostel.inventory.read` in the selected school: the latter permits discovery
+of the exact active building and room. Attendance-only users cannot browse
+rooms in the app. No raw room entry or direct attendance link is provided.
+The app rechecks the exact room and the attendance capability on each
+page. Today’s roll call shows statuses for currently allocated beds, with
+no prior mark or room revealed when someone was already marked elsewhere.
+History needs an explicitly chosen school-local date within the server’s
+30-day lookback and shows recorded marks, not who occupied the room.
+Leaving or locking clears the selection and cancels private requests.
+There are no names, displayed identifiers, edits, location tracking, family
+attendance or exports in this view.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

@@ -1,0 +1,45 @@
+'use client';
+import {useActionState,useState} from 'react';
+import {HOSTEL_ATTENDANCE_LABELS,hostelMarkStatus,rollCallId,roomRollCallPath,type HostelRollCallBed,type RoomRollCallScope}
+  from '../../../../../../lib/hostel-attendance-contracts';
+import styles from '../../../homework/homework.module.css';
+import {markReviewedRoomAttendance,type RollCallSave} from './actions';
+
+type Target=Pick<HostelRollCallBed,'allocationId'|'bedCode'>&{after?:string};
+export function MarkHostelAttendanceForm({scope,guided,schoolDay,operationId}:{
+  scope:RoomRollCallScope;guided:Target|null;schoolDay:string;operationId:string;
+}){
+  const [allocation,setAllocation]=useState('');
+  const [status,setStatus]=useState('');
+  const [checked,setChecked]=useState(false);
+  const [outcome,submit,busy]=useActionState<RollCallSave,FormData>(
+    async(_old,data)=>{
+      const result=await markReviewedRoomAttendance(scope,guided,operationId,schoolDay,data);
+      setChecked(false);
+      return result;
+    },{kind:'idle'});
+  const chosen=hostelMarkStatus.safeParse(status);
+  const valid=(!!guided||rollCallId.safeParse(allocation).success)&&chosen.success;
+  const settled=['saved','stale','uncertain'].includes(outcome.kind);
+  const resume=roomRollCallPath(scope,guided?.after?{after:guided.after}:undefined);
+  return <form className={styles.form} action={submit} aria-label={guided?'Mark attendance for bed '+guided.bedCode:'Mark a known exact allocation'}>
+    <fieldset className={styles.form} disabled={busy||settled}>
+      {!guided&&<label>Known allocation ID<input name="allocationId" required maxLength={36} autoComplete="off" value={allocation}
+        onChange={event=>{setAllocation(event.target.value);setChecked(false);}}/></label>}
+      <label>Attendance status<select name="status" required value={status} onChange={event=>{setStatus(event.target.value);setChecked(false);}}>
+        <option value="">Choose attendance</option><option value="PRESENT">Present</option><option value="ABSENT">Absent</option>
+      </select></label>
+      {valid&&chosen.success&&<>
+        <p className={styles.instructions}><strong>Review:</strong> {guided?'Bed '+guided.bedCode:'Exact allocation '+allocation.toLowerCase()}
+          {' · '}{schoolDay} (school local) · {HOSTEL_ATTENDANCE_LABELS[chosen.data]}.</p>
+        <p>The day’s mark cannot be changed or copied by a transfer.</p>
+        <label className="role-checkbox"><input type="checkbox" name="confirmed" checked={checked} required value="yes"
+          onChange={event=>setChecked(event.target.checked)}/> I confirm this exact allocation, school date and status.</label>
+      </>}
+      <button className="button primary" type="submit" disabled={!valid||!checked}>{busy?'Checking…':'Record reviewed mark'}</button>
+    </fieldset>
+    {outcome.message&&<p role={outcome.kind==='saved'?'status':'alert'}>{outcome.message}</p>}
+    {outcome.receipt&&<p className={styles.instructions}>Receipt: {outcome.receipt.id} · {outcome.receipt.attendanceDay}.</p>}
+    {settled&&<p><a href={resume}>{guided?'Refresh exact room roll call':'Return to this exact room'}</a></p>}
+  </form>;
+}

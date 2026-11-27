@@ -1,0 +1,650 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private school fixed asset register
+  version: 0.1.0
+  description: Uses the existing default-off inventory module but independent inventory.assets.read
+    and inventory.assets.manage grants. Stock permissions do not grant access. Each record represents
+    one physical asset, not consumable quantity. Assets start AVAILABLE. AVAILABLE may become OUT_OF_SERVICE;
+    OUT_OF_SERVICE may become AVAILABLE or terminal RETIRED. State events are immutable. Disabled
+    categories only stop new registration. No supplier or financial data, assignment, depreciation,
+    notifications, or physical disposal action.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/inventory/assets/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readSchoolAssetCapabilities
+      summary: Read independent private registry flags only
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SchoolAssetCapability'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/inventory/assets/categories:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: listSchoolAssetCategories
+      summary: List school-local asset categories, including disabled ones
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/itemAfter'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/SchoolAssetCategory'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createSchoolAssetCategory
+      summary: Create an enabled canonical asset category
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewAssetCategory'
+      responses:
+        '201':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetWriteReceipt'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/inventory/assets/categories/{category}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    put:
+      operationId: editSchoolAssetCategory
+      summary: Change only category label and registration eligibility at the expected revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EditAssetCategory'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetWriteReceipt'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/inventory/assets/categories/{category}/items:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    get:
+      operationId: listExactCategoryAssets
+      summary: "List one category\u2019s private fixed assets"
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/itemAfter'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/SchoolAsset'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: registerSchoolAsset
+      summary: Register one physical asset with immutable school-unique tag, category, and frozen
+        category label
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterSchoolAsset'
+      responses:
+        '201':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetWriteReceipt'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/inventory/assets/categories/{category}/items/{asset}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    - $ref: '#/components/parameters/asset'
+    get:
+      operationId: readExactSchoolAsset
+      summary: Read one exact asset, including retired assets
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SchoolAsset'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/inventory/assets/categories/{category}/items/{asset}/label:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    - $ref: '#/components/parameters/asset'
+    put:
+      operationId: renameSchoolAsset
+      summary: Change only an exact non-retired asset label at the expected revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RenameSchoolAsset'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetWriteReceipt'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/inventory/assets/categories/{category}/items/{asset}/state-events:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    - $ref: '#/components/parameters/asset'
+    get:
+      operationId: listSchoolAssetStateEvents
+      summary: Read the exact append-only state history
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/historyAfter'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/SchoolAssetEvent'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: transitionSchoolAssetState
+      summary: Apply an allowed exact state transition at the expected revision or replay its exact
+        previous operation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangeAssetState'
+      responses:
+        '201':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetEventReceipt'
+        '200':
+          description: Exact same-actor and original payload replay returns its existing receipt.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetEventReceipt'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    school:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    category:
+      name: category
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    asset:
+      name: asset
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 30
+    itemAfter:
+      name: after
+      in: query
+      schema:
+        type: string
+        format: uuid
+      description: Exclusive UUID cursor in this exact collection.
+    historyAfter:
+      name: after
+      in: query
+      schema:
+        type: integer
+        format: int64
+        minimum: 0
+        maximum: 9007199254740991
+        default: 0
+      description: Exclusive asset revision cursor. Label edits can cause gaps.
+  schemas:
+    SchoolAssetCapability:
+      type: object
+      required:
+      - canRead
+      - canManage
+      properties:
+        canRead:
+          type: boolean
+        canManage:
+          type: boolean
+      additionalProperties: false
+    SchoolAssetCategory:
+      type: object
+      required:
+      - id
+      - code
+      - label
+      - enabled
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          pattern: ^[A-Z0-9][A-Z0-9_-]{0,31}$
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        enabled:
+          type: boolean
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740991
+      additionalProperties: false
+    SchoolAsset:
+      type: object
+      required:
+      - id
+      - categoryId
+      - tag
+      - label
+      - categoryLabel
+      - state
+      - registeredOn
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        categoryId:
+          type: string
+          format: uuid
+        tag:
+          type: string
+          pattern: ^[A-Z0-9][A-Z0-9._-]{0,39}$
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        categoryLabel:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Frozen at registration.
+        state:
+          type: string
+          enum:
+          - AVAILABLE
+          - OUT_OF_SERVICE
+          - RETIRED
+        registeredOn:
+          type: string
+          format: date
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740991
+      additionalProperties: false
+    SchoolAssetEvent:
+      type: object
+      required:
+      - id
+      - assetRevision
+      - beforeState
+      - afterState
+      - changedOn
+      - changedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        assetRevision:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+        beforeState:
+          type: string
+          enum:
+          - AVAILABLE
+          - OUT_OF_SERVICE
+          - RETIRED
+        afterState:
+          type: string
+          enum:
+          - AVAILABLE
+          - OUT_OF_SERVICE
+          - RETIRED
+        changedOn:
+          type: string
+          format: date
+        changedAt:
+          type: string
+          format: date-time
+      additionalProperties: false
+    AssetWriteReceipt:
+      type: object
+      required:
+      - id
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740991
+      additionalProperties: false
+    AssetEventReceipt:
+      type: object
+      required:
+      - id
+      - assetRevision
+      properties:
+        id:
+          type: string
+          format: uuid
+        assetRevision:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+      additionalProperties: false
+    NewAssetCategory:
+      type: object
+      required:
+      - code
+      - label
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 32
+          description: Canonical trimmed uppercase ASCII category code.
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+      additionalProperties: false
+    EditAssetCategory:
+      type: object
+      required:
+      - label
+      - enabled
+      - expectedRevision
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        enabled:
+          type: boolean
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740990
+      additionalProperties: false
+    RegisterSchoolAsset:
+      type: object
+      required:
+      - tag
+      - label
+      properties:
+        tag:
+          type: string
+          minLength: 1
+          maxLength: 40
+          description: Canonical trimmed uppercase ASCII asset tag; unique per school.
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+      additionalProperties: false
+    RenameSchoolAsset:
+      type: object
+      required:
+      - label
+      - expectedRevision
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740990
+      additionalProperties: false
+    ChangeAssetState:
+      type: object
+      required:
+      - state
+      - expectedRevision
+      - operationId
+      properties:
+        state:
+          type: string
+          enum:
+          - AVAILABLE
+          - OUT_OF_SERVICE
+          - RETIRED
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740990
+        operationId:
+          type: string
+          format: uuid
+          description: Stable UUID scoped to exact asset. Retry must use same current authenticated
+            actor, original revision and target state.
+      additionalProperties: false
+  responses:
+    Invalid:
+      description: Malformed identifier, unsupported state, unexpected or invalid input.
+    Unauthenticated:
+      description: Missing or invalid authentication.
+    Forbidden:
+      description: Inventory module disabled, missing exact privilege, or inactive school/membership.
+    NotFound:
+      description: Exact category or asset not found in scope, or category is disabled for new registrations.
+    Conflict:
+      description: Duplicate canonical code or tag, stale revision, invalid or terminal state transition,
+        or mismatched idempotency retry.

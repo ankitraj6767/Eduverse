@@ -1,6 +1,7 @@
 // TEST ONLY: ephemeral synthetic OIDC and school-API fixtures. Never deploy this process.
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
+import { createHostelAttendanceFixture } from './hostel-attendance-fixture.mjs';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 const port = 8024;
@@ -175,6 +176,9 @@ const fixtureLeaveAdminRequests=new Map([
   startsOn:'2026-12-02',endsOn:'2026-12-06',state:'PENDING',revision:0}]));
 const fixtureLeaveAdminPermissions=id=>id===fixtureLeaveAdminReview?['leave.review','leave.request']:
   id===fixtureLeaveAdminConfig?['leave.categories.manage']:id===fixtureLeaveAdminOwn?['leave.request']:['leave.review'];
+const hostelAttendanceFixture=createHostelAttendanceFixture({
+  manager:fixtureHostelManager,building:hostelBuildings,room:hostelRoom,
+});
 let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
 const instructorSchool = '8554818c-eb0d-41af-8c34-e89ed704ac82';
@@ -843,6 +847,7 @@ const requestHandler = async (request, response) => {
     return json(200,fixtureStaffMessageEvents);
   }
   if(path.pathname==='/health/staff-leave-admin')return json(200,fixtureLeaveAdminCalls);
+  if(path.pathname==='/health/hostel-roll-call')return hostelAttendanceFixture.health(request,read,json);
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
@@ -2072,6 +2077,7 @@ const requestHandler = async (request, response) => {
     }
     return json(405,{});
   }
+  if(await hostelAttendanceFixture.api(path,request,response,read,json))return;
   const hostelMatch=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/hostel\/(.*)$/);
   if(hostelMatch){
     const [,tenant,tail]=hostelMatch;
@@ -2308,6 +2314,7 @@ const requestHandler = async (request, response) => {
     return json(405,{});
   }
   if (path.pathname === '/api/v1/me/schools') return json(200, [
+    ...hostelAttendanceFixture.memberSchools,
     ...fixtureLeaveAdminSchools.map((id,i)=>({id,slug:'fictional-leave-staff-'+i,displayName:'Fictional Staff Leave School '+i,
       permissions:fixtureLeaveAdminPermissions(id)})),
 
@@ -2333,7 +2340,7 @@ const requestHandler = async (request, response) => {
     ...[fixtureHostelManager,fixtureHostelReader,fixtureHostelWriter,fixtureHostelDisabled].map((id,i)=>({
       id,slug:'fictional-hostel-school-'+i,displayName:'Fictional Hostel School '+i,
       permissions:[...(id!==fixtureHostelWriter?['hostel.inventory.read']:[]),
-        ...(id!==fixtureHostelReader?['hostel.inventory.manage']:[])],
+        ...(id!==fixtureHostelReader?['hostel.inventory.manage']:[]),...hostelAttendanceFixture.extraPermissions(id)],
     })),
 
     { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [reportTemplateConfigure, calendarRead, calendarManage, draftPermission, reportApproverPermission, reportPublishPermission, 'fees.manage','fees.read','fees.issue','fees.payments.record','fees.payments.reverse','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', correctionsRequest, correctionsDecide, homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
