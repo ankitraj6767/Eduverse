@@ -1,0 +1,22 @@
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .6rem;
+}
+.plain {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.helpdesk {
+  overflow-wrap: anywhere;
+}
+.helpdesk fieldset {
+  min-inline-size: 0;
+}
+.helpdesk textarea,
+.helpdesk input:not([type='checkbox']) {
+  box-sizing: border-box;
+  width: min(100%, 38rem);
+  font: inherit;
+}

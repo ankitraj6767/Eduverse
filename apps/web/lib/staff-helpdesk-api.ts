@@ -1,0 +1,56 @@
+import 'server-only';
+import {z} from 'zod';
+import {response} from './api';
+import {HELPDESK_PAGE,helpdeskQueueQuery,helpdeskReceipt,staffHelpdeskCaps,staffHelpdeskCategory,staffHelpdeskId,staffHelpdeskTicket,
+  type HelpdeskOperation,type HelpdeskQueueFilter,type newStaffCategory,type saveStaffCategory,type StaffHelpdeskCategory} from './staff-helpdesk-contracts';
+
+const root=(school:string)=>'/api/v1/schools/'+staffHelpdeskId.parse(school)+'/helpdesk';
+const categories=(school:string)=>root(school)+'/categories';
+const queue=(school:string)=>root(school)+'/queue';
+const ticket=(school:string,id:string)=>queue(school)+'/'+staffHelpdeskId.parse(id);
+const page=(raw:HelpdeskQueueFilter={})=>{
+  const {state,after}=helpdeskQueueQuery.parse(raw);
+  return '?'+new URLSearchParams({limit:String(HELPDESK_PAGE+1),...(state?{state}:{}),...(after?{after}:{})});
+};
+function ordered<T extends {id:string}>(rows:T[],after?:string){
+  if(rows.some((row,i)=>row.id<=(i?rows[i-1].id:after??'')))throw new Error('Unexpected helpdesk page order');
+  return rows;
+}
+export async function staffHelpdeskCapabilities(token:string,school:string){
+  return staffHelpdeskCaps.parse(await(await response(root(school)+'/capabilities',token)).json());
+}
+export async function listStaffHelpdeskCategories(token:string,school:string,after?:string){
+  const rows=z.array(staffHelpdeskCategory).max(HELPDESK_PAGE+1).parse(await(await response(categories(school)+page({after}),token)).json());
+  return ordered(rows,after);
+}
+export async function openStaffHelpdeskCategory(token:string,school:string,input:z.output<typeof newStaffCategory>){
+  const res=await response(categories(school),token,input,'POST');
+  const row=staffHelpdeskCategory.parse(await res.json());
+  if(res.status!==201||row.code!==input.code||row.label!==input.label||row.revision!==0||!row.enabled)
+    throw new Error('Helpdesk category creation not confirmed');
+  return row;
+}
+export async function editStaffHelpdeskCategory(token:string,school:string,before:StaffHelpdeskCategory,input:z.output<typeof saveStaffCategory>){
+  const res=await response(categories(school)+'/'+staffHelpdeskId.parse(before.id),token,input,'PUT');
+  const row=staffHelpdeskCategory.parse(await res.json());
+  if(res.status!==200||row.id!==before.id||row.code!==before.code||row.label!==input.label||row.enabled!==input.enabled||row.revision!==input.expectedRevision+1)
+    throw new Error('Exact helpdesk category edit not confirmed');
+  return row;
+}
+export async function listStaffHelpdeskQueue(token:string,school:string,filter:HelpdeskQueueFilter){
+  const rows=z.array(staffHelpdeskTicket).max(HELPDESK_PAGE+1).parse(await(await response(queue(school)+page(filter),token)).json());
+  if(filter.state&&rows.some(row=>row.state!==filter.state))throw new Error('Unexpected helpdesk state filter');
+  return ordered(rows,filter.after);
+}
+export async function exactStaffHelpdeskTicket(token:string,school:string,id:string){
+  const row=staffHelpdeskTicket.parse(await(await response(ticket(school,id),token)).json());
+  if(row.id!==id)throw new Error('Unexpected exact helpdesk ticket identity');
+  return row;
+}
+export async function actOnStaffHelpdeskTicket(token:string,school:string,id:string,action:HelpdeskOperation,expectedRevision:number,resolution?:string){
+  const res=await response(ticket(school,id)+'/'+action,token,action==='claim'?{expectedRevision}:{expectedRevision,resolution},'PUT');
+  const receipt=helpdeskReceipt.parse(await res.json());
+  if(res.status!==200||receipt.id!==id||receipt.state!==(action==='claim'?'IN_PROGRESS':'RESOLVED')||receipt.revision!==expectedRevision+1||!receipt.assignedToMe)
+    throw new Error('Exact helpdesk operation not confirmed');
+  return receipt;
+}

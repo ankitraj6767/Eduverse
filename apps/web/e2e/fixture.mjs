@@ -114,6 +114,31 @@ const fixtureCertificateProfiles=[
   {id:fixtureCertificateOther,studentNumber:'CERT-02',displayName:'Fictional Unplaced Learner',revision:0},
 ];
 const fixtureCertificateRows=new Map(),fixtureCertificateEvents=[];
+const fixtureHelpdeskFull='0dc243d2-27a9-465a-92c9-1e93b127c3c8';
+const fixtureHelpdeskRead='a6dd20cf-b777-4f06-a781-e2470467f49b';
+const fixtureHelpdeskManage='5c84c89f-4d74-4f40-9efb-2c13898ce320';
+const fixtureHelpdeskConfig='5857ef4c-f4bd-400b-a6d2-6c5c1b8bd821';
+const fixtureHelpdeskOff='dd11d02f-9423-4e75-bdc8-a21b1a5c3a63';
+const fixtureHelpdeskStaffSchools=[fixtureHelpdeskFull,fixtureHelpdeskRead,fixtureHelpdeskManage,fixtureHelpdeskConfig,fixtureHelpdeskOff];
+const fixtureHelpdeskTicket='b4c7274b-5dea-4239-a878-d646570955dd';
+const fixtureHelpdeskOther='dcc87656-d5fa-4f7d-873c-7c7d9022795d';
+const fixtureHelpdeskCategory='11286635-08ba-45f0-8b7f-3c69369ec6c1';
+const fixtureHelpdeskRows=new Map(),fixtureHelpdeskCategories=new Map(),fixtureHelpdeskStaffCalls=[];
+for(const id of fixtureHelpdeskStaffSchools){
+  const seed={categoryId:fixtureHelpdeskCategory,categoryLabel:'Fictional helpdesk category',title:'Fictional synthetic ticket',
+    body:'<b>Fixture ticket body remains literal.</b>',state:'OPEN',resolution:null,createdAt:'2026-11-27T09:00:00Z',closedAt:null,revision:0,assignedToMe:false};
+  fixtureHelpdeskRows.set(id,new Map([
+    [fixtureHelpdeskTicket,{...seed,id:fixtureHelpdeskTicket}],
+    [fixtureHelpdeskOther,{...seed,id:fixtureHelpdeskOther,title:'Fictional already assigned ticket',state:'IN_PROGRESS',revision:1}],
+  ]));
+  fixtureHelpdeskCategories.set(id,new Map([[fixtureHelpdeskCategory,{id:fixtureHelpdeskCategory,code:'FIX-A',
+    label:'Fictional Technical Support',enabled:true,revision:0}]]));
+}
+const fixtureHelpdeskPermissions=id=>[
+  ...([fixtureHelpdeskFull,fixtureHelpdeskRead,fixtureHelpdeskOff].includes(id)?['helpdesk.queue.read']:[]),
+  ...([fixtureHelpdeskFull,fixtureHelpdeskManage,fixtureHelpdeskOff].includes(id)?['helpdesk.queue.manage']:[]),
+  ...([fixtureHelpdeskConfig,fixtureHelpdeskOff].includes(id)?['helpdesk.categories.manage']:[]),
+];
 let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
 const instructorSchool = '8554818c-eb0d-41af-8c34-e89ed704ac82';
@@ -624,6 +649,21 @@ const fixtureMemberCertificateRows = Array.from({ length: 25 }, (_, i) => ({
   schoolLabel: '<b>Fixture school</b>', academicYearLabel: '2026–27', classLabel: 'Fixture class', section: 'A',
   capturedOn: '2026-11-25', issuedOn: '2026-11-27', issuerSubject: 'fixture-certificate-actor-private',
 }));
+let memberHelpdeskMode = null;
+const memberHelpdeskCalls = [];
+const memberHelpdeskClock = '2026-11-27T08:00:00Z';
+const memberHelpdeskCategories = Array.from({ length: 25 }, (_, index) => ({
+  id: 'b4a09a24-101c-4359-b22a-' + String(index + 1).padStart(12, '0'),
+  code: 'SYNTH-' + (index + 1), label: 'Synthetic category ' + (index + 1),
+}));
+const memberHelpdeskOriginal = {
+  id: '37a3fd1b-c8d9-4f17-ba75-000000000100', categoryId: memberHelpdeskCategories[0].id,
+  categoryLabel: memberHelpdeskCategories[0].label, title: 'Synthetic own fixture case', body: 'Private fixture details.',
+  state: 'OPEN', resolution: null, createdAt: memberHelpdeskClock, closedAt: null, revision: 0,
+  creatorSubject: 'fixture-ticket-owner-private',
+};
+let memberHelpdeskRows = [memberHelpdeskOriginal];
+let memberHelpdeskOperations = new Map();
 let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
@@ -731,6 +771,7 @@ const requestHandler = async (request, response) => {
   if(path.pathname==='/health/school-operations')return json(200,fixtureOperationsCalls);
   if(path.pathname==='/health/staff-quiz-authoring')return json(200,fixtureQuizEvents);
   if(path.pathname==='/health/staff-certificates')return json(200,fixtureCertificateEvents);
+  if(path.pathname==='/health/staff-helpdesk')return json(200,fixtureHelpdeskStaffCalls);
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
@@ -1166,6 +1207,72 @@ const requestHandler = async (request, response) => {
     response.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': file.length, 'Cache-Control': 'no-store' });
     response.end(file);
     return;
+  }
+  if (path.pathname === '/health/member-helpdesk') {
+    if (request.method === 'GET') return json(200, memberHelpdeskCalls);
+    if (request.method !== 'POST') return json(405, {});
+    const { mode, reset } = JSON.parse(await read(request));
+    if (![null, 'off', 'on', 'stale-cancel', 'ambiguous-open'].includes(mode)) return json(400, {});
+    memberHelpdeskMode = mode;
+    if (reset) {
+      memberHelpdeskCalls.length = 0;
+      memberHelpdeskRows = [{ ...memberHelpdeskOriginal }];
+      memberHelpdeskOperations = new Map();
+    }
+    return json(200, { mode });
+  }
+  const fixtureMemberHelpdeskRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-helpdesk\/(capabilities|categories|tickets)(?:\/([0-9a-f-]+)(?:\/(cancellation))?)?$/);
+  if (fixtureMemberHelpdeskRoute && memberHelpdeskMode !== null) {
+    const [, tenant, part, ticket, cancel] = fixtureMemberHelpdeskRoute;
+    const isOwner = request.headers.authorization === 'Bearer ' + accessToken;
+    const isNonOwner = request.headers.authorization === 'Bearer ' + studentToken;
+    if (tenant !== school || !(isOwner || isNonOwner)) return json(403, {});
+    if (part === 'capabilities' && request.method === 'GET' && !ticket) return json(200, { enabled: memberHelpdeskMode !== 'off' });
+    if (memberHelpdeskMode === 'off') return json(403, {});
+    const after = path.searchParams.get('after') || '', limit = Number(path.searchParams.get('limit') || '30');
+    if (part === 'categories' && request.method === 'GET' && !ticket) {
+      memberHelpdeskCalls.push({ action: 'categories' });
+      return json(200, memberHelpdeskCategories.filter(({ id }) => id > after).slice(0, limit));
+    }
+    if (part !== 'tickets') return json(404, {});
+    if (!isOwner) return json(ticket ? 404 : 200, ticket ? {} : []);
+    if (!ticket && request.method === 'GET') {
+      memberHelpdeskCalls.push({ action: 'list' });
+      return json(200, memberHelpdeskRows.filter(({ id }) => id > after).sort((a, b) => a.id.localeCompare(b.id)).slice(0, limit));
+    }
+    if (!ticket && request.method === 'POST') {
+      const input = JSON.parse(await read(request));
+      memberHelpdeskCalls.push({ action: 'open', input });
+      if (!/^[0-9a-f-]{36}$/.test(input.operationId || '')) return json(400, {});
+      const prior = memberHelpdeskOperations.get(input.operationId);
+      if (prior) return JSON.stringify(prior.input) === JSON.stringify(input) ? json(200, prior.row) : json(409, {});
+      const category = memberHelpdeskCategories.find(({ id }) => id === input.categoryId);
+      if (!category) return json(404, {});
+      const row = { ...memberHelpdeskOriginal, id: '37a3fd1b-c8d9-4f17-ba75-000000000101',
+        categoryId: category.id, categoryLabel: category.label, title: input.title, body: input.body };
+      memberHelpdeskRows.push(row);
+      memberHelpdeskOperations.set(input.operationId, { input, row });
+      if (memberHelpdeskMode === 'ambiguous-open') return json(503, {});
+      return json(201, row);
+    }
+    const row = memberHelpdeskRows.find(({ id }) => id === ticket);
+    if (!row) return json(404, {});
+    if (!cancel && request.method === 'GET') {
+      memberHelpdeskCalls.push({ action: 'detail' });
+      return json(200, row);
+    }
+    if (cancel && request.method === 'PUT') {
+      const input = JSON.parse(await read(request));
+      memberHelpdeskCalls.push({ action: 'cancel', input });
+      if (memberHelpdeskMode === 'stale-cancel') {
+        Object.assign(row, { state: 'IN_PROGRESS', revision: row.revision + 1 });
+        memberHelpdeskMode = 'on';
+      }
+      if (row.revision !== input.expectedRevision || !['OPEN', 'IN_PROGRESS'].includes(row.state)) return json(409, {});
+      Object.assign(row, { state: 'CANCELLED', closedAt: memberHelpdeskClock, revision: row.revision + 1 });
+      return json(200, row);
+    }
+    return json(405, {});
   }
   if (path.pathname === '/health/my-calendar') return json(200, personalCalendarCalls);
   if (path.pathname === '/health/calendar-events') return json(200, { states: calendarChanges, creates: calendarCreates,
@@ -1802,7 +1909,52 @@ const requestHandler = async (request, response) => {
       libraryInventory:full?{publishedTitles:390,physicalCopies:500}:null,circulation:full?{openLoans:80,overdueToday:10}:null,
       transport:full?{publishedRoutes:2}:null,hostel:full?{activeBeds:50}:null});
   }
+  const staffHelpdeskAPi=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/helpdesk\/(capabilities|categories|queue)(?:\/([0-9a-f-]+)(?:\/(claim|resolution))?)?$/);
+  if(staffHelpdeskAPi&&fixtureHelpdeskStaffSchools.includes(staffHelpdeskAPi[1])){
+    const [,tenant,resource,id,operation]=staffHelpdeskAPi;
+    if(tenant===fixtureHelpdeskOff)return json(403,{});
+    const method=request.method,permissions=fixtureHelpdeskPermissions(tenant),after=path.searchParams.get('after')??'';
+    const canRead=permissions.includes('helpdesk.queue.read'),canManage=permissions.includes('helpdesk.queue.manage'),
+      canConfigure=permissions.includes('helpdesk.categories.manage');
+    fixtureHelpdeskStaffCalls.push({tenant,resource,id:id??null,operation:operation??null,method});
+    const page=rows=>[...rows].filter(row=>row.id>after).sort((a,b)=>a.id.localeCompare(b.id)).slice(0,Number(path.searchParams.get('limit')??30));
+    response.setHeader('Cache-Control','no-store');
+    if(resource==='capabilities')return json(200,{canRead,canManage,canConfigure});
+    if(resource==='categories'){
+      if(!canConfigure)return json(403,{});
+      const rows=fixtureHelpdeskCategories.get(tenant);
+      if(method==='GET')return json(200,page(rows.values()));
+      const input=JSON.parse(await read(request));
+      if(method==='POST'&&!id){
+        if([...rows.values()].some(row=>row.code===input.code))return json(409,{});
+        const row={...input,id:crypto.randomUUID(),enabled:true,revision:0};rows.set(row.id,row);return json(201,row);
+      }
+      const row=rows.get(id);
+      if(!row)return json(404,{});
+      if(row.revision!==input.expectedRevision)return json(409,{});
+      Object.assign(row,{label:input.label,enabled:input.enabled,revision:row.revision+1});return json(200,row);
+    }
+    const rows=fixtureHelpdeskRows.get(tenant),row=rows.get(id);
+    if(method==='GET'){
+      if(!canRead)return json(403,{});
+      if(id)return row?json(200,row):json(404,{});
+      const state=path.searchParams.get('state');
+      return json(200,page([...rows.values()].filter(row=>!state||row.state===state)));
+    }
+    if(!canManage||!row)return json(canManage?404:403,{});
+    const {resolution,expectedRevision}=JSON.parse(await read(request));
+    if(expectedRevision!==row.revision)return json(409,{});
+    if(operation==='claim'&&row.state==='OPEN')Object.assign(row,{state:'IN_PROGRESS',assignedToMe:true});
+    else if(operation==='resolution'&&row.state==='IN_PROGRESS'&&row.assignedToMe)
+      Object.assign(row,{state:'RESOLVED',resolution,closedAt:'2026-11-27T09:30:00Z'});
+    else return json(403,{});
+    row.revision++;
+    return json(200,{id:row.id,state:row.state,revision:row.revision,assignedToMe:row.assignedToMe});
+  }
   if (path.pathname === '/api/v1/me/schools') return json(200, [
+    ...fixtureHelpdeskStaffSchools.map((id,i)=>({id,slug:'fictional-staff-helpdesk-'+i,displayName:'Fictional Helpdesk School '+i,
+      permissions:fixtureHelpdeskPermissions(id)})),
+
     ...fixtureQuizSchools.map((id,i)=>({id,slug:'fictional-quiz-school-'+i,displayName:'Fictional Quiz School '+i,
       permissions:[...(id===fixtureQuizOnlySchool?[]:['learning.courses.read']),
         ...(id===fixtureQuizNoGrantSchool?[]:['learning.quizzes.manage'])],
