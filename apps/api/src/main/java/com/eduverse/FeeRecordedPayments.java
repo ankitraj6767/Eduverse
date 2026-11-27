@@ -1,10 +1,15 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Currency;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
@@ -29,6 +34,12 @@ class FeeRecordedPayments {
         @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
             .body(fees.list(SchoolDirectory.subject(jwt),school,invoice,limit,after));
+    }
+
+    @GetMapping("/integrity")
+    ResponseEntity<RecordedInvoiceIntegrity> integrity(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID invoice) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(fees.integrity(SchoolDirectory.subject(jwt),school,invoice));
     }
 
     @PostMapping
@@ -70,6 +81,18 @@ record RecordedFeeBalance(String currency,long invoiceMinor,long recordedMinor,l
     public int currencyMinorDigits() { return java.util.Currency.getInstance(currency).getDefaultFractionDigits(); }
 }
 record RecordedFeeLedger(RecordedFeeBalance balance,List<RecordedFeePayment> payments) {}
+enum RecordedIntegrityStatus { UNRECORDED,PARTIALLY_RECORDED,FULLY_RECORDED,NEEDS_REVIEW }
+enum RecordedIntegrityIssue {
+    MISSING_ISSUED_LINES,INVALID_LINE_SEQUENCE,INVALID_LINE_SCHEDULE,UNSUPPORTED_CURRENCY,
+    RECEIPT_PARTITION_MISMATCH,RECEIPT_EXCEEDS_INVOICE,ACTIVE_EXCEEDS_INVOICE
+}
+@JsonInclude(JsonInclude.Include.ALWAYS)
+record RecordedInvoiceIntegrity(String currency,Integer currencyMinorDigits,LocalDate schoolToday,String invoiceMinor,
+    String scheduledThroughTodayMinor,String grossRecordedMinor,String reversedMinor,String activeRecordedMinor,
+    String remainingMinor,RecordedIntegrityStatus status,List<RecordedIntegrityIssue> discrepancies) {}
+record RecordedInvoiceSums(String currency,LocalDate schoolToday,int lineCount,Integer firstPosition,Integer lastPosition,
+    boolean invalidSchedule,BigDecimal invoiceMinor,BigDecimal scheduledMinor,BigDecimal grossMinor,
+    BigDecimal maxReceiptMinor,BigDecimal reversedMinor,BigDecimal activeMinor) {}
 record RecordedPaymentResult(RecordedFeePayment payment,boolean created) {}
 record RecordedFeeInvoice(String currency,OffsetDateTime issuedAt,String timezone) {}
 record FeeOperation(UUID id,UUID invoiceId,String method,LocalDate receivedOn,long amountMinor) {}
@@ -96,6 +119,99 @@ class FeeRecordedPaymentService {
     RecordedFeeLedger list(String actor,UUID school,UUID invoice,int limit,UUID after) {
         access(actor,school,null);
         return ledger(school,invoice,limit,after);
+    }
+
+    @Transactional(readOnly=true)
+    RecordedInvoiceIntegrity integrity(String actor,UUID school,UUID invoice) {
+        access(actor,school,null);
+        // One PostgreSQL statement snapshot reads the exact issued lines and three independent
+        // receipt aggregates. Do not call the paged ledger or take its invoice-share lock:
+        // a concurrent atomic receipt/reversal is observed wholly before or wholly after commit.
+        var sums=key("""
+            with account as materialized(
+              select f.school_id,f.id,f.currency,(clock_timestamp() at time zone s.timezone)::date as school_today,
+                     y.starts_on as year_starts_on,y.ends_on as year_ends_on
+              from fee_invoice f join school s on s.id=f.school_id and s.active
+              left join fee_plan plan on plan.school_id=f.school_id and plan.id=f.plan_id
+              left join academic_year y on y.school_id=plan.school_id and y.id=plan.year_id
+              where f.school_id=:school and f.id=:invoice and f.state='ISSUED'
+            )
+            select a.currency,a.school_today,l.line_count,l.first_position,l.last_position,
+                   (a.year_starts_on is null or a.year_ends_on is null or l.invalid_schedule) as invalid_schedule,
+                   l.invoice_minor,l.scheduled_minor,g.gross_minor,g.max_receipt_minor,r.reversed_minor,p.active_minor
+            from account a
+            cross join lateral (
+              select count(*)::integer as line_count,min(line.position)::integer as first_position,
+                     max(line.position)::integer as last_position,
+                     coalesce(bool_or(line.due_on not between a.year_starts_on and a.year_ends_on),false) as invalid_schedule,
+                     coalesce(sum(line.amount_minor),0::numeric) as invoice_minor,
+                     coalesce(sum(line.amount_minor) filter(where line.due_on<=a.school_today),0::numeric) as scheduled_minor
+              from fee_invoice_line line where line.school_id=a.school_id and line.invoice_id=a.id
+            ) l
+            cross join lateral (
+              select coalesce(sum(all_payments.amount_minor),0::numeric) as gross_minor,
+                     coalesce(max(all_payments.amount_minor)::numeric,0::numeric) as max_receipt_minor
+              from fee_recorded_payment all_payments where all_payments.school_id=a.school_id and all_payments.invoice_id=a.id
+            ) g
+            cross join lateral (
+              select coalesce(sum(receipt.amount_minor),0::numeric) as reversed_minor
+              from fee_recorded_payment_reversal reversal join fee_recorded_payment receipt
+                on receipt.school_id=reversal.school_id and receipt.invoice_id=reversal.invoice_id and receipt.id=reversal.payment_id
+              where reversal.school_id=a.school_id and reversal.invoice_id=a.id
+            ) r
+            cross join lateral (
+              select coalesce(sum(receipt.amount_minor),0::numeric) as active_minor
+              from fee_recorded_payment receipt where receipt.school_id=a.school_id and receipt.invoice_id=a.id
+                and not exists(select 1 from fee_recorded_payment_reversal reversal where reversal.school_id=receipt.school_id
+                  and reversal.invoice_id=receipt.invoice_id and reversal.payment_id=receipt.id)
+            ) p
+            """,school,invoice).query(RecordedInvoiceSums.class).optional();
+        access(actor,school,null);
+        return integrityView(sums.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND)));
+    }
+
+    private static RecordedInvoiceIntegrity integrityView(RecordedInvoiceSums row) {
+        var issues=new ArrayList<RecordedIntegrityIssue>();
+        boolean scheduleValid=true;
+        if(row.lineCount()==0){
+            issues.add(RecordedIntegrityIssue.MISSING_ISSUED_LINES);scheduleValid=false;
+        }else if(row.firstPosition()==null||row.lastPosition()==null||row.firstPosition()!=1||row.lastPosition()!=row.lineCount()){
+            issues.add(RecordedIntegrityIssue.INVALID_LINE_SEQUENCE);scheduleValid=false;
+        }
+        if(row.invalidSchedule()){
+            issues.add(RecordedIntegrityIssue.INVALID_LINE_SCHEDULE);scheduleValid=false;
+        }
+        Integer digits=integrityCurrencyDigits(row.currency());
+        if(digits==null)issues.add(RecordedIntegrityIssue.UNSUPPORTED_CURRENCY);
+        var invoice=row.invoiceMinor().toBigIntegerExact();
+        var gross=row.grossMinor().toBigIntegerExact();
+        var reversed=row.reversedMinor().toBigIntegerExact();
+        var active=row.activeMinor().toBigIntegerExact();
+        if(!gross.equals(active.add(reversed)))issues.add(RecordedIntegrityIssue.RECEIPT_PARTITION_MISMATCH);
+        if(row.maxReceiptMinor().toBigIntegerExact().compareTo(invoice)>0)issues.add(RecordedIntegrityIssue.RECEIPT_EXCEEDS_INVOICE);
+        if(active.compareTo(invoice)>0)issues.add(RecordedIntegrityIssue.ACTIVE_EXCEEDS_INVOICE);
+        var status=!issues.isEmpty()?RecordedIntegrityStatus.NEEDS_REVIEW
+            :active.signum()==0?RecordedIntegrityStatus.UNRECORDED
+            :active.equals(invoice)?RecordedIntegrityStatus.FULLY_RECORDED:RecordedIntegrityStatus.PARTIALLY_RECORDED;
+        return new RecordedInvoiceIntegrity(row.currency(),digits,row.schoolToday(),minor(invoice),
+            scheduleValid?minor(row.scheduledMinor().toBigIntegerExact()):null,minor(gross),minor(reversed),minor(active),
+            issues.isEmpty()?minor(invoice.subtract(active)):null,status,List.copyOf(issues));
+    }
+
+    private static Integer integrityCurrencyDigits(String code) {
+        // Same supported minor precision as the fee-plan writer; never guess for an invalid stored code.
+        try{
+            int digits=Currency.getInstance(code).getDefaultFractionDigits();
+            return digits>=0&&digits<=3?digits:null;
+        }catch(IllegalArgumentException invalid){return null;}
+    }
+
+    private static String minor(BigInteger exact) {
+        // The storage bounds (signed BIGINT key space times capped individual receipts) fit at
+        // most 35 decimal digits even across fully reversed history. Keep the wire explicitly bounded.
+        String canonical=exact.toString();
+        if(exact.signum()<0||canonical.length()>36)throw new IllegalStateException("Invalid exact recorded ledger total");
+        return canonical;
     }
 
     @Transactional

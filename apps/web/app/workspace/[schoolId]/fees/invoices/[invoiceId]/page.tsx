@@ -29,6 +29,7 @@ export default async function StaffInvoicePage({ params }: { params: Promise<{ s
     <nav className="workspace-tools" aria-label="Invoice navigation">
       <Link className="button secondary" href={base}>Back to invoices</Link>
       {invoice.state === 'ISSUED' && <Link className="button secondary" prefetch={false} href={base + '/' + invoice.id + '/recorded-payments'}>Recorded payments</Link>}
+      {invoice.state === 'ISSUED' && <a className="button secondary" href={base + '/' + invoice.id + '/integrity'}>Ledger integrity check</a>}
     </nav>
     <div className="academic-layout">
       <section className="panel" aria-labelledby="invoice-summary">

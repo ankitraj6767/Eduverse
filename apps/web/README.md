@@ -174,3 +174,7 @@ The opt-in module scopes private learning goals to one exact academic year, term
 Dated lesson plans are online and private. Use the exact existing timetable period to select a matching school-local date; no plan data is read before the selection. Current assigned original teachers or explicitly authorized academic staff can review bounded plain-text planning and append an immutable new revision when allowed. Plan records are not completed instruction, attendance, cover, or a learner roster. There is no automatic retry or offline editing.
 
 The read-only staff class agenda opens from an exact class in Academic setup. Its date picker requires an explicit school-local range of at most 31 dates within the selected year. Calendar and exams are independent published sections; unavailable is not the same as empty. Each source displays at most 50 rows and an independent truncation notice, with original calendar spans and school-local exam wall times. No new roster, family/assigned-teacher fallback, sharing, reminder, or write actions are included.
+
+### Exact issued-invoice ledger integrity
+
+An authorized staff reader can open a read-only integrity comparison from one issued invoice. It shows school-local date, exact recorded and reversed totals, and bounded discrepancy labels without exposing receipts or personal records. Unverified totals are not inferred. Recorded status never confirms money movement, external settlement, overdue allocation or refund, and no data changes or exports are available.

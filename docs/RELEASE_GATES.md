@@ -427,3 +427,16 @@ and the only audits were four intentional module changes, not reads. The
 targeted API suite also verified an exact source permission revoked while a
 request waited no longer exposed rows from that source. See
 [the synthetic fixture](../infra/postgres/live-class-agenda.sql).
+
+## Exact issued-invoice internal ledger integrity
+
+The V85 signed invoice-integrity check passed in 455 ms with five genuine
+synthetic Keycloak accounts and fresh PostgreSQL 17.12 (81 migrations; no
+schema change). Exact staff fee-read scope held, and a linked family member's
+existing read access did not grant this staff endpoint. Amounts above signed
+64-bit range were returned without rounding. Owner-only SQL verified five
+invoices, seven immutable lines, 1,030 inert recorded receipts, two reversals
+and three pre-existing audit rows were unchanged. The first seed attempt
+stopped on an ambiguous generated-series alias; only the synthetic seed was
+corrected. See the [synthetic fixture](../infra/postgres/live-invoice-integrity.sql).
+This records neither external cash movement nor bank or provider settlement.

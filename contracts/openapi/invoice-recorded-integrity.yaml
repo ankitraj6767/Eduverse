@@ -1,0 +1,89 @@
+openapi: 3.0.3
+info:
+  title: Eduverse internal recorded invoice integrity
+  version: 1.0.0
+  description: >-
+    Staff-only, exact issued-invoice integrity over internal recorded receipts and reversals.
+    Not verification of payment movement, settlement, bank/provider reconciliation, fees allocation,
+    refunds, accounting postings, or student disclosure. No write, audit, link, export, or replay.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/fee-invoices/{invoice}/recorded-payments/integrity:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: invoice, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readExactIssuedInvoiceRecordedIntegrity
+      description: >-
+        Reuses the existing exact recorded-payment staff read authorization (fees.read).
+        Reads only one issued invoice and its exact immutable line and receipt/reversal rows.
+        Amounts come from one database statement snapshot and are canonical minor-unit decimal
+        strings, not floating point. No individual receipt, actor/student, reference, reason, or
+        method is included. scheduledThroughTodayMinor sums the valid invoice-line schedule
+        through the current school-local date, irrespective of how any non-allocated receipt
+        might be used; it is not an overdue or assigned balance. UNRECORDED means no active
+        internal recorded amount, not that no receipt or reversal ever existed.
+      responses:
+        '200':
+          description: Exact internal snapshot including discrepancy evidence when present.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordedInvoiceIntegrity'}
+        '403': {description: Current active school staff fee-read grant required.}
+        '404': {description: No exact issued invoice in this school.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    MinorAmount:
+      type: string
+      minLength: 1
+      maxLength: 36
+      pattern: '^(0|[1-9][0-9]{0,35})$'
+      description: Unsigned canonical decimal integer minor units. Keep as a string or exact integer, not a floating-point number.
+    RecordedInvoiceIntegrity:
+      type: object
+      additionalProperties: false
+      required: [currency, currencyMinorDigits, schoolToday, invoiceMinor, scheduledThroughTodayMinor,
+        grossRecordedMinor, reversedMinor, activeRecordedMinor, remainingMinor, status, discrepancies]
+      properties:
+        currency: {type: string, pattern: '^[A-Z]{3}$'}
+        currencyMinorDigits:
+          type: integer
+          minimum: 0
+          maximum: 3
+          nullable: true
+          description: Same supported currency precision as the existing fee plan; null rather than guessing an unsupported code.
+        schoolToday: {type: string, format: date}
+        invoiceMinor: {$ref: '#/components/schemas/MinorAmount'}
+        scheduledThroughTodayMinor:
+          type: string
+          minLength: 1
+          maxLength: 36
+          pattern: '^(0|[1-9][0-9]{0,35})$'
+          nullable: true
+          description: Line amounts scheduled through the current school-local day; null for missing or invalid schedules.
+        grossRecordedMinor: {$ref: '#/components/schemas/MinorAmount'}
+        reversedMinor: {$ref: '#/components/schemas/MinorAmount'}
+        activeRecordedMinor: {$ref: '#/components/schemas/MinorAmount'}
+        remainingMinor:
+          type: string
+          minLength: 1
+          maxLength: 36
+          pattern: '^(0|[1-9][0-9]{0,35})$'
+          nullable: true
+          description: Valid total minus active internal receipts; null rather than showing a balance when integrity needs review.
+        status:
+          type: string
+          enum: [UNRECORDED, PARTIALLY_RECORDED, FULLY_RECORDED, NEEDS_REVIEW]
+          description: Internal recorded ledger status only. FULLY_RECORDED never implies outside payment settlement.
+        discrepancies:
+          type: array
+          maxItems: 7
+          uniqueItems: true
+          items:
+            type: string
+            enum: [MISSING_ISSUED_LINES, INVALID_LINE_SEQUENCE, INVALID_LINE_SCHEDULE, UNSUPPORTED_CURRENCY,
+              RECEIPT_PARTITION_MISMATCH, RECEIPT_EXCEEDS_INVOICE, ACTIVE_EXCEEDS_INVOICE]
