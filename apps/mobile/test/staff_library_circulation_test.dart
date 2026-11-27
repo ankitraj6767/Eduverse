@@ -12,7 +12,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
     show AppLifecycleState, Scrollable, Size;
 
-import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
+import 'my_children_test.dart'
+    show activeMember, anotherSchoolId, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
 import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 
@@ -500,6 +501,123 @@ void main() {
       expect(find.textContaining(_borrower), findsNothing);
       expect(find.text(_exactName), findsNothing);
       expect(adapter.requests.where((r) => r.path == _exact), hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'uses current per-school grants across switches and restores on resume',
+    (tester) async {
+      const otherBase = '/api/v1/schools/$anotherSchoolId/library';
+      const otherCapability = '$otherBase/loan-capabilities';
+      const otherLoans = '$otherBase/loans';
+      const aLateLabel = 'Synthetic late Oak detail';
+      const bTitle = 'Synthetic Cedar circulation volume';
+      const aReopenedTitle = 'Synthetic refreshed Oak circulation volume';
+      var aEnabled = true;
+      var reopened = false;
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter(
+        (request) => switch (request.path) {
+          membershipPath => (
+            200,
+            [
+              aEnabled ? _member() : activeMember,
+              {
+                ...otherMember,
+                'permissions': [_readGrant],
+              },
+            ],
+          ),
+          _cap when !aEnabled => (403, null),
+          _list when reopened => (
+            200,
+            [
+              {..._record(3), 'title': aReopenedTitle},
+            ],
+          ),
+          _list when !aEnabled => (403, null),
+          _ when request.path == _exact => pending.future,
+          otherCapability => (200, _capability()),
+          otherLoans => (
+            200,
+            [
+              {..._record(2), 'title': bTitle},
+            ],
+          ),
+          _ => _standard(request),
+        },
+      );
+      await openSchool(tester, adapter);
+      final account = session.generation;
+      await tap(tester, _menu);
+      await tap(tester, _title, settle: false);
+      for (var i = 0; i < 25 && adapter.requests.last.path != _exact; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final exact = adapter.requests.last;
+      expect(exact.path, _exact);
+
+      Future<void> back() async {
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+      }
+
+      // This models the actual server's filtered effective membership payload
+      // after an administrator disables the module, not a Flutter write.
+      aEnabled = false;
+      await back(); // Abandon the pending Oak detail.
+      expect(exact.cancelToken?.isCancelled, isTrue);
+      await back(); // Oak tools.
+      await back(); // Fresh membership picker.
+      await tester.tap(find.text('Cedar Creek'));
+      await tester.pumpAndSettle();
+      await tap(tester, _menu);
+      expect(find.text(bTitle), findsOneWidget);
+
+      pending.complete((200, {..._record(1), 'title': aLateLabel}));
+      await tester.pumpAndSettle();
+      expect(find.text(bTitle), findsOneWidget);
+      expect(find.text(aLateLabel), findsNothing);
+      expect(find.text(_title), findsNothing);
+
+      await back();
+      await back();
+      final beforeDisabled = adapter.requests.length;
+      await tester.tap(find.text('Oak Grove'));
+      await tester.pumpAndSettle();
+      // Oak remains active. Scroll to the tile's actual insertion point
+      // before asserting it's absent from the lazily built dashboard.
+      expect(find.text('School tools · Read only'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Learning courses').hitTestable(),
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Library catalog'), findsOneWidget);
+      expect(find.text(_menu), findsNothing);
+      expect(find.text(bTitle), findsNothing);
+      expect(find.text(aLateLabel), findsNothing);
+      expect(adapter.requests.skip(beforeDisabled), isEmpty);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      aEnabled = true;
+      reopened = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Oak Grove'));
+      await tester.pumpAndSettle();
+      expect(session.generation, account);
+      expect(adapter.requests.skip(beforeDisabled).map((r) => r.path), [
+        membershipPath,
+      ]);
+      await tap(tester, _menu);
+      expect(find.text(aReopenedTitle), findsOneWidget);
+      expect(find.text(aLateLabel), findsNothing);
+      expect(find.text(bTitle), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _exact), hasLength(1));
+      expect(adapter.requests.where((r) => r.path == otherLoans), hasLength(1));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
 }
