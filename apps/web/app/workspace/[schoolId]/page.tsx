@@ -1,4 +1,7 @@
 import type { Metadata } from 'next';
+import { Suspense } from 'react';
+import { WORKSPACE_QUICK_LINKS_CONFIGURE, WORKSPACE_QUICK_LINKS_READ, quickLinkConfigPath } from '../../../lib/workspace-quick-links-contracts';
+import { PinnedWorkspaceLinks } from './workspace-quick-links/pinned';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { AUDIT_EVENTS_READ } from '../../../lib/school-audit-contracts';
@@ -206,6 +209,11 @@ export default async function Directory({ params, searchParams }: {
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link><span aria-hidden="true">/</span><span>{school.displayName}</span></nav>
       <p className="eyebrow">{school.displayName}</p><h1>{(hasAssignedClasses || hasChildren || hasOwnStudent) && !currentRows ? 'School workspace' : 'Student directory'}</h1>
+      {school.permissions.includes(WORKSPACE_QUICK_LINKS_READ) && <Suspense fallback={null}>
+        <PinnedWorkspaceLinks school={school.id} permissions={school.permissions}/>
+      </Suspense>}
+      {school.permissions.includes(WORKSPACE_QUICK_LINKS_CONFIGURE) &&
+        <p><a className="text-link" href={quickLinkConfigPath(school.id)}>Workspace quick link settings</a></p>}
       <nav className="workspace-tools" aria-label="Workspace tools">
         {hasLibraryCatalog && <a className="button secondary" href={base + '/my-library'}>School library catalog <span aria-hidden="true">→</span></a>}
         <a className="button secondary" href={base + '/my-calendar'}>My school calendar <span aria-hidden="true">→</span></a>

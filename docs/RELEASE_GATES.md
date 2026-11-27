@@ -336,7 +336,7 @@ gives the local command. A matching receipt confirms the historical save,
 not the current marks; no match is inconclusive and never authorizes a retry.
 No offline storage or device unlock is provided.
 
-## Current V78 canonical signed browser baseline
+## Earlier V78 canonical signed browser baseline
 
 The same-source V78 diagnostic rerun passed all four signed Chromium
 scenarios with genuine synthetic Keycloak actors and fresh PostgreSQL 17.12
@@ -472,3 +472,29 @@ expected setting/branding/terminology audits, and unchanged class, student,
 placement and role records. No terminology appeared in public branding. See
 [the synthetic fixture](../infra/postgres/live-staff-terminology.sql).
 This is a bounded private display choice, not a localization bundle.
+
+
+## Current V87 canonical signed browser baseline
+
+The exact canonical V87 web source and API archive passed all four existing
+Chromium scenarios on fresh Keycloak and PostgreSQL 17.12 after 83 migrations.
+The run completed with one browser worker, no retries and no skipped
+cases: applicant approximately 4.8 s, signed token and tenant boundaries
+0.14 s, platform provisioning 3.0 s, and registrar 13.5 s. Independent SQL
+confirmed both protected source records stayed unchanged and denied requests
+added no corresponding audit events. The private stack was shut down.
+This was a native synthetic run, not evidence of hosted CI, Docker,
+production identity, or a supported physical mobile device.
+
+## Private workspace pins and destination scope
+
+The V88 signed quick-links check passed in 986 ms with five genuine synthetic
+Keycloak accounts and fresh PostgreSQL 17.12 after 84 migrations. Read and
+configure were independent. Exact stale revisions and incompatible source
+grants could not change settings or expose a pin. Pausing the source module
+or removing the corresponding role suppressed the pin; restoration did not
+rewrite the stored school order. The targeted API tests also verified no
+queries to destination record tables. Owner-only SQL confirmed one
+revision-two profile, 12 expected scoped setting/role audits and unchanged
+source records. See the
+[synthetic fixture](../infra/postgres/live-workspace-quick-links.sql).

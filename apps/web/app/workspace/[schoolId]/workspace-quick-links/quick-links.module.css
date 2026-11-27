@@ -1,0 +1,13 @@
+.pinned { margin:.8rem 0; padding:.7rem; border:1px solid var(--line); border-radius:.65rem; background:var(--paper); }
+.pinned ul,.buttons,.confirm { display:flex;flex-wrap:wrap;align-items:center;gap:.55rem; }
+.pinned ul { list-style:none;padding:0;margin:0; }
+.fields,.confirm { border:0;min-width:0;padding:0;margin:0; }
+.fields { display:grid;gap:.7rem; }
+.fields > button { justify-self:start; }
+.order,.preview { list-style:decimal;padding-inline-start:1.55rem; }
+.order li { border-top:1px solid var(--line);padding:.6rem 0;overflow-wrap:anywhere; }
+.order li strong { display:block;margin-bottom:.35rem; }
+.confirm label { flex-basis:100%; }
+@media(max-width:430px) {
+  .pinned li,.pinned a,.buttons button,.confirm button,.fields > button { width:100%; }
+}

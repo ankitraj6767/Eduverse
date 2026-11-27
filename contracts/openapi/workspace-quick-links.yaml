@@ -1,0 +1,88 @@
+openapi: 3.0.3
+info:
+  title: Eduverse private school workspace pins
+  version: 1.0.0
+  description: >-
+    School-wide ordering of four closed staff route codes, not personal preferences or authorizations.
+    No titles, URLs, identifiers or source records in this API. Default-off workspace_quick_links module.
+    Existing navigation and destination authorization are unchanged.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/workspace-quick-links:
+    parameters: [{$ref: '#/components/parameters/School'}]
+    get:
+      operationId: readEffectiveWorkspaceQuickLinks
+      description: >-
+        Requires workspace_quick_links.read exclusively. Config-only does not see the effective row.
+        Current same-school destination grants/modules are rechecked. Return allowed configured codes
+        in school order; omitted codes yield no count or reason. No destination data is read.
+      responses:
+        '200':
+          description: Currently available configured codes only, possibly empty.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [links]
+                properties: {links: {$ref: '#/components/schemas/Codes'}}
+        '403': {$ref: '#/components/responses/Denied'}
+  /api/v1/schools/{school}/workspace-quick-links/configuration:
+    parameters: [{$ref: '#/components/parameters/School'}]
+    get:
+      operationId: readPrivateWorkspaceQuickLinkConfiguration
+      description: Current workspace_quick_links.configure only. Stored closed-code order, not effective destination access.
+      responses:
+        '200': {$ref: '#/components/responses/Configuration'}
+        '403': {$ref: '#/components/responses/Denied'}
+    put:
+      operationId: configurePrivateWorkspaceQuickLinkOrder
+      description: >-
+        Current workspace_quick_links.configure only. Revision 0 starts with no pins.
+        An exact identical selection is a no-op; a stale revision conflicts even for identical choices.
+        This changes presentation only and does not authorize or modify any destination.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision, links]
+              properties:
+                expectedRevision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740990}
+                links: {$ref: '#/components/schemas/Codes'}
+      responses:
+        '200': {$ref: '#/components/responses/Configuration'}
+        '400': {description: Unsupported, duplicate or oversized codes, fields or revision.}
+        '403': {$ref: '#/components/responses/Denied'}
+        '409': {description: Stale exact school configuration revision. No change.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    School: {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+  headers:
+    NoStore: {schema: {type: string, enum: [no-store]}}
+  responses:
+    Denied: {description: Active school, enabled module and the exact current read or configuration grant required.}
+    Configuration:
+      description: Exact same-school stored closed tool order; no route data or per-user personalization.
+      headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [revision, links]
+            properties:
+              revision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
+              links: {$ref: '#/components/schemas/Codes'}
+  schemas:
+    Codes:
+      type: array
+      minItems: 0
+      maxItems: 4
+      uniqueItems: true
+      items: {type: string, enum: [ACADEMIC_SETUP, CURRICULUM, EXAM_CALENDAR, SCHOOL_CALENDAR]}

@@ -184,3 +184,5 @@ Exact placement provenance opens only from an already-authorized academic roster
 ### Private staff academic terminology
 
 The opt-in module controls a small closed vocabulary for labels on the existing private staff Academics year/class screen. Staff can review the selected terminology under the current school locale and exact revision. English-primary locales may display the chosen terms; other locales retain the existing built-in labels without translation. Choices do not change academic record values or identifiers, form submission fields, authorization, public branding, or other feature wording.
+
+Optional workspace quick links are a school-wide order of four fixed staff destinations, not bookmarks or permissions. The pinned bar uses only currently effective authorized codes and same-school native links; if it is empty, disabled, late-denied or malformed, the existing workspace navigation is unchanged. Settings require a separate configure grant, explicit exact revision review, and acknowledge an unchanged order without a new revision. Settings do not fetch the effective pin list or destination content.
