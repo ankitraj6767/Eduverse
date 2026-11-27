@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+import { filterSchoolModules, moduleOverviewQuery } from '../lib/module-overview-contracts.ts';
+
+const web=fileURLToPath(new URL('../',import.meta.url)), requireExternal=createRequire(import.meta.url);
+const school={id:'96e0be19-f7e2-4bf8-bbb3-0a546a100001',slug:'synthetic-school',displayName:'Synthetic school'};
+const modulePath='/api/v1/schools/'+school.id+'/modules';
+const rows=[{key:'calendar_events',enabled:true,revision:4},{key:'family_notices',enabled:false,revision:0}];
+const noSchool=new Error('Exact school unavailable'), signIn=new Error('Sign-in needed');
+type Query=Record<string,string|string[]|undefined>;
+
+function fixture({granted=true, signedIn=true, status=200, data=rows}: {
+  granted?:boolean;signedIn?:boolean;status?:number;data?:typeof rows;
+}={}) {
+  const calls:string[]=[];
+  const modules=new Map<string,Record<string,unknown>>();
+  const fetchFixture:typeof fetch=async(url,options)=>{
+    assert.ok(url instanceof URL);assert.equal(url.origin,'http://127.0.0.1:8080');
+    assert.equal(options?.method,'GET');assert.equal(options?.cache,'no-store');
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer synthetic-only');
+    calls.push(url.pathname);
+    if(url.pathname==='/api/v1/me/schools')return Response.json([{...school,permissions:granted?['schools.modules.manage']:[]}]);
+    assert.equal(url.pathname,modulePath);assert.equal(url.search,'');
+    return status===200?Response.json(data):new Response(null,{status});
+  };
+  function load(file:string):Record<string,unknown>{
+    const cached=modules.get(file);
+    if(cached)return cached;
+    const compiled=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,ignoreDeprecations:'6.0'}});
+    assert.deepEqual(compiled.diagnostics,[]);
+    const module={exports:{}};modules.set(file,module.exports);
+    const importPath=(name:string):unknown=>{
+      if(name==='server-only')return {};
+      if(name==='next/navigation')return {notFound:()=>{throw noSchool;},redirect:(where:string)=>{assert.equal(where,'/workspace');throw signIn;}};
+      if(name==='next/link')return ({children,href,className}:{children?:ReactNode;href:string;className?:string})=>createElement('a',{href,className},children);
+      if(name.endsWith('.module.css'))return {form:'form'};
+      if(!name.startsWith('.'))return requireExternal(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>signedIn?'synthetic-only':null};
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(compiled.outputText,['require','module','exports','fetch','process'],{filename:file})(
+      importPath,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:'http://127.0.0.1:8080'}});
+    return module.exports;
+  }
+  const route=load(resolve(web,'app/workspace/[schoolId]/modules/overview/page.tsx')) as {
+    default:(args:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
+  };
+  return {calls,async render(query:Query={},schoolId=school.id){
+    return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId}),searchParams:Promise.resolve(query)}));
+  }};
+}
+
+test('filters recorded flags and both display names and keys without evaluating entitlement',()=>{
+  assert.deepEqual(filterSchoolModules(rows,moduleOverviewQuery.parse({q:' Calendar Events ',state:'enabled'})),[rows[0]]);
+  assert.deepEqual(filterSchoolModules(rows,moduleOverviewQuery.parse({q:'family_not',state:'disabled'})),[rows[1]]);
+  assert.deepEqual(filterSchoolModules(rows,{state:'disabled',q:'calendar'}),[]);
+  for(const query of [{q:['calendar','family']},{q:'x'.repeat(65)},{q:'<private>'},{state:'paused'},{school:'other'}])
+    assert.equal(moduleOverviewQuery.safeParse(query).success,false);
+});
+
+test('read-only school overview renders enabled vs disabled and filters without submitting upstream query or mutation',async()=>{
+  const f=fixture();
+  const all=await f.render();
+  assert.match(all,/Calendar Events/);assert.match(all,/Family Notices/);
+  assert.match(all,/Enabled for this school/);assert.match(all,/Disabled for this school/);
+  assert.match(all,/does not give anyone permission to use it/);
+  assert.doesNotMatch(all,/type="checkbox"|expectedRevision|Save module|Bearer synthetic/);
+  const filtered=await f.render({state:'disabled',q:'family_notices'});
+  assert.match(filtered,/Showing 1 of 2/);assert.match(filtered,/Family Notices/);
+  assert.doesNotMatch(filtered,/Calendar Events/);
+  assert.deepEqual(f.calls,['/api/v1/me/schools',modulePath,'/api/v1/me/schools',modulePath]);
+});
+
+test('malformed filters do not read settings or reflect an unsafe search',async()=>{
+  const f=fixture();
+  const html=await f.render({q:'<private>',state:['all','disabled']});
+  assert.match(html,/No module results were requested/);
+  assert.doesNotMatch(html,/&lt;private|Current school module settings/);
+  assert.deepEqual(f.calls,['/api/v1/me/schools']);
+});
+
+test('keeps empty catalog distinct from zero matches, and preserves current scope/role/401/403 denial',async()=>{
+  assert.match(await fixture({data:[]}).render(),/No optional modules/);
+  assert.match(await fixture().render({q:'nonexistent'}),/No module settings match/);
+  const ungranted=fixture({granted:false}), foreign=fixture(), anon=fixture({signedIn:false});
+  await assert.rejects(ungranted.render(),(error)=>error===noSchool);
+  await assert.rejects(foreign.render({},'96e0be19-f7e2-4bf8-bbb3-0a546a100002'),(error)=>error===noSchool);
+  await assert.rejects(anon.render(),(error)=>error===signIn);
+  assert.deepEqual(ungranted.calls,['/api/v1/me/schools']);assert.deepEqual(foreign.calls,['/api/v1/me/schools']);
+  assert.deepEqual(anon.calls,[]);
+  for(const status of [401,403,404])await assert.rejects(fixture({status}).render(),(error)=>error===(status===401?signIn:noSchool));
+});

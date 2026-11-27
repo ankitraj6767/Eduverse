@@ -34,6 +34,7 @@ export default async function SchoolModulesPage({ params }: {params: Promise<{sc
         <span aria-hidden="true">/</span><Link href={'/workspace/' + school.id}>{school.displayName}</Link></nav>
       <h1>School modules</h1>
       <p className="lead">Choose which optional features are available to this school. Access still depends on each member’s permissions.</p>
+      <p><a className="button secondary" href={'/workspace/' + school.id + '/modules/overview'}>Check module settings</a></p>
       {available.length ? <div className="academic-layout">{available.map((item) => (
         <ModuleForm key={item.key} school={school.id} module={item} label={schoolModuleLabel(item.key)} />))}
       </div> : <p>No optional modules are available yet.</p>}
