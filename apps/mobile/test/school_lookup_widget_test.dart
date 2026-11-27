@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/design_system/edu_theme.dart';
 import 'package:eduverse_mobile/features/schools/data/school_providers.dart';
 import 'package:eduverse_mobile/features/schools/data/school_repository.dart';
 import 'package:eduverse_mobile/features/schools/domain/school_brand.dart';
@@ -91,11 +92,36 @@ void main() {
       await tester.pumpAndSettle();
       final second = find.text('Maple Hill School');
       expect(second, findsOneWidget);
-      expect(
-        Theme.of(tester.element(second)).colorScheme.primary,
-        isNot(firstColor),
-      );
+      final secondColor = Theme.of(tester.element(second)).colorScheme.primary;
+      expect(secondColor, isNot(firstColor));
       expect(find.text('Asia/Kolkata'), findsOneWidget);
+
+      final thirdSchool = find.text('Find another school');
+      await tester.ensureVisible(thirdSchool);
+      await tester.tap(thirdSchool);
+      await tester.pumpAndSettle();
+      await search(tester, 'ridge-view');
+      expect(find.text('Maple Hill School'), findsNothing);
+      repository.responses[2].complete(
+        SchoolBrand.fromJson({
+          'slug': 'ridge-view',
+          'displayName': 'रिज व्यू विद्यालय',
+          'brandColor': {'version': 2, 'seed': '#152D88'},
+          'locale': 'hi-IN',
+          'timezone': 'Asia/Kolkata',
+        }),
+      );
+      await tester.pumpAndSettle();
+      final third = find.text('रिज व्यू विद्यालय');
+      expect(third, findsOneWidget);
+      final theme = Theme.of(tester.element(third));
+      expect(
+        theme.colorScheme.primary,
+        EduTheme.build(theme.brightness).colorScheme.primary,
+      );
+      expect(theme.colorScheme.primary, isNot(firstColor));
+      expect(theme.colorScheme.primary, isNot(secondColor));
+      expect(find.text('Browse admission forms'), findsOneWidget);
     },
   );
 

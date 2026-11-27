@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'edu_brand_palette.dart';
+
 abstract final class EduSpace {
   static const xs = 8.0;
   static const s = 12.0;
@@ -12,7 +14,7 @@ abstract final class EduSpace {
 }
 
 abstract final class EduTheme {
-  static const seed = Color(0xff31594d);
+  static const seed = Color(eduDefaultBrandArgb);
 
   static ThemeData build(Brightness brightness, {Color brand = seed}) {
     final scheme = ColorScheme.fromSeed(

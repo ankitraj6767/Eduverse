@@ -1,3 +1,5 @@
+import '../../../design_system/edu_brand_palette.dart';
+
 class SchoolSlug {
   const SchoolSlug._(this.value);
 
@@ -47,15 +49,21 @@ class SchoolBrand {
     }
 
     final slug = SchoolSlug.tryParse(read('slug', 63));
-    final color = read('brandColor', 7);
-    if (slug == null || !_hex.hasMatch(color)) {
-      throw const FormatException('Invalid school identifier or brand color');
+    if (slug == null) {
+      throw const FormatException('Invalid school identifier');
     }
+
+    // Accent color is decorative only. Never substitute identity or reuse the
+    // color of a different school when this client's format is unsupported.
+    final color = json['brandColor'];
+    final argb = color is String && color.length == 7 && _hex.hasMatch(color)
+        ? 0xff000000 | int.parse(color.substring(1), radix: 16)
+        : eduDefaultBrandArgb;
 
     return SchoolBrand(
       slug: slug,
       displayName: read('displayName', 160),
-      brandColor: 0xff000000 | int.parse(color.substring(1), radix: 16),
+      brandColor: argb,
       timezone: read('timezone', 64),
       locale: read('locale', 35),
     );
