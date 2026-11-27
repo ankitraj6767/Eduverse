@@ -139,13 +139,10 @@ class AcademicService {
 
     @Transactional
     StudentPlacement place(String actor,UUID school,UUID year,UUID student,UUID classId) {
-        schools.require(actor,school,"academics.manage");
-        schools.require(actor,school,"students.read");
-        schools.scope(school);
+        placementAuthority(actor,school);
         requireClass(school,year,classId);
-        boolean exists=db.sql("select exists(select 1 from student where school_id=:school and id=:student)")
-            .param("school",school).param("student",student).query(Boolean.class).single();
-        if (!exists) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        PlacementWriterLock.acquire(db,school,student);
+        placementAuthority(actor,school);
         int inserted=db.sql("""
             insert into student_placement(school_id,year_id,student_id,class_id)
             values(:school,:year,:student,:class) on conflict do nothing
@@ -164,6 +161,12 @@ class AcademicService {
                 .param("student",student).param("class",classId).update();
         }
         return new StudentPlacement(student,year,classId);
+    }
+
+    void placementAuthority(String actor,UUID school) {
+        schools.require(actor,school,"academics.manage");
+        schools.require(actor,school,"students.read");
+        schools.scope(school);
     }
 
     @Transactional

@@ -26,3 +26,18 @@ permissions that do not depend on current participation.
 
 This is a decision and verification checklist, not a live policy, data migration,
 scheduled transition, or claim that Scenario B is complete.
+
+## Placement writer ordering
+
+Direct placement and promotion now acquire a common transaction lock for
+one known learner in one school. Both recheck the current school and the
+existing write and read grants after waiting. Promotion then takes its
+existing source-year lock and checks the same grants again. Nested
+placement reuses the common lock in the same transaction. Graduation
+keeps its old shared source-year lock and never needs the new lock.
+
+This orders existing application writes without introducing an enrollment
+state, date, policy, or permission. Other learners and schools retain
+independent locks. No history or existing eligibility rule changes. The
+design assumes the application's PostgreSQL transaction path; it does
+not cover out-of-band writers. The other cutover seams above remain open.

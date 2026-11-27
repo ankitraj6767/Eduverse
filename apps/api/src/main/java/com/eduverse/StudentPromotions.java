@@ -65,11 +65,13 @@ class StudentPromotionService {
 
     @Transactional
     StudentPromotion promote(String actor,UUID school,UUID source,UUID student,PromotionInput body) {
-        schools.require(actor,school,"academics.manage");
-        schools.require(actor,school,"students.read");
-        schools.scope(school);
+        academics.placementAuthority(actor,school);
+        PlacementWriterLock.acquire(db,school,student);
+        academics.placementAuthority(actor,school);
+        // Keep the exact source key shared by V81 graduation. Always take it after the common writer key.
         db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as promotion_lock")
             .param("key","eduverse:promotion:"+school+":"+source+":"+student).query(Integer.class).single();
+        academics.placementAuthority(actor,school);
         var existing=db.sql("""
             select student_id,source_year_id,target_year_id,target_class_id,promoted_at from student_promotion
             where school_id=:school and source_year_id=:source and student_id=:student

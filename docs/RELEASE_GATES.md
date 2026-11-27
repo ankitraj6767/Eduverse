@@ -634,3 +634,15 @@ enable production mobile sign-in. The V97 snapshot passed 583 Flutter tests in o
 worker, including seven new cancellation scenarios, with no fatal
 analysis or formatting issues. Native tests used injected transports;
 the cancellation API was verified separately with the signed V95 fixture.
+
+## Common placement writer lock
+
+V99 passed five new real PostgreSQL race and rollback scenarios and 12
+existing promotion, graduation, rollover, and provenance regressions in
+an isolated run. The separate canonical suite passed 177 tests with no
+failures or skips on PostgreSQL 17.12. Both current writers waited for
+the same school and learner, while a sibling and another school could
+continue. Revoking existing grants during a wait denied the pending
+operation without creating a placement or audit. A forced audit failure
+rolled back the nested placement and released the transaction lock.
+No migration was added. The lock is not an enrollment withdrawal policy.
