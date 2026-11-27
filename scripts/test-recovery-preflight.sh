@@ -62,12 +62,30 @@ run_case() {
     return 1
   fi
 }
+expect_reviewed_handoff() {
+  local status=0
+  : >"$pg/trace"
+  env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp" PG_BINDIR="$pg" bash "$candidate" "$@" >"$tmp/result" 2>&1 || status=$?
+  [[ $status == 90 ]] || { echo "Expected mock mktemp handoff" >&2; return 1; }
+  grep -Fxq -- "Synthetic SQL inventory SHA-256 $reviewed." "$tmp/result"
+  [[ $(wc -l <"$pg/trace") == 8 && $(tail -n 1 "$pg/trace") == UNEXPECTED_WORKSPACE_CREATION ]]
+  if grep -q UNEXPECTED_RUNTIME_OR_ENV "$pg/trace"; then return 1; fi
+}
 exact='Recovery preflight: PostgreSQL 17.12 (7 tools); 41 migrations and 7 fixture inputs; SQL inventory SHA-256'
 run_case 0 "$exact" bash "$candidate" --preflight-only
 grep -Eq 'SQL inventory SHA-256 [0-9a-f]{64}\.$' "$tmp/result"
 grep -Fxq 'Preflight only: no PostgreSQL start, SQL, backup, restore or recovery proof.' "$tmp/result"
 [[ $(wc -l <"$pg/trace") == 7 ]]
 cp "$tmp/result" "$tmp/first"
+reviewed=$(sed -n 's/.*SQL inventory SHA-256 \([a-f0-9]\{64\}\)\.$/\1/p' "$tmp/first")
+[[ $reviewed =~ ^[a-f0-9]{64}$ ]]
+# The sentinel mock never creates a directory or executes any database tool.
+expect_reviewed_handoff
+expect_reviewed_handoff --apply-reviewed-synthetic "$reviewed"
+run_case 1 'reviewed synthetic SQL inventory SHA-256 required' bash "$candidate" --apply-reviewed-synthetic
+[[ ! -s "$pg/trace" ]]
+run_case 1 'reviewed synthetic SQL inventory SHA-256 must be 64 lowercase hex digits' bash "$candidate" --apply-reviewed-synthetic X
+[[ ! -s "$pg/trace" ]]
 cp -a "$repo" "$tmp/another path"
 run_case 0 "$exact" bash "$tmp/another path/scripts/test-recovery.sh" --preflight-only
 cmp "$tmp/first" "$tmp/result"
@@ -90,7 +108,7 @@ cp "$fixture/apply.sql" "$tmp/held"
 rm "$fixture/apply.sql"
 run_case 1 'missing, empty or non-regular synthetic SQL source: apply.sql' bash "$candidate" --preflight-only
 run_case 1 'missing, empty or non-regular synthetic SQL source: apply.sql' bash "$candidate"
-run_case 1 'missing, empty or non-regular synthetic SQL source: apply.sql' bash "$candidate" --apply-reviewed-synthetic
+run_case 1 'missing, empty or non-regular synthetic SQL source: apply.sql' bash "$candidate" --apply-reviewed-synthetic "$reviewed"
 : >"$fixture/apply.sql"
 run_case 1 'missing, empty or non-regular synthetic SQL source: apply.sql' bash "$candidate" --preflight-only
 rm "$fixture/apply.sql"
@@ -115,4 +133,5 @@ if cmp -s "$tmp/first" "$tmp/result"; then
   echo 'SQL content drift did not change inventory hash' >&2
   exit 1
 fi
-echo '15 mock-only recovery preflight cases passed; no PostgreSQL process or rehearsal was started.'
+run_case 1 'reviewed synthetic SQL inventory differs from the current checkout' bash "$candidate" --apply-reviewed-synthetic "$reviewed"
+echo '20 mock-only recovery preflight cases passed; no PostgreSQL process or rehearsal was started.'

@@ -8,16 +8,24 @@ umask 077
 die() { echo "Recovery drill: $*" >&2; exit 1; }
 apply=0
 preflight=0
+reviewed_inventory=
 case "${1-}:$#" in
   :0) ;;
-  --apply-reviewed-synthetic:1) apply=1 ;;
+  --apply-reviewed-synthetic:1) die 'reviewed synthetic SQL inventory SHA-256 required' ;;
+  --apply-reviewed-synthetic:2)
+    [[ $2 =~ ^[0-9a-f]{64}$ ]] || die 'reviewed synthetic SQL inventory SHA-256 must be 64 lowercase hex digits'
+    apply=1
+    reviewed_inventory=$2
+    ;;
   --preflight-only:1) preflight=1 ;;
   --help:1)
     cat <<'USAGE'
-Usage: bash scripts/test-recovery.sh [--preflight-only | --apply-reviewed-synthetic]
+Usage: bash scripts/test-recovery.sh [--preflight-only | --apply-reviewed-synthetic SHA256]
 
 Default: restore a freshly generated synthetic dump and preview one Cedar row.
-The explicit flag applies only that reviewed row to a separate disposable copy.
+The explicit flag needs the independently reviewed SHA-256 from a preflight
+or preview of the exact frozen checkout. It applies only that reviewed row to
+a separate disposable copy. Mismatched inputs are refused before startup.
 Preflight only checks seven locally trusted PostgreSQL tools and the synthetic
 SQL inventory. It does not create a directory, start PostgreSQL, or run SQL.
 Requires matching PostgreSQL 17 patch versions (PG_BINDIR is optional).
@@ -80,17 +88,23 @@ for migration in "${ordered[@]}"; do
   safe_source "$migration"
 done
 [[ ${seen[1]+present} && ${seen[41]+present} ]] || die 'synthetic inventory lacks V1 or V41'
+relative=()
+for source in "${sources[@]}" "${ordered[@]}"; do relative+=("${source#"$repo/"}"); done
+digest=$(cd -- "$repo" && LC_ALL=C sha256sum -- "${relative[@]}" | sha256sum) ||
+  die 'cannot hash exact synthetic SQL inventory'
+inventory=${digest%% *}
+[[ $inventory =~ ^[0-9a-f]{64}$ ]] || die 'invalid synthetic SQL inventory digest'
+if ((apply)) && [[ $reviewed_inventory != "$inventory" ]]; then
+  die 'reviewed synthetic SQL inventory differs from the current checkout'
+fi
 if ((preflight)); then
-  relative=()
-  for source in "${sources[@]}" "${ordered[@]}"; do relative+=("${source#"$repo/"}"); done
-  digest=$(cd -- "$repo" && LC_ALL=C sha256sum -- "${relative[@]}" | sha256sum) ||
-    die 'cannot hash exact synthetic SQL inventory'
   printf 'Recovery preflight: PostgreSQL %s (7 tools); %s migrations and %s fixture inputs; SQL inventory SHA-256 %s.\n' \
-    "$pg_patch" "${#ordered[@]}" "${#sources[@]}" "${digest%% *}"
+    "$pg_patch" "${#ordered[@]}" "${#sources[@]}" "$inventory"
   echo 'Preflight only: no PostgreSQL start, SQL, backup, restore or recovery proof.'
   exit 0
 fi
 
+printf 'Synthetic SQL inventory SHA-256 %s.\n' "$inventory"
 work=$(mktemp -d /tmp/eduverse-recovery.XXXXXXXX)
 mkdir -m 700 -- "$work/socket"
 cd -- "$work"
@@ -158,6 +172,6 @@ if ((apply)); then
   sql drill_current -v expected_guardian=f -v expected_clean=f -v expected_willow=t -v expected_history=t -f "$fixtures/assert.sql"
   echo 'Reviewed repair verified: Cedar history recovered; Willow activity and newer Cedar access denials retained.'
 else
-  echo 'Preview only. Use --apply-reviewed-synthetic for the isolated single-row repair.'
+  echo 'Preview only. After independently reviewing this frozen inventory, use --apply-reviewed-synthetic SHA256 for the isolated single-row repair.'
 fi
 echo "Elapsed local drill: $((SECONDS-elapsed))s. This does not validate production RPO or RTO."
