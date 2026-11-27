@@ -134,6 +134,9 @@ class _ApplicantLookupState extends State<_ApplicantLookup> {
   CancelToken? _request;
   ApplicantStatus? _result;
   _StatusProblem? _problem;
+  ReviewedApplicantCancellation? _cancellation;
+  String? _cancellationNotice;
+  bool _checkingCancellation = false;
 
   Future<void> _check() async {
     if (_request != null) return;
@@ -153,6 +156,8 @@ class _ApplicantLookupState extends State<_ApplicantLookup> {
       _request = request;
       _result = null;
       _problem = null;
+      _cancellation = null;
+      _cancellationNotice = null;
     });
     ApplicantStatus? result;
     _StatusProblem? problem;
@@ -179,10 +184,92 @@ class _ApplicantLookupState extends State<_ApplicantLookup> {
     });
   }
 
+  Future<void> _applicantCancellation({required bool confirm}) async {
+    final open = _result;
+    final reviewed = _cancellation;
+    if (_request != null ||
+        (confirm
+            ? reviewed == null
+            : open?.outcome != ApplicantStatusOutcome.open)) {
+      return;
+    }
+    final session = widget.runtime.session;
+    final account = session.generation;
+    final epoch = session.protectedReadEpoch;
+    final request = CancelToken();
+    bool current() =>
+        mounted &&
+        identical(_request, request) &&
+        !request.isCancelled &&
+        session.phase == SessionPhase.signedIn &&
+        !session.protectedReadsSuspended &&
+        session.generation == account &&
+        session.protectedReadEpoch == epoch;
+    setState(() {
+      _request = request;
+      _checkingCancellation = true;
+      _result = null;
+      _problem = null;
+      _cancellation = null;
+      _cancellationNotice = null;
+    });
+    ReviewedApplicantCancellation? next;
+    String? notice;
+    _StatusProblem? signIn;
+    try {
+      final directory = widget.runtime.directory;
+      if (confirm) {
+        await directory.confirmApplicantCancellation(
+          widget.address,
+          reviewed!,
+          cancel: request,
+        );
+        notice =
+            'Cancellation was accepted. Check current status to verify the recorded outcome.';
+      } else {
+        next = await directory.reviewApplicantCancellation(
+          widget.address,
+          open!,
+          cancel: request,
+        );
+      }
+    } on ApplicantCancellationFailure catch (failure) {
+      if (failure.issue == ApplicantCancellationIssue.signInRequired) {
+        signIn = _StatusProblem.signIn;
+      } else {
+        notice = switch (failure.issue) {
+          ApplicantCancellationIssue.unavailable =>
+            'Cancellation is unavailable for this application. Check current status.',
+          ApplicantCancellationIssue.stale =>
+            'The application has changed. Check current status before reviewing again.',
+          ApplicantCancellationIssue.notSent =>
+            'Cancellation could not be submitted. Check current status before reviewing again.',
+          ApplicantCancellationIssue.unconfirmed =>
+            'Cancellation could not be confirmed. Check current status before taking another action.',
+          ApplicantCancellationIssue.signInRequired => null,
+        };
+      }
+    } catch (_) {
+      notice = confirm
+          ? 'Cancellation could not be confirmed. Check current status before taking another action.'
+          : 'Cancellation could not be reviewed. Check current status.';
+    }
+    if (!current()) return;
+    setState(() {
+      _request = null;
+      _checkingCancellation = false;
+      _cancellation = next;
+      _cancellationNotice = notice;
+      _problem = signIn;
+    });
+  }
+
   @override
   void dispose() {
     _request?.cancel();
     _result = null;
+    _cancellation = null;
+    _cancellationNotice = null;
     super.dispose();
   }
 
@@ -191,6 +278,7 @@ class _ApplicantLookupState extends State<_ApplicantLookup> {
     final result = _result;
     final problem = _problem;
     final pending = _request != null;
+    final inReview = _cancellation != null;
     return _ApplicantFrame(
       back: widget.address.publicPreview,
       onSignOut: widget.runtime.session.signOut,
@@ -199,9 +287,13 @@ class _ApplicantLookupState extends State<_ApplicantLookup> {
           'Check only the application you submitted for this exact form.',
         ),
         if (pending)
-          const CircularProgressIndicator(
-            semanticsLabel: 'Checking application status',
+          CircularProgressIndicator(
+            semanticsLabel: _checkingCancellation
+                ? 'Checking cancellation'
+                : 'Checking application status',
           ),
+        if (_cancellationNotice case final notice?)
+          Semantics(liveRegion: true, child: Text(notice)),
         if (problem != null)
           Semantics(
             liveRegion: true,
@@ -227,14 +319,43 @@ class _ApplicantLookupState extends State<_ApplicantLookup> {
           if (result.outcome == ApplicantStatusOutcome.admitted)
             const Text('Approval is not confirmation of enrollment.'),
         ],
-        FilledButton(
-          onPressed: pending || problem == _StatusProblem.signIn
-              ? null
-              : _check,
-          child: Text(
-            result == null ? 'Check my application' : 'Refresh status',
+        if (result?.outcome == ApplicantStatusOutcome.open)
+          OutlinedButton(
+            onPressed: () => _applicantCancellation(confirm: false),
+            child: const Text('Review application cancellation'),
           ),
-        ),
+        if (inReview) ...[
+          Semantics(
+            header: true,
+            child: Text(
+              'Cancel this application?',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+          ),
+          const Text(
+            'Cancellation is final for this application. The school retains the original submission and its records. This does not withdraw a learner or change enrollment.',
+          ),
+          FilledButton(
+            onPressed: () => _applicantCancellation(confirm: true),
+            child: const Text('Confirm application cancellation'),
+          ),
+          OutlinedButton(
+            onPressed: () => setState(() => _cancellation = null),
+            child: const Text('Back without cancelling'),
+          ),
+        ] else
+          FilledButton(
+            onPressed: pending || problem == _StatusProblem.signIn
+                ? null
+                : _check,
+            child: Text(
+              result != null
+                  ? 'Refresh status'
+                  : _cancellationNotice != null
+                  ? 'Check current status'
+                  : 'Check my application',
+            ),
+          ),
       ],
     );
   }

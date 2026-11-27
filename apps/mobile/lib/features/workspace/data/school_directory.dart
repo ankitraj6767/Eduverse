@@ -13,6 +13,7 @@ part 'curriculum_objectives.dart';
 part 'subject_groups.dart';
 part 'admissions_cases.dart';
 part 'applicant_status.dart';
+part 'applicant_cancellation.dart';
 part 'assigned_classes.dart';
 part 'assigned_timetable.dart';
 part 'assigned_lesson_plan.dart';
@@ -393,6 +394,7 @@ class SchoolDirectory {
   final Object _schoolCalendarAuthority = Object();
   final Object _familyAttendanceAuthority = Object();
   final Object _admissionsAuthority = Object();
+  final Object _applicantStatusAuthority = Object();
   final Object _feeAuthority = Object();
   final Object _familyAuthority = Object();
   final Object _childrenAuthority = Object();

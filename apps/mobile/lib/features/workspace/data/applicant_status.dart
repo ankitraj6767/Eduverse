@@ -35,28 +35,46 @@ enum ApplicantStatusOutcome {
   };
 }
 
+typedef _ApplicantStatusScope = ({
+  Object authority,
+  SchoolSlug slug,
+  PublicFormKey form,
+  int account,
+  int epoch,
+});
+
 class ApplicantStatus {
-  const ApplicantStatus._(this.outcome, this.submittedAt);
+  const ApplicantStatus._(this._scope, this.outcome, this.submittedAt);
+  final _ApplicantStatusScope _scope;
   final ApplicantStatusOutcome outcome;
   final String submittedAt;
 }
 
 extension ApplicantStatusDirectory on SchoolDirectory {
+  _ApplicantStatusScope _applicantStatusScope(ApplicantStatusAddress address) =>
+      (
+        authority: _applicantStatusAuthority,
+        slug: address.slug,
+        form: address.formKey,
+        account: _session.generation,
+        epoch: _session.protectedReadEpoch,
+      );
+
+  String _applicantApplicationPath(ApplicantStatusAddress address) =>
+      '/api/v1/public/schools/${address.slug.value}'
+      '/admission-forms/${address.formKey.value}/my-application';
   Future<ApplicantStatus?> verifiedApplicantStatus(
     ApplicantStatusAddress address, {
     CancelToken? cancel,
   }) async {
-    final generation = _session.generation;
-    final epoch = _session.protectedReadEpoch;
+    final scope = _applicantStatusScope(address);
     bool active() =>
         _session.phase == SessionPhase.signedIn &&
-        _session.generation == generation &&
-        _session.protectedReadEpoch == epoch &&
+        scope == _applicantStatusScope(address) &&
         !_session.protectedReadsSuspended;
     if (!active()) throw _signedOut;
     final status = await _read<ApplicantStatus?>(
-      '/api/v1/public/schools/${address.slug.value}'
-      '/admission-forms/${address.formKey.value}/my-application/verified-status',
+      '${_applicantApplicationPath(address)}/verified-status',
       cancel: cancel,
       retryUnauthorized: false,
       onNotFound: () => null,
@@ -64,7 +82,11 @@ extension ApplicantStatusDirectory on SchoolDirectory {
         if (raw is! Map<String, Object?> || raw.length != 2) throw _invalid;
         final outcome = ApplicantStatusOutcome._parse(raw['outcome']);
         _directoryInstant(raw, 'submittedAt');
-        return ApplicantStatus._(outcome, _field(raw, 'submittedAt', 48));
+        return ApplicantStatus._(
+          scope,
+          outcome,
+          _field(raw, 'submittedAt', 48),
+        );
       },
     );
     if (!active()) throw _signedOut;

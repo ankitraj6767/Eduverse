@@ -621,3 +621,16 @@ audit writes. See the
 [synthetic fixture](../infra/postgres/live-verified-applicant-status.sql).
 This is simulated native-client behavior plus an independent signed API
 check, not proof of physical production sign-in.
+
+## Reviewed applicant cancellation in Flutter
+
+The mobile client rechecks the exact application and reviewed revision
+before sending one cancellation request. Only an exact receipt for the
+next withdrawn revision is accepted. A background lock, account change,
+stale revision, or uncertain response clears the old view and does not
+send a retry. The applicant can explicitly check status again. This
+does not withdraw a learner, change enrollment, erase records, or
+enable production mobile sign-in. The V97 snapshot passed 583 Flutter tests in one
+worker, including seven new cancellation scenarios, with no fatal
+analysis or formatting issues. Native tests used injected transports;
+the cancellation API was verified separately with the signed V95 fixture.
