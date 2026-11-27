@@ -1,0 +1,475 @@
+openapi: 3.0.3
+info:
+  title: Eduverse private dated graduation records
+  version: 1.0.0
+  description: Default-off staff-only historical graduation records for one explicit reviewed placement. This is
+    not a SIS, enrollment, class, or attendance status change, does not prevent a later authorized promotion or
+    placement, and is not a public or credential verification flow. No names, roster, exports, disclosures, or automatic
+    conversion. All grants require students.read; authoring/context additionally requires academics.read.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/graduation/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    get:
+      operationId: readGraduationCapabilities
+      description: No students or records.
+      responses:
+        '200':
+          description: Exact authorized projection or minimal write receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capability'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/students/{student}/graduation/context:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Student'
+    get:
+      operationId: reviewExactGraduationPlacement
+      description: Draft or release authority and an exact currently dated placement with no committed outgoing
+        promotion from this source year. No learner identity or roster. Seal schoolToday and timezone for the exact
+        reviewed draft.
+      responses:
+        '200':
+          description: Exact authorized projection or minimal write receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Context'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+      parameters:
+      - in: query
+        name: academicYearId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: classId
+        required: true
+        schema:
+          type: string
+          format: uuid
+  /api/v1/schools/{school}/students/{student}/graduation:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Student'
+    get:
+      operationId: readCurrentGraduationRecord
+      description: The known learner’s current draft or released historical graduation record; cancelled records
+        require exact record ID.
+      responses:
+        '200':
+          description: Exact authorized projection or minimal write receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Record'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: draftExactGraduationRecord
+      description: Create one dated draft for the exact reviewed, present-day placement. A current draft or released
+        record already in scope conflicts. An outdated reviewed school day or timezone conflicts without recording
+        a different event.
+      responses:
+        '201':
+          description: Exact authorized projection or minimal write receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '409':
+          $ref: '#/components/responses/Conflict'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Draft'
+  /api/v1/schools/{school}/students/{student}/graduation/{record}:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Student'
+    - $ref: '#/components/parameters/Record'
+    get:
+      operationId: readExactGraduationRecord
+      description: One known learner’s exact record, including a terminal cancellation when queried by exact ID.
+      responses:
+        '200':
+          description: Exact authorized projection or minimal write receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Record'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/students/{student}/graduation/{record}/actions:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Student'
+    - $ref: '#/components/parameters/Record'
+    get:
+      operationId: readExactGraduationActions
+      description: Record-read plus an applicable authoring grant. No names. schoolToday and timezone are set only
+        when canRelease=true; seal both with the exact reviewed record.
+      responses:
+        '200':
+          description: Exact authorized projection or minimal write receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Actions'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/students/{student}/graduation/{record}/release:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Student'
+    - $ref: '#/components/parameters/Record'
+    post:
+      operationId: releaseReviewedGraduationRecord
+      description: Distinct current release actor, exact draft revision, current school date inside the exact reviewed
+        source year, and no committed source promotion. Terminal immutable historical record; no enrollment change.
+        Outdated reviewed school day or timezone conflicts with no mutation.
+      responses:
+        '200':
+          description: Exact authorized projection or minimal write receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '409':
+          $ref: '#/components/responses/Conflict'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Release'
+  /api/v1/schools/{school}/students/{student}/graduation/{record}/cancel:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Student'
+    - $ref: '#/components/parameters/Record'
+    post:
+      operationId: cancelOwnOrManagedGraduationDraft
+      description: Before release only. Current draft author with draft rights, or current release authority, may
+        cancel the exact draft revision. Does not rewrite the record, supply reasons, or alter enrollment.
+      responses:
+        '200':
+          description: Exact authorized projection or minimal write receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '409':
+          $ref: '#/components/responses/Conflict'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Revision'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    School:
+      in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Student:
+      in: path
+      name: student
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Record:
+      in: path
+      name: record
+      required: true
+      schema:
+        type: string
+        format: uuid
+  headers:
+    NoStore:
+      schema:
+        type: string
+        enum:
+        - no-store
+  responses:
+    Denied:
+      description: Missing current explicit staff grants, active membership, or enabled module.
+    NotFound:
+      description: No exact authorized record or exact currently dated reviewed placement.
+    Conflict:
+      description: Stale revision, same author, terminal record, committed outgoing promotion, stale reviewed school
+        day/timezone, or current record already exists. No change.
+    Invalid:
+      description: Malformed strict request. No names, reason, arbitrary event date, or additional fields accepted.
+  schemas:
+    Capability:
+      type: object
+      additionalProperties: false
+      required:
+      - canRead
+      - canDraft
+      - canRelease
+      - schoolToday
+      properties:
+        canRead:
+          type: boolean
+        canDraft:
+          type: boolean
+        canRelease:
+          type: boolean
+        schoolToday:
+          type: string
+          format: date
+    Context:
+      type: object
+      additionalProperties: false
+      required:
+      - academicYearId
+      - classId
+      - academicYearLabel
+      - classLabel
+      - section
+      - schoolToday
+      - timezone
+      properties:
+        academicYearId:
+          type: string
+          format: uuid
+        classId:
+          type: string
+          format: uuid
+        academicYearLabel:
+          type: string
+        classLabel:
+          type: string
+        section:
+          type: string
+        schoolToday:
+          type: string
+          format: date
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Exact IANA school timezone, not just offset.
+    Draft:
+      type: object
+      additionalProperties: false
+      required:
+      - academicYearId
+      - classId
+      - expectedSchoolDay
+      - expectedTimezone
+      properties:
+        academicYearId:
+          type: string
+          format: uuid
+        classId:
+          type: string
+          format: uuid
+        expectedSchoolDay:
+          type: string
+          format: date
+        expectedTimezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Exact IANA school timezone, not just offset.
+    Release:
+      type: object
+      additionalProperties: false
+      required:
+      - expectedRevision
+      - expectedSchoolDay
+      - expectedTimezone
+      properties:
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 2
+        expectedSchoolDay:
+          type: string
+          format: date
+        expectedTimezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Exact IANA school timezone, not just offset.
+    Revision:
+      type: object
+      additionalProperties: false
+      required:
+      - expectedRevision
+      properties:
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 2
+    Record:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - academicYearId
+      - classId
+      - academicYearLabel
+      - classLabel
+      - section
+      - draftedOn
+      - releasedOn
+      - state
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        academicYearId:
+          type: string
+          format: uuid
+        classId:
+          type: string
+          format: uuid
+        academicYearLabel:
+          type: string
+        classLabel:
+          type: string
+        section:
+          type: string
+        draftedOn:
+          type: string
+          format: date
+        releasedOn:
+          type: string
+          format: date
+          nullable: true
+        state:
+          type: string
+          enum:
+          - DRAFT
+          - RELEASED
+          - CANCELLED
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 2
+    Receipt:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - state
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum:
+          - DRAFT
+          - RELEASED
+          - CANCELLED
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 2
+    Actions:
+      type: object
+      additionalProperties: false
+      required:
+      - canRelease
+      - canCancel
+      - schoolToday
+      - timezone
+      properties:
+        canRelease:
+          type: boolean
+        canCancel:
+          type: boolean
+        schoolToday:
+          type: string
+          format: date
+          nullable: true
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Exact IANA school timezone, not just offset.
+          nullable: true
