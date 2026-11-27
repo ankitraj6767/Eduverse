@@ -13,6 +13,7 @@ import { createReviewedAttendanceFixture } from './reviewed-attendance-fixture.m
 import { createOperationalChecklistDayFixture } from './operational-checklist-day-fixture.mjs';
 import { createOwnStaffTimeFixture } from './my-staff-time-fixture.mjs';
 import { createGraduationFixture } from './graduation-fixture.mjs';
+import { createDatedLessonPlanFixture } from './dated-lesson-plan-fixture.mjs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createHostelAttendanceFixture } from './hostel-attendance-fixture.mjs';
@@ -35,6 +36,7 @@ const reviewedAttendanceFixture = createReviewedAttendanceFixture();
 const operationalChecklistDayFixture = createOperationalChecklistDayFixture();
 const ownStaffTimeFixture = createOwnStaffTimeFixture();
 const graduationFixture = createGraduationFixture();
+const datedLessonPlanFixture = createDatedLessonPlanFixture();
 const port = 8024;
 const issuer = 'http://127.0.0.1:' + port;
 const origin = 'http://127.0.0.1:3024';
@@ -1478,6 +1480,7 @@ const requestHandler = async (request, response) => {
   }
   if (path.pathname === '/health/my-staff-time') return ownStaffTimeFixture.health(request,read,json);
   if (path.pathname === '/health/graduation') return graduationFixture.health(request,read,json);
+  if (path.pathname === '/health/dated-lesson-plan') return datedLessonPlanFixture.health(request,read,json);
   if (path.pathname === '/health/my-staff-leave') {
     if (request.method === 'GET') return json(200, ownStaffLeaveCalls);
     if (request.method !== 'POST') return json(405, {});
@@ -2425,6 +2428,7 @@ const requestHandler = async (request, response) => {
   if (await checklistAdminFixture.api(path,request,response,read,json)) return;
   if (await curriculumObjectiveFixture.api(path,request,response,read,json)) return;
   if (path.pathname === '/api/v1/me/schools') return json(200, [
+    ...datedLessonPlanFixture.memberSchools,
     ...curriculumObjectiveFixture.memberSchools,
     ...graduationFixture.memberSchools,
     ...ownStaffTimeFixture.memberSchools,
@@ -2974,6 +2978,7 @@ const requestHandler = async (request, response) => {
   if (await operationalChecklistDayFixture.handle({path,request,read,json,school:foreign,accessToken})) return;
   if (await ownStaffTimeFixture.handle({path,request,read,json,accessToken})) return;
   if (await graduationFixture.handle({path,request,read,json,accessToken})) return;
+  if (await datedLessonPlanFixture.handle({path,request,read,json,accessToken})) return;
   const schoolAuditRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/audit-events$/);
   if (schoolAuditRoute) {
     const tenant = schoolAuditRoute[1];

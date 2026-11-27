@@ -1,0 +1,474 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable, Size, TextField;
+
+import 'assigned_classes_test.dart'
+    show firstAssignment, membershipPath, myClassesPath, staffMember;
+import 'assigned_timetable_test.dart'
+    show earlyTerm, firstTable, laterTerm, mathematics, nextTable, termsPath;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _grant = 'lesson_plans.assigned';
+final _member = {
+  ...staffMember,
+  'permissions': [_grant],
+};
+const _day = '2028-02-28';
+final _planPath = '$firstTable/${mathematics['id']}/lesson-plans/$_day';
+final _context = '$_planPath/context';
+const _snapshot = '10274131-70d2-43c0-9c66-384276b91c25';
+const _objective = 'Compare equivalent geometric models.';
+const _activities = ['Draw two equivalent models.', 'Explain one difference.'];
+Map<String, Object?> _review({bool closed = false}) => {
+  'lessonOn': _day,
+  'startsAt': mathematics['startsAt'],
+  'endsAt': mathematics['endsAt'],
+  'timezone': 'Asia/Kolkata',
+  'schoolToday': '2028-03-01',
+  'classLabel': firstAssignment['label'],
+  'subjectLabel': mathematics['subjectLabel'],
+  'closed': closed,
+  'canDraft': false,
+};
+Map<String, Object?> _plan({String? wrap = 'Summarise the comparison.'}) => {
+  'snapshotId': _snapshot,
+  'revision': 3,
+  'lessonOn': _day,
+  'plannedTimezone': 'Asia/Kathmandu',
+  'objective': _objective,
+  'activities': _activities,
+  'wrapUp': wrap,
+};
+
+(int, Object?) _standard(RequestOptions r) => switch (r.path) {
+  membershipPath => (200, [_member]),
+  myClassesPath => (200, [firstAssignment]),
+  termsPath => (200, [earlyTerm, laterTerm]),
+  firstTable || nextTable => (200, [mathematics]),
+  _ when r.path == _context => (200, _review()),
+  _ when r.path == _planPath => (200, _plan()),
+  _ => (404, null),
+};
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(_member);
+  final forbidden = failure(DirectoryFailureKind.forbidden);
+  final invalid = failure(DirectoryFailureKind.invalidResponse);
+  final invalidDate = failure(DirectoryFailureKind.invalidDate);
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn(DirectoryAdapter adapter) async {
+    dio.httpClientAdapter = adapter;
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<(AssignedClass, List<AssignedTimetableTerm>, TimetablePeriod)> basis(
+    SchoolMembership site,
+  ) async {
+    final assigned = (await directory.myClasses(site)).single;
+    final terms = await directory.assignedTimetableTerms(site, assigned);
+    final slot = (await directory.assignedWeeklyTimetable(
+      site,
+      assigned,
+      terms.first,
+    )).single;
+    return (assigned, terms, slot);
+  }
+
+  Future<void> tap(
+    WidgetTester tester,
+    String label, {
+    bool settle = true,
+  }) async {
+    final target = find.text(label).hitTestable();
+    await tester.scrollUntilVisible(
+      target,
+      145,
+      maxScrolls: 100,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(target);
+    if (settle) await tester.pumpAndSettle();
+  }
+
+  Future<void> open(
+    WidgetTester tester,
+    DirectoryAdapter adapter, {
+    bool choose = true,
+  }) async {
+    await signIn(adapter);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    for (final label in [
+      'My classes',
+      'My assigned Grade One',
+      'Weekly timetable',
+      'Early term',
+    ]) {
+      await tap(tester, label);
+    }
+    if (choose) await tap(tester, 'Check own lesson plan');
+  }
+
+  Future<void> dateEntry(
+    WidgetTester tester,
+    String date, {
+    bool settle = true,
+    double step = 120,
+  }) async {
+    final input = find.byType(TextField);
+    await tester.scrollUntilVisible(
+      input.hitTestable(),
+      step,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.enterText(input, date);
+    await tap(tester, 'View the exact dated plan', settle: settle);
+  }
+
+  test(
+    'old closed context is readable under exact original opt-in on all three requests',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _context ? (200, _review(closed: true)) : _standard(r),
+      );
+      await signIn(adapter);
+      final (assigned, terms, slot) = await basis(school);
+      final date = AssignedLessonDate.review(terms.first, slot, _day)!;
+      final view = await directory.assignedLessonPlan(school, assigned, date);
+      expect(view.closed, isTrue);
+      expect(view.schoolTimezone, 'Asia/Kolkata');
+      expect(view.plan!.plannedTimezone, 'Asia/Kathmandu');
+      expect(view.plan!.objective, _objective);
+      expect(view.plan!.activities, _activities);
+      expect(adapter.requests.map((r) => r.path), [
+        myClassesPath,
+        termsPath,
+        firstTable,
+        _context,
+        _planPath,
+        _context,
+      ]);
+      for (final r in adapter.requests.skip(3)) {
+        expect(r.method, 'GET');
+        expect(r.queryParameters, {'originalAssignmentOnly': 'true'});
+        expect(r.data, isNull);
+        expect(r.followRedirects, isFalse);
+        expect(r.headers['Cache-Control'], 'no-store');
+      }
+    },
+  );
+
+  test(
+    'wrong day or term, different authority or epoch and absent assigned grant never call lesson path',
+    () async {
+      final adapter = DirectoryAdapter(_standard);
+      await signIn(adapter);
+      final (assigned, terms, period) = await basis(school);
+      final current = AssignedLessonDate.review(terms.first, period, _day)!;
+      expect(AssignedLessonDate.review(terms.last, period, _day), isNull);
+      expect(
+        AssignedLessonDate.review(terms.first, period, '2028-03-06'),
+        isNull,
+      );
+      expect(
+        AssignedLessonDate.review(terms.first, period, '2028-02-29'),
+        isNull,
+      );
+      expect(AssignedLessonDate.review(terms.first, period, 'Monday'), isNull);
+      expect(
+        AssignedLessonDate.review(terms.first, period, '${_day}T00:00:00Z'),
+        isNull,
+      );
+      expect(
+        AssignedLessonDate.review(terms.first, period, '2028-02-30'),
+        isNull,
+      );
+      final missing = SchoolMembership.fromJson({
+        ...staffMember,
+        'permissions': ['academics.read', 'lesson_plans.read'],
+      });
+      await expectLater(
+        directory.assignedLessonPlan(missing, assigned, current),
+        forbidden,
+      );
+      await expectLater(
+        SchoolDirectory(
+          dio,
+          session,
+        ).assignedLessonPlan(school, assigned, current),
+        forbidden,
+      );
+      session.suspendProtectedReads();
+      await expectLater(
+        directory.assignedLessonPlan(school, assigned, current),
+        forbidden,
+      );
+      expect(
+        adapter.requests.where((r) => r.path.contains('lesson-plans')),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'dual broad role does not fall back after original context denies',
+    () async {
+      final school = SchoolMembership.fromJson({
+        ...staffMember,
+        'permissions': [_grant, 'academics.read', 'lesson_plans.read'],
+      });
+      final adapter = DirectoryAdapter(
+        (r) =>
+            r.path == _context &&
+                r.queryParameters['originalAssignmentOnly'] == 'true'
+            ? (404, null)
+            : _standard(r),
+      );
+      await signIn(adapter);
+      final (assigned, terms, period) = await basis(school);
+      final date = AssignedLessonDate.review(terms.first, period, _day)!;
+      await expectLater(
+        directory.assignedLessonPlan(school, assigned, date),
+        forbidden,
+      );
+      expect(adapter.requests.skip(3).map((r) => r.path), [_context]);
+      expect(adapter.requests.last.queryParameters, {
+        'originalAssignmentOnly': 'true',
+      });
+    },
+  );
+
+  test(
+    'contexts with mismatched weekday/time/labels or bad occurrence stop before plan',
+    () async {
+      await signIn(DirectoryAdapter(_standard));
+      final (assigned, terms, period) = await basis(school);
+      final date = AssignedLessonDate.review(terms.first, period, _day)!;
+      for (final row in [
+        {..._review(), 'lessonOn': '2028-02-29'},
+        {..._review(), 'startsAt': '09:01'},
+        {..._review(), 'subjectLabel': 'Another period'},
+      ]) {
+        final adapter = DirectoryAdapter(
+          (r) => r.path == _context ? (200, row) : _standard(r),
+        );
+        dio.httpClientAdapter = adapter;
+        await expectLater(
+          directory.assignedLessonPlan(school, assigned, date),
+          forbidden,
+        );
+        expect(adapter.requests.map((r) => r.path), [_context]);
+      }
+      final malformed = DirectoryAdapter(
+        (r) => r.path == _context ? (400, null) : _standard(r),
+      );
+      dio.httpClientAdapter = malformed;
+      await expectLater(
+        directory.assignedLessonPlan(school, assigned, date),
+        invalidDate,
+      );
+      expect(malformed.requests.map((r) => r.path), [_context]);
+    },
+  );
+
+  test(
+    'plain exact snapshot decoder rejects identity, markup, links and wrong privacy/date shape',
+    () async {
+      await signIn(DirectoryAdapter(_standard));
+      final (assigned, terms, period) = await basis(school);
+      final date = AssignedLessonDate.review(terms.first, period, _day)!;
+      for (final row in [
+        {..._plan(), 'teacherSubject': 'should never be present'},
+        {..._plan(), 'lessonOn': '2028-02-29'},
+        {..._plan(), 'revision': -1},
+        {..._plan(), 'objective': '<b>heading</b>'},
+        {
+          ..._plan(),
+          'activities': ['Open sample.example'],
+        },
+        {
+          ..._plan(),
+          'activities': ['Call tel:123'],
+        },
+        {..._plan(), 'wrapUp': '\u202e changed'},
+        {..._plan(), 'wrapUp': 'x' * 241},
+        {..._plan(), 'plannedTimezone': 'Malformed zone'},
+        {..._plan(), 'activities': []},
+        {..._plan()}..remove('wrapUp'),
+      ]) {
+        dio.httpClientAdapter = DirectoryAdapter(
+          (r) => r.path == _planPath ? (200, row) : _standard(r),
+        );
+        await expectLater(
+          directory.assignedLessonPlan(school, assigned, date),
+          invalid,
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'existing timetable needs grant and explicit correct school day; historical detail has no actions',
+    (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.45;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.binding.setSurfaceSize(const Size(365, 705));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final adapter = DirectoryAdapter(_standard);
+      await open(tester, adapter);
+      expect(
+        adapter.requests.where((r) => r.path.contains('lesson-plans')),
+        isEmpty,
+      );
+      await dateEntry(tester, '2028-02-29');
+      expect(
+        find.textContaining('date on Monday in this term'),
+        findsOneWidget,
+      );
+      expect(
+        adapter.requests.where((r) => r.path.contains('lesson-plans')),
+        isEmpty,
+      );
+      await dateEntry(tester, _day, step: -120);
+      expect(find.textContaining('Planning record only'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('2. ${_activities.last}').hitTestable(),
+        90,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('2. ${_activities.last}'), findsOneWidget);
+      expect(find.text(_snapshot), findsNothing);
+      expect(find.text('Mark taught'), findsNothing);
+      expect(find.text('Save draft'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'reader without original-assigned grant sees normal timetable only',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == membershipPath ? (200, [staffMember]) : _standard(r),
+      );
+      await open(tester, adapter, choose: false);
+      expect(find.text('Mathematics'), findsOneWidget);
+      expect(find.text('Check own lesson plan'), findsNothing);
+      expect(
+        adapter.requests.where((r) => r.path.contains('lesson-plans')),
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets(
+    'revoked original scope on refresh clears older plan without broad lookup',
+    (tester) async {
+      var revoked = false;
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _context && revoked ? (404, null) : _standard(r),
+      );
+      await open(tester, adapter);
+      await dateEntry(tester, _day);
+      expect(find.text(_objective), findsOneWidget);
+      revoked = true;
+      await tap(tester, 'Refresh exact plan');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text(_objective), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _planPath), hasLength(1));
+      expect(adapter.requests.last.queryParameters, {
+        'originalAssignmentOnly': 'true',
+      });
+    },
+  );
+
+  testWidgets(
+    'lock cancels in-flight exact plan and never restores sensitive text',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _planPath ? pending.future : _standard(r),
+      );
+      await open(tester, adapter);
+      await dateEntry(tester, _day, settle: false);
+      for (var i = 0; i < 25 && adapter.requests.last.path != _planPath; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final old = adapter.requests.last;
+      expect(old.path, _planPath);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(old.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, _plan()));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text(_objective), findsNothing);
+      expect(find.text('View the exact dated plan'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _planPath), hasLength(1));
+    },
+  );
+  test(
+    'missing plan is empty only until final original assignment reproof still succeeds',
+    () async {
+      var denyAfterRead = false;
+      var fetched = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _planPath) {
+          fetched = true;
+          return (404, null);
+        }
+        if (r.path == _context && fetched && denyAfterRead) return (404, null);
+        return _standard(r);
+      });
+      await signIn(adapter);
+      final (assigned, terms, period) = await basis(school);
+      final date = AssignedLessonDate.review(terms.first, period, _day)!;
+      final empty = await directory.assignedLessonPlan(school, assigned, date);
+      expect(empty.plan, isNull);
+      denyAfterRead = true;
+      fetched = false;
+      await expectLater(
+        directory.assignedLessonPlan(school, assigned, date),
+        forbidden,
+      );
+      expect(adapter.requests.last.queryParameters, {
+        'originalAssignmentOnly': 'true',
+      });
+    },
+  );
+}

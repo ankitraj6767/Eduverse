@@ -57,6 +57,7 @@ String _clock(Map<String, Object?> json, String field) {
 
 class TimetablePeriod {
   const TimetablePeriod._(
+    this._term,
     this._entityId,
     this.subjectCode,
     this.subjectLabel,
@@ -67,6 +68,7 @@ class TimetablePeriod {
   );
 
   final String _entityId;
+  final AssignedTimetableTerm _term;
   final String subjectCode;
   final String subjectLabel;
   final int weekday;
@@ -74,7 +76,10 @@ class TimetablePeriod {
   final String endsAt;
   final String? room;
 
-  static TimetablePeriod _parse(Map<String, Object?> json) {
+  static TimetablePeriod _parse(
+    AssignedTimetableTerm term,
+    Map<String, Object?> json,
+  ) {
     _id(json, 'subjectId');
     final code = _field(json, 'subjectCode', 24);
     final day = json['weekday'];
@@ -92,6 +97,7 @@ class TimetablePeriod {
       throw _invalid;
     }
     return TimetablePeriod._(
+      term,
       _id(json),
       code,
       _field(json, 'subjectLabel', 100),
@@ -146,7 +152,7 @@ extension AssignedTimetableDirectory on SchoolDirectory {
     final periods = await _get(
       '$path/terms/${term._entityId}/timetable',
       cancel: cancel,
-      parse: TimetablePeriod._parse,
+      parse: (row) => TimetablePeriod._parse(term, row),
     );
     if (periods.length > 500) throw _invalid;
     final ids = <String>{};

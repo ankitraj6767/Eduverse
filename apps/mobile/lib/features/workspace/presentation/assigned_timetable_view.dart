@@ -17,6 +17,19 @@ extension _AssignedTimetableRoute on _SchoolPickerState {
   ) {
     final runtime = widget.runtime;
     final term = _timetableTerm;
+    final selectedPeriod = _lessonPeriod;
+    if (term != null &&
+        selectedPeriod != null &&
+        school.canReadAssignedLessonPlans) {
+      return _AssignedLessonPlanView(
+        key: _lessonPlanView,
+        school: school,
+        assigned: assigned,
+        term: term,
+        period: selectedPeriod,
+        runtime: runtime,
+      );
+    }
     if (term == null) {
       return _AcademicBrowse<AssignedTimetableTerm>(
         key: ValueKey((
@@ -108,6 +121,11 @@ extension _AssignedTimetableRoute on _SchoolPickerState {
                   '${slot.subjectCode} · ${slot.startsAt} to ${slot.endsAt}',
                 ),
                 if (slot.room != null) Text('Room: ${slot.room}'),
+                if (school.canReadAssignedLessonPlans)
+                  OutlinedButton(
+                    onPressed: () => _selectLessonPeriod(slot),
+                    child: const Text('Check own lesson plan'),
+                  ),
               ],
             ),
           ),

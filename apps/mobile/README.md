@@ -785,3 +785,19 @@ lock. No draft, published history, learner/guardian access, roster, writing,
 cache or offline access is provided. A configured selection does not
 establish class allocation, subject delivery, attendance or learner progress.
 The format checks do not certify that school-authored text has no personal details.
+
+### Exact own dated lesson plan
+
+V83 **Check own lesson plan** is read-only from a selected base period in
+the existing assigned class timetable and requires `lesson_plans.assigned`.
+The whole class timetable does not identify the original teacher. Both the
+exact occurrence context and saved-plan request explicitly require the
+server's original-assignment-only check for the signed-in account, even
+when that account also holds wider school lesson permissions. Cover never
+grants access. The teacher explicitly chooses one real school date in the
+term on the period's weekday. No date, instant, or ownership is inferred
+from a label or the device clock. School wall times, recorded planning
+zone and private plain-text content are shown only for the exact verified
+occurrence. A plan does not confirm teaching or change attendance. No
+write, offline storage, family disclosure, learner roster or lookup by
+typed identifier is added.

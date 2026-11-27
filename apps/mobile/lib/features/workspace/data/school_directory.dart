@@ -12,6 +12,7 @@ part 'curriculum_objectives.dart';
 part 'admissions_cases.dart';
 part 'assigned_classes.dart';
 part 'assigned_timetable.dart';
+part 'assigned_lesson_plan.dart';
 part 'attendance_batch.dart';
 part 'reviewed_attendance.dart';
 part 'attendance_corrections.dart';
@@ -140,6 +141,8 @@ class SchoolMembership {
       permissions.contains('fees.read') || permissions.contains('fees.manage');
   bool get canReadStudents => permissions.contains('students.read');
   bool get canReadAcademics => permissions.contains('academics.read');
+  bool get canReadAssignedLessonPlans =>
+      permissions.contains('lesson_plans.assigned');
   bool get canReadCurriculumObjectives =>
       canReadAcademics && permissions.contains('curriculum_objectives.read');
   bool get canReadRosters => canReadAcademics && canReadStudents;

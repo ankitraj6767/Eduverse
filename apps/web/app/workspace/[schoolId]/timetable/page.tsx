@@ -10,6 +10,9 @@ import { getTeacherSubstitutionCapabilities } from '../../../../lib/teacher-subs
 import { SUBSTITUTIONS_DRAFT, SUBSTITUTIONS_READ, teacherSubstitutionGrants } from '../../../../lib/teacher-substitution-capability-contracts';
 import { staffSubstitutionPath } from '../../../../lib/staff-substitution-contracts';
 import { WEEKDAYS } from '../../../../lib/curriculum-contracts';
+import { key } from '../../../../lib/auth';
+import { canDiscoverLessonPlan, lessonPlanPath } from '../../../../lib/dated-lesson-plan-contracts';
+import { sealLessonSelection } from '../../../../lib/dated-lesson-plan-ticket';
 import { EduverseMark } from '../../../mark';
 import { PeriodForm } from './form';
 
@@ -47,6 +50,12 @@ export default async function TimetablePage({ params, searchParams }: {
       const access=teacherSubstitutionGrants(school.permissions,caps);
       return access.canRead || access.canDraft;
     }).catch(() => false);
+  const lessonPlanLinks = group && term && canDiscoverLessonPlan(school.permissions)
+    ? new Map(await Promise.all(periods.map(async(row) => [row.id, lessonPlanPath(school.id,
+        await sealLessonSelection(key(),token,{kind:'period',period:{
+          school:school.id,year:group.yearId,cls:group.classId,term:term.id,period:row.id,
+          startsOn:term.startsOn,endsOn:term.endsOn,weekday:row.weekday,
+        }}))] as const))) : new Map<string,string>();
   const workspace = '/workspace/' + school.id;
   const base = workspace + '/timetable';
   const selection = (year: string, cls?: string, term?: string) => base + '?' + new URLSearchParams({
@@ -90,12 +99,14 @@ export default async function TimetablePage({ params, searchParams }: {
         <section className="panel" aria-labelledby="weekly-periods"><h2 id="weekly-periods">Periods for {term.label}</h2>
           {!canManage && <p className="hint">Your account can view this timetable but cannot schedule periods.</p>}
           {periods.length ? <div className="table-scroll academic-table" tabIndex={0} role="region" aria-label="Weekly timetable periods">
-            <table><thead><tr><th scope="col">Day</th><th scope="col">Local time</th><th scope="col">Subject</th><th scope="col">Room</th>{canOpenSubstitutions&&<th scope="col">Dated cover</th>}</tr></thead>
+            <table><thead><tr><th scope="col">Day</th><th scope="col">Local time</th><th scope="col">Subject</th><th scope="col">Room</th>{canOpenSubstitutions&&<th scope="col">Dated cover</th>}{lessonPlanLinks.size>0&&<th scope="col">Dated planning</th>}</tr></thead>
               <tbody>{periods.map((row) => <tr key={row.id}><td>{WEEKDAYS[row.weekday - 1]}</td>
                 <td><time dateTime={row.startsAt}>{row.startsAt}</time> to <time dateTime={row.endsAt}>{row.endsAt}</time></td>
                 <td>{row.subjectCode} · {row.subjectLabel}</td><td>{row.room ?? 'Not set'}</td>
                 {canOpenSubstitutions&&<td><a href={staffSubstitutionPath(school.id,{year:group.yearId,cls:group.classId,term:term.id,period:row.id})}
-                  aria-label={'Choose a cover date for '+row.subjectLabel+' at '+row.startsAt}>Choose cover date</a></td>}</tr>)}</tbody></table>
+                  aria-label={'Choose a cover date for '+row.subjectLabel+' at '+row.startsAt}>Choose cover date</a></td>}
+                {lessonPlanLinks.has(row.id)&&<td><a href={lessonPlanLinks.get(row.id)}
+                  aria-label={'Choose a lesson plan date for '+row.subjectLabel+' at '+row.startsAt}>Choose lesson date</a></td>}</tr>)}</tbody></table>
           </div> : <p className="hint">No weekly periods have been scheduled.</p>}
           {periods.length === 500 && <p className="hint">Showing the first 500 periods for this term.</p>}
         </section>

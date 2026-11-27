@@ -11,6 +11,7 @@ part 'academic_browse.dart';
 part 'admissions_view.dart';
 part 'assigned_classes_view.dart';
 part 'assigned_timetable_view.dart';
+part 'assigned_lesson_plan_view.dart';
 part 'attendance_batch_view.dart';
 part 'reviewed_attendance_entry.dart';
 part 'attendance_corrections_view.dart';
@@ -176,6 +177,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   AssignedClass? _assigned;
   bool _showTimetable = false;
   AssignedTimetableTerm? _timetableTerm;
+  TimetablePeriod? _lessonPeriod;
+  final _lessonPlanView = GlobalKey<_AssignedLessonPlanViewState>();
   AdmissionCaseLink? _admission;
   FeePlanLink? _feePlan;
   ExamResultSelection? _examResult;
@@ -264,8 +267,13 @@ class _SchoolPickerState extends State<_SchoolPicker> {
 
   void _openAssignedTimetable() => setState(() => _showTimetable = true);
 
-  void _selectAssignedTerm(AssignedTimetableTerm term) =>
-      setState(() => _timetableTerm = term);
+  void _selectAssignedTerm(AssignedTimetableTerm term) => setState(() {
+    _lessonPeriod = null;
+    _timetableTerm = term;
+  });
+
+  void _selectLessonPeriod(TimetablePeriod period) =>
+      setState(() => _lessonPeriod = period);
 
   void _openInvitation() => setState(() {
     _showInvite = true;
@@ -397,6 +405,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _admission = null;
       } else if (_feePlan != null) {
         _feePlan = null;
+      } else if (_lessonPeriod != null) {
+        if (_lessonPlanView.currentState?._back() ?? false) return;
+        _lessonPeriod = null;
       } else if (_timetableTerm != null) {
         _timetableTerm = null;
       } else if (_showTimetable) {

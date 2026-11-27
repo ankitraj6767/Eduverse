@@ -399,3 +399,18 @@ Independent SQL verified two immutable snapshots, one revision-four pointer
 with no publication, four minimal audit rows and no new learner records.
 See [the synthetic fixture](../infra/postgres/live-curriculum-objectives.sql).
 The configured tuple does not prove teaching allocation or progress.
+
+## Private dated lesson draft integrity
+
+The V83 signed lesson check passed in 1,044 ms with five genuine synthetic
+Keycloak accounts and fresh PostgreSQL 17.12 after 81 migrations. The
+original teacher with the current exact class assignment passed a strict
+read until revoked. A school-wide academic grant did not substitute for
+original assignment when strict mode was requested, and a real cover
+assignment did not grant access. One exact calendar closure blocked edits
+without touching the next weekly occurrence. Owner-only SQL verified three
+immutable snapshots, three matching audits, an unchanged base timetable
+and no attendance or learner writes. The first attempt used a mistaken
+fixture expectation for an actor who was the actual original teacher in
+another school; only the assertion changed. See
+[the synthetic fixture](../infra/postgres/live-lesson-plans.sql).

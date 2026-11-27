@@ -1,0 +1,14 @@
+.picker,.buttons,.confirm { display:flex;flex-wrap:wrap;align-items:end;gap:.7rem; }
+.fields,.confirm { border:0;padding:0;margin:0;min-width:0; }
+.fields { display:grid;align-items:start;gap:.65rem; }
+.fields label,.picker label { display:grid;gap:.25rem;min-width:0; }
+.fields input,.picker input { padding:.5rem;max-width:100%; }
+.fields > button { justify-self:start; }
+.activity { padding:.65rem;border:1px solid var(--line);border-radius:.55rem; }
+.activity label + .buttons { margin-top:.55rem; }
+.confirm label { flex-basis:100%; }
+.text { overflow-wrap:anywhere; }
+.text ol { list-style:decimal;padding-inline-start:1.75rem;line-height:1.55; }
+@media (max-width:430px) {
+  .picker > *, .buttons > *, .confirm button, .fields > button { width:100%; }
+}
