@@ -49,6 +49,7 @@ part 'member_library_reservation_actions.dart';
 part 'member_library_reservations.dart';
 part 'member_transport.dart';
 part 'assigned_transport_routes.dart';
+part 'campus_catalogue.dart';
 part 'member_transport_trips.dart';
 part 'personal_exam_results.dart';
 part 'personal_exams.dart';
@@ -122,6 +123,8 @@ class SchoolMembership {
   final Set<String> permissions;
 
   bool get canRequestStaffLeave => permissions.contains('leave.request');
+  bool get canReadCampusCatalogue =>
+      permissions.contains('campuses.directory.read');
   bool get canReadAssignedTransportRoutes =>
       permissions.contains('transport.routes.assigned') &&
       !permissions.contains('transport.routes.read') &&
@@ -376,6 +379,7 @@ class SchoolDirectory {
   final Object _learningAuthority = Object();
   final Object _transportAuthority = Object();
   final Object _assignedTransportAuthority = Object();
+  final Object _campusCatalogueAuthority = Object();
   final Object _announcementsAuthority = Object();
   final Object _hostelAuthority = Object();
   final Object _conferenceAuthority = Object();

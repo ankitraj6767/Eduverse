@@ -20,6 +20,7 @@ class _SchoolTools extends StatelessWidget {
     required this.learning,
     required this.transport,
     required this.assignedTransportRoutes,
+    required this.campusCatalogue,
     required this.notices,
     required this.hostel,
     required this.conferences,
@@ -60,6 +61,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback learning;
   final VoidCallback transport;
   final VoidCallback assignedTransportRoutes;
+  final VoidCallback campusCatalogue;
   final VoidCallback notices;
   final VoidCallback hostel;
   final VoidCallback conferences;
@@ -387,6 +389,14 @@ class _SchoolTools extends StatelessWidget {
               'Read only the published route plans assigned to your account.',
           allowed: true,
           open: assignedTransportRoutes,
+        ),
+      if (school.canReadCampusCatalogue)
+        _tool(
+          icon: Icons.apartment_outlined,
+          label: 'Campus catalogue',
+          description: 'Read this school’s configured campus records.',
+          allowed: true,
+          open: campusCatalogue,
         ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);

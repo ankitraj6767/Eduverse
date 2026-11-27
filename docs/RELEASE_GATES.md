@@ -857,3 +857,13 @@ review of the entry and revision. The verified web build passed 316 unit
 tests, type checking, an optimized build, and five Chromium checks
 (three directory scenarios and two existing workspace regressions).
 This does not verify production deployment, campus access or assignments.
+
+## Private campus catalogue in Flutter
+
+The read-only school workspace checks current campus read permission and
+module availability before and after loading a page or an exact record.
+An exact refresh retains its latest verified revision and does not
+accept a regression. Account or workspace changes and app lock clear
+the private view. The isolated mobile suite passed 606 tests. This
+does not establish production sign-in, physical-device behavior, campus
+access, or campus assignments.
