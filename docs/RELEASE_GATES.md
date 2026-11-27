@@ -709,3 +709,23 @@ This uses the retained source placement and an open school-local due
 date after promotion. It does not establish active enrollment in the
 old class or prove the full chronological Scenario B, exam/report
 workflow, document review or provider integrations.
+
+## Signed exam and report release for the same admitted learner
+
+V104 reran the unchanged V101, V102 and V103 checks and owner audits in
+one disposable stack before adding a historical source term that covers
+the previously recorded attendance. An assigned teacher entered the
+mark and drafted the report; a separate registrar approved each, and a
+third authorized identity released each. Own and exact linked-guardian
+reads were private and unavailable before the respective releases.
+
+The owner independently checked the pinned exam release, immutable
+report revision and attendance fingerprint against the original
+retained row. The prior 22 audit records and earlier invoice, homework,
+attendance, enrollment and promotion were unchanged; only ten expected
+actions were added. See the [signed test](../apps/web/qa-admission-exam-report-continuity-live/retained-source.test.mjs)
+and [owner audit](../infra/postgres/live-admission-exam-report-continuity.sql).
+This is retrospective synthetic continuity after the recorded promotion.
+It does not prove source-class active enrollment, normal chronological
+completion of Scenario B, PDF delivery, provider checkout or document
+verification. No notification was sent.
