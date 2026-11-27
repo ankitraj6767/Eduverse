@@ -6,12 +6,21 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -59,6 +68,15 @@ class Attendance {
             .body(attendance.batch(SchoolDirectory.subject(jwt),school,year,classId,date,body));
     }
 
+    @PutMapping("/batch/reviewed")
+    ResponseEntity<ReviewedAttendanceReceipt> reviewedBatch(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @PathVariable UUID year,@PathVariable UUID classId,
+            @PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate date,@Valid @RequestBody ReviewedAttendanceInput body) {
+        var save=attendance.reviewedBatch(SchoolDirectory.subject(jwt),school,year,classId,date,body);
+        return ResponseEntity.status(save.replayed()?HttpStatus.OK:HttpStatus.CREATED).cacheControl(CacheControl.noStore())
+            .body(save.receipt());
+    }
+
     @PutMapping("/{student}")
     AttendanceMark mark(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
             @PathVariable UUID classId,@PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate date,
@@ -76,11 +94,17 @@ record AttendanceBatchItem(@NotNull UUID studentId,@NotNull @Pattern(regexp="PRE
                            @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
 record AttendanceBatchInput(@NotNull @Size(min=1,max=50) List<@NotNull @Valid AttendanceBatchItem> marks) {}
 record AttendanceBatchResult(List<AttendanceMark> marks) {}
+record ReviewedAttendanceInput(@NotNull UUID operationId,
+        @NotNull @Size(min=1,max=50) List<@NotNull @Valid AttendanceBatchItem> marks) {}
+record ReviewedAttendanceReceipt(UUID operationId,int appliedCount) {}
+record ReviewedAttendanceSave(ReviewedAttendanceReceipt receipt,boolean replayed) {}
+record StoredAttendanceReceipt(UUID yearId,UUID classId,LocalDate sessionDate,String reviewDigest,int appliedCount) {}
 record AttendanceBatchOptions(boolean requiresApprovalForExisting,boolean closed) {}
 record AttendanceWindow(LocalDate startsOn,LocalDate endsOn,String timezone) {}
 
 @Service
 class AttendanceService {
+    private static final String REVIEWED_MODULE="attendance_reviewed_batches";
     private final JdbcClient db;
     private final SchoolService schools;
 
@@ -135,15 +159,101 @@ class AttendanceService {
     AttendanceBatchResult batch(String actor,UUID school,UUID year,UUID classId,LocalDate date,AttendanceBatchInput body) {
         authorize(actor,school,year,classId,date,true,false);
         verifyDirectEdit(school,year,classId,date,body.marks().stream().anyMatch(item->item.expectedRevision()!=0));
-        var known=new java.util.HashSet<UUID>();
-        if(!body.marks().stream().map(AttendanceBatchItem::studentId).allMatch(known::add))
+        return writeBatch(actor,school,year,classId,date,body.marks(),orderedMarks(body.marks()));
+    }
+
+    @Transactional
+    ReviewedAttendanceSave reviewedBatch(String actor,UUID school,UUID year,UUID classId,LocalDate date,
+            ReviewedAttendanceInput body) {
+        // Keep the legacy attendance/class/calendar/correction ordering, then take only the reviewed
+        // module and this actor+operation lock. The module setter uses its own single module key.
+        authorize(actor,school,year,classId,date,true,false);
+        boolean editsExisting=body.marks().stream().anyMatch(item->item.expectedRevision()!=0);
+        verifyDirectEdit(school,year,classId,date,editsExisting);
+        SchoolModuleService.lock(db,school,REVIEWED_MODULE,true);
+        reproveReviewed(actor,school,year,classId,date);
+        var ordered=orderedMarks(body.marks());
+        var digest=digest(school,year,classId,date,ordered);
+
+        db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as reviewed_batch_lock")
+            .param("key","eduverse:attendance-reviewed:"+school+":"+body.operationId()+":"+actor).query(Integer.class).single();
+        reproveReviewed(actor,school,year,classId,date);
+        verifyRoster(school,year,classId,ordered);
+        db.sql("select set_config('eduverse.attendance_receipt_actor',:actor,true)").param("actor",actor).query(String.class).single();
+
+        var previous=db.sql("""
+            select year_id,class_id,session_date,review_digest,applied_count from reviewed_attendance_receipt
+            where school_id=:school and actor_subject=:actor and operation_id=:operation
+            """).param("school",school).param("actor",actor).param("operation",body.operationId())
+            .query(StoredAttendanceReceipt.class).optional();
+        if(previous.isPresent()){
+            var receipt=previous.get();
+            if(!receipt.yearId().equals(year)||!receipt.classId().equals(classId)||!receipt.sessionDate().equals(date)
+                    ||!receipt.reviewDigest().equals(digest))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"This operation is already bound to a different attendance review");
+            reproveReviewed(actor,school,year,classId,date);
+            verifyRoster(school,year,classId,ordered);
+            return new ReviewedAttendanceSave(new ReviewedAttendanceReceipt(body.operationId(),receipt.appliedCount()),true);
+        }
+
+        writeBatch(actor,school,year,classId,date,body.marks(),ordered);
+        // A mark may have waited for a row or foreign-key lock. Reprove authority after the last
+        // write; any denial also rolls back all the marks and audit rows just written here.
+        reproveReviewed(actor,school,year,classId,date);
+        verifyRoster(school,year,classId,ordered);
+        db.sql("""
+            insert into reviewed_attendance_receipt(school_id,actor_subject,operation_id,year_id,class_id,session_date,review_digest,applied_count)
+            values(:school,:actor,:operation,:year,:class,:date,:digest,:count)
+            """).param("school",school).param("actor",actor).param("operation",body.operationId())
+            .param("year",year).param("class",classId).param("date",date).param("digest",digest).param("count",ordered.size()).update();
+        return new ReviewedAttendanceSave(new ReviewedAttendanceReceipt(body.operationId(),ordered.size()),false);
+    }
+
+    private void reproveReviewed(String actor,UUID school,UUID year,UUID classId,LocalDate date) {
+        if(!canAccess(actor,school,year,classId,true,false)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        validateWindow(school,year,classId,date,true);
+        if(!db.sql("""
+            select coalesce(setting.enabled,catalog.default_enabled)
+            from school_module_catalog catalog left join school_module_setting setting
+                on setting.school_id=:school and setting.module_key=catalog.module_key
+            where catalog.module_key=:module
+            """).param("school",school).param("module",REVIEWED_MODULE).query(Boolean.class).single())
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    }
+
+    private void verifyRoster(UUID school,UUID year,UUID classId,List<AttendanceBatchItem> ordered) {
+        if(db.sql("""
+            select count(*) from student_placement where school_id=:school and year_id=:year and class_id=:class and student_id in (:students)
+            """).param("school",school).param("year",year).param("class",classId)
+            .param("students",ordered.stream().map(AttendanceBatchItem::studentId).toList()).query(Integer.class).single()!=ordered.size())
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    }
+
+    private static String digest(UUID school,UUID year,UUID classId,LocalDate date,List<AttendanceBatchItem> ordered) {
+        var canonical=new StringBuilder("eduverse-attendance-review-v1\n").append(school).append('\n')
+            .append(year).append('\n').append(classId).append('\n').append(date).append('\n');
+        for(var mark:ordered) canonical.append(mark.studentId()).append(':').append(mark.status())
+            .append(':').append(mark.expectedRevision()).append('\n');
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(canonical.toString().getBytes(StandardCharsets.UTF_8)));
+        } catch(NoSuchAlgorithmException impossible) { throw new IllegalStateException("SHA-256 unavailable",impossible); }
+    }
+
+    private static List<AttendanceBatchItem> orderedMarks(List<AttendanceBatchItem> input) {
+        var known=new HashSet<UUID>();
+        if(!input.stream().map(AttendanceBatchItem::studentId).allMatch(known::add))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Each learner may be marked only once per batch");
-        var result=new java.util.HashMap<UUID,AttendanceMark>();
         // A stable write order avoids opposite-order locks across concurrent batches.
-        var ordered=body.marks().stream().sorted(java.util.Comparator.comparing(AttendanceBatchItem::studentId)).toList();
+        return input.stream().sorted(Comparator.comparing(AttendanceBatchItem::studentId)).toList();
+    }
+
+    private AttendanceBatchResult writeBatch(String actor,UUID school,UUID year,UUID classId,LocalDate date,
+            List<AttendanceBatchItem> input,List<AttendanceBatchItem> ordered) {
+        var result=new HashMap<UUID,AttendanceMark>();
         for(var item:ordered) result.put(item.studentId(),applyMark(actor,school,year,classId,date,item.studentId(),
             new AttendanceInput(item.status(),item.expectedRevision())));
-        return new AttendanceBatchResult(body.marks().stream().map(item->result.get(item.studentId())).toList());
+        return new AttendanceBatchResult(input.stream().map(item->result.get(item.studentId())).toList());
     }
 
     private void verifyDirectEdit(UUID school,UUID year,UUID classId,LocalDate date,boolean editsExisting) {

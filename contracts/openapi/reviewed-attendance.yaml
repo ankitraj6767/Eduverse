@@ -1,0 +1,77 @@
+openapi: 3.0.3
+info:
+  title: Eduverse exact reviewed attendance
+  version: 1.0.0
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/attendance/{date}/batch/reviewed:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: date, required: true, schema: {type: string, format: date}}
+    put:
+      operationId: saveReviewedClassAttendanceBatch
+      security: [{bearerAuth: []}]
+      description: >-
+        Opt-in attendance_reviewed_batches school module. Uses the existing attendance manage or exact
+        assigned marking scope and existing school-local review, roster, calendar and correction rules.
+        A client must submit one explicit reviewed batch. A new operation records all selected marks with their
+        existing optimistic revisions and mark audits, or records none. Use a new operation ID for a changed
+        review; after an uncertain response only the same actor submitting the same operation ID and exact
+        review to the original path can receive its historical receipt again. Pure selection reordering is
+        considered the same review. The historical receipt is not a current mark/revision or an approval to
+        reuse the batch; a lost scope, invalid roster or calendar/correction denial still prevents receipt access.
+        There is no automatic retry, background sync, or receipt lookup unrelated to this exact review.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operationId, marks]
+              properties:
+                operationId: {type: string, format: uuid}
+                marks:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items:
+                    type: object
+                    required: [studentId, status, expectedRevision]
+                    properties:
+                      studentId: {type: string, format: uuid}
+                      status: {type: string, enum: [PRESENT, ABSENT, LATE, EXCUSED]}
+                      expectedRevision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740990}
+      responses:
+        '201':
+          description: All marks, audit records and a minimal receipt were recorded atomically.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExactReviewedAttendanceReceipt'}
+        '200':
+          description: Exact reviewed retry. No attendance or audit changes.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExactReviewedAttendanceReceipt'}
+        '400': {description: Invalid review, duplicate learner or date outside the current class attendance window.}
+        '401': {description: Authentication required.}
+        '403': {description: Current exact class marking authority required.}
+        '404': {description: Reviewed batch feature disabled or exact class or roster selection not found.}
+        '409': {description: Selected mark changed or this actor's operation identifies a different review. No changes made.}
+        '422': {description: Existing marks in the review require separate correction approval.}
+        '423': {description: Published school calendar closure blocks this marking date.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    ExactReviewedAttendanceReceipt:
+      type: object
+      additionalProperties: false
+      required: [operationId, appliedCount]
+      properties:
+        operationId: {type: string, format: uuid}
+        appliedCount: {type: integer, minimum: 1, maximum: 50}
