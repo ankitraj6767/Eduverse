@@ -56,6 +56,7 @@ part 'operational_checklists_view.dart';
 part 'teacher_cover_view.dart';
 part 'academic_rollover_preview_view.dart';
 part 'curriculum_objectives_view.dart';
+part 'subject_groups_view.dart';
 part 'student_recognition_view.dart';
 part 'school_invite_form.dart';
 part 'school_operations_view.dart';
@@ -178,6 +179,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   SchoolMembership? _school;
   _WorkspaceArea? _area;
   AcademicYear? _year;
+  SubjectGroupYear? _subjectGroupYear;
+  final _subjectGroups = GlobalKey<_SubjectGroupsViewState>();
   AcademicClass? _course;
   StaffClassAgendaAccess? _classAgenda;
   final _agendaKey = GlobalKey<_StaffClassAgendaViewState>();
@@ -438,6 +441,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _assigned = null;
       } else if (_course != null) {
         _course = null;
+      } else if (_subjectGroupYear != null) {
+        if (_subjectGroups.currentState?._back() ?? false) return;
+        _subjectGroupYear = null;
       } else if (_year != null) {
         _year = null;
       } else if (_area != null) {
@@ -1283,6 +1289,15 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       };
     }
     if (year != null) {
+      final groupYear = _subjectGroupYear;
+      if (groupYear != null) {
+        return _SubjectGroupsView(
+          key: _subjectGroups,
+          school: school,
+          year: groupYear,
+          runtime: runtime,
+        );
+      }
       final canOpenTools =
           school.canReadRosters || school.canReadStaffClassAgenda;
       return _AcademicTerminologyView(
@@ -1292,6 +1307,20 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         content: (labels) => _AcademicBrowse<AcademicClass>(
           key: ValueKey(('classes', school.id, year.id)),
           title: year.label,
+          headerAction: school.canReadSubjectGroups
+              ? Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: OutlinedButton(
+                    onPressed: () => setState(() {
+                      _subjectGroupYear = runtime.directory.subjectGroupYear(
+                        school,
+                        year,
+                      );
+                    }),
+                    child: const Text('View subject groups'),
+                  ),
+                )
+              : null,
           subtitle:
               '${labels.classPlural} and ${labels.sectionPlural.toLowerCase()}',
           empty:

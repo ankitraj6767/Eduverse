@@ -526,3 +526,16 @@ stale review and extra content were denied. Owner SQL confirmed five
 expected owned records, 12 intended scoped audits and unchanged V79
 checklists. See the [synthetic fixture](../infra/postgres/live-staff-followups.sql).
 The list state is not proof of physical work and no reminders are sent.
+
+## Private academic subject groups and frozen retirement
+
+The V91 signed subject group check passed in 762 ms with five genuine
+synthetic Keycloak accounts and fresh PostgreSQL 17.12 after 87 migrations.
+Year and school scopes and the independent academic and group grants held.
+Concurrent exact revisions accepted one writer, and retirement preserved the
+stored order and prevented code reuse in the same school and year. Owner-only
+SQL confirmed two pointers, three ordered immutable versions, eight expected
+scoped audits and unchanged academic, timetable and learner rows. See
+[the synthetic fixture](../infra/postgres/live-subject-groups.sql). These
+groups are configured catalog groupings, not selection, assigned teaching or
+delivered lessons.

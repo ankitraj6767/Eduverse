@@ -190,3 +190,7 @@ Optional workspace quick links are a school-wide order of four fixed staff desti
 An explicitly authorized staff account can review return to the open queue from one known exact helpdesk ticket. The private recovery view reads only current revision and eligibility metadata; it never repeats ticket text or history. A confirmed current revision returns a recoverable claim to the open unassigned queue, preserving member messages and history and normal queue-read permissions. There is no outreach, automatic reassignment, or retry.
 
 My operational follow-ups is an opt-in own-account staff list of fixed task kinds and priorities. Create only after reviewing the current school date and timezone and an explicit allowed due date. Open items can be deliberately marked complete in the list or dismissed at the exact revision; neither status certifies physical work. No people, free text, messages, reminders, or automatic sends/retries are involved. An unconfirmed result prompts a fresh own-list or exact-record read before another action.
+
+### Private same-year subject groups
+
+From a configured Curriculum year, authorized staff can view private group codes and their ordered list of 1–16 existing subjects for that same year. Editing or permanent retirement requires the separate academic and subject-group manage permissions and exact revision review. Retirement preserves the list and prevents the code from being edited or reused in the same year. Groups do not change subject definitions, schedule teaching, assign staff or learners, or affect enrollment.

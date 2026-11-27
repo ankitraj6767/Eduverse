@@ -6,6 +6,7 @@ import { ACADEMICS_MANAGE, ACADEMICS_READ, schoolIdSchema } from '../../../../li
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { subjects, terms } from '../../../../lib/curriculum-api';
 import { EduverseMark } from '../../../mark';
+import { canReadSubjectGroups, subjectGroupPath } from '../../../../lib/subject-group-contracts';
 import { CurriculumForm } from './form';
 
 export const metadata: Metadata = { title: 'Curriculum', robots: { index: false, follow: false } };
@@ -23,6 +24,7 @@ export default async function Curriculum({ params, searchParams }: {
     terms(token, school.id, year.id), subjects(token, school.id, year.id),
   ])) : [[], []];
   const canCreate = school.permissions.includes(ACADEMICS_MANAGE);
+  const canOpenSubjectGroups = year && canReadSubjectGroups(school.permissions);
   const base = '/workspace/' + school.id;
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
@@ -49,6 +51,7 @@ export default async function Curriculum({ params, searchParams }: {
           </section>
           {canCreate && <CurriculumForm key={year.id + ':term'} kind="term" schoolId={school.id} year={year} />}
         </div>
+        {canOpenSubjectGroups && <p><a className="button secondary" href={subjectGroupPath(school.id,year.id)}>Subject groups for this academic year</a></p>}
         <div className="academic-layout attendance-roster">
           <section className="panel" aria-labelledby="subject-list"><h2 id="subject-list">Subjects</h2>
             {yearSubjects.length ? <ul className="academic-list">{yearSubjects.map((subject) => <li key={subject.id}><strong>{subject.label}</strong>

@@ -410,6 +410,7 @@ class _AcademicBrowse<T> extends StatefulWidget {
     required this.signOut,
     required this.row,
     this.refreshLabel,
+    this.headerAction,
     super.key,
   });
 
@@ -420,6 +421,7 @@ class _AcademicBrowse<T> extends StatefulWidget {
   final VoidCallback signOut;
   final Widget Function(BuildContext, T) row;
   final String? refreshLabel;
+  final Widget? headerAction;
 
   @override
   State<_AcademicBrowse<T>> createState() => _AcademicBrowseState<T>();
@@ -469,7 +471,9 @@ class _AcademicBrowseState<T> extends State<_AcademicBrowse<T>> {
       }
       final rows = records!;
       final refreshLabel = widget.refreshLabel;
-      final headerCount = refreshLabel == null ? 1 : 2;
+      final headerAction = widget.headerAction;
+      final actionIndex = refreshLabel == null ? 1 : 2;
+      final headerCount = actionIndex + (headerAction == null ? 0 : 1);
       return _List(
         count: headerCount + (rows.isEmpty ? 1 : rows.length),
         item: (context, i) {
@@ -483,6 +487,7 @@ class _AcademicBrowseState<T> extends State<_AcademicBrowse<T>> {
               ),
             );
           }
+          if (i == actionIndex && headerAction != null) return headerAction;
           if (rows.isEmpty) return Text(widget.empty);
           return widget.row(context, rows[i - headerCount]);
         },
