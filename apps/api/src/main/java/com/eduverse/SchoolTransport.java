@@ -119,8 +119,9 @@ class SchoolTransportService {
     @Transactional
     TransportRouteDetail detail(String actor,UUID school,UUID route) {
         boolean manage=broadAccess(actor,school,false);
+        String initialPermission=manage ? MANAGE : schools.hasPermission(actor,school,READ) ? READ : TransportSupervisorService.SCOPED;
         TransportRoute row;
-        if(!manage&&!schools.hasPermission(actor,school,READ)) {
+        if(initialPermission.equals(TransportSupervisorService.SCOPED)) {
             requireScoped(actor,school);
             row=db.sql("""
                 select r.id,r.code,r.label,r.state,r.revision
@@ -130,8 +131,12 @@ class SchoolTransportService {
                 """).param("school",school).param("route",route).param("actor",actor).query(TransportRoute.class).optional()
                 .orElseThrow(SchoolTransportService::notFound);
         } else row=find(school,route,manage,false);
+        // The route/grant lock can wait behind other work. Prove the same branch
+        // against current membership and role permissions, never a new/broader one.
+        schools.require(actor,school,initialPermission);
         var stops=db.sql("select "+STOP_VIEW+" from transport_stop where school_id=:school and route_id=:route order by position")
             .param("school",school).param("route",route).query(TransportStop.class).list();
+        schools.require(actor,school,initialPermission);
         return new TransportRouteDetail(row,stops);
     }
     @Transactional

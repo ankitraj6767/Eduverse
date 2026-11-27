@@ -780,3 +780,14 @@ changing scope, signing out or locking the app. Existing report details
 and sign-in gates do not depend on it. The canonical Flutter snapshot
 passed 592 tests, the fatal analyzer check and formatting. This is not
 a production sign-in, native-device privacy or deployment verification.
+
+## Rechecking transport route authority
+
+V109 keeps the initially authorized manager, reader, or assigned-route
+branch throughout a detail request. It checks that same authority after
+the row lock and before returning, rather than switching to a broader
+or narrower grant if the staff role changes while waiting. Three
+PostgreSQL races verified revocation, deactivation, and loss of the
+original permission. The canonical suite passed 186 tests on PostgreSQL
+17.12 with 90 migrations. This does not add a mobile supervisor tool,
+campus scope or a new API.
