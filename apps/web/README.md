@@ -194,3 +194,5 @@ My operational follow-ups is an opt-in own-account staff list of fixed task kind
 ### Private same-year subject groups
 
 From a configured Curriculum year, authorized staff can view private group codes and their ordered list of 1–16 existing subjects for that same year. Editing or permanent retirement requires the separate academic and subject-group manage permissions and exact revision review. Retirement preserves the list and prevents the code from being edited or reused in the same year. Groups do not change subject definitions, schedule teaching, assign staff or learners, or affect enrollment.
+
+Released report source review is a private exact-version staff read from the existing report review page. It needs independent report publication and academic management permissions and opens only the currently released version, not a later draft. The view reveals closed exam-source markers and whether attendance was included but not versioned. No learner names, source values, unpublished data, family delivery decision, PDF, or change action is included.

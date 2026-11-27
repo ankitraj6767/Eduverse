@@ -28,6 +28,13 @@ class ReportCardReleases {
         return response(reports.review(SchoolDirectory.subject(jwt),school,year,term,student));
     }
 
+    @GetMapping("/academic-years/{year}/terms/{term}/students/{student}/report-card/source-review")
+    ResponseEntity<ReleasedReportSourceReview> sourceReview(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @PathVariable UUID year,@PathVariable UUID term,@PathVariable UUID student,
+            @RequestParam @Min(1) @Max(9007199254740991L) long version) {
+        return response(reports.sourceReview(SchoolDirectory.subject(jwt),school,year,term,student,version));
+    }
+
     @PutMapping("/academic-years/{year}/terms/{term}/students/{student}/report-card/review")
     ResponseEntity<ReviewedReportCard> change(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
             @PathVariable UUID year,@PathVariable UUID term,@PathVariable UUID student,@Valid @RequestBody ReviewReportCard input) {
@@ -67,6 +74,12 @@ class ReportCardReleases {
 record ReviewReportCard(@NotBlank @Pattern(regexp="APPROVE|RELEASE|WITHDRAW") String action,
                         @NotNull @Min(0) @Max(9007199254740990L) Long expectedReviewRevision,
                         @NotNull @Min(1) @Max(9007199254740991L) Long version) {}
+enum ReportExamSources { NOT_INCLUDED, NO_CAPTURED_REFERENCES, UNAVAILABLE, WITHDRAWN_REFERENCE,
+    NEWER_RELEASED_REFERENCE, CAPTURED_REFERENCES_DELIVERABLE }
+enum ReportAttendanceSources { NOT_INCLUDED, NOT_VERSIONED }
+record ReleasedReportSourceReview(long version,ReportExamSources examSources,ReportAttendanceSources attendanceSources) {}
+record ReleasedReportSourceSections(boolean exams,boolean attendance) {}
+
 record ReportReviewStatus(long reviewRevision,Long approvedVersion,Long releasedVersion) {}
 record ReviewedReportCard(ReportReviewStatus review,ReportCardDraft current) {}
 record FamilyExamMark(String examTitle,String subjectLabel,String status,java.math.BigDecimal points,
@@ -79,6 +92,25 @@ record CardReleaseIdentity(UUID studentId,UUID id,long revision,long releasedVer
 
 @Service
 class ReportCardReleaseService {
+    // Keep the same exact historical mark identity and exam-published basis as approval and family delivery.
+    private static final String PINNED_DELIVERY="""
+        delivery.school_id=m.school_id and delivery.exam_id=m.exam_id and delivery.student_id=m.student_id
+          and delivery.mark_version=selected."markVersion"
+        """;
+    private static final String PUBLISHED_EXAM="e.state='PUBLISHED'";
+    private static final String EXACT_SOURCE_REVIEW="""
+        select card.school_id,card.year_id,card.term_id,card.class_id,card.student_id,
+             revision.snapshot->'sections' as sections,revision.snapshot->'exams' as exam_refs
+        from school_report_card card
+        join school_report_card_review review on review.school_id=card.school_id and review.card_id=card.id
+        join school_report_card_revision revision on revision.school_id=review.school_id and revision.card_id=review.card_id
+            and revision.version=review.released_version
+        join student_placement p on p.school_id=card.school_id and p.year_id=card.year_id
+            and p.class_id=card.class_id and p.student_id=card.student_id
+        join academic_term t on t.school_id=card.school_id and t.year_id=card.year_id and t.id=card.term_id
+        where card.school_id=:school and card.year_id=:year and card.term_id=:term and card.student_id=:student
+            and review.released_version=:version
+        """;
     private final JdbcClient db;
     private final SchoolService schools;
     private final ReportCardDraftService drafts;
@@ -210,6 +242,101 @@ class ReportCardReleaseService {
             content.termLabel(),content.templateLabel(),content.sections(),exams,content.attendance(),content.teacherRemarks(),content.principalRemarks());
     }
 
+    @Transactional(readOnly=true)
+    ReleasedReportSourceReview sourceReview(String actor,UUID school,UUID year,UUID term,UUID student,long version) {
+        schools.scope(school);
+        requireSourceReview(actor,school);
+        var sections=sourceSections(school,year,term,student,version);
+        requireSourceReview(actor,school);
+        ReportExamSources exams=ReportExamSources.NOT_INCLUDED;
+        if(sections.exams()) {
+            // Only exam module settings are needed. Do not lock or read attendance or student content.
+            // No card row or mark locks: one MVCC statement projects pointer + source facts after any module wait.
+            boolean enabled=moduleEnabled(school,"exams");
+            requireSourceReview(actor,school);
+            exams=ReportExamSources.UNAVAILABLE;
+            if(enabled&&canReviewExamSources(actor,school)) {
+                exams=examinePinnedSources(school,year,term,student,version);
+                if(!canReviewExamSources(actor,school)) exams=ReportExamSources.UNAVAILABLE;
+            }
+        }
+        // A withdrawal/replacement or staff revocation while blocked cannot expose the old result.
+        requireSourceReview(actor,school);
+        sourceSections(school,year,term,student,version);
+        requireSourceReview(actor,school);
+        if(sections.exams()&&exams!=ReportExamSources.UNAVAILABLE&&!canReviewExamSources(actor,school))
+            exams=ReportExamSources.UNAVAILABLE;
+        return new ReleasedReportSourceReview(version,exams,
+            sections.attendance()?ReportAttendanceSources.NOT_VERSIONED:ReportAttendanceSources.NOT_INCLUDED);
+    }
+
+    private ReleasedReportSourceSections sourceSections(UUID school,UUID year,UUID term,UUID student,long version) {
+        return sourceKey("""
+            with exact as (
+            """+EXACT_SOURCE_REVIEW+"""
+            ) select coalesce(jsonb_path_exists(sections,'$[*] ? (@.kind == "EXAM_RESULTS")'),false) as exams,
+                coalesce(jsonb_path_exists(sections,'$[*] ? (@.kind == "ATTENDANCE_SUMMARY")'),false) as attendance from exact
+            """,school,year,term,student,version).query(ReleasedReportSourceSections.class).optional()
+            .orElseThrow(ReportCardReleaseService::notFound);
+    }
+
+    private ReportExamSources examinePinnedSources(UUID school,UUID year,UUID term,UUID student,long version) {
+        return sourceKey("""
+            with exact as (
+            """+EXACT_SOURCE_REVIEW+"""
+            ), bounded as (
+                select *,case when jsonb_typeof(exam_refs)='array'
+                    then case when jsonb_array_length(exam_refs)<=100 then exam_refs end end as pins from exact
+            ), selected as (
+                select b.school_id,b.year_id,b.term_id,b.class_id,b.student_id,
+                    case when item->>'examId' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+                        then (item->>'examId')::uuid end as "examId",
+                    case when jsonb_typeof(item->'markVersion')='number' and item->>'markVersion' ~ '^[1-9][0-9]{0,15}$'
+                        then (item->>'markVersion')::bigint end as "markVersion"
+                from bounded b cross join lateral jsonb_array_elements(b.pins) as items(item)
+            ), facts as (
+                select selected."examId",selected."markVersion",delivery.withdrawn_at,
+                    delivery.mark_version is not null and coalesce(
+            """+PUBLISHED_EXAM+"""
+                    ,false) as deliverable,
+                    coalesce(latest.mark_version>selected."markVersion" and latest.withdrawn_at is null,false) as newer
+                from selected
+                left join exam_mark m on m.school_id=selected.school_id and m.exam_id=selected."examId"
+                    and m.student_id=selected.student_id and m.year_id=selected.year_id and m.class_id=selected.class_id
+                left join exam_session e on e.school_id=m.school_id and e.id=m.exam_id
+                    and e.year_id=selected.year_id and e.term_id=selected.term_id and e.class_id=selected.class_id
+                left join exam_mark_delivery delivery on e.id is not null and
+            """+PINNED_DELIVERY+"""
+                left join exam_mark_delivery latest on latest.school_id=m.school_id and latest.exam_id=m.exam_id
+                    and latest.student_id=m.student_id and latest.mark_version=m.released_version
+            )
+            select case
+                when pins is null or exists(select 1 from facts where "examId" is null or "markVersion" is null
+                      or "markVersion">9007199254740991) then 'UNAVAILABLE'
+                when not exists(select 1 from facts) then 'NO_CAPTURED_REFERENCES'
+                when exists(select 1 from facts where withdrawn_at is not null) then 'WITHDRAWN_REFERENCE'
+                when exists(select 1 from facts where not deliverable) then 'UNAVAILABLE'
+                when exists(select 1 from facts where newer) then 'NEWER_RELEASED_REFERENCE'
+                else 'CAPTURED_REFERENCES_DELIVERABLE'
+                end from bounded
+            """,school,year,term,student,version).query(String.class).optional().map(ReportExamSources::valueOf)
+            .orElseThrow(ReportCardReleaseService::notFound);
+    }
+
+    private void requireSourceReview(String actor,UUID school) {
+        schools.require(actor,school,"reports.cards.publish");
+        schools.require(actor,school,"academics.manage");
+    }
+
+    private boolean canReviewExamSources(String actor,UUID school) {
+        return schools.hasPermission(actor,school,"exams.manage")&&schools.hasPermission(actor,school,"exams.marks.publish");
+    }
+
+    private JdbcClient.StatementSpec sourceKey(String sql,UUID school,UUID year,UUID term,UUID student,long version) {
+        return db.sql(sql).param("school",school).param("year",year).param("term",term)
+            .param("student",student).param("version",version);
+    }
+
     private boolean sourcesCurrent(UUID school,UUID card,UUID student,ReportCardDraft draft,boolean lock) {
         var kinds=draft.content().sections().stream().map(ReportTemplateSection::kind).toList();
         if(kinds.contains("ATTENDANCE_SUMMARY")&&!moduleEnabled(school,"attendance")) return false;
@@ -221,9 +348,11 @@ class ReportCardReleaseService {
                 cross join lateral jsonb_to_recordset(revision.snapshot->'exams') as selected("examId" uuid,"markVersion" bigint)
                 join exam_mark m on m.school_id=revision.school_id and m.exam_id=selected."examId"
                     and m.student_id=:student
-                join exam_mark_delivery delivery on delivery.school_id=m.school_id and delivery.exam_id=m.exam_id
-                    and delivery.student_id=m.student_id and delivery.mark_version=selected."markVersion" and delivery.withdrawn_at is null
-                join exam_session e on e.school_id=m.school_id and e.id=m.exam_id and e.state='PUBLISHED'
+                join exam_mark_delivery delivery on
+            """+PINNED_DELIVERY+"""
+                    and delivery.withdrawn_at is null
+                join exam_session e on e.school_id=m.school_id and e.id=m.exam_id and
+            """+PUBLISHED_EXAM+"\n"+"""
                 where revision.school_id=:school and revision.card_id=:card and revision.version=:version
                     and (not :requireLatest or m.released_version=selected."markVersion")
                 order by m.exam_id

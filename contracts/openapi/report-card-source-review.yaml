@@ -1,0 +1,63 @@
+openapi: 3.0.3
+info:
+  title: Eduverse private released report card source review
+  version: 1.0.0
+  description: >-
+    Read-only staff review of referenced released exam marks in one already-known exact report card version.
+    No marks, exams, students, families, attendance rows, draft content, outgoing delivery or exports are projected.
+    Not full-term coverage/currentness, not a family delivery decision, and does not recalculate, withdraw, or replace a card.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/terms/{term}/students/{student}/report-card/source-review:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: term, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+      - {in: query, name: version, required: true, schema: {type: integer, format: int64, minimum: 1, maximum: 9007199254740991}}
+    get:
+      operationId: reviewReleasedReportCardSources
+      description: >-
+        Current exact staff authority requires reports.cards.publish and academics.manage. An included exam
+        section is only examined with enabled exams and current exams.manage plus exams.marks.publish.
+        If the selected mark has newer draft changes, this does not count as a newer released mark.
+        Review is for the already released requested version, never a later draft or historical release.
+      responses:
+        '200':
+          description: Closed source markers and the requested released report revision only.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [version, examSources, attendanceSources]
+                properties:
+                  version: {type: integer, format: int64, minimum: 1, maximum: 9007199254740991}
+                  examSources: {$ref: '#/components/schemas/ExamSources'}
+                  attendanceSources: {$ref: '#/components/schemas/AttendanceSources'}
+        '400': {description: Missing or invalid reviewed version and exact path.}
+        '401': {description: Authentication required.}
+        '403': {description: Current exact school staff report publication and academic management grants required.}
+        '404': {description: Requested exact currently released card version not available; no reason inferred.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    ExamSources:
+      type: string
+      enum: [NOT_INCLUDED, NO_CAPTURED_REFERENCES, UNAVAILABLE, WITHDRAWN_REFERENCE, NEWER_RELEASED_REFERENCE, CAPTURED_REFERENCES_DELIVERABLE]
+      description: >-
+        NOT_INCLUDED means the released card lacks an exam section. UNAVAILABLE means source review is
+        not available or exact delivery cannot be verified. NO_CAPTURED_REFERENCES applies only to an included
+        and authorized section with an empty captured list; does not assert that the term has no exams.
+        WITHDRAWN_REFERENCE means an exact captured mark was explicitly withdrawn; where a valid captured
+        list contains both a withdrawn reference and another unavailable one, withdrawal is shown.
+        NEWER_RELEASED_REFERENCE means the captured references remain deliverable and at least one has a newer
+        currently released mark. CAPTURED_REFERENCES_DELIVERABLE does not imply a card or full term is current.
+    AttendanceSources:
+      type: string
+      enum: [NOT_INCLUDED, NOT_VERSIONED]
+      description: >-
+        NOT_VERSIONED means the included released section predates source revisions. No attendance rows,
+        availability or freshness are examined; the marker does not change when live attendance changes.

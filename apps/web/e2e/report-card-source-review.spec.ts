@@ -1,0 +1,66 @@
+import {expect as standardExpect,test,type APIRequestContext,type Page} from '@playwright/test';
+const expect=standardExpect.configure({timeout:20_000});
+test.describe.configure({timeout:120_000,mode:'serial'});
+const id=(n:number)=>'f92a0000-0000-4000-8000-'+String(n).padStart(12,'0');
+const root='/workspace/'+id(1)+'/report-cards/'+id(2)+'/'+id(3)+'/'+id(4)+'/review';
+const fixture='http://127.0.0.1:8024/health/report-card-source-review';
+const set=(request:APIRequestContext,data:object)=>request.post(fixture,{data});
+const events=async(request:APIRequestContext)=>(await(await request.get(fixture)).json()).events;
+async function login(page:Page){
+  await page.goto('/workspace');
+  await page.getByRole('button',{name:'Continue to school sign-in'}).click();
+  await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
+}
+
+test('current released version, never later draft or family values, drives closed exam and attendance markers',async({page,request})=>{
+  await set(request,{mode:'newer',reset:true});await login(page);
+  try{
+    await page.setViewportSize({width:360,height:780});
+    await page.goto(root);
+    await expect(page.getByRole('heading',{name:'Draft version 4',exact:true})).toBeVisible();
+    expect(await events(request)).toEqual([{resource:'review'}]);
+    await page.getByRole('link',{name:'Review sources for released version 2',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'Released version 2',exact:true})).toBeVisible();
+    await expect(page.getByText('A newer released source exists',{exact:true})).toBeVisible();
+    await expect(page.getByText('Not versioned',{exact:true})).toBeVisible();
+    await expect(page.getByText('DO NOT REPEAT SYNTHETIC LEARNER')).toHaveCount(0);
+    await expect(page.getByText('DO NOT REPEAT DRAFT EXAM')).toHaveCount(0);
+    await expect(page.getByText('76 out of 100')).toHaveCount(0);
+    await expect(page.getByRole('button',{name:/Publish|Withdraw|Download|Release/})).toHaveCount(0);
+    expect(await events(request)).toEqual([{resource:'review'},{resource:'sources',version:'2'}]);
+    await set(request,{mode:'withdrawn'});
+    expect((await page.reload())?.headers()['cache-control']).toContain('no-store');
+    await expect(page.getByText('A captured reference was withdrawn',{exact:true})).toBeVisible();
+    await set(request,{mode:'unavailable'});
+    await page.reload();
+    await expect(page.getByText('Source review unavailable',{exact:true})).toBeVisible();
+    await expect(page.getByText('Not versioned',{exact:true})).toBeVisible();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(360);
+  }finally{await set(request,{mode:'off',reset:true});}
+});
+
+test('old released pointer and independent missing grants fail closed, with no action for unreleased report',async({page,request})=>{
+  await set(request,{mode:'newer',reset:true});await login(page);
+  try{
+    await page.goto(root);
+    await page.getByRole('link',{name:'Review sources for released version 2',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'Released version 2',exact:true})).toBeVisible();
+    const exact=page.url();
+    await set(request,{advance:true});
+    expect((await page.goto(exact))?.status()).toBe(404);
+    expect((await events(request)).at(-1)).toEqual({resource:'sources',version:'2'});
+    await page.goto(root);
+    await expect(page.getByRole('link',{name:'Review sources for released version 3',exact:true})).toBeVisible();
+    for(const mode of ['academic-read-only','draft-only']){
+      const before=(await events(request)).filter((entry:{resource:string})=>entry.resource==='sources').length;
+      await set(request,{mode});
+      expect((await page.goto(exact))?.status()).toBe(404);
+      expect((await events(request)).filter((entry:{resource:string})=>entry.resource==='sources').length).toBe(before);
+      await page.goto(root);
+      await expect(page.getByRole('link',{name:/Review sources for released version/})).toHaveCount(0);
+    }
+    await set(request,{mode:'no-release'});
+    await page.goto(root);
+    await expect(page.getByRole('link',{name:/Review sources for released version/})).toHaveCount(0);
+  }finally{await set(request,{mode:'off',reset:true});}
+});

@@ -2,6 +2,9 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../../../../lib/academic-view';
+import { key } from '../../../../../../../../lib/auth';
+import { canReviewReleasedReportSources, releasedReportReviewPath } from '../../../../../../../../lib/report-card-source-review-contracts';
+import { sealReportSourceReview } from '../../../../../../../../lib/report-card-source-review-ticket';
 import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftUrl, reportCardScopeSchema } from '../../../../../../../../lib/report-card-draft-contracts';
 import { reviewedReport } from '../../../../../../../../lib/report-card-review-api';
 import { REPORT_CARD_PUBLISH, REPORT_CARD_REVIEW_READ } from '../../../../../../../../lib/report-card-review-contracts';
@@ -27,6 +30,11 @@ export default async function ReportCardReview({ params }: {
   const canDraft = school.permissions.includes(REPORT_CARD_DRAFT);
   const canPublish = school.permissions.includes(REPORT_CARD_PUBLISH);
   const schedulingEnabled = canPublish && await reportScheduleAvailable(token, scope.data).catch(() => false);
+  const releasedVersion = review.releasedVersion;
+  const sourceReviewLink = releasedVersion !== null && canReviewReleasedReportSources(school.permissions)
+    ? await sealReportSourceReview(key(),token,{...scope.data,version:releasedVersion})
+      .then((selection)=>releasedReportReviewPath(scope.data,selection)).catch(()=>null)
+    : null;
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Review report card">
     <p className="lead">Review the latest immutable draft and its approval and release status.</p>
@@ -42,6 +50,7 @@ export default async function ReportCardReview({ params }: {
           <dt>Released</dt><dd>{review.releasedVersion === null ? 'None' : 'Version ' + review.releasedVersion}</dd>
         </dl>
         {review.releasedVersion !== null && review.releasedVersion !== current.version && <p className="hint">Version {review.releasedVersion} remains released. The newer draft is not yet shared.</p>}
+        {sourceReviewLink && <p><a className="button secondary" href={sourceReviewLink}>Review sources for released version {releasedVersion}</a></p>}
       </section>
       <ReportDraftSnapshot draft={current} />
       <ReportReviewForm scope={scope.data} report={report} canApprove={school.permissions.includes(REPORT_CARD_APPROVE)}

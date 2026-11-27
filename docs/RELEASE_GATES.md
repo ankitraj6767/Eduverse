@@ -539,3 +539,16 @@ scoped audits and unchanged academic, timetable and learner rows. See
 [the synthetic fixture](../infra/postgres/live-subject-groups.sql). These
 groups are configured catalog groupings, not selection, assigned teaching or
 delivered lessons.
+
+## Exact already-released report-card source review
+
+The V92 signed source review passed in 1,258 ms with five genuine synthetic
+Keycloak accounts and fresh PostgreSQL 17.12 after 87 migrations. Only the
+exact current release was eligible. A newer mark draft did not count, a
+newer release did not replace the historical report JSON or rendered PDF,
+and a withdrawn exact pinned delivery was distinguished from generic
+unavailability. Attendance remained a marker only, with no row access.
+Owner SQL verified unchanged source data and only four intentional module
+audits. See the
+[synthetic fixture](../infra/postgres/live-report-card-source-review.sql).
+This does not certify whole-card freshness or modify family or PDF access.
