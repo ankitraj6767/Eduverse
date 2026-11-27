@@ -1,0 +1,686 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private staff leave
+  version: 0.1.0
+  description: Default-off in-app staff leave. Settings, self-request and review require separate
+    school permissions. The API accepts dates and categories, but no reason text, payroll, medical
+    notes, attachments or delivery. Staff cannot open a request for someone else or review their
+    own. Existing pending or approved windows cannot overlap for the same staff member; withdrawal
+    and rejection release the pending window. No public records or raw actor identifiers.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/staff-leave/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readStaffLeaveCapabilities
+      summary: Read only independent privileges and the current school-local day
+      description: Requires one effective leave request, review or category-management grant. No
+        category, leave or identity records are returned.
+      responses:
+        '200':
+          description: Authorized no-store capability values
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffLeaveCapability'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/schools/{school}/staff-leave/categories:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: listManagedLeaveCategories
+      summary: Read enabled/disabled category settings with the configuration grant
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/StaffLeaveCategory'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createStaffLeaveCategory
+      summary: Create an enabled school-local category with immutable canonical code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewStaffLeaveCategory'
+      responses:
+        '201':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffLeaveCategory'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/staff-leave/categories/{category}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    put:
+      operationId: saveStaffLeaveCategory
+      summary: Change label and enabled state at the expected revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EditStaffLeaveCategory'
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffLeaveCategory'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/my-staff-leave/categories:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: listRequestableLeaveCategories
+      summary: Read enabled categories with the self-request grant
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/AvailableStaffLeaveCategory'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/my-staff-leave/requests:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: listOwnStaffLeave
+      summary: "List only the authenticated staff member\u2019s own requests"
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/PrivateStaffLeave'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: requestOwnStaffLeave
+      summary: "Request a prospective inclusive 1\u201330-day school calendar window, or replay the\
+        \ exact operation"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewStaffLeave'
+      responses:
+        '201':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateStaffLeave'
+        '200':
+          description: Existing request for the same exact staff, operation and dates/category.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateStaffLeave'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/my-staff-leave/requests/{leave}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/leave'
+    get:
+      operationId: readOwnStaffLeave
+      summary: Read one exact own request
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateStaffLeave'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/my-staff-leave/requests/{leave}/withdrawal:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/leave'
+    put:
+      operationId: withdrawOwnStaffLeave
+      summary: Withdraw only the exact own pending revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StaffLeaveRevision'
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateStaffLeave'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/staff-leave/review:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: listStaffLeaveReviewQueue
+      summary: "List only other staff members\u2019 pending requests for review"
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/ReviewStaffLeave'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/staff-leave/review/{leave}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/leave'
+    get:
+      operationId: readStaffLeaveForReview
+      summary: "Read another staff member\u2019s exact request with the review grant"
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewStaffLeave'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/staff-leave/review/{leave}/decision:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/leave'
+    put:
+      operationId: reviewStaffLeave
+      summary: "Approve or reject another staff member\u2019s exact pending revision"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StaffLeaveDecisionInput'
+      responses:
+        '200':
+          description: Authorized no-store response
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewStaffLeave'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    school:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    leave:
+      name: leave
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    category:
+      name: category
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 30
+    after:
+      name: after
+      in: query
+      schema:
+        type: string
+        format: uuid
+      description: Exclusive UUID cursor on this same collection.
+  schemas:
+    StaffLeaveCapability:
+      type: object
+      additionalProperties: false
+      required:
+      - canRequest
+      - canReview
+      - canConfigure
+      - schoolToday
+      properties:
+        canRequest:
+          type: boolean
+        canReview:
+          type: boolean
+        canConfigure:
+          type: boolean
+        schoolToday:
+          type: string
+          format: date
+    StaffLeaveCategory:
+      type: object
+      required:
+      - id
+      - code
+      - label
+      - enabled
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          pattern: ^[A-Z0-9][A-Z0-9_-]{0,31}$
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        enabled:
+          type: boolean
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740991
+      additionalProperties: false
+    AvailableStaffLeaveCategory:
+      type: object
+      required:
+      - id
+      - code
+      - label
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          pattern: ^[A-Z0-9][A-Z0-9_-]{0,31}$
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+      additionalProperties: false
+    NewStaffLeaveCategory:
+      type: object
+      required:
+      - code
+      - label
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 32
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+    EditStaffLeaveCategory:
+      type: object
+      required:
+      - label
+      - enabled
+      - expectedRevision
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        enabled:
+          type: boolean
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740990
+    PrivateStaffLeave:
+      type: object
+      required:
+      - id
+      - categoryId
+      - categoryLabel
+      - startsOn
+      - endsOn
+      - state
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        categoryId:
+          type: string
+          format: uuid
+        categoryLabel:
+          type: string
+          minLength: 1
+          maxLength: 120
+        startsOn:
+          type: string
+          format: date
+        endsOn:
+          type: string
+          format: date
+        state:
+          type: string
+          enum:
+          - PENDING
+          - APPROVED
+          - REJECTED
+          - WITHDRAWN
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740991
+      additionalProperties: false
+    ReviewStaffLeave:
+      type: object
+      required:
+      - id
+      - categoryId
+      - categoryLabel
+      - startsOn
+      - endsOn
+      - state
+      - revision
+      - staffLabel
+      properties:
+        id:
+          type: string
+          format: uuid
+        categoryId:
+          type: string
+          format: uuid
+        categoryLabel:
+          type: string
+          minLength: 1
+          maxLength: 120
+        startsOn:
+          type: string
+          format: date
+        endsOn:
+          type: string
+          format: date
+        state:
+          type: string
+          enum:
+          - PENDING
+          - APPROVED
+          - REJECTED
+          - WITHDRAWN
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740991
+        staffLabel:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Safe display name captured from verified identity or a neutral fallback; no
+            email or actor ID.
+      additionalProperties: false
+    NewStaffLeave:
+      type: object
+      required:
+      - categoryId
+      - startsOn
+      - endsOn
+      - operationId
+      properties:
+        categoryId:
+          type: string
+          format: uuid
+        startsOn:
+          type: string
+          format: date
+          description: School-local date, no earlier than the current day for a new request.
+        endsOn:
+          type: string
+          format: date
+          description: "Inclusive school-local date; total interval must be 1\u201330 calendar days."
+        operationId:
+          type: string
+          format: uuid
+          description: Required idempotency key scoped to exact school and authenticated requester.
+    StaffLeaveRevision:
+      type: object
+      required:
+      - expectedRevision
+      properties:
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740990
+    StaffLeaveDecisionInput:
+      type: object
+      required:
+      - decision
+      - expectedRevision
+      properties:
+        decision:
+          type: string
+          enum:
+          - APPROVE
+          - REJECT
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740990
+  responses:
+    Invalid:
+      description: Invalid canonical category or date-only range, revision, or input.
+    Unauthenticated:
+      description: Missing or invalid authentication.
+    Forbidden:
+      description: Module disabled, role missing, school or membership inactive, or self-review attempted.
+    NotFound:
+      description: Exact category or request not visible in this school and caller scope.
+    Conflict:
+      description: Duplicate category, overlapping active window, changed idempotency payload, stale
+        revision or unavailable transition.

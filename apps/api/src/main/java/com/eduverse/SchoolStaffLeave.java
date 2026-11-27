@@ -1,0 +1,330 @@
+package com.eduverse;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api/v1/schools/{school}")
+class SchoolStaffLeave {
+    private static final String CONFIG="/staff-leave/categories";
+    private static final String OWN="/my-staff-leave/requests";
+    private static final String REVIEW="/staff-leave/review";
+    private final StaffLeaveService service;
+    SchoolStaffLeave(StaffLeaveService service) { this.service=service; }
+
+    @GetMapping("/staff-leave/capabilities")
+    ResponseEntity<StaffLeaveCapability> capabilities(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school) {
+        return ok(service.capabilities(SchoolDirectory.subject(jwt),school));
+    }
+
+    @GetMapping(CONFIG)
+    ResponseEntity<List<StaffLeaveCategory>> managedCategories(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
+        return ok(service.managedCategories(SchoolDirectory.subject(jwt),school,limit,after));
+    }
+    @PostMapping(CONFIG)
+    ResponseEntity<StaffLeaveCategory> addCategory(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @Valid @RequestBody NewStaffLeaveCategory input) {
+        return reply(HttpStatus.CREATED,service.addCategory(SchoolDirectory.subject(jwt),school,input));
+    }
+    @PutMapping(CONFIG+"/{category}")
+    ResponseEntity<StaffLeaveCategory> saveCategory(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID category,@Valid @RequestBody EditStaffLeaveCategory input) {
+        return ok(service.saveCategory(SchoolDirectory.subject(jwt),school,category,input));
+    }
+    @GetMapping("/my-staff-leave/categories")
+    ResponseEntity<List<AvailableStaffLeaveCategory>> categories(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
+        return ok(service.categories(SchoolDirectory.subject(jwt),school,limit,after));
+    }
+    @GetMapping(OWN)
+    ResponseEntity<List<PrivateStaffLeave>> mine(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
+        return ok(service.mine(SchoolDirectory.subject(jwt),school,limit,after));
+    }
+    @PostMapping(OWN)
+    ResponseEntity<PrivateStaffLeave> request(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @Valid @RequestBody NewStaffLeave input) {
+        String actor=SchoolDirectory.subject(jwt);
+        var result=service.request(actor,school,input,jwt.getClaims().get("name"));
+        return reply(result.created()?HttpStatus.CREATED:HttpStatus.OK,result.leave());
+    }
+    @GetMapping(OWN+"/{leave}")
+    ResponseEntity<PrivateStaffLeave> own(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID leave) {
+        return ok(service.own(SchoolDirectory.subject(jwt),school,leave));
+    }
+    @PutMapping(OWN+"/{leave}/withdrawal")
+    ResponseEntity<PrivateStaffLeave> withdraw(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID leave,
+        @Valid @RequestBody StaffLeaveRevision input) {
+        return ok(service.withdraw(SchoolDirectory.subject(jwt),school,leave,input.expectedRevision()));
+    }
+    @GetMapping(REVIEW)
+    ResponseEntity<List<ReviewStaffLeave>> queue(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
+        return ok(service.queue(SchoolDirectory.subject(jwt),school,limit,after));
+    }
+    @GetMapping(REVIEW+"/{leave}")
+    ResponseEntity<ReviewStaffLeave> reviewItem(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID leave) {
+        return ok(service.reviewItem(SchoolDirectory.subject(jwt),school,leave));
+    }
+    @PutMapping(REVIEW+"/{leave}/decision")
+    ResponseEntity<ReviewStaffLeave> decision(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID leave,
+        @Valid @RequestBody StaffLeaveDecisionInput input) {
+        return ok(service.decision(SchoolDirectory.subject(jwt),school,leave,input));
+    }
+    private static <T> ResponseEntity<T> ok(T data) {return reply(HttpStatus.OK,data);}
+    private static <T> ResponseEntity<T> reply(HttpStatus status,T data) {
+        return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(data);
+    }
+}
+
+record StaffLeaveCapability(boolean canRequest,boolean canReview,boolean canConfigure,LocalDate schoolToday) {}
+record StaffLeaveCategory(UUID id,String code,String label,boolean enabled,long revision) {}
+record AvailableStaffLeaveCategory(UUID id,String code,String label) {}
+record PrivateStaffLeave(UUID id,UUID categoryId,String categoryLabel,LocalDate startsOn,LocalDate endsOn,String state,long revision) {}
+record ReviewStaffLeave(UUID id,UUID categoryId,String categoryLabel,LocalDate startsOn,LocalDate endsOn,String state,long revision,String staffLabel) {}
+record ProposedStaffLeave(PrivateStaffLeave leave,boolean created) {}
+record StaffLeaveReplay(UUID id,boolean matches) {}
+record StaffLeaveState(String state,long revision) {}
+enum StaffLeaveDecision { APPROVE, REJECT }
+record NewStaffLeaveCategory(@NotBlank @Size(max=32) String code,@NotBlank @Size(max=120) String label) {}
+record EditStaffLeaveCategory(@NotBlank @Size(max=120) String label,@NotNull Boolean enabled,
+    @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+record NewStaffLeave(@NotNull UUID categoryId,@NotNull LocalDate startsOn,@NotNull LocalDate endsOn,@NotNull UUID operationId) {}
+record StaffLeaveRevision(@NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+record StaffLeaveDecisionInput(@NotNull StaffLeaveDecision decision,@NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+
+@Service
+class StaffLeaveService {
+    private static final String CONFIG="leave.categories.manage", REQUEST="leave.request", REVIEW="leave.review";
+    private static final String CATEGORY_FIELDS="id,code,label,enabled,revision";
+    private static final String CATEGORIES=" from school_leave_category where school_id=:school";
+    private static final String FIELDS="id,category_id,category_label,starts_on,ends_on,state,revision";
+    private static final String LEAVE=" from school_staff_leave where school_id=:school";
+    private static final String OWN=" and staff_subject=:actor", OTHER=" and staff_subject<>:actor";
+    private final JdbcClient db;
+    private final SchoolService schools;
+    StaffLeaveService(JdbcClient db,SchoolService schools) {this.db=db;this.schools=schools;}
+
+    @Transactional
+    StaffLeaveCapability capabilities(String actor,UUID school) {
+        scope(school);
+        boolean request=schools.hasPermission(actor,school,REQUEST);
+        boolean review=schools.hasPermission(actor,school,REVIEW);
+        boolean configure=schools.hasPermission(actor,school,CONFIG);
+        if(!request&&!review&&!configure)throw forbidden();
+        var day=db.sql("select (statement_timestamp() at time zone timezone)::date from school where id=:school and active")
+            .param("school",school).query(LocalDate.class).optional().orElseThrow(StaffLeaveService::forbidden);
+        return new StaffLeaveCapability(request,review,configure,day);
+    }
+
+    @Transactional
+    List<StaffLeaveCategory> managedCategories(String actor,UUID school,int limit,UUID after) {
+        active(actor,school,CONFIG);
+        return page("select "+CATEGORY_FIELDS+CATEGORIES,school,limit,after).query(StaffLeaveCategory.class).list();
+    }
+    @Transactional
+    List<AvailableStaffLeaveCategory> categories(String actor,UUID school,int limit,UUID after) {
+        active(actor,school,REQUEST);
+        return page("select id,code,label"+CATEGORIES+" and enabled",school,limit,after).query(AvailableStaffLeaveCategory.class).list();
+    }
+    @Transactional
+    StaffLeaveCategory addCategory(String actor,UUID school,NewStaffLeaveCategory input) {
+        active(actor,school,CONFIG);
+        var code=input.code().strip();
+        if(!code.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,31}")) throw invalid();
+        var created=exact(db.sql("""
+            insert into school_leave_category(school_id,id,code,label) values(:school,:id,:code,:label)
+            on conflict do nothing returning
+            """+CATEGORY_FIELDS),school,UUID.randomUUID()).param("code",code.toUpperCase(Locale.ROOT))
+            .param("label",label(input.label())).query(StaffLeaveCategory.class).optional().orElseThrow(StaffLeaveService::conflict);
+        schools.require(actor,school,CONFIG);
+        audit(actor,school,created.id(),"leave.category.created");
+        return created;
+    }
+    @Transactional
+    StaffLeaveCategory saveCategory(String actor,UUID school,UUID category,EditStaffLeaveCategory input) {
+        active(actor,school,CONFIG);
+        long revision=exact(db.sql("select revision"+CATEGORIES+" and id=:id for update"),school,category)
+            .query(Long.class).optional().orElseThrow(StaffLeaveService::notFound);
+        schools.require(actor,school,CONFIG);
+        if(revision!=input.expectedRevision()) throw conflict();
+        var changed=exact(db.sql("""
+            update school_leave_category set label=:label,enabled=:enabled,revision=revision+1
+            where school_id=:school and id=:id returning
+            """+CATEGORY_FIELDS),school,category).param("label",label(input.label())).param("enabled",input.enabled())
+            .query(StaffLeaveCategory.class).single();
+        audit(actor,school,category,"leave.category.updated");
+        return changed;
+    }
+    @Transactional
+    List<PrivateStaffLeave> mine(String actor,UUID school,int limit,UUID after) {
+        active(actor,school,REQUEST);
+        return page("select "+FIELDS+LEAVE+OWN,school,limit,after).param("actor",actor).query(PrivateStaffLeave.class).list();
+    }
+    @Transactional
+    PrivateStaffLeave own(String actor,UUID school,UUID id) {
+        active(actor,school,REQUEST);
+        return ownItem(actor,school,id);
+    }
+    @Transactional
+    ProposedStaffLeave request(String actor,UUID school,NewStaffLeave input,Object name) {
+        active(actor,school,REQUEST);
+        personLock(school,actor);
+        schools.require(actor,school,REQUEST);
+        var prior=replay(actor,school,input);
+        if(prior.isPresent())return new ProposedStaffLeave(prior.get(),false);
+        var category=exact(db.sql("select label"+CATEGORIES+" and id=:id and enabled for share"),school,input.categoryId())
+            .query(String.class).optional().orElseThrow(StaffLeaveService::notFound);
+        schools.require(actor,school,REQUEST);
+        var today=db.sql("select (clock_timestamp() at time zone timezone)::date from school where id=:school and active")
+            .param("school",school).query(LocalDate.class).optional().orElseThrow(StaffLeaveService::forbidden);
+        var from=input.startsOn();var to=input.endsOn();
+        if(from.isBefore(today)||to.isBefore(from)||to.getYear()>9999||ChronoUnit.DAYS.between(from,to)>29) throw invalid();
+        if(db.sql("""
+            select exists(select 1 from school_staff_leave where school_id=:school and staff_subject=:actor
+              and state in ('PENDING','APPROVED') and starts_on<=:to and ends_on>=:from)
+            """).param("school",school).param("actor",actor).param("from",from).param("to",to).query(Boolean.class).single())
+            throw conflict();
+        UUID id=UUID.randomUUID();
+        exact(db.sql("""
+            insert into school_staff_leave(school_id,id,staff_subject,staff_label,operation_id,category_id,category_label,starts_on,ends_on,title)
+            values(:school,:id,:actor,:staffLabel,:operation,:category,:label,:from,:to,'Staff leave request')
+            """),school,id).param("actor",actor).param("staffLabel",staffName(actor,name)).param("operation",input.operationId())
+            .param("category",input.categoryId()).param("label",category).param("from",from).param("to",to).update();
+        audit(actor,school,id,"leave.request.created");
+        return new ProposedStaffLeave(ownItem(actor,school,id),true);
+    }
+    @Transactional
+    PrivateStaffLeave withdraw(String actor,UUID school,UUID id,long expected) {
+        active(actor,school,REQUEST);
+        personLock(school,actor);
+        var state=lock(school,id," and staff_subject=:staff",actor);
+        schools.require(actor,school,REQUEST);
+        pending(state,expected);
+        exact(db.sql("update school_staff_leave set state='WITHDRAWN',revision=revision+1 where school_id=:school and id=:id"+OWN),
+            school,id).param("actor",actor).update();
+        audit(actor,school,id,"leave.request.withdrawn");
+        return ownItem(actor,school,id);
+    }
+    @Transactional
+    List<ReviewStaffLeave> queue(String actor,UUID school,int limit,UUID after) {
+        active(actor,school,REVIEW);
+        return page("select "+FIELDS+",staff_label"+LEAVE+OTHER+" and state='PENDING'",school,limit,after)
+            .param("actor",actor).query(ReviewStaffLeave.class).list();
+    }
+    @Transactional
+    ReviewStaffLeave reviewItem(String actor,UUID school,UUID id) {
+        active(actor,school,REVIEW);
+        return reviewedItem(actor,school,id);
+    }
+    @Transactional
+    ReviewStaffLeave decision(String actor,UUID school,UUID id,StaffLeaveDecisionInput input) {
+        active(actor,school,REVIEW);
+        String target=exact(db.sql("select staff_subject"+LEAVE+" and id=:id"),school,id).query(String.class)
+            .optional().orElseThrow(StaffLeaveService::notFound);
+        if(actor.equals(target)) throw forbidden();
+        // Use the same ordering as creation and withdrawal. The subject is
+        // immutable, so this lock guards overlap changes without a row-lock cycle.
+        personLock(school,target);
+        var state=lock(school,id," and staff_subject=:staff",target);
+        schools.require(actor,school,REVIEW);
+        pending(state,input.expectedRevision());
+        boolean approved=input.decision()==StaffLeaveDecision.APPROVE;
+        exact(db.sql("""
+            update school_staff_leave set state=:state,revision=revision+1,reviewer_subject=:actor,
+              reviewed_at=greatest(clock_timestamp(),created_at)
+            where school_id=:school and id=:id and staff_subject=:staff
+            """),school,id).param("state",approved?"APPROVED":"REJECTED").param("actor",actor).param("staff",target).update();
+        audit(actor,school,id,approved?"leave.request.approved":"leave.request.rejected");
+        return reviewedItem(actor,school,id);
+    }
+    private Optional<PrivateStaffLeave> replay(String actor,UUID school,NewStaffLeave input) {
+        // Dates embedded in untrusted input must be representable in the
+        // database even when a request only checks its idempotency receipt.
+        if(input.startsOn().getYear()<1||input.endsOn().getYear()<1||input.startsOn().getYear()>9999||input.endsOn().getYear()>9999)
+            throw invalid();
+        var prior=db.sql("""
+            select id,(category_id=:category and starts_on=:from and ends_on=:to) as matches
+            from school_staff_leave where school_id=:school and staff_subject=:actor and operation_id=:operation
+            """).param("school",school).param("actor",actor).param("operation",input.operationId())
+            .param("category",input.categoryId()).param("from",input.startsOn()).param("to",input.endsOn())
+            .query(StaffLeaveReplay.class).optional();
+        if(prior.isEmpty())return Optional.empty();
+        if(!prior.get().matches()) throw conflict();
+        return Optional.of(ownItem(actor,school,prior.get().id()));
+    }
+    private StaffLeaveState lock(UUID school,UUID id,String guard,String target) {
+        return exact(db.sql("select state,revision"+LEAVE+" and id=:id"+guard+" for update"),school,id).param("staff",target)
+            .query(StaffLeaveState.class).optional().orElseThrow(StaffLeaveService::notFound);
+    }
+    private PrivateStaffLeave ownItem(String actor,UUID school,UUID id) {
+        return exact(db.sql("select "+FIELDS+LEAVE+" and id=:id"+OWN),school,id).param("actor",actor)
+            .query(PrivateStaffLeave.class).optional().orElseThrow(StaffLeaveService::notFound);
+    }
+    private ReviewStaffLeave reviewedItem(String actor,UUID school,UUID id) {
+        return exact(db.sql("select "+FIELDS+",staff_label"+LEAVE+" and id=:id"+OTHER),school,id).param("actor",actor)
+            .query(ReviewStaffLeave.class).optional().orElseThrow(StaffLeaveService::notFound);
+    }
+    private void active(String actor,UUID school,String permission) {
+        scope(school);
+        schools.require(actor,school,permission);
+    }
+    private void scope(UUID school) {
+        schools.scope(school);
+        SchoolModuleService.lock(db,school,"leave",true);
+    }
+    private void personLock(UUID school,String actor) {
+        db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) l")
+            .param("key","eduverse:leave:"+school+":"+actor).query(Integer.class).single();
+    }
+    private JdbcClient.StatementSpec page(String sql,UUID school,int limit,UUID after) {
+        var result=db.sql(sql+(after==null?"":" and id>:after")+" order by id limit :limit").param("school",school).param("limit",limit);
+        if(after!=null)result.param("after",after);
+        return result;
+    }
+    private static JdbcClient.StatementSpec exact(JdbcClient.StatementSpec q,UUID school,UUID id) {
+        return q.param("school",school).param("id",id);
+    }
+    private static void pending(StaffLeaveState state,long expected) {
+        if(!state.state().equals("PENDING")||state.revision()!=expected) throw conflict();
+    }
+    private static String label(String raw) {
+        if(raw.strip().isEmpty()||raw.codePoints().anyMatch(Character::isISOControl))throw invalid();
+        return raw.strip();
+    }
+    private static String staffName(String actor,Object value) {
+        if(!(value instanceof String name))return "Staff member";
+        var text=name.strip();
+        if(text.length()>120||text.isEmpty()||text.equalsIgnoreCase(actor)||
+            !text.matches("[\\p{L}\\p{M} .’'-]+")||!Character.isLetter(text.codePointAt(0)))return "Staff member";
+        return text;
+    }
+    private void audit(String actor,UUID school,UUID id,String action) {
+        db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id,occurred_at)
+            values(:audit,:school,:actor,:action,:id,clock_timestamp())
+            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
+            .param("id",id).param("action",action).update();
+    }
+    private static ResponseStatusException invalid(){return new ResponseStatusException(HttpStatus.BAD_REQUEST);}
+    private static ResponseStatusException forbidden(){return new ResponseStatusException(HttpStatus.FORBIDDEN);}
+    private static ResponseStatusException notFound(){return new ResponseStatusException(HttpStatus.NOT_FOUND);}
+    private static ResponseStatusException conflict(){return new ResponseStatusException(HttpStatus.CONFLICT);}
+}

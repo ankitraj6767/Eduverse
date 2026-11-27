@@ -2,21 +2,22 @@ openapi: 3.1.0
 info:
   title: Eduverse school operations overview
   version: 0.1.0
-  description: >-
-    Default-off, read-only school aggregates. Every request requires an active
-    school membership with effective analytics.overview.read. Each card also
-    needs the existing school-wide read authority described below. No source
-    record, person, classroom, case, copy, route or hostel identifier is returned.
+  description: Default-off, read-only school aggregates. Every request requires an
+    active school membership with effective analytics.overview.read. Each card also
+    needs the existing school-wide read authority described below. No source record,
+    person, classroom, case, copy, route or hostel identifier is returned.
 security:
-  - bearerAuth: []
+- bearerAuth: []
 paths:
   /api/v1/schools/{school}/operations/capabilities:
     parameters:
-      - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/School'
     get:
       operationId: readSchoolOperationsCapabilities
-      summary: Read aggregate permission availability and school-local attendance boundaries
-      description: No aggregate counts are returned. Disabled or unauthorized requests return 403.
+      summary: Read aggregate permission availability and school-local attendance
+        boundaries
+      description: No aggregate counts are returned. Disabled or unauthorized requests
+        return 403.
       responses:
         '200':
           description: Authorized analytics capability
@@ -33,20 +34,19 @@ paths:
           $ref: '#/components/responses/Forbidden'
   /api/v1/schools/{school}/operations/overview:
     parameters:
-      - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/School'
     get:
       operationId: readSchoolOperationsOverview
       summary: Read independently permission-gated aggregate cards
       parameters:
-        - name: day
-          in: query
-          description: >-
-            School-local attendance day. Defaults to schoolToday. Allowed range
-            is schoolToday minus 30 days through schoolToday inclusive. Only the
-            attendance card uses this historical date; other cards are current.
-          schema:
-            type: string
-            format: date
+      - name: day
+        in: query
+        description: School-local attendance day. Defaults to schoolToday. Allowed
+          range is schoolToday minus 30 days through schoolToday inclusive. Only the
+          attendance card uses this historical date; other cards are current.
+        schema:
+          type: string
+          format: date
       responses:
         '200':
           description: Authorized school overview with explicit nulls for hidden cards
@@ -57,6 +57,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OperationsOverview'
+        '400':
+          description: Malformed input or attendance day outside the permitted window.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/schools/{school}/operations/overview.csv:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    get:
+      operationId: downloadPrivateAggregateOverviewCsv
+      summary: Download only the same authorized aggregate metrics with explicit school-local
+        date basis
+      parameters:
+      - name: day
+        in: query
+        description: School-local attendance day. Defaults to schoolToday. Allowed
+          range is schoolToday minus 30 days through schoolToday inclusive. Only the
+          attendance card uses this historical date; other cards are current.
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Private no-store CSV. Hidden groups omitted, authorized zeros
+            retained; cells contain dates, static identifiers and integer counts only.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Content-Disposition:
+              schema:
+                type: string
+                enum:
+                - attachment; filename="eduverse-operations-summary.csv"
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
         '400':
           description: Malformed input or attendance day outside the permitted window.
         '401':
@@ -86,7 +125,8 @@ components:
     Unauthenticated:
       description: Missing or invalid authentication.
     Forbidden:
-      description: Analytics is disabled, the school or membership is inactive, or the effective overview permission is absent.
+      description: Analytics is disabled, the school or membership is inactive, or
+        the effective overview permission is absent.
   schemas:
     LocalDay:
       type: string
@@ -98,7 +138,11 @@ components:
     OperationsCapability:
       type: object
       additionalProperties: false
-      required: [enabled, schoolToday, earliestAttendanceDay, timezone]
+      required:
+      - enabled
+      - schoolToday
+      - earliestAttendanceDay
+      - timezone
       properties:
         enabled:
           type: boolean
@@ -113,7 +157,18 @@ components:
     OperationsOverview:
       type: object
       additionalProperties: false
-      required: [schoolToday, earliestAttendanceDay, attendanceDay, timezone, learners, attendance, admissions, libraryInventory, circulation, transport, hostel]
+      required:
+      - schoolToday
+      - earliestAttendanceDay
+      - attendanceDay
+      - timezone
+      - learners
+      - attendance
+      - admissions
+      - libraryInventory
+      - circulation
+      - transport
+      - hostel
       properties:
         schoolToday:
           $ref: '#/components/schemas/LocalDay'
@@ -126,54 +181,68 @@ components:
         learners:
           description: Requires both students.read and academics.read.
           oneOf:
-            - $ref: '#/components/schemas/Learners'
-            - type: 'null'
+          - $ref: '#/components/schemas/Learners'
+          - type: 'null'
         attendance:
-          description: Requires explicit attendance.read and school-wide academics.read or academics.manage. Exact class access alone is insufficient.
+          description: Requires explicit attendance.read and school-wide academics.read
+            or academics.manage. Exact class access alone is insufficient.
           oneOf:
-            - $ref: '#/components/schemas/Attendance'
-            - type: 'null'
+          - $ref: '#/components/schemas/Attendance'
+          - type: 'null'
         admissions:
           description: Requires admissions.read.
           oneOf:
-            - $ref: '#/components/schemas/Admissions'
-            - type: 'null'
+          - $ref: '#/components/schemas/Admissions'
+          - type: 'null'
         libraryInventory:
-          description: Requires library.read or library.manage; does not inherit circulation permission.
+          description: Requires library.read or library.manage; does not inherit circulation
+            permission.
           oneOf:
-            - $ref: '#/components/schemas/LibraryInventory'
-            - type: 'null'
+          - $ref: '#/components/schemas/LibraryInventory'
+          - type: 'null'
         circulation:
-          description: Requires library.loans.read or library.loans.manage; does not inherit inventory permission.
+          description: Requires library.loans.read or library.loans.manage; does not
+            inherit inventory permission.
           oneOf:
-            - $ref: '#/components/schemas/Circulation'
-            - type: 'null'
+          - $ref: '#/components/schemas/Circulation'
+          - type: 'null'
         transport:
-          description: Requires school-wide transport.routes.read or transport.routes.manage; does not inherit exact route grants.
+          description: Requires school-wide transport.routes.read or transport.routes.manage;
+            does not inherit exact route grants.
           oneOf:
-            - $ref: '#/components/schemas/Transport'
-            - type: 'null'
+          - $ref: '#/components/schemas/Transport'
+          - type: 'null'
         hostel:
-          description: Requires hostel.inventory.read; manage-only permission is not enough.
+          description: Requires hostel.inventory.read; manage-only permission is not
+            enough.
           oneOf:
-            - $ref: '#/components/schemas/Hostel'
-            - type: 'null'
+          - $ref: '#/components/schemas/Hostel'
+          - type: 'null'
     Learners:
       type: object
       additionalProperties: false
-      required: [rostered, placedToday]
+      required:
+      - rostered
+      - placedToday
       properties:
         rostered:
           $ref: '#/components/schemas/Count'
           description: Current student directory rows, including unplaced learners.
         placedToday:
           $ref: '#/components/schemas/Count'
-          description: Distinct students with a placement in an academic year covering schoolToday.
+          description: Distinct students with a placement in an academic year covering
+            schoolToday.
     Attendance:
       type: object
       additionalProperties: false
-      required: [marked, present, late, absent, excused]
-      description: Counts of recorded attendance marks, not distinct students or estimates for unmarked students.
+      required:
+      - marked
+      - present
+      - late
+      - absent
+      - excused
+      description: Counts of recorded attendance marks, not distinct students or estimates
+        for unmarked students.
       properties:
         marked:
           $ref: '#/components/schemas/Count'
@@ -188,7 +257,8 @@ components:
     Admissions:
       type: object
       additionalProperties: false
-      required: [cases]
+      required:
+      - cases
       properties:
         cases:
           $ref: '#/components/schemas/Count'
@@ -196,35 +266,44 @@ components:
     LibraryInventory:
       type: object
       additionalProperties: false
-      required: [publishedTitles, physicalCopies]
+      required:
+      - publishedTitles
+      - physicalCopies
       properties:
         publishedTitles:
           $ref: '#/components/schemas/Count'
         physicalCopies:
           $ref: '#/components/schemas/Count'
-          description: Active physical copies of published titles, including copies on loan.
+          description: Active physical copies of published titles, including copies
+            on loan.
     Circulation:
       type: object
       additionalProperties: false
-      required: [openLoans, overdueToday]
+      required:
+      - openLoans
+      - overdueToday
       properties:
         openLoans:
           $ref: '#/components/schemas/Count'
         overdueToday:
           $ref: '#/components/schemas/Count'
-          description: Loans not yet returned and due before schoolToday, not those due today.
+          description: Loans not yet returned and due before schoolToday, not those
+            due today.
     Transport:
       type: object
       additionalProperties: false
-      required: [publishedRoutes]
+      required:
+      - publishedRoutes
       properties:
         publishedRoutes:
           $ref: '#/components/schemas/Count'
     Hostel:
       type: object
       additionalProperties: false
-      required: [activeBeds]
+      required:
+      - activeBeds
       properties:
         activeBeds:
           $ref: '#/components/schemas/Count'
-          description: Inventory beds active within an active room and building, not occupancy or availability.
+          description: Inventory beds active within an active room and building, not
+            occupancy or availability.

@@ -168,6 +168,18 @@ class SchoolOperationsTest {
         for(String date:List.of(today.minusDays(31).toString(),today.plusDays(1).toString(),"not-a-date"))
             request(get(ROOT+"/overview").param("day",date),"full").andExpect(status().isBadRequest());
 
+        String csv=ROOT+"/overview.csv";
+        var prior=today.minusDays(1);
+        var export=request(get(csv).param("day",prior.toString()),"full").andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(header().string("X-Content-Type-Options","nosniff"))
+            .andReturn().getResponse().getContentAsString();
+        assertThat(export).startsWith("date_basis,school_local_date,section,indicator,count\r\n")
+            .contains("current_school_day,"+today+",learners,rostered,","attendance_day,"+prior+",attendance,marked,")
+            .doesNotContain(SCHOOL.toString(),OTHER.toString());
+        var withheld=request(get(csv),"analytics-only").andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(withheld).isEqualTo("date_basis,school_local_date,section,indicator,count\r\n");
+        request(get(csv).param("day",today.plusDays(1).toString()),"full").andExpect(status().isBadRequest());
+        request(get(csv.replace(SCHOOL.toString(),OTHER.toString())),"full").andExpect(status().isForbidden());
         var inventory=parse(request(get(ROOT+"/overview"),"inventory").andExpect(status().isOk()));
         assertThat(inventory.get("libraryInventory").isObject()).isTrue();
         assertThat(inventory.get("circulation").isNull()).isTrue();
