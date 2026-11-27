@@ -9,6 +9,7 @@ import { createMemberRecognitionFixture } from './member-recognition-fixture.mjs
 import { createMemberCanteenFixture } from './member-canteen-fixture.mjs';
 import { createOwnTimetableCoverFixture } from './my-timetable-cover-fixture.mjs';
 import { createPublicSchoolHomepageFixture } from './public-school-homepage-fixture.mjs';
+import { createReviewedAttendanceFixture } from './reviewed-attendance-fixture.mjs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createHostelAttendanceFixture } from './hostel-attendance-fixture.mjs';
@@ -25,6 +26,7 @@ import { createHomepageCmsFixture } from './homepage-cms-fixture.mjs';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 const publicSchoolHomepageFixture = createPublicSchoolHomepageFixture();
+const reviewedAttendanceFixture = createReviewedAttendanceFixture();
 const port = 8024;
 const issuer = 'http://127.0.0.1:' + port;
 const origin = 'http://127.0.0.1:3024';
@@ -949,6 +951,7 @@ const requestHandler = async (request, response) => {
     familyReceiptCalls.length = 0;
     return json(200, { scenario });
   }
+  if (path.pathname === '/health/reviewed-attendance') return reviewedAttendanceFixture.health(request,read,json);
   if (path.pathname === '/health/attendance-batch') {
     if (request.method === 'GET') return json(200, { calls: batchFixtureCalls, marks: [...batchFixtureMarks.values()] });
     if (request.method !== 'POST') return json(405, {});
@@ -3572,6 +3575,9 @@ const requestHandler = async (request, response) => {
     return json(200, rows.filter(({ studentId }) => studentId > after).slice(0, limit)
       .map((row) => ({ ...row, studentNumber: 'Hidden student number', contact: 'Hidden student contact' })));
   }
+  if (await reviewedAttendanceFixture.handle({path,request,read,json,accessToken,school,seedYear,seedGrade,instructorSchool,instructorYear,
+    instructorClass:instructorClasses[0].classId,day:attendanceBatchFixtureDay,adminRows:batchFixtureRows,assignedRow:batchFixtureTeacherRow,
+    adminMarks:batchFixtureMarks,assignedMarks:batchFixtureAssigned,closed:batchFixtureClosed,approval:batchFixtureRequiresApproval})) return;
   const attendanceBatchMatch = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/attendance\/(\d{4}-\d{2}-\d{2})\/(roster|batch(?:\/capabilities)?)$/);
   if (attendanceBatchMatch) {
     const [, tenant, year, cls, date, mode] = attendanceBatchMatch;

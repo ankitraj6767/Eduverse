@@ -12,6 +12,7 @@ part 'admissions_view.dart';
 part 'assigned_classes_view.dart';
 part 'assigned_timetable_view.dart';
 part 'attendance_batch_view.dart';
+part 'reviewed_attendance_entry.dart';
 part 'attendance_corrections_view.dart';
 part 'class_attendance_view.dart';
 part 'family_attendance_view.dart';

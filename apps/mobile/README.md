@@ -714,3 +714,20 @@ membership, module capability and current exact selections, validates
 the private aggregate projection, and drops results on navigation,
 refresh, revocation or app lock. No learner lookup, names, roster, learner
 diagnostic, promotion, enrollment, export, or background job is offered.
+
+### Online attendance receipt mode
+
+When the school opts in, an eligible assigned teacher can explicitly check
+receipt availability for the exact class and date, then enter **Mark attendance
+with receipt**, separately from the original **Mark attendance** option. A
+reviewed selection is sealed in memory and sent only once after confirmation
+and fresh authorization, policy and roster checks. The receipt confirms only
+that historical batch count. Current official attendance is separately
+reloaded from the reviewed roster page; the receipt never substitutes marks.
+
+After an uncertain response, **Check whether saved** sends the exact sealed
+review to the read-only verifier. It does not resend the save. A missing
+receipt is not proof of failure. There is no automatic retry, alternative save
+path, offline storage, or background sync. Leaving, locking, account/scope
+changes and sign-out discard the pending review; an already sent request may
+still have reached the school.

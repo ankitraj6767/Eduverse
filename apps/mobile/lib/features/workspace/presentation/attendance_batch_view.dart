@@ -24,10 +24,14 @@ class _AttendanceBatchView extends StatefulWidget {
     required this.date,
     required this.onSaved,
     required this.exitAndRefresh,
+    this.reviewed,
+    this.onReviewedSaved,
     super.key,
   });
 
   final _BatchTools tools;
+  final _ReviewedBatchActions? reviewed;
+  final ValueChanged<ReviewedAttendanceReceipt>? onReviewedSaved;
   final WorkspaceSession session;
   final String title;
   final String section;
@@ -49,6 +53,8 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
   String? _draftMessage;
   bool _reviewing = false;
   bool _saving = false;
+  PendingReviewedAttendance? _pendingProof;
+  String? _receiptMessage;
 
   @override
   void initState() {
@@ -68,6 +74,8 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
     _request?.cancel();
     _sheet = null;
     _draft = {};
+    _pendingProof = null;
+    _receiptMessage = null;
   }
 
   @override
@@ -102,7 +110,8 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       _reviewing = false;
     });
     try {
-      final sheet = await widget.tools.load(widget.date, page, request);
+      final load = widget.reviewed?.load ?? widget.tools.load;
+      final sheet = await load(widget.date, page, request);
       if (!_current(request, account, epoch)) return;
       setState(() {
         _sheet = sheet;
@@ -142,11 +151,31 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       _saving = true;
     });
     try {
-      await widget.tools.save(sheet, choices, request);
+      final reviewed = widget.reviewed;
+      if (reviewed == null) {
+        await widget.tools.save(sheet, choices, request);
+        if (!_current(request, account, epoch)) return;
+        _request = null;
+        _draft = {};
+        widget.onSaved(choices.length);
+      } else {
+        final receipt = await reviewed.save(sheet, choices, request);
+        if (!_current(request, account, epoch)) return;
+        _request = null;
+        _draft = {};
+        widget.onReviewedSaved!(receipt);
+      }
+    } on ReviewedAttendanceUnconfirmed catch (error) {
       if (!_current(request, account, epoch)) return;
-      _request = null;
-      _draft = {};
-      widget.onSaved(choices.length);
+      setState(() {
+        _request = null;
+        _saving = false;
+        _sheet = null;
+        _draft = {};
+        _reviewing = false;
+        _pendingProof = error.pending;
+        _receiptMessage = null;
+      });
     } on AttendanceBatchFailure catch (failure) {
       if (!_current(request, account, epoch)) return;
       _failed(failure.issue);
@@ -155,6 +184,67 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       _failed(AttendanceBatchIssue.unconfirmed);
     }
   }
+
+  Future<void> _checkReceipt() async {
+    final pending = _pendingProof;
+    final reviewed = widget.reviewed;
+    if (_request != null || pending == null || reviewed == null) return;
+    final request = CancelToken();
+    final account = widget.session.generation;
+    final epoch = widget.session.protectedReadEpoch;
+    setState(() {
+      _request = request;
+      _saving = true;
+      _receiptMessage = null;
+    });
+    try {
+      final receipt = await reviewed.verify(pending, request);
+      if (!_current(request, account, epoch)) return;
+      if (receipt != null) {
+        _request = null;
+        _pendingProof = null;
+        widget.onReviewedSaved!(receipt);
+        return;
+      }
+      setState(() {
+        _request = null;
+        _saving = false;
+        _receiptMessage =
+            'No matching receipt was observed. This does not prove the original save failed.';
+      });
+    } catch (error) {
+      if (!_current(request, account, epoch)) return;
+      final lostScope =
+          error is DirectoryFailure &&
+          (error.kind == DirectoryFailureKind.forbidden ||
+              error.kind == DirectoryFailureKind.signInRequired ||
+              error.kind == DirectoryFailureKind.invalidDate);
+      if (lostScope) {
+        _pendingProof = null;
+        _failed(AttendanceBatchIssue.unconfirmed);
+      } else {
+        setState(() {
+          _request = null;
+          _saving = false;
+          _receiptMessage =
+              'Could not check the receipt. The earlier save remains unconfirmed.';
+        });
+      }
+    }
+  }
+
+  Widget _pendingReceiptNotice() => Semantics(
+    liveRegion: true,
+    child: _Notice(
+      'Attendance save could not be confirmed',
+      _receiptMessage ??
+          'The batch may have reached the school. Checking the receipt does not resend the save.',
+      actions: [
+        ('Check whether saved', _checkReceipt),
+        ('Return to official attendance', widget.exitAndRefresh),
+      ],
+    ),
+  );
 
   void _failed(AttendanceBatchIssue issue) {
     setState(() {
@@ -179,6 +269,7 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
   @override
   Widget build(BuildContext context) {
     if (_saving) return const _Busy();
+    if (_pendingProof != null) return _pendingReceiptNotice();
     if (_saveError case final issue?) return _failure(issue);
     if (_loadError case final error?) {
       return Semantics(
@@ -203,7 +294,14 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
     return _List(
       count: sheet.learners.length + 3,
       item: (context, index) {
-        if (index == 0) return _title(context, 'Mark attendance');
+        if (index == 0) {
+          return _title(
+            context,
+            widget.reviewed == null
+                ? 'Mark attendance'
+                : 'Mark attendance with receipt',
+          );
+        }
         if (index == 1) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -317,7 +415,8 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
         if (index == 0) return _title(context, 'Review attendance changes');
         if (index == 1) {
           return Text(
-            'Confirm $count selected ${count == 1 ? 'mark' : 'marks'}. All reviewed changes are sent together; other learners will not change.',
+            'Confirm $count selected ${count == 1 ? 'mark' : 'marks'}. All reviewed changes are sent together; other learners will not change.'
+            '${widget.reviewed == null ? '' : ' This route requests a receipt for the exact batch.'}',
           );
         }
         if (index == count + 2) {

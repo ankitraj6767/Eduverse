@@ -81,6 +81,7 @@ class _ClassAttendanceView extends StatefulWidget {
     required this.load,
     this.corrections,
     this.batch,
+    this.reviewedAttendance,
     super.key,
   });
 
@@ -92,6 +93,7 @@ class _ClassAttendanceView extends StatefulWidget {
   final Future<AttendancePage> Function(DateTime, String?, CancelToken) load;
   final _AssignedCorrectionTools? corrections;
   final _BatchTools? batch;
+  final _ReviewedAttendanceTools? reviewedAttendance;
 
   @override
   State<_ClassAttendanceView> createState() => _ClassAttendanceViewState();
@@ -111,6 +113,9 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
   bool _correctionSent = false;
   bool _showBatch = false;
   int? _savedBatchCount;
+  ReviewedAttendanceAccess? _reviewedMode;
+  ReviewedAttendanceReceipt? _reviewedReceipt;
+  bool _reloadReviewedPage = false;
   final _batchForm = GlobalKey<_AttendanceBatchViewState>();
 
   bool _closeBatch() {
@@ -120,13 +125,24 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     return true;
   }
 
-  void _leaveBatch({int? saved}) {
+  void _leaveBatch({int? saved, ReviewedAttendanceReceipt? receipt}) {
     _batchForm.currentState?._forget();
     setState(() {
       _showBatch = false;
       _savedBatchCount = saved;
+      _reviewedMode = null;
     });
-    _refreshOfficialMarks();
+    _refreshOfficialMarks(receipt: receipt);
+  }
+
+  void _enterBatch({ReviewedAttendanceAccess? reviewed}) {
+    setState(() {
+      _savedBatchCount = null;
+      _reviewedReceipt = null;
+      _reloadReviewedPage = false;
+      _showBatch = true;
+      _reviewedMode = reviewed;
+    });
   }
 
   final _correctionForm = GlobalKey<_AttendanceCorrectionFormState>();
@@ -151,13 +167,17 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     });
   }
 
-  Future<void> _refreshOfficialMarks() async {
+  Future<void> _refreshOfficialMarks({
+    ReviewedAttendanceReceipt? receipt,
+  }) async {
     _closeCorrections();
     _request?.cancel();
     setState(() {
       _request = null;
       _error = null;
       _clear();
+      _reviewedReceipt = receipt;
+      _reloadReviewedPage = receipt != null;
     });
     await _load();
   }
@@ -202,6 +222,8 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
       _request = null;
       _date = selected;
       _savedBatchCount = null;
+      _reviewedReceipt = null;
+      _reloadReviewedPage = false;
       _error = null;
       _clear();
     });
@@ -226,7 +248,10 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
       _error = null;
     });
     try {
-      final page = await widget.load(date, _cursor, request);
+      final receipt = _reloadReviewedPage ? _reviewedReceipt : null;
+      final page = receipt == null
+          ? await widget.load(date, _cursor, request)
+          : await widget.reviewedAttendance!.official(date, receipt, request);
       if (!isCurrent()) return;
       if (page.entries.any(
         (entry) =>
@@ -236,6 +261,7 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
         throw const DirectoryFailure(DirectoryFailureKind.invalidResponse);
       }
       setState(() {
+        _reloadReviewedPage = false;
         _entries.addAll(page.entries);
         _ids.addAll(page.entries.map((entry) => entry.studentId));
         _numbers.addAll(page.entries.map((entry) => entry.studentNumber));
@@ -251,6 +277,8 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
                 error.kind == DirectoryFailureKind.forbidden ||
                 error.kind == DirectoryFailureKind.invalidDate)) {
           _clear();
+          _reviewedReceipt = null;
+          _reloadReviewedPage = false;
         }
         _error = error;
         _request = null;
@@ -270,6 +298,10 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
         title: widget.title,
         section: widget.section,
         date: selectedDate,
+        reviewed: _reviewedMode == null
+            ? null
+            : widget.reviewedAttendance!.forAccess(_reviewedMode!),
+        onReviewedSaved: (receipt) => _leaveBatch(receipt: receipt),
         onSaved: (count) => _leaveBatch(saved: count),
         exitAndRefresh: _leaveBatch,
       );
@@ -350,6 +382,15 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
                     'Saved $count attendance ${count == 1 ? 'mark' : 'marks'}.',
                   ),
                 ),
+              if (_reviewedReceipt case final receipt?)
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    error == null
+                        ? 'Receipt confirmed for ${receipt.appliedCount} attendance ${receipt.appliedCount == 1 ? 'mark' : 'marks'} in the submitted batch.'
+                        : 'Receipt confirmed for the submitted batch. Current attendance could not be refreshed.',
+                  ),
+                ),
               _summary(date, error, counts),
               if (batch != null &&
                   date != null &&
@@ -357,11 +398,20 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
                   error == null &&
                   _entries.isNotEmpty)
                 OutlinedButton(
-                  onPressed: () => setState(() {
-                    _savedBatchCount = null;
-                    _showBatch = true;
-                  }),
+                  onPressed: _enterBatch,
                   child: const Text('Mark attendance'),
+                ),
+              if (widget.reviewedAttendance != null &&
+                  date != null &&
+                  _request == null &&
+                  error == null &&
+                  _entries.isNotEmpty)
+                _ReviewedAttendanceEntry(
+                  key: ValueKey(date),
+                  session: widget.session,
+                  discover: (cancel) =>
+                      widget.reviewedAttendance!.discover(date, cancel),
+                  open: (access) => _enterBatch(reviewed: access),
                 ),
               if (tools != null && correctionDay != null && _request == null)
                 OutlinedButton(
@@ -411,7 +461,11 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
       if (error != null) return _attendanceError(error);
       return Semantics(
         liveRegion: true,
-        child: const Text('No students are placed in this class.'),
+        child: Text(
+          _reviewedReceipt?.fromLaterRosterPage == true
+              ? 'No students remain on the reviewed roster page.'
+              : 'No students are placed in this class.',
+        ),
       );
     }
     return Column(
@@ -420,7 +474,9 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
         Semantics(
           liveRegion: true,
           child: Text(
-            _cursor == null
+            _reviewedReceipt?.fromLaterRosterPage == true
+                ? 'Students loaded from the reviewed roster page: ${_entries.length}.'
+                : _cursor == null
                 ? 'Students in this roster: ${_entries.length}'
                 : 'Students loaded: ${_entries.length}. More students may be available.',
           ),

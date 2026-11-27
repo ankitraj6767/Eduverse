@@ -5,6 +5,8 @@ import { ApiError } from '../../../../../lib/api';
 import { attendanceBatchContext, attendanceBatchQuery } from '../../../../../lib/attendance-batch-contracts';
 import { loadBatchPage, proveAttendanceBatch } from '../../../../../lib/attendance-batch-api';
 import { sessionToken } from '../../../../../lib/auth';
+import { requireReviewedAttendance } from '../../../../../lib/reviewed-attendance-api';
+import { reviewedAttendanceUrl } from '../../../../../lib/reviewed-attendance-contracts';
 import { EduverseMark } from '../../../../mark';
 import { BatchEditor } from './editor';
 
@@ -32,6 +34,7 @@ export default async function BatchAttendancePage({ params, searchParams }: {
   if (!token) redirect('/workspace');
   const { schoolName, classLabel, section, yearLabel, canRequestCorrection } = await checked(proveAttendanceBatch(token, scope.data));
   const snapshot = await checked(loadBatchPage(token, scope.data));
+  const receiptsEnabled = await requireReviewedAttendance(token, scope.data).then(() => true, () => false);
   const root = '/workspace/' + scope.data.schoolId;
   const back = root + (view === 'assigned' ? '/my-classes' : '/attendance') + '?' + new URLSearchParams({ year, class: classId, date });
 
@@ -45,6 +48,7 @@ export default async function BatchAttendancePage({ params, searchParams }: {
       <p className="eyebrow">{yearLabel} · {classLabel} · Section {section}</p>
       <h1>Batch attendance</h1>
       <p>Attendance date: <time dateTime={date}>{date}</time> (school local).</p>
+      {receiptsEnabled && <p><a className="button secondary" href={reviewedAttendanceUrl(scope.data)}>Receipt-enabled batch attendance</a></p>}
       <BatchEditor context={scope.data} initial={snapshot} canRequestCorrection={canRequestCorrection} />
     </main>
   </div>;

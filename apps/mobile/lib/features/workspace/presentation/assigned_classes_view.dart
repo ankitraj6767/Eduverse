@@ -72,6 +72,63 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
                     ),
               )
             : null,
+        reviewedAttendance: assigned.canMarkAttendance
+            ? (
+                discover: (date, cancel) =>
+                    runtime.directory.reviewedAttendanceAccess(
+                      school,
+                      assigned,
+                      date,
+                      cancel: cancel,
+                    ),
+                forAccess: (access) => (
+                  load: (date, after, cancel) =>
+                      runtime.directory.reviewedAttendanceSheet(
+                        school,
+                        assigned,
+                        access,
+                        date,
+                        after: after,
+                        cancel: cancel,
+                      ),
+                  save: (sheet, draft, cancel) {
+                    final plan = runtime.directory.sealReviewedAttendance(
+                      school,
+                      assigned,
+                      access,
+                      sheet,
+                      draft,
+                    );
+                    if (plan == null) {
+                      throw const AttendanceBatchFailure(
+                        AttendanceBatchIssue.invalidDraft,
+                      );
+                    }
+                    return runtime.directory.sendReviewedAttendance(
+                      school,
+                      assigned,
+                      plan,
+                      cancel: cancel,
+                    );
+                  },
+                  verify: (pending, cancel) =>
+                      runtime.directory.verifyReviewedAttendance(
+                        school,
+                        assigned,
+                        pending,
+                        cancel: cancel,
+                      ),
+                ),
+                official: (date, receipt, cancel) =>
+                    runtime.directory.currentRosterAfterReviewedAttendance(
+                      school,
+                      assigned,
+                      date,
+                      receipt,
+                      cancel: cancel,
+                    ),
+              )
+            : null,
         corrections:
             runtime.directory.canRequestAssignedCorrection(school, assigned)
             ? (

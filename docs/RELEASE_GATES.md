@@ -335,3 +335,15 @@ fingerprints verified that verification added no marks, receipts or audits.
 gives the local command. A matching receipt confirms the historical save,
 not the current marks; no match is inconclusive and never authorizes a retry.
 No offline storage or device unlock is provided.
+
+## Current V78 canonical signed browser baseline
+
+The same-source V78 diagnostic rerun passed all four signed Chromium
+scenarios with genuine synthetic Keycloak actors and fresh PostgreSQL 17.12
+after 76 migrations: applicant submission, JWT and tenant boundaries,
+platform provisioning, and registrar workflows. Separate SQL verified
+both protected tenant records and their audit counts were unchanged.
+An earlier attempt stopped at an unlocated registrar visibility assertion;
+only the private diagnostic reporter changed on the rerun, so the first
+failure's cause remains unproven. These checks do not prove the Docker
+workflow, production hosting, or physical-device security.
