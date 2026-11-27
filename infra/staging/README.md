@@ -75,6 +75,17 @@ production account, database, issuer, records, or credentials.
 
 ## Review without starting anything
 
+Run the offline template contract and input guard tests from the repository
+root with Python and PyYAML available:
+
+```sh
+python3 -m unittest discover -s infra/staging
+```
+
+The contract checks the committed template, including its loopback-only web
+port, private API, distinct bridges, secret inputs, and DB TLS mode. It does
+not resolve Compose settings, start services, or prove network enforcement.
+
 Use a local reviewed config file outside source control and the exact
 manifest, no development overlays. The Python guard requires appropriate
 host read access for the secret files, never prints secret values, and

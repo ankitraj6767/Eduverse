@@ -1,0 +1,183 @@
+"""Offline staging manifest checks; requires PyYAML, not a Docker daemon.
+
+Run from the repository root:
+    python3 -m unittest discover -s infra/staging -p 'test_compose_contract.py'
+
+These assertions do not prove Compose runtime, firewall enforcement, or readiness.
+"""
+
+from copy import deepcopy
+from pathlib import Path
+import re
+import unittest
+
+import yaml
+
+from guard import KEYS
+
+
+ROOT = Path(__file__).resolve().parent
+COMMON_SERVICE_KEYS = {
+    "image", "user", "read_only", "cap_drop", "security_opt", "networks",
+    "tmpfs", "environment", "secrets", "entrypoint",
+}
+SECRET_INPUTS = {
+    "web-session-key": "STAGE_SESSION_KEY_FILE",
+    "web-oidc-secret": "STAGE_OIDC_SECRET_FILE",
+    "db-password": "STAGE_DB_PASSWORD_FILE",
+    "db-ca": "STAGE_DB_CA_FILE",
+}
+WEB_ENV = {
+    "STAGE_SCOPE", "EDUVERSE_API_ORIGIN", "EDUVERSE_WEB_ORIGIN", "EDUVERSE_OIDC_ISSUER",
+    "EDUVERSE_OIDC_CLIENT_ID", "EDUVERSE_ALLOW_LOCAL_HTTP",
+}
+API_CONSTANTS = {
+    "EDU_HTTP_BIND": "0.0.0.0",
+    "EDU_DB_USER": "edu_app",
+    "SPRING_FLYWAY_ENABLED": "false",
+    "EDU_SCHEDULED_REPORT_RELEASE": "false",
+    "EDU_ADMISSIONS_TEST_BLOB_STORE": "false",
+    "EDU_PLATFORM_PROVISIONER_SUBJECTS": "",
+    "EDU_DOCUMENT_INGEST_SUBJECTS": "",
+    "EDU_DOCUMENT_SCANNER_SUBJECTS": "",
+}
+API_ENV = {*API_CONSTANTS, "STAGE_SCOPE", "EDU_DB_URL", "EDU_OIDC_ISSUER", "EDU_OIDC_AUDIENCE"}
+
+
+class UniqueLoader(yaml.SafeLoader):
+    """Refuse duplicate map keys before validating the effective manifest."""
+
+    def construct_mapping(self, node, deep=False):
+        keys = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, str) or key in keys:
+                raise yaml.YAMLError("staging manifest keys must be unique strings")
+            keys.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
+def load_manifest(text):
+    return yaml.load(text, Loader=UniqueLoader)
+
+
+def required_input(value, name):
+    return isinstance(value, str) and re.fullmatch(
+        r"\${" + re.escape(name) + r":\?[^{}]+}", value
+    ) is not None
+
+
+class StagingComposeContract(unittest.TestCase):
+    def setUp(self):
+        self.source = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        self.manifest = load_manifest(self.source)
+
+    def assert_topology(self, manifest):
+        self.assertEqual(set(manifest), {"name", "services", "networks", "secrets"})
+        self.assertEqual(manifest["name"], "eduverse-synthetic-staging")
+        self.assertEqual(set(manifest["services"]), {"web", "api"})
+        self.assertEqual(manifest["networks"], {
+            "backend": {"internal": True}, "web_oidc_egress": {}, "api_dependency_egress": {},
+        })
+        for name, uid, egress, extra in (
+            ("web", 1000, "web_oidc_egress", {"ports"}),
+            ("api", 10001, "api_dependency_egress", {"stop_grace_period"}),
+        ):
+            service = manifest["services"][name]
+            self.assertEqual(set(service), COMMON_SERVICE_KEYS | extra)
+            self.assertTrue(required_input(service["image"], f"STAGE_{name.upper()}_IMAGE"))
+            self.assertEqual(service["user"], f"{uid}:{uid}")
+            self.assertIs(service["read_only"], True)
+            self.assertEqual(service["cap_drop"], ["ALL"])
+            self.assertEqual(service["security_opt"], ["no-new-privileges:true"])
+            self.assertEqual(service["networks"], {"backend": {}, egress: {"gw_priority": 1}})
+        self.assertEqual(manifest["services"]["web"]["ports"], ["127.0.0.1:13000:3000"])
+
+    def assert_runtime_inputs(self, manifest):
+        web, api = (manifest["services"][name] for name in ("web", "api"))
+        self.assertEqual(set(web["environment"]), WEB_ENV)
+        self.assertEqual(set(api["environment"]), API_ENV)
+        for service, mappings, secrets in (
+            (web, {
+                "EDUVERSE_WEB_ORIGIN": "STAGE_WEB_ORIGIN",
+                "EDUVERSE_OIDC_ISSUER": "STAGE_OIDC_ISSUER",
+                "EDUVERSE_OIDC_CLIENT_ID": "STAGE_OIDC_CLIENT_ID",
+            }, ["web-session-key", "web-oidc-secret"]),
+            (api, {
+                "EDU_OIDC_ISSUER": "STAGE_OIDC_ISSUER",
+                "EDU_OIDC_AUDIENCE": "STAGE_OIDC_AUDIENCE",
+            }, ["db-password", "db-ca"]),
+        ):
+            self.assertEqual(service["secrets"], secrets)
+            env = service["environment"]
+            for key, variable in {**mappings, "STAGE_SCOPE": "STAGE_SCOPE"}.items():
+                self.assertTrue(required_input(env[key], variable), key)
+            self.assertEqual(service["entrypoint"][:2], ["/bin/sh", "-ec"])
+            self.assertEqual(len(service["entrypoint"]), 3)
+            self.assertEqual(service["entrypoint"][2].splitlines()[0],
+                             'test "$$STAGE_SCOPE" = synthetic-staging-only')
+        self.assertEqual(web["environment"]["EDUVERSE_API_ORIGIN"], "http://api:8080")
+        self.assertEqual(web["environment"]["EDUVERSE_ALLOW_LOCAL_HTTP"], "0")
+        api_env = api["environment"]
+        self.assertEqual({key: api_env[key] for key in API_CONSTANTS}, API_CONSTANTS)
+        self.assertRegex(api_env["EDU_DB_URL"],
+                         r"\Ajdbc:postgresql://\${STAGE_DB_HOST:\?[^{}]+}:5432/"
+                         r"eduverse_synthetic_staging\?sslmode=verify-full&sslrootcert=/run/secrets/db-ca\Z")
+        self.assertEqual(set(manifest["secrets"]), set(SECRET_INPUTS))
+        for mount, variable in SECRET_INPUTS.items():
+            self.assertEqual(set(manifest["secrets"][mount]), {"file"})
+            self.assertTrue(required_input(manifest["secrets"][mount]["file"], variable), mount)
+
+    def test_trusted_gateway_topology_is_static_and_private(self):
+        self.assert_topology(self.manifest)
+
+    def test_exact_inputs_and_production_features_stay_disabled(self):
+        self.assert_runtime_inputs(self.manifest)
+
+    def test_guard_compose_and_example_require_the_same_literal_variables(self):
+        required = set(re.findall(r"\${([A-Z][A-Z0-9_]+):\?", self.source))
+        example = [
+            line.partition("=")[0]
+            for line in (ROOT / "public.env.example").read_text(encoding="utf-8").splitlines()
+            if line and not line.startswith("#")
+        ]
+        self.assertEqual(len(example), len(set(example)))
+        self.assertEqual(required, KEYS)
+        self.assertEqual(set(example), KEYS)
+
+    def test_duplicate_mapping_keys_refused(self):
+        with self.assertRaises(yaml.YAMLError):
+            load_manifest("services:\n  web: {}\n  web: {}\n")
+
+    def test_topology_drift_is_caught(self):
+        changes = (
+            ("web", "ports", ["0.0.0.0:13000:3000"]),
+            ("api", "ports", ["127.0.0.1:18080:8080"]),
+            ("api", "networks", {"backend": {}, "web_oidc_egress": {"gw_priority": 1}}),
+            ("web", "read_only", False),
+            ("api", "privileged", True),
+        )
+        for name, field, value in changes:
+            with self.subTest(service=name, field=field):
+                manifest = deepcopy(self.manifest)
+                manifest["services"][name][field] = value
+                with self.assertRaises(AssertionError):
+                    self.assert_topology(manifest)
+
+    def test_runtime_input_drift_is_caught(self):
+        changes = (
+            ("SPRING_FLYWAY_ENABLED", "true"),
+            ("EDU_DB_URL", "jdbc:postgresql://db:5432/eduverse_synthetic_staging?sslmode=require"),
+            ("EDU_DB_USER", "postgres"),
+            ("EDU_DOCUMENT_INGEST_SUBJECTS", "fixture-subject"),
+        )
+        for field, value in changes:
+            with self.subTest(field=field):
+                manifest = deepcopy(self.manifest)
+                manifest["services"]["api"]["environment"][field] = value
+                with self.assertRaises(AssertionError):
+                    self.assert_runtime_inputs(manifest)
+
+
+if __name__ == "__main__":
+    unittest.main()
