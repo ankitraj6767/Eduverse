@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../auth/appauth_gateway.dart';
 import '../auth/workspace_config.dart';
 import '../auth/workspace_session.dart';
+import 'library_navigation_capability.dart';
 import 'school_directory.dart';
 
 final workspaceProvider = Provider<WorkspaceRuntime?>((ref) {
@@ -38,10 +39,7 @@ final workspaceProvider = Provider<WorkspaceRuntime?>((ref) {
     session.dispose();
   });
   unawaited(session.restore());
-  return WorkspaceRuntime.withSchoolAppearance(
-    session,
-    SchoolDirectory(dio, session),
-  );
+  return WorkspaceRuntime.forSchoolWorkspace(dio, session);
 });
 
 typedef WorkspaceAppearanceReader =
@@ -51,17 +49,38 @@ typedef WorkspaceAppearanceReader =
     });
 
 class WorkspaceRuntime {
-  const WorkspaceRuntime(this.session, this.directory)
+  const WorkspaceRuntime(this.session, this.directory, {this.libraryNavigation})
     : schoolAppearance = null;
 
-  const WorkspaceRuntime._(this.session, this.directory, this.schoolAppearance);
+  const WorkspaceRuntime._(
+    this.session,
+    this.directory,
+    this.schoolAppearance,
+    this.libraryNavigation,
+  );
+
+  factory WorkspaceRuntime.forSchoolWorkspace(
+    Dio dio,
+    WorkspaceSession session,
+  ) => WorkspaceRuntime.withSchoolAppearance(
+    session,
+    SchoolDirectory(dio, session),
+    libraryNavigation: LibraryNavigationCapabilityGateway(dio, session),
+  );
 
   factory WorkspaceRuntime.withSchoolAppearance(
     WorkspaceSession session,
-    SchoolDirectory directory,
-  ) => WorkspaceRuntime._(session, directory, directory.workspaceSchoolAccent);
+    SchoolDirectory directory, {
+    LibraryNavigationCapabilityGateway? libraryNavigation,
+  }) => WorkspaceRuntime._(
+    session,
+    directory,
+    directory.workspaceSchoolAccent,
+    libraryNavigation,
+  );
 
   final WorkspaceSession session;
   final SchoolDirectory directory;
   final WorkspaceAppearanceReader? schoolAppearance;
+  final LibraryNavigationCapabilityGateway? libraryNavigation;
 }

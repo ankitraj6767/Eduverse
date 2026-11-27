@@ -17,6 +17,7 @@ class _SchoolTools extends StatelessWidget {
     required this.myAttendance,
     required this.linkedAttendance,
     required this.library,
+    required this.libraryNavigation,
     required this.staffCirculation,
     required this.learning,
     required this.transport,
@@ -59,6 +60,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback myAttendance;
   final VoidCallback linkedAttendance;
   final VoidCallback library;
+  final LibraryNavigationCapabilityGateway? libraryNavigation;
   final VoidCallback staffCirculation;
   final VoidCallback learning;
   final VoidCallback transport;
@@ -197,14 +199,13 @@ class _SchoolTools extends StatelessWidget {
         allowed: true,
         open: linkedAttendance,
       ),
-      _tool(
-        icon: Icons.local_library_outlined,
-        label: 'Library catalog',
-        description:
-            'Browse titles and active copy counts shared by the school.',
-        allowed: true,
-        open: library,
-      ),
+      if (libraryNavigation case final gateway?)
+        _MemberLibraryDashboardTile(
+          key: ObjectKey(school),
+          school: school,
+          gateway: gateway,
+          open: library,
+        ),
       if (school.canReadStaffCirculation)
         _tool(
           icon: Icons.inventory_2_outlined,

@@ -507,6 +507,10 @@ void main() {
   testWidgets(
     'uses current per-school grants across switches and restores on resume',
     (tester) async {
+      // Fit both adjacent dashboard entries on-screen so the missing target
+      // cannot be mistaken for an unbuilt or off-screen tile.
+      await tester.binding.setSurfaceSize(const Size(800, 2100));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
       const otherBase = '/api/v1/schools/$anotherSchoolId/library';
       const otherCapability = '$otherBase/loan-capabilities';
       const otherLoans = '$otherBase/loans';
@@ -585,15 +589,14 @@ void main() {
       final beforeDisabled = adapter.requests.length;
       await tester.tap(find.text('Oak Grove'));
       await tester.pumpAndSettle();
-      // Oak remains active. Scroll to the tile's actual insertion point
-      // before asserting it's absent from the lazily built dashboard.
+      // Oak remains active and the two entries bracketing the staff tile
+      // position are both rendered inside the viewport.
       expect(find.text('School tools · Read only'), findsOneWidget);
-      await tester.scrollUntilVisible(
-        find.text('Learning courses').hitTestable(),
-        180,
-        scrollable: find.byType(Scrollable).first,
-      );
-      expect(find.text('Library catalog'), findsOneWidget);
+      final above = find.text('Linked attendance').hitTestable();
+      final below = find.text('Learning courses').hitTestable();
+      expect(above, findsOneWidget);
+      expect(below, findsOneWidget);
+      expect(tester.getCenter(above).dy, lessThan(tester.getCenter(below).dy));
       expect(find.text(_menu), findsNothing);
       expect(find.text(bTitle), findsNothing);
       expect(find.text(aLateLabel), findsNothing);

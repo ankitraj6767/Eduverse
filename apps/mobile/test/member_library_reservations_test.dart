@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/library_navigation_capability.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -112,7 +113,14 @@ void main() {
       ProviderScope(
         overrides: [
           workspaceProvider.overrideWithValue(
-            WorkspaceRuntime(session, directory),
+            WorkspaceRuntime(
+              session,
+              directory,
+              libraryNavigation: LibraryNavigationCapabilityGateway(
+                dio,
+                session,
+              ),
+            ),
           ),
         ],
         child: const EduverseApp(initialLocation: '/workspace'),

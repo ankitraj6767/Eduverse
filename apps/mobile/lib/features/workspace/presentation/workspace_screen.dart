@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../design_system/edu_theme.dart';
 import '../auth/workspace_session.dart';
+import '../data/library_navigation_capability.dart';
 import '../data/school_directory.dart';
 import '../data/workspace_providers.dart';
 
@@ -44,6 +45,7 @@ part 'staff_library_circulation_view.dart';
 part 'member_library_reservation_action_view.dart';
 part 'member_library_reservations_view.dart';
 part 'member_library_view.dart';
+part 'member_library_dashboard_tile.dart';
 part 'member_transport_view.dart';
 part 'assigned_transport_routes_view.dart';
 part 'campus_catalogue_view.dart';
@@ -724,7 +726,15 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.myAttendance),
                   linkedAttendance: () =>
                       setState(() => _area = _WorkspaceArea.linkedAttendance),
-                  library: () => setState(() => _area = _WorkspaceArea.library),
+                  libraryNavigation: widget.runtime.libraryNavigation,
+                  library: () {
+                    if (identical(_school, school) &&
+                        _area == null &&
+                        !_showInvite &&
+                        !session.protectedReadsSuspended) {
+                      setState(() => _area = _WorkspaceArea.library);
+                    }
+                  },
                   staffCirculation: () =>
                       setState(() => _area = _WorkspaceArea.staffCirculation),
                   staffSurveys: () =>

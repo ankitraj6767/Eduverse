@@ -4,7 +4,6 @@ import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
 import 'package:eduverse_mobile/design_system/edu_theme.dart';
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
-import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -41,7 +40,6 @@ void main() {
           );
           addTearDown(() => dio.close(force: true));
           addTearDown(session.dispose);
-          final directory = SchoolDirectory(dio, session);
           final adapter = DirectoryAdapter(
             (r) => switch (r.path) {
               membershipPath => (200, [activeMember]),
@@ -60,7 +58,7 @@ void main() {
             ProviderScope(
               overrides: [
                 workspaceProvider.overrideWithValue(
-                  WorkspaceRuntime.withSchoolAppearance(session, directory),
+                  WorkspaceRuntime.forSchoolWorkspace(dio, session),
                 ),
               ],
               child: const EduverseApp(initialLocation: '/workspace'),
@@ -102,7 +100,8 @@ void main() {
           expect(adapter.requests.map((r) => r.path), [
             membershipPath,
             _appearance,
-            _library,
+            _library, // Dashboard navigation.
+            _library, // Feature reproof after explicit entry.
           ]);
         },
       );
