@@ -17,6 +17,7 @@ part 'family_attendance.dart';
 part 'family_homework.dart';
 part 'family_invoices.dart';
 part 'family_recorded_fees.dart';
+part 'facility_maintenance.dart';
 part 'hostel_attendance.dart';
 part 'fee_plans.dart';
 part 'guardian_conferences.dart';
@@ -102,6 +103,9 @@ class SchoolMembership {
   bool get canBrowseHostelAttendance =>
       permissions.contains('hostel.inventory.read') &&
       permissions.contains('hostel.attendance.read');
+  bool get canReportFacilityMaintenance =>
+      canReadFacilityCatalogue &&
+      permissions.contains('facilities.maintenance.report');
   bool get canReadFacilityCatalogue =>
       permissions.contains('facilities.catalog.read');
   bool get canReadFacilitySchedule =>

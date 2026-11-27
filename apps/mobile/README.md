@@ -573,6 +573,20 @@ automatically. Leaving or locking clears rows, pending reviews and
 in-flight requests. No notifications, fines or lending controls are
 included.
 
+### Private room maintenance reports
+
+V68 **My maintenance requests** is available from an exact facility for
+members with both catalogue read and maintenance report access. It
+shows only their own reports and rechecks the room and grants on each
+page and before each write. For a non-retired facility, choose a physical
+issue type and enter one short line, without names or contact information.
+Review the exact room, type and text before sending. Cancellation requires
+a fresh exact own `OPEN` request at its original revision. If a
+response cannot be confirmed, check your own history. No request is replayed.
+Leaving or locking cancels active reads and clears draft or review text.
+No maintenance queue, manager actions, spending, contacts, attachments,
+automatic closures or external messages are provided.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

@@ -1,6 +1,13 @@
 part of 'workspace_screen.dart';
 
-enum _FacilityScreen { categories, catalogue, detail, dates, schedule }
+enum _FacilityScreen {
+  categories,
+  catalogue,
+  detail,
+  dates,
+  schedule,
+  maintenance,
+}
 
 class _SchoolFacilitiesView extends StatefulWidget {
   const _SchoolFacilitiesView({
@@ -23,6 +30,7 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
   PrivateFacility? _selected;
   FacilityScheduleSelection? _range;
   bool _invalidRange = false;
+  final _maintenance = GlobalKey<_FacilityMaintenanceViewState>();
 
   @override
   void dispose() {
@@ -35,6 +43,10 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
 
   bool _back() {
     if (_screen == _FacilityScreen.categories) return false;
+    if (_screen == _FacilityScreen.maintenance &&
+        (_maintenance.currentState?._back() ?? false)) {
+      return true;
+    }
     setState(() {
       switch (_screen) {
         case _FacilityScreen.categories:
@@ -51,6 +63,8 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
         case _FacilityScreen.schedule:
           _clearDates();
           _screen = _FacilityScreen.dates;
+        case _FacilityScreen.maintenance:
+          _screen = _FacilityScreen.detail;
       }
     });
     return true;
@@ -90,6 +104,12 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
       _FacilityScreen.detail => _record(_selected!, dateForm: false),
       _FacilityScreen.dates => _record(_selected!, dateForm: true),
       _FacilityScreen.schedule => _schedule(_range!),
+      _FacilityScreen.maintenance => _FacilityMaintenanceView(
+        key: _maintenance,
+        school: widget.school,
+        runtime: widget.runtime,
+        room: _selected!,
+      ),
     },
   );
 
@@ -222,7 +242,7 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
       }
       final record = data.record;
       return _List(
-        count: 4,
+        count: widget.school.canReportFacilityMaintenance ? 5 : 4,
         item: (context, index) => switch (index) {
           0 => _Heading(record.label, widget.school.displayName),
           1 => Text(
@@ -235,7 +255,7 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
             first: first,
             label: 'Refresh facility',
           ),
-          _ =>
+          3 =>
             data.schedule == null
                 ? const Text(
                     'Reservation schedules require separate read access.',
@@ -250,6 +270,16 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
                       child: const Text('Choose reservation dates'),
                     ),
                   ),
+          _ => Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton(
+              onPressed: () => setState(() {
+                _selected = record;
+                _screen = _FacilityScreen.maintenance;
+              }),
+              child: const Text('My maintenance requests'),
+            ),
+          ),
         },
       );
     },

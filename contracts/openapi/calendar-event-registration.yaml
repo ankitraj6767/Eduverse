@@ -1,0 +1,508 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private calendar event seat registration
+  version: 0.1.0
+  description: Default-off event_registration submodule additionally requires calendar. Uses only authoritative published
+    EVENT rows. Calendar closures/drafts/cancelled events are excluded. Existing calendar records are not changed. Authoritative
+    calendar cancellation ends access to that event and original registration rows remain unchanged. No attendees list,
+    fees, consent documents, or outgoing actions.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/calendar-event-registration/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readSchoolEventRegistrationCapabilities
+      summary: Discover independent staff and linked family registration flags only
+      description: Requires active membership in the selected school, calendar and event_registration enabled; otherwise
+        404. Reads no event, attendance, registration, child, identities, seat count or availability. Learner and guardian
+        flags are only current verified relationship capabilities, and do not imply eligibility for an event or class.
+      responses:
+        '200':
+          description: Private response or exact receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capabilities'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/calendar-events/{event}/registration-capacity:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/event'
+    get:
+      operationId: readExactEventSeatCapacity
+      summary: Read exact event capacity and occupied seat total; no roster
+      description: Requires event_registration.capacity.read. With no configuration, capacity and dates are null, revision
+        and reserved are zero and enabled is false.
+      responses:
+        '200':
+          description: Private response or exact receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capacity'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+    put:
+      operationId: configureExactEventSeats
+      summary: Configure exact event intake window and capacity at reviewed revision
+      description: Requires independent event_registration.capacity.manage. Window uses school-local inclusive dates
+        (up to 90 days) and must close strictly before the event starts. Disabling intake, moving class or account deactivation
+        does not release seats. Cannot lower capacity below occupied seats.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CapacityUpdate'
+      responses:
+        '200':
+          description: Private response or exact receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CapacityReceipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/calendar-events/{event}/registration-capacity/context:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/event'
+    get:
+      operationId: readExactEventCapacityReviewContext
+      summary: Review one exact published event before configuring its seats
+      description: Requires either independent staff capacity grant. Returns only the event ID, title and canonical school-local
+        start day. No capacity, event list, availability or student data.
+      responses:
+        '200':
+          description: Private response or exact receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CapacityContext'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/my-calendar/events/{event}/registration:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/event'
+    get:
+      operationId: readOwnExactEventRegistration
+      summary: Read only current verified learner seat and coarse availability
+      description: Requires exact active student link and placement in event year and event class if specified. canRegister
+        and canCancel are actor-specific; no counts or other attendees. No configuration returns flags false with null
+        dates and registration.
+      responses:
+        '200':
+          description: Private response or exact receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventRegistration'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+    post:
+      operationId: registerOwnExactEventSeat
+      summary: Register one exact event seat for the current verified learner
+      description: Same exact actor, event, original link and operation UUID returns original REGISTERED receipt; retry
+        never creates a new seat. Valid self-cancellation allows re-registration with a new UUID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Register'
+      responses:
+        '201':
+          description: Private response or exact receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SeatReceipt'
+        '200':
+          description: Private response or exact receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SeatReceipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/my-calendar/events/{event}/registration/children/{child}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/event'
+    - $ref: '#/components/parameters/child'
+    get:
+      operationId: readExactLinkedChildEventRegistration
+      summary: Read exact linked child seat issued after current guardian verification
+      description: Both write flags are false. Requires active exact guardian link and exact child event placement. Does
+        not expose any other attendees or registrations before verification.
+      responses:
+        '200':
+          description: Private response or exact receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventRegistration'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/my-calendar/events/{event}/registration/{registration}/cancellation:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/event'
+    - $ref: '#/components/parameters/registration'
+    put:
+      operationId: cancelOwnExactEventSeat
+      summary: Cancel exact active seat before event starts at reviewed revision
+      description: Current original learner link and exact academic scope required; disabling new intake does not prevent
+        own valid cancellation. No staff forced release in this slice.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Cancel'
+      responses:
+        '200':
+          description: Private response or exact receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SeatReceipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  headers:
+    NoStore:
+      schema:
+        type: string
+        const: no-store
+  parameters:
+    school:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    event:
+      name: event
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    registration:
+      name: registration
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    child:
+      name: child
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    Error400:
+      description: Invalid fields, dates, range, limits, or identifiers.
+    Error401:
+      description: Authentication missing or invalid.
+    Error403:
+      description: Registration or calendar is disabled, or exact permission absent.
+    Error404:
+      description: No exact eligible event, current verified relationship, or own registration in scope.
+    Error409:
+      description: Stale revision, full capacity, inactive window, existing active seat, or mismatched operation replay.
+  schemas:
+    Capabilities:
+      type: object
+      required:
+      - canReadCapacity
+      - canManageCapacity
+      - canRegisterSelf
+      - canReadLinkedChildren
+      - schoolToday
+      properties:
+        canReadCapacity:
+          type: boolean
+        canManageCapacity:
+          type: boolean
+        canRegisterSelf:
+          type: boolean
+        canReadLinkedChildren:
+          type: boolean
+        schoolToday:
+          type: string
+          format: date
+      additionalProperties: false
+    Capacity:
+      type: object
+      required:
+      - enabled
+      - capacity
+      - reserved
+      - opensOn
+      - closesOn
+      - revision
+      - schoolToday
+      properties:
+        enabled:
+          type: boolean
+        capacity:
+          type:
+          - integer
+          - 'null'
+          minimum: 1
+          maximum: 1000
+        reserved:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        opensOn:
+          type:
+          - string
+          - 'null'
+          format: date
+        closesOn:
+          type:
+          - string
+          - 'null'
+          format: date
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        schoolToday:
+          type: string
+          format: date
+      additionalProperties: false
+    CapacityUpdate:
+      type: object
+      required:
+      - capacity
+      - opensOn
+      - closesOn
+      - enabled
+      - expectedRevision
+      properties:
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        opensOn:
+          type: string
+          format: date
+        closesOn:
+          type: string
+          format: date
+        enabled:
+          type: boolean
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+      additionalProperties: false
+    CapacityReceipt:
+      type: object
+      required:
+      - eventId
+      - revision
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+      additionalProperties: false
+    CapacityContext:
+      type: object
+      required:
+      - eventId
+      - title
+      - startsOn
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+        startsOn:
+          type: string
+          format: date
+      additionalProperties: false
+    SeatReceipt:
+      type: object
+      required:
+      - id
+      - state
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum:
+          - REGISTERED
+          - CANCELLED
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 1
+      additionalProperties: false
+    Register:
+      type: object
+      required:
+      - operationId
+      properties:
+        operationId:
+          type: string
+          format: uuid
+      additionalProperties: false
+    Cancel:
+      type: object
+      required:
+      - expectedRevision
+      properties:
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+      additionalProperties: false
+    EventRegistration:
+      type: object
+      required:
+      - enabled
+      - accepting
+      - seatAvailable
+      - canRegister
+      - canCancel
+      - opensOn
+      - closesOn
+      - schoolToday
+      - registration
+      properties:
+        enabled:
+          type: boolean
+        accepting:
+          type: boolean
+        seatAvailable:
+          type: boolean
+        canRegister:
+          type: boolean
+        canCancel:
+          type: boolean
+        opensOn:
+          type:
+          - string
+          - 'null'
+          format: date
+        closesOn:
+          type:
+          - string
+          - 'null'
+          format: date
+        schoolToday:
+          type: string
+          format: date
+        registration:
+          anyOf:
+          - $ref: '#/components/schemas/SeatReceipt'
+          - type: 'null'
+      additionalProperties: false
