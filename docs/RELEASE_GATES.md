@@ -791,3 +791,14 @@ PostgreSQL races verified revocation, deactivation, and loss of the
 original permission. The canonical suite passed 186 tests on PostgreSQL
 17.12 with 90 migrations. This does not add a mobile supervisor tool,
 campus scope or a new API.
+
+## Explicit assigned-only route reads
+
+V111 adds the opt-in single `assignedOnly=true` to the existing route
+capability, list and detail endpoints. It uses only current assigned
+authority and exact active published grants, regardless of wider role
+permissions. The unflagged and explicit-false requests keep the
+original behavior. Repeated or malformed flags are rejected. The
+canonical suite passed all 190 PostgreSQL and PDF tests, including a
+real wait where assigned authority was revoked while broader access
+remained. This is read-only and does not add campus or medical scope.

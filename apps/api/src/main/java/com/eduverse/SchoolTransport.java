@@ -1,5 +1,6 @@
 package com.eduverse;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.util.List;
@@ -22,17 +23,19 @@ class SchoolTransport {
     private final SchoolTransportService transport;
     SchoolTransport(SchoolTransportService transport) { this.transport=transport; }
     @GetMapping("/route-capabilities")
-    ResponseEntity<TransportRouteCapabilities> capabilities(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school) {
-        return result(HttpStatus.OK,transport.capabilities(SchoolDirectory.subject(jwt),school));
+    ResponseEntity<TransportRouteCapabilities> capabilities(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,HttpServletRequest request) {
+        return result(HttpStatus.OK,transport.capabilities(SchoolDirectory.subject(jwt),school,assignedOnly(request)));
     }
     @GetMapping("/routes")
     ResponseEntity<List<TransportRoute>> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
-        @RequestParam(defaultValue="40") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
-        return result(HttpStatus.OK,transport.list(SchoolDirectory.subject(jwt),school,limit,after));
+        @RequestParam(defaultValue="40") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after,
+        HttpServletRequest request) {
+        return result(HttpStatus.OK,transport.list(SchoolDirectory.subject(jwt),school,limit,after,assignedOnly(request)));
     }
     @GetMapping("/routes/{route}")
-    ResponseEntity<TransportRouteDetail> detail(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID route) {
-        return result(HttpStatus.OK,transport.detail(SchoolDirectory.subject(jwt),school,route));
+    ResponseEntity<TransportRouteDetail> detail(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID route,
+        HttpServletRequest request) {
+        return result(HttpStatus.OK,transport.detail(SchoolDirectory.subject(jwt),school,route,assignedOnly(request)));
     }
     @PostMapping("/routes")
     ResponseEntity<TransportRoute> create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@Valid @RequestBody NewTransportRoute input) {
@@ -58,6 +61,16 @@ class SchoolTransport {
         @Valid @RequestBody TransportPublication input) {
         return result(HttpStatus.OK,transport.transition(SchoolDirectory.subject(jwt),school,route,input));
     }
+    private static boolean assignedOnly(HttpServletRequest request) {
+        String[] values=request.getParameterValues("assignedOnly");
+        if(values==null) return false;
+        if(values.length!=1) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return switch(values[0]) {
+            case "true" -> true;
+            case "false" -> false;
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        };
+    }
     private static <T> ResponseEntity<T> result(HttpStatus status,T body) {
         return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(body);
     }
@@ -77,7 +90,8 @@ record TransportPublication(@NotNull TransportTargetState state,@NotNull @Min(0)
 
 @Service
 class SchoolTransportService {
-    private static final String MANAGE="transport.routes.manage", READ="transport.routes.read";
+    private static final String MANAGE="transport.routes.manage", READ="transport.routes.read",
+        ASSIGNED=TransportSupervisorService.SCOPED;
     private static final String ROUTES="select id,code,label,state,revision from transport_route where school_id=:school";
     private static final String STOP_VIEW="id,position,label,to_char(date '2000-01-01'+pickup,'HH24:MI') as pickup,to_char(date '2000-01-01'+drop_off,'HH24:MI') as drop_off";
     private final JdbcClient db;
@@ -85,10 +99,9 @@ class SchoolTransportService {
     SchoolTransportService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
     @Transactional
-    TransportRouteCapabilities capabilities(String actor,UUID school) {
-        boolean manage=broadAccess(actor,school,false);
-        if(!manage&&!schools.hasPermission(actor,school,READ)) {
-            requireScoped(actor,school);
+    TransportRouteCapabilities capabilities(String actor,UUID school,boolean assignedOnly) {
+        String initialPermission=readBranch(actor,school,assignedOnly);
+        if(initialPermission.equals(ASSIGNED)) {
             if(!db.sql("""
                 select exists(select 1 from transport_supervisor_grant g
                     join transport_route r on r.school_id=g.school_id and r.id=g.route_id and r.state='PUBLISHED'
@@ -98,13 +111,13 @@ class SchoolTransportService {
         }
         String timezone=db.sql("select timezone from school where id=:school and active")
             .param("school",school).query(String.class).optional().orElseThrow(SchoolTransportService::notFound);
-        return new TransportRouteCapabilities(true,manage,timezone);
+        if(assignedOnly) schools.require(actor,school,initialPermission);
+        return new TransportRouteCapabilities(true,initialPermission.equals(MANAGE),timezone);
     }
     @Transactional
-    List<TransportRoute> list(String actor,UUID school,int limit,UUID after) {
-        boolean manage=broadAccess(actor,school,false);
-        boolean scoped=!manage&&!schools.hasPermission(actor,school,READ);
-        if(scoped) requireScoped(actor,school);
+    List<TransportRoute> list(String actor,UUID school,int limit,UUID after,boolean assignedOnly) {
+        String initialPermission=readBranch(actor,school,assignedOnly);
+        boolean manage=initialPermission.equals(MANAGE), scoped=initialPermission.equals(ASSIGNED);
         String grants=scoped?"""
              and exists(select 1 from transport_supervisor_grant g
                 where g.school_id=transport_route.school_id and g.route_id=transport_route.id
@@ -114,15 +127,15 @@ class SchoolTransportService {
             " order by id limit :limit").param("school",school).param("limit",limit);
         if(scoped) q.param("actor",actor);
         if(after!=null) q.param("after",after);
-        return q.query(TransportRoute.class).list();
+        var rows=q.query(TransportRoute.class).list();
+        if(assignedOnly) schools.require(actor,school,initialPermission);
+        return rows;
     }
     @Transactional
-    TransportRouteDetail detail(String actor,UUID school,UUID route) {
-        boolean manage=broadAccess(actor,school,false);
-        String initialPermission=manage ? MANAGE : schools.hasPermission(actor,school,READ) ? READ : TransportSupervisorService.SCOPED;
+    TransportRouteDetail detail(String actor,UUID school,UUID route,boolean assignedOnly) {
+        String initialPermission=readBranch(actor,school,assignedOnly);
         TransportRoute row;
-        if(initialPermission.equals(TransportSupervisorService.SCOPED)) {
-            requireScoped(actor,school);
+        if(initialPermission.equals(ASSIGNED)) {
             row=db.sql("""
                 select r.id,r.code,r.label,r.state,r.revision
                 from transport_route r join transport_supervisor_grant g on g.school_id=r.school_id and g.route_id=r.id
@@ -130,7 +143,7 @@ class SchoolTransportService {
                   and g.subject=:actor and g.revoked_at is null for share of r,g
                 """).param("school",school).param("route",route).param("actor",actor).query(TransportRoute.class).optional()
                 .orElseThrow(SchoolTransportService::notFound);
-        } else row=find(school,route,manage,false);
+        } else row=find(school,route,initialPermission.equals(MANAGE),false);
         // The route/grant lock can wait behind other work. Prove the same branch
         // against current membership and role permissions, never a new/broader one.
         schools.require(actor,school,initialPermission);
@@ -226,8 +239,16 @@ class SchoolTransportService {
         if(!manage&&write) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         return manage;
     }
-    private void requireScoped(String actor,UUID school) {
-        schools.require(actor,school,TransportSupervisorService.SCOPED);
+    private String readBranch(String actor,UUID school,boolean assignedOnly) {
+        if(assignedOnly) {
+            schools.scope(school);
+            SchoolModuleService.lock(db,school,"transport",true);
+        } else {
+            if(broadAccess(actor,school,false)) return MANAGE;
+            if(schools.hasPermission(actor,school,READ)) return READ;
+        }
+        schools.require(actor,school,ASSIGNED);
+        return ASSIGNED;
     }
     private static String label(String input) {
         String value=input.strip();

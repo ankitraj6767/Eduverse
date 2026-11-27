@@ -19,6 +19,7 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
@@ -46,6 +47,9 @@ class TransportRouteAuthorityTest {
     private static final String CHANGED="route-review-synthetic-branch-changed";
     private static final String MANAGER="route-review-synthetic-manager";
     private static final String READER="route-review-synthetic-reader";
+    private static final String DUAL="route-review-synthetic-dual";
+    private static final String STRICT_REVOKED="route-review-synthetic-strict-revoked";
+    private static final String EXACT_REVOKED="route-review-synthetic-exact-revoked";
     @Autowired MockMvc mvc;
 
     @TestConfiguration(proxyBeanMethods=false)
@@ -75,7 +79,7 @@ class TransportRouteAuthorityTest {
               values ('%1$s','%7$s','transport.routes.assigned'),('%1$s','%8$s','transport.routes.read'),
                      ('%1$s','%9$s','transport.routes.manage');
             """.formatted(SCHOOL,OTHER,PUBLISHED,UNRELATED,DRAFT,STOP,ASSIGNED_ROLE,READ_ROLE,MANAGE_ROLE));
-        for(var actor:new String[]{SUPERVISOR,REVOKED,DEACTIVATED,CHANGED,MANAGER,READER}) {
+        for(var actor:new String[]{SUPERVISOR,REVOKED,DEACTIVATED,CHANGED,MANAGER,READER,DUAL,STRICT_REVOKED,EXACT_REVOKED}) {
             execute("insert into school_membership(school_id,subject) values ('%s','%s')".formatted(SCHOOL,actor));
             if(actor.equals(READER)) execute(addRole(actor,READ_ROLE));
             else if(actor.equals(MANAGER)) execute(addRole(actor,MANAGE_ROLE));
@@ -87,7 +91,7 @@ class TransportRouteAuthorityTest {
                     """.formatted(SCHOOL,PUBLISHED,actor,java.util.UUID.randomUUID()));
             }
         }
-        execute(addRole(CHANGED,MANAGE_ROLE));
+        for(var dual:new String[]{CHANGED,DUAL,STRICT_REVOKED,EXACT_REVOKED}) execute(addRole(dual,MANAGE_ROLE));
     }
 
     @Test void existingExactProjectionAndBroadOrScopedAuthorityRemainDistinct()throws Exception {
@@ -129,7 +133,67 @@ class TransportRouteAuthorityTest {
         detail(SCHOOL,PUBLISHED,CHANGED).andExpect(status().isOk());
     }
 
+    @Test void strictModeDoesNotUseBroadAuthorityEvenWhenActorAlsoManagesRoutes()throws Exception {
+        String base=transport(SCHOOL);
+        request(get(base+"/route-capabilities").param("assignedOnly","true"),DUAL).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.canRead").value(true))
+            .andExpect(jsonPath("$.canManage").value(false)).andExpect(jsonPath("$.timezone").value("Asia/Kolkata"));
+        request(get(base+"/route-capabilities").param("assignedOnly","false"),DUAL).andExpect(status().isOk())
+            .andExpect(jsonPath("$.canManage").value(true));
+        request(get(base+"/routes").param("assignedOnly","true").param("limit","1"),DUAL).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(PUBLISHED));
+        request(get(base+"/routes").param("assignedOnly","true").param("after",PUBLISHED),DUAL).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(0));
+        request(get(base+"/routes").param("assignedOnly","false"),DUAL).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(3));
+        request(get(base+"/routes/"+PUBLISHED).param("assignedOnly","true"),DUAL).andExpect(status().isOk())
+            .andExpect(jsonPath("$.route.id").value(PUBLISHED)).andExpect(jsonPath("$.stops[0].dropOff").value("15:00"));
+        for(var ungranted:new String[]{UNRELATED,DRAFT}){
+            request(get(base+"/routes/"+ungranted).param("assignedOnly","true"),DUAL).andExpect(status().isNotFound());
+            detail(SCHOOL,ungranted,DUAL).andExpect(status().isOk());
+        }
+        request(get(transport(OTHER)+"/routes/"+PUBLISHED).param("assignedOnly","true"),DUAL)
+            .andExpect(status().isForbidden());
+        for(var path:new String[]{"/route-capabilities","/routes","/routes/"+PUBLISHED})
+            request(get(base+path).param("assignedOnly","true"),MANAGER).andExpect(status().isForbidden());
+    }
+
+    @Test void strictFlagIsOneExactLowercaseBooleanOnly()throws Exception {
+        for(var path:new String[]{"/route-capabilities","/routes","/routes/"+PUBLISHED}) {
+            for(var invalid:new String[]{"","TRUE","False"," false","true ","1","on","true,false"})
+                request(get(transport(SCHOOL)+path).param("assignedOnly",invalid),DUAL).andExpect(status().isBadRequest());
+            request(get(transport(SCHOOL)+path).param("assignedOnly","true","false"),DUAL).andExpect(status().isBadRequest());
+            request(get(transport(SCHOOL)+path).param("assignedOnly","true","true"),DUAL).andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test void strictDetailLosesAssignedAuthorityDuringWaitDespiteContinuousManageGrant()throws Exception {
+        blockedDetail(PUBLISHED,STRICT_REVOKED,true,()->{
+            execute(removeRole(STRICT_REVOKED,ASSIGNED_ROLE));
+            return null;
+        });
+        String base=transport(SCHOOL);
+        for(var path:new String[]{"/route-capabilities","/routes","/routes/"+PUBLISHED})
+            request(get(base+path).param("assignedOnly","true"),STRICT_REVOKED).andExpect(status().isForbidden());
+        detail(SCHOOL,DRAFT,STRICT_REVOKED).andExpect(status().isOk());
+    }
+
+    @Test void strictScopeRequiresCurrentExactRouteGrantIndependentlyOfRole()throws Exception {
+        execute("update transport_supervisor_grant set revoked_at=clock_timestamp() where school_id='%s' and route_id='%s' and subject='%s'"
+            .formatted(SCHOOL,PUBLISHED,EXACT_REVOKED));
+        String base=transport(SCHOOL);
+        request(get(base+"/route-capabilities").param("assignedOnly","true"),EXACT_REVOKED).andExpect(status().isForbidden());
+        request(get(base+"/routes").param("assignedOnly","true"),EXACT_REVOKED).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(0));
+        request(get(base+"/routes/"+PUBLISHED).param("assignedOnly","true"),EXACT_REVOKED).andExpect(status().isNotFound());
+        detail(SCHOOL,PUBLISHED,EXACT_REVOKED).andExpect(status().isOk());
+    }
+
     private void blockedDetail(String route,String actor,Callable<Void> change)throws Exception {
+        blockedDetail(route,actor,false,change);
+    }
+
+    private void blockedDetail(String route,String actor,boolean strict,Callable<Void> change)throws Exception {
         try(var pool=Executors.newSingleThreadExecutor();var blocker=connection();
             var lock=blocker.prepareStatement("select id from transport_route where school_id=?::uuid and id=?::uuid for update")) {
             blocker.setAutoCommit(false);
@@ -139,7 +203,9 @@ class TransportRouteAuthorityTest {
             }
             lock.setString(1,SCHOOL);lock.setString(2,route);
             try(var r=lock.executeQuery()){assertThat(r.next()).isTrue();}
-            var pending=pool.submit(()->detail(SCHOOL,route,actor).andReturn().getResponse());
+            var detailRequest=get(transport(SCHOOL)+"/routes/"+route);
+            if(strict) detailRequest.param("assignedOnly","true");
+            var pending=pool.submit(()->request(detailRequest,actor).andReturn().getResponse());
             try {
                 awaitRouteWait(pid);
                 change.call();
@@ -168,7 +234,13 @@ class TransportRouteAuthorityTest {
     }
 
     private ResultActions detail(String school,String route,String actor)throws Exception {
-        return mvc.perform(get("/api/v1/schools/"+school+"/transport/routes/"+route).with(jwt().jwt(j->j.subject(actor))));
+        return request(get(transport(school)+"/routes/"+route),actor);
+    }
+    private ResultActions request(MockHttpServletRequestBuilder req,String actor)throws Exception {
+        return mvc.perform(req.with(jwt().jwt(j->j.subject(actor))));
+    }
+    private static String transport(String school) {
+        return "/api/v1/schools/"+school+"/transport";
     }
     private static String addRole(String actor,String role) {
         return "insert into membership_role values ('%s','%s','%s')".formatted(SCHOOL,actor,role);

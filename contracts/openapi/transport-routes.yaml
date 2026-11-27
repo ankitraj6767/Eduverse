@@ -17,6 +17,8 @@ paths:
         format: uuid
     get:
       operationId: readTransportRouteCapabilities
+      parameters:
+      - $ref: '#/components/parameters/TransportAssignedOnly'
       summary: Read route permissions and school-local time zone
       security:
       - bearerAuth: []
@@ -81,6 +83,7 @@ paths:
         '404':
           description: Exact route or stop not visible
       parameters:
+      - $ref: '#/components/parameters/TransportAssignedOnly'
       - in: query
         name: limit
         schema:
@@ -146,6 +149,8 @@ paths:
         format: uuid
     get:
       operationId: readTransportRoute
+      parameters:
+      - $ref: '#/components/parameters/TransportAssignedOnly'
       summary: Read an exact authorized route’s ordered stops
       security:
       - bearerAuth: []
@@ -891,6 +896,22 @@ paths:
         '409':
           description: Unpublished route or existing active grant
 components:
+  parameters:
+    TransportAssignedOnly:
+      in: query
+      name: assignedOnly
+      required: false
+      description: >-
+        Only one exact lowercase true or false is accepted. Missing or false
+        keeps the ordinary permission-mode selection. True requires the
+        effective transport.routes.assigned grant and uses only active exact
+        published route grants, even if the caller also has broad read or
+        manage. It never falls back to a broader branch. Capability in this
+        mode requires at least one granted published route and returns
+        canManage=false. An ungranted exact route is not visible.
+      schema:
+        type: boolean
+        default: false
   securitySchemes:
     bearerAuth:
       type: http
