@@ -107,11 +107,18 @@ class ReportCardPdf {
         } catch(Exception invalid) { throw new IllegalStateException("Report PDF renderer configuration is invalid",invalid); }
     }
 
+    boolean configured() { return factory!=null; }
+
     byte[] render(FamilyReportCard card) {
+        return renderLocal("Eduverse report card",layout(card));
+    }
+
+    // Callers must use a trusted, server-authored layout with all user data escaped.
+    byte[] renderLocal(String staticTitle,String foDocument) {
         if(factory==null||!slots.tryAcquire()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         try(var output=new ByteArrayOutputStream(96*1024)) {
             var agent=factory.newFOUserAgent();
-            agent.setTitle("Eduverse report card");
+            agent.setTitle(staticTitle);
             agent.setProducer("Eduverse");
             var missingGlyph=new java.util.concurrent.atomic.AtomicBoolean();
             agent.getEventBroadcaster().addEventListener(event->{
@@ -122,7 +129,7 @@ class ReportCardPdf {
             tf.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING,true);
             tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD,"");
             tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET,"");
-            tf.newTransformer().transform(new StreamSource(new java.io.StringReader(layout(card))),
+            tf.newTransformer().transform(new StreamSource(new java.io.StringReader(foDocument)),
                 new SAXResult(fop.getDefaultHandler()));
             if(missingGlyph.get()||output.size()>3_000_000) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
             return output.toByteArray();
