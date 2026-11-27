@@ -24,6 +24,7 @@ class _SchoolTools extends StatelessWidget {
     required this.conferences,
     required this.operations,
     required this.certificates,
+    required this.studentRecognition,
     required this.helpdesk,
     required this.stock,
     required this.stockAlerts,
@@ -55,6 +56,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback conferences;
   final VoidCallback operations;
   final VoidCallback certificates;
+  final VoidCallback studentRecognition;
   final VoidCallback helpdesk;
   final VoidCallback stock;
   final VoidCallback stockAlerts;
@@ -294,6 +296,14 @@ class _SchoolTools extends StatelessWidget {
           allowed: true,
           open: staffSurveys,
         ),
+      _tool(
+        icon: Icons.star_outline,
+        label: 'Student recognition',
+        description:
+            'Read private released recognition for a verified learner.',
+        allowed: true,
+        open: studentRecognition,
+      ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);
   }

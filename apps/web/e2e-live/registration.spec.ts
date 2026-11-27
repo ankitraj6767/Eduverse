@@ -70,7 +70,17 @@ test('a synthetic registrar signs in through Keycloak and creates a tenant-scope
     const attendanceUrl = page.url();
     const modulesUrl = '/workspace/' + cedar + '/modules';
     expect((await page.goto('/workspace/' + willow + '/modules'))?.status()).toBe(404);
-    await page.goto(modulesUrl);
+    expect((await page.goto(modulesUrl))?.status()).toBe(200);
+    await expect(page.getByRole('heading', {name:'Library Reservations',exact:true})).toBeVisible();
+    const eventSettings = page.getByRole('region', {name:'Event Registration',exact:true});
+    const seatIntake = eventSettings.getByLabel('Event Registration status', {exact:true});
+    await expect(seatIntake).toHaveValue('false');
+    for (const enabled of ['true','false']) {
+      await seatIntake.selectOption(enabled);
+      await eventSettings.getByRole('button', {name:'Save event registration settings'}).click();
+      await expect(eventSettings.getByRole('status')).toHaveText('Module settings saved.');
+      await expect(seatIntake).toHaveValue(enabled);
+    }
     await page.getByLabel('Attendance status', {exact: true}).selectOption('false');
     await page.getByRole('button', {name: 'Save attendance settings'}).click();
     await expect(page.getByRole('status').filter({hasText: 'Module settings saved'})).toBeVisible();

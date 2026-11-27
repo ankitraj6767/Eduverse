@@ -43,6 +43,7 @@ part 'personal_exams.dart';
 part 'released_report_cards.dart';
 part 'school_calendar.dart';
 part 'staff_surveys.dart';
+part 'student_recognition.dart';
 part 'school_invitation.dart';
 part 'school_operations.dart';
 part 'school_assets.dart';
@@ -304,6 +305,7 @@ class SchoolDirectory {
   final Object _conferenceAuthority = Object();
   final Object _operationsAuthority = Object();
   final Object _certificateAuthority = Object();
+  final Object _recognitionAuthority = Object();
   final Object _helpdeskAuthority = Object();
   final Object _stockAuthority = Object();
   final Object _stockAlertsAuthority = Object();

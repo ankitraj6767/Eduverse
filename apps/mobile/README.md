@@ -662,3 +662,16 @@ authorization again for both reads. Refreshing a timetable rechecks access.
 The app hides revoked results, cancels
 outstanding requests on navigation/background, and never displays teacher
 identifiers or edits the schedule.
+
+### Private positive student recognition
+
+V71 **Student recognition** shows only positive recognition released for a
+verified learner or an explicitly chosen, currently verified linked child.
+The default-off module advertises independent access for each role. Flutter
+rechecks the relevant capability and exact learner/child relationship before
+each bounded page or selected record; the server decides which releases are
+eligible. The learner's name and raw identifiers are absent from the record
+screens. Dates are shown as the recorded school dates, not converted to the
+device timezone. Refresh, back, school changes, and app lock discard old visible
+results rather than presenting stale cache. No staff editing, marks, rankings,
+certificates, public sharing, or outgoing notifications are included.

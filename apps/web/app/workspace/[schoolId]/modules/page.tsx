@@ -5,11 +5,11 @@ import { ApiError, memberships } from '../../../../lib/api';
 import { sessionToken } from '../../../../lib/auth';
 import { schoolIdSchema } from '../../../../lib/contracts';
 import { moduleSettings } from '../../../../lib/school-modules';
+import { schoolModuleLabel } from '../../../../lib/school-module-contracts';
 import { EduverseMark } from '../../../mark';
 import { ModuleForm } from './form';
 
 export const metadata: Metadata = { title: 'School modules', robots: { index: false, follow: false } };
-const moduleLabel = (key: string) => key.replace(/(^|-)([a-z])/g, (_, boundary, char: string) => (boundary ? ' ' : '') + char.toUpperCase());
 function unauthorized(error: unknown): never {
   if (error instanceof ApiError && error.status === 401) redirect('/workspace');
   if (error instanceof ApiError && error.status === 403) notFound();
@@ -35,7 +35,7 @@ export default async function SchoolModulesPage({ params }: {params: Promise<{sc
       <h1>School modules</h1>
       <p className="lead">Choose which optional features are available to this school. Access still depends on each member’s permissions.</p>
       {available.length ? <div className="academic-layout">{available.map((item) => (
-        <ModuleForm key={item.key} school={school.id} module={item} label={moduleLabel(item.key)} />))}
+        <ModuleForm key={item.key} school={school.id} module={item} label={schoolModuleLabel(item.key)} />))}
       </div> : <p>No optional modules are available yet.</p>}
     </main>
   </div>;

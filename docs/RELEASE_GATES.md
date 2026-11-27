@@ -136,7 +136,7 @@ re-enabling preserves history. The local command is in
 [the synthetic inventory fixture](../infra/postgres/live-inventory.sql).
 This is not a browser or real-school deployment gate.
 
-## Latest canonical signed browser baseline
+## Earlier V64 canonical signed browser baseline
 
 The V64 local native replay passed four canonical Chromium scenarios with no
 failures, skips, or flakes: public application, JWT and school scope, platform
@@ -146,8 +146,7 @@ with all 64 migrations. The separate SQL audit found the two scoped records
 unchanged and no audit rows from denied requests. The check used one browser
 worker and cleaned up the disposable stack.
 
-This supersedes the earlier incomplete V52 local run as the latest native
-baseline. It does not verify the Docker CI workflow, the hosted security and
+This superseded the earlier incomplete V52 local run at the time. It does not verify the Docker CI workflow, the hosted security and
 recovery controls, a native mobile release, or every requirement in the spec.
 
 ## Private facility reservation permissions
@@ -215,3 +214,19 @@ and public requests. The fixture confirmed one withdrawn honour and exactly
 four authorized workflow audit events with no student target or title.
 [The synthetic recognition fixture](../infra/postgres/live-recognition.sql)
 documents the local command. No real student records or artifacts were used.
+
+## Corrected V71 canonical signed browser baseline
+
+The first V71 run caught a real web settings issue: the application rejected
+valid underscore module keys. The corrected V71 archive and web snapshot
+subsequently passed all four signed Chromium scenarios: applicant submission,
+JWT and tenant boundaries, platform provisioning, and registrar workflows.
+The registrar additionally verified that Library Reservations rendered and
+Event Registration could be enabled and disabled without losing existing
+attendance. All 71 migrations applied to fresh PostgreSQL 17.12, and a
+separate SQL audit verified that two tenant records remained unchanged and
+that denied operations wrote no associated audit events.
+
+All test accounts, data and services were disposable. This does not verify
+the Docker CI workflow, signed mobile packages on hardware, hosting or final
+release readiness.

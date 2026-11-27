@@ -45,6 +45,7 @@ part 'personal_exams_view.dart';
 part 'released_report_cards_view.dart';
 part 'school_calendar_view.dart';
 part 'staff_surveys_view.dart';
+part 'student_recognition_view.dart';
 part 'school_invite_form.dart';
 part 'school_operations_view.dart';
 part 'school_assets_view.dart';
@@ -79,6 +80,7 @@ enum _WorkspaceArea {
   conferences,
   operations,
   certificates,
+  studentRecognition,
   helpdesk,
   stock,
   stockAlerts,
@@ -207,6 +209,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _hostelAttendance = GlobalKey<_StaffHostelAttendanceViewState>();
   final _staffLeave = GlobalKey<_StaffLeaveViewState>();
   final _staffSurveys = GlobalKey<_StaffSurveysViewState>();
+  final _studentRecognition = GlobalKey<_StudentRecognitionViewState>();
   final _memberLibrary = GlobalKey<_MemberLibraryViewState>();
   final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
   bool _showInvite = false;
@@ -291,6 +294,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_stock.currentState?._back() ?? false) {
         return;
       } else if (_helpdesk.currentState?._back() ?? false) {
+        return;
+      } else if (_studentRecognition.currentState?._back() ?? false) {
         return;
       } else if (_certificateRecord != null) {
         _certificateRecord = null;
@@ -497,6 +502,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.notices => _noticesPage(school),
                 _WorkspaceArea.hostel => _hostelPage(school),
                 _WorkspaceArea.certificates => _certificatesPage(school),
+                _WorkspaceArea.studentRecognition => _StudentRecognitionView(
+                  key: _studentRecognition,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.helpdesk => _MemberHelpdeskView(
                   key: _helpdesk,
                   school: school,
@@ -588,6 +598,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.helpdesk),
                   certificates: () =>
                       setState(() => _area = _WorkspaceArea.certificates),
+                  studentRecognition: () =>
+                      setState(() => _area = _WorkspaceArea.studentRecognition),
                   operations: () =>
                       setState(() => _area = _WorkspaceArea.operations),
                   conferences: () =>
