@@ -321,3 +321,17 @@ per reviewed mark, and no denied writes.
 [The synthetic attendance fixture](../infra/postgres/live-reviewed-attendance.sql)
 shows the local command. This proves online server behavior only. It does
 not provide offline storage, device unlock, or automatic retry.
+
+## Exact read-only attendance receipt check
+
+The V78 signed check passed in 786 ms using fresh PostgreSQL 17.12, 76
+migrations through V77, and five genuine synthetic Keycloak accounts. It
+returned no receipt before the commit and only the original acknowledgement
+for the same exact reviewed payload afterward, even after a later authorized
+edit. A changed payload or actor could not retrieve it, and current roster,
+module, permission and calendar protections remained in force. Database
+fingerprints verified that verification added no marks, receipts or audits.
+[The signed synthetic verification fixture](../infra/postgres/live-reviewed-attendance-verify.sql)
+gives the local command. A matching receipt confirms the historical save,
+not the current marks; no match is inconclusive and never authorizes a retry.
+No offline storage or device unlock is provided.
