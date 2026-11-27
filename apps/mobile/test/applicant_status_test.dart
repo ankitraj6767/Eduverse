@@ -1,0 +1,340 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/schools/data/public_school_transport.dart';
+import 'package:eduverse_mobile/features/schools/data/school_providers.dart';
+import 'package:eduverse_mobile/features/schools/domain/school_brand.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable, Size;
+
+import 'school_lookup_widget_test.dart' show FakeRepository, brand;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, issued, now;
+
+class _ReadySchoolRepository extends FakeRepository {
+  @override
+  Future<SchoolBrand> fetchBrand(
+    SchoolSlug slug, {
+    CancelToken? cancelToken,
+  }) async => brand(slug.value, 'Oak Grove School', 0xff87461a);
+}
+
+const _route = '/application-status/oak-grove/grade-one';
+const _preview = '/schools/oak-grove/admission-forms/grade-one';
+const _formPath = '/api/v1/public/schools/oak-grove/admission-forms/grade-one';
+const _status = '$_formPath/my-application/verified-status';
+const _submitted = '2028-02-29T12:06:39.123456+05:45';
+const _unavailable =
+    'No application status is available for this form and account.';
+const _manual = 'Check my application';
+Map<String, Object?> _answer([String outcome = 'OPEN']) => {
+  'outcome': outcome,
+  'submittedAt': _submitted,
+};
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late FakeAuth auth;
+  late MemoryVault vault;
+  late SchoolDirectory directory;
+  final address = ApplicantStatusAddress.tryParse('oak-grove', 'grade-one')!;
+
+  setUp(() {
+    auth = FakeAuth();
+    vault = MemoryVault();
+    session = WorkspaceSession(auth, vault, now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://private.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> start(DirectoryAdapter adapter, {bool signed = false}) async {
+    dio.httpClientAdapter = adapter;
+    await session.restore();
+    if (signed) await session.signIn();
+  }
+
+  Future<void> tap(
+    WidgetTester tester,
+    String label, {
+    bool settle = true,
+  }) async {
+    final target = find.text(label).hitTestable();
+    await tester.scrollUntilVisible(
+      target,
+      110,
+      maxScrolls: 100,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(target);
+    if (settle) await tester.pumpAndSettle();
+  }
+
+  Future<void> open(
+    WidgetTester tester,
+    DirectoryAdapter adapter, {
+    bool signed = false,
+    bool configured = true,
+    String route = _route,
+    Dio? publicDio,
+    FakeRepository? publicRepo,
+  }) async {
+    await start(adapter, signed: signed);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            configured ? WorkspaceRuntime(session, directory) : null,
+          ),
+          if (publicDio != null)
+            publicSchoolDioProvider.overrideWithValue(publicDio),
+          if (publicRepo != null)
+            schoolRepositoryProvider.overrideWithValue(publicRepo),
+        ],
+        child: EduverseApp(initialLocation: route),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  test('only canonical exact form locators can be constructed', () {
+    expect(address.publicPreview, _preview);
+    for (final (slug, key) in [
+      ('Oak-grove', 'grade-one'),
+      (' oak-grove', 'grade-one'),
+      ('oak-grove\n', 'grade-one'),
+      ('oak/grove', 'grade-one'),
+      ('oak-grove', '../grade-one'),
+      ('oak-grove', 'Grade-one'),
+      ('oak-grove', 'grade%2Fone'),
+      ('oak-grove', ''),
+      ('', 'grade-one'),
+    ]) {
+      expect(ApplicantStatusAddress.tryParse(slug, key), isNull);
+    }
+  });
+
+  test(
+    'exact private read after signed-in lease, no membership/public discovery; closed outcomes only',
+    () async {
+      final adapter = DirectoryAdapter((_) => (200, _answer('ADMITTED')));
+      await start(adapter);
+      await expectLater(
+        directory.verifiedApplicantStatus(address),
+        failure(DirectoryFailureKind.signInRequired),
+      );
+      expect(adapter.requests, isEmpty);
+      await session.signIn();
+      final result = await directory.verifiedApplicantStatus(address);
+      expect(result!.outcome, ApplicantStatusOutcome.admitted);
+      expect(result.submittedAt, _submitted);
+      expect(vault.writes, ['refresh-initial']);
+      final r = adapter.requests.single;
+      expect(r.path, _status);
+      expect(r.uri.host, 'private.example.test');
+      expect(r.method, 'GET');
+      expect(r.headers['Authorization'], 'Bearer access-initial');
+      expect(r.headers['Cache-Control'], 'no-store');
+      expect(r.followRedirects, isFalse);
+      expect(r.queryParameters, isEmpty);
+      expect(r.data, isNull);
+    },
+  );
+
+  test(
+    'fails closed on expanded receipt, bad state/time/offset, wrong scope or authorization',
+    () async {
+      Object data = _answer();
+      int code = 200;
+      final adapter = DirectoryAdapter((_) => (code, data));
+      await start(adapter, signed: true);
+      for (final wrong in [
+        {..._answer(), 'reference': 'Hidden'},
+        {..._answer(), 'applicantName': 'Hidden'},
+        _answer('UNKNOWN'),
+        {'outcome': 'OPEN', 'submittedAt': '2028-02-30T12:00:00Z'},
+        {'outcome': 'OPEN', 'submittedAt': '2028-02-29T12:00:00'},
+        {'outcome': 'OPEN', 'submittedAt': '2028-02-29T12:00:00+18:05'},
+        {'outcome': 'OPEN', 'other': _submitted},
+      ]) {
+        data = wrong;
+        await expectLater(
+          directory.verifiedApplicantStatus(address),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+      data = _answer();
+      code = 404;
+      final alternate = ApplicantStatusAddress.tryParse(
+        'other-campus',
+        'different-form',
+      )!;
+      expect(await directory.verifiedApplicantStatus(alternate), isNull);
+      expect(
+        adapter.requests.last.path,
+        '/api/v1/public/schools/other-campus/admission-forms/different-form/my-application/verified-status',
+      );
+      code = 403;
+      await expectLater(
+        directory.verifiedApplicantStatus(address),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      code = 401;
+      final count = adapter.requests.length;
+      await expectLater(
+        directory.verifiedApplicantStatus(address),
+        failure(DirectoryFailureKind.signInRequired),
+      );
+      expect(adapter.requests, hasLength(count + 1));
+      expect(auth.refreshes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'explicit check only after existing sign-in; sign-out clears status and another account sees nothing',
+    (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.45;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.binding.setSurfaceSize(const Size(365, 705));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final adapter = DirectoryAdapter(
+        (r) =>
+            r.path == _status &&
+                r.headers['Authorization'] == 'Bearer access-initial'
+            ? (200, _answer('ADMITTED'))
+            : (404, null),
+      );
+      await open(tester, adapter);
+      expect(find.text('Sign in'), findsOneWidget);
+      expect(adapter.requests, isEmpty);
+      await tap(tester, 'Sign in');
+      expect(find.text(_manual), findsOneWidget);
+      expect(adapter.requests, isEmpty);
+      await tap(tester, _manual);
+      expect(find.text('Approved'), findsOneWidget);
+      expect(find.textContaining(_submitted), findsOneWidget);
+      expect(
+        find.text('Approval is not confirmation of enrollment.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('reference'), findsNothing);
+      expect(find.textContaining('Cancel application'), findsNothing);
+      expect(adapter.requests.map((r) => r.path), [_status]);
+      await tester.tap(find.byTooltip('Sign out'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(_submitted), findsNothing);
+      auth.login = issued('another-account', refresh: 'another-refresh');
+      await tap(tester, 'Sign in');
+      expect(adapter.requests, hasLength(1));
+      await tap(tester, _manual);
+      expect(find.text(_unavailable), findsOneWidget);
+      expect(find.text('Approved'), findsNothing);
+      expect(adapter.requests.map((r) => r.path), [_status, _status]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'app lock cancels request and next unlocked screen waits for explicit new check',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      var calls = 0;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path != _status) return (404, null);
+        return ++calls == 1 ? pending.future : (403, null);
+      });
+      await open(tester, adapter, signed: true);
+      await tap(tester, _manual, settle: false);
+      for (var i = 0; i < 25 && adapter.requests.isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final request = adapter.requests.single;
+      expect(request.path, _status);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(request.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, _answer('ADMITTED')));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Approved'), findsNothing);
+      expect(find.textContaining(_submitted), findsNothing);
+      expect(adapter.requests, hasLength(1));
+      await tap(tester, _manual);
+      expect(find.text(_unavailable), findsOneWidget);
+      expect(adapter.requests.map((r) => r.path), [_status, _status]);
+    },
+  );
+
+  testWidgets(
+    'previously visible status stays cleared after immediate relock and resume',
+    (tester) async {
+      final adapter = DirectoryAdapter((_) => (200, _answer('WITHDRAWN')));
+      await open(tester, adapter, signed: true);
+      await tap(tester, _manual);
+      expect(find.text('Withdrawn'), findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Withdrawn'), findsNothing);
+      expect(find.textContaining(_submitted), findsNothing);
+      expect(find.text(_manual), findsOneWidget);
+      expect(adapter.requests, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'closed preview remains anonymous and links to separate private exact address',
+    (tester) async {
+      final public = Dio(BaseOptions(baseUrl: 'https://public.example.test'));
+      addTearDown(public.close);
+      final anonymous = DirectoryAdapter((_) => (404, null));
+      public.httpClientAdapter = anonymous;
+      final repo = _ReadySchoolRepository();
+      final private = DirectoryAdapter((_) => (200, _answer()));
+      await open(
+        tester,
+        private,
+        route: _preview,
+        signed: true,
+        publicDio: public,
+        publicRepo: repo,
+      );
+      expect(find.text('This form is no longer available'), findsOneWidget);
+      expect(private.requests, isEmpty);
+      expect(anonymous.requests.single.path, _formPath);
+      expect(anonymous.requests.single.headers['Authorization'], isNull);
+      await tap(tester, 'Check my application status');
+      expect(private.requests, isEmpty);
+      await tap(tester, _manual);
+      expect(find.text('Under review'), findsOneWidget);
+      expect(private.requests.single.path, _status);
+      expect(anonymous.requests, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'unconfigured builds do not request private data or show sign-in',
+    (tester) async {
+      final adapter = DirectoryAdapter((_) => (200, _answer()));
+      await open(tester, adapter, configured: false);
+      expect(
+        find.text('Private sign-in is unavailable in this build.'),
+        findsOneWidget,
+      );
+      expect(find.text(_manual), findsNothing);
+      expect(find.text('Sign in'), findsNothing);
+      expect(adapter.requests, isEmpty);
+    },
+  );
+}

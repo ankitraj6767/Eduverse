@@ -596,7 +596,7 @@ fee records. See the
 This stops the application workflow. It does not erase retained records,
 withdraw an enrolled learner, or contact anyone.
 
- 
+
 ## Current V95 canonical signed browser baseline
 
 The exact V95 web files and API archive passed all four existing Chromium
@@ -607,3 +607,17 @@ registrar 14.9 s. Independent SQL confirmed both protected records stayed
 unchanged and no corresponding audit rows appeared. The isolated services
 were shut down. This local synthetic run is not hosted CI, physical-device
 validation, or a production release.
+
+## Minimal verified applicant status in Flutter
+
+The V96 signed status check passed in 593 ms with five genuine synthetic
+Keycloak accounts and fresh PostgreSQL 17.12 after 89 migrations. Exact
+verified applicants without school membership received only their
+application outcome and original submission time, including when entry
+was closed. Unverified, wrong-account, wrong-form and inactive-school
+requests did not disclose protected status. The legacy receipt remained
+unchanged. Owner SQL confirmed no private domain, module, custody or
+audit writes. See the
+[synthetic fixture](../infra/postgres/live-verified-applicant-status.sql).
+This is simulated native-client behavior plus an independent signed API
+check, not proof of physical production sign-in.

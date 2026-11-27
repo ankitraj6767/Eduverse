@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../design_system/edu_theme.dart';
 import '../features/schools/presentation/public_admission_forms_screen.dart';
 import '../features/schools/presentation/school_screens.dart';
+import '../features/workspace/presentation/applicant_status_screen.dart';
 import '../features/workspace/presentation/workspace_lifecycle.dart';
 import '../features/workspace/presentation/workspace_screen.dart';
 
@@ -24,6 +25,14 @@ class _EduverseAppState extends State<EduverseApp> {
       GoRoute(
         path: '/workspace',
         builder: (_, _) => const WorkspaceLifecycle(child: WorkspaceScreen()),
+      ),
+      GoRoute(
+        name: 'applicant-status',
+        path: '/application-status/:slug/:formKey',
+        builder: (_, state) => ApplicantStatusRoute(
+          rawSlug: state.pathParameters['slug']!,
+          rawFormKey: state.pathParameters['formKey']!,
+        ),
       ),
       GoRoute(
         path: '/schools/:slug',

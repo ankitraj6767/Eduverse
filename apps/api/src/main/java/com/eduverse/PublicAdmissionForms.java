@@ -82,6 +82,12 @@ class PublicAdmissionForms {
         return forms.track(SchoolDirectory.subject(jwt),slug,key);
     }
 
+    @GetMapping("/public/schools/{slug}/admission-forms/{key}/my-application/verified-status")
+    ResponseEntity<VerifiedApplicantStatus> verifiedStatus(@AuthenticationPrincipal Jwt jwt,@PathVariable String slug,
+            @PathVariable String key) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(forms.verifiedStatus(jwt,slug,key));
+    }
+
     @GetMapping("/public/schools/{slug}/admission-forms/{key}/my-application/cancellation")
     ResponseEntity<ApplicantCancellationContext> cancellation(@AuthenticationPrincipal Jwt jwt,@PathVariable String slug,
             @PathVariable String key) {
@@ -112,6 +118,7 @@ record PublishedFormSummary(String formKey,String title) {}
 record ApplicantAnswer(String label,String selected) {}
 record CaseAnswers(String questions,String answers) {}
 record ApplicantReceipt(String reference,String outcome,OffsetDateTime submittedAt) {}
+record VerifiedApplicantStatus(String outcome,OffsetDateTime submittedAt) {}
 record ApplicantCancellationContext(String outcome,long revision,boolean canCancel) {}
 record ApplicantCancellationReceipt(String outcome,long revision) {}
 record ApplicantCancellationCase(UUID caseId,UUID formId,UUID pipelineId,String stageKey,long revision) {}
@@ -259,6 +266,26 @@ class PublicAdmissionFormService {
         UUID school=resolveSchool(slug,false,false);
         var form=byKey(school,key,false,false);
         return receipt(school,form.id(),subject).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    @Transactional(readOnly=true)
+    VerifiedApplicantStatus verifiedStatus(Jwt jwt,String slug,String key) {
+        String subject=verifiedApplicant(jwt);
+        if(key.length()>48||!key.matches("[a-z0-9]+(-[a-z0-9]+)*"))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        UUID school=resolveSchool(slug,false,false);
+        // This read deliberately has no membership, opt-in module, public branding or publication condition.
+        // Only the original immutable submission binding can disclose these two fields.
+        return db.sql("""
+            select stage.outcome,app.submitted_at
+            from public_admission_form form
+            join school current_school on current_school.id=form.school_id and current_school.active and current_school.slug=:slug
+            join public_admission_submission app on app.school_id=form.school_id and app.form_id=form.id
+            join admission_case c on c.school_id=app.school_id and c.id=app.case_id and c.pipeline_id=form.pipeline_id
+            join admission_stage stage on stage.school_id=c.school_id and stage.pipeline_id=c.pipeline_id and stage.stage_key=c.stage_key
+            where form.school_id=:school and form.form_key=:key and app.applicant_subject=:subject
+            """).param("school",school).param("slug",slug).param("key",key).param("subject",subject)
+            .query(VerifiedApplicantStatus.class).optional().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
     @Transactional

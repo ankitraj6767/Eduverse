@@ -42,16 +42,27 @@ class PublicAdmissionFormsScreen extends ConsumerWidget {
         ),
       );
     }
+    final statusLink = key != null && slug.value == rawSlug
+        ? OutlinedButton(
+            onPressed: () => context.goNamed(
+              'applicant-status',
+              pathParameters: {'slug': slug.value, 'formKey': key.value},
+            ),
+            child: const Text('Check my application status'),
+          )
+        : null;
     return ref
         .watch(schoolBrandProvider(slug))
         .when(
           skipLoadingOnRefresh: false,
           loading: () => _FormsFrame(
+            statusLink: statusLink,
             fallback: fallback,
             backLabel: backLabel,
             child: const _Loading('Checking the public school profile'),
           ),
           error: (error, _) => _FormsFrame(
+            statusLink: statusLink,
             fallback: fallback,
             backLabel: backLabel,
             child: _failure(
@@ -67,6 +78,7 @@ class PublicAdmissionFormsScreen extends ConsumerWidget {
               brand: Color(brand.brandColor),
             ),
             child: _FormsFrame(
+              statusLink: statusLink,
               fallback: fallback,
               backLabel: backLabel,
               child: key == null
@@ -210,7 +222,9 @@ class _FormsFrame extends StatelessWidget {
     required this.fallback,
     required this.backLabel,
     required this.child,
+    this.statusLink,
   });
+  final Widget? statusLink;
   final String fallback;
   final String backLabel;
   final Widget child;
@@ -239,7 +253,7 @@ class _FormsFrame extends StatelessWidget {
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 760),
-            child: child,
+            child: _PageColumn(children: [child, ?statusLink]),
           ),
         ),
       ),

@@ -3,6 +3,7 @@ import 'dart:math' show Random;
 
 import 'package:dio/dio.dart';
 
+import '../../schools/data/public_admission_forms.dart' show PublicFormKey;
 import '../../schools/domain/school_brand.dart';
 import '../auth/workspace_session.dart';
 import 'fee_currency.dart';
@@ -11,6 +12,7 @@ part 'academic_rollover_preview.dart';
 part 'curriculum_objectives.dart';
 part 'subject_groups.dart';
 part 'admissions_cases.dart';
+part 'applicant_status.dart';
 part 'assigned_classes.dart';
 part 'assigned_timetable.dart';
 part 'assigned_lesson_plan.dart';

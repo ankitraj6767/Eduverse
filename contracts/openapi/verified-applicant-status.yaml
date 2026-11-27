@@ -1,0 +1,39 @@
+openapi: 3.0.3
+info:
+  title: Eduverse exact verified applicant status
+  version: 1.0.0
+  description: >-
+    Read-only exact status for the verified original submitter of an existing application.
+    No new sign-in path, application collection, cancellation, school membership or school module required.
+    The legacy own application receipt remains unchanged.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/public/schools/{slug}/admission-forms/{key}/my-application/verified-status:
+    parameters:
+      - {in: path, name: slug, required: true, schema: {type: string, maxLength: 63, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}}
+      - {in: path, name: key, required: true, schema: {type: string, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}}
+    get:
+      operationId: readExactVerifiedApplicantStatus
+      description: >-
+        Current verified-email bearer token and the original applicant subject for this exact school and form.
+        The school must remain active, but subsequent closing of the entry form or public branding does not
+        remove this own historical view.
+      responses:
+        '200':
+          description: Current closed outcome and original submission timestamp only. No identifiers or application details.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [outcome, submittedAt]
+                properties:
+                  outcome: {type: string, enum: [OPEN, ADMITTED, REJECTED, WITHDRAWN]}
+                  submittedAt: {type: string, format: date-time}
+        '401': {description: Bearer authentication required.}
+        '403': {description: Current verified email required.}
+        '404': {description: Exact active-school application for this original subject not found.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
