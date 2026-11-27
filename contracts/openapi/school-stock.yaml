@@ -1,0 +1,531 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private school stock register
+  version: 0.1.0
+  description: Default-off school inventory accounting of integer units only. Read and manage are
+    independent, and manage-only mutation receipts do not return balances or ledger text. An exact
+    item row lock serializes receipt and use with item updates; the ledger is append-only and records
+    both quantities. No real procurement, payments, monetary values, supplier data, exports or integrations.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/inventory/stock/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readSchoolStockCapabilities
+      summary: Read only independent effective stock flags
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockCapability'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/inventory/stock/items:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: listSchoolStockItems
+      summary: List active and retired items under school-wide stock read
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/itemAfter'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/SchoolStockItem'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createSchoolStockItem
+      summary: Create a unique canonical code, immutable unit and zero opening quantity
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewStockItem'
+      responses:
+        '201':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockItemReceipt'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/inventory/stock/items/{item}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/item'
+    get:
+      operationId: readSchoolStockItem
+      summary: Read exact active or retired item with stock read permission
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SchoolStockItem'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/inventory/stock/items/{item}/label:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/item'
+    put:
+      operationId: renameSchoolStockItem
+      summary: Rename only the label of an exact active item revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RenameStockItem'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockItemReceipt'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/inventory/stock/items/{item}/retirement:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/item'
+    put:
+      operationId: retireSchoolStockItem
+      summary: Permanently retire an exact active revision only when quantity is zero
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockItemRevision'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockItemReceipt'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/inventory/stock/items/{item}/movements:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/item'
+    get:
+      operationId: listSchoolStockMovements
+      summary: Read the exact append-only before/after ledger, including for retired items
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/movementAfter'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/SchoolStockMovement'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: recordSchoolStockMovement
+      summary: Record a receipt or use, or replay the exact original same-actor operation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewStockMovement'
+      responses:
+        '201':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockMovementReceipt'
+        '200':
+          description: Receives the original receipt for the exact operation and payload.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockMovementReceipt'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    school:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    item:
+      name: item
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 30
+    itemAfter:
+      name: after
+      in: query
+      schema:
+        type: string
+        format: uuid
+      description: Exclusive UUID cursor on this exact item collection.
+    movementAfter:
+      name: after
+      in: query
+      schema:
+        type: integer
+        format: int64
+        minimum: 0
+        maximum: 9007199254740991
+        default: 0
+      description: Exclusive item revision cursor. Label or retirement operations may create gaps.
+  schemas:
+    StockCapability:
+      type: object
+      required:
+      - canRead
+      - canManage
+      properties:
+        canRead:
+          type: boolean
+        canManage:
+          type: boolean
+      additionalProperties: false
+    StockItemReceipt:
+      type: object
+      required:
+      - id
+      - active
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        active:
+          type: boolean
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740991
+      additionalProperties: false
+    SchoolStockItem:
+      type: object
+      required:
+      - id
+      - active
+      - revision
+      - code
+      - label
+      - unitLabel
+      - quantity
+      properties:
+        id:
+          type: string
+          format: uuid
+        active:
+          type: boolean
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740991
+        code:
+          type: string
+          pattern: ^[A-Z0-9][A-Z0-9._-]{0,39}$
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        unitLabel:
+          type: string
+          minLength: 1
+          maxLength: 32
+        quantity:
+          type: integer
+          minimum: 0
+          maximum: 1000000000
+      additionalProperties: false
+    StockMovementReceipt:
+      type: object
+      required:
+      - id
+      - itemRevision
+      properties:
+        id:
+          type: string
+          format: uuid
+        itemRevision:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+      additionalProperties: false
+    SchoolStockMovement:
+      type: object
+      required:
+      - id
+      - itemRevision
+      - direction
+      - amount
+      - previousQuantity
+      - resultingQuantity
+      - movedOn
+      - movedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        itemRevision:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+        direction:
+          type: string
+          enum:
+          - RECEIPT
+          - USED
+        amount:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+        previousQuantity:
+          type: integer
+          minimum: 0
+          maximum: 1000000000
+        resultingQuantity:
+          type: integer
+          minimum: 0
+          maximum: 1000000000
+        movedOn:
+          type: string
+          format: date
+          description: School-local calendar date captured at the accepted movement.
+        movedAt:
+          type: string
+          format: date-time
+          description: Actual recorded movement time.
+      additionalProperties: false
+    NewStockItem:
+      type: object
+      required:
+      - code
+      - label
+      - unitLabel
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 40
+          description: Trimmed ASCII code, normalized to uppercase and immutable.
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        unitLabel:
+          type: string
+          minLength: 1
+          maxLength: 32
+    RenameStockItem:
+      type: object
+      required:
+      - label
+      - expectedRevision
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740990
+    StockItemRevision:
+      type: object
+      required:
+      - expectedRevision
+      properties:
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740990
+    NewStockMovement:
+      type: object
+      required:
+      - direction
+      - amount
+      - expectedRevision
+      - operationId
+      properties:
+        direction:
+          type: string
+          enum:
+          - RECEIPT
+          - USED
+        amount:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740990
+        operationId:
+          type: string
+          format: uuid
+          description: Stable UUID per item. Replay is recognized only for the same current staff
+            actor, amount, direction and original revision.
+  responses:
+    Invalid:
+      description: Malformed ID, canonical code, amount, cursor, or input.
+    Unauthenticated:
+      description: Missing or invalid authentication.
+    Forbidden:
+      description: Module disabled, active membership absent, or explicit required stock permission
+        missing.
+    NotFound:
+      description: Exact item absent or not in the authorized tenant.
+    Conflict:
+      description: Duplicate code, stale or retired item, nonzero retirement, underflow, overflow,
+        or changed operation payload/actor.

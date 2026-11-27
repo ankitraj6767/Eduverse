@@ -41,6 +41,7 @@ part 'released_report_cards_view.dart';
 part 'school_calendar_view.dart';
 part 'school_invite_form.dart';
 part 'school_operations_view.dart';
+part 'staff_leave_view.dart';
 part 'student_homework_feedback_view.dart';
 part 'student_homework_view.dart';
 part 'student_placements_view.dart';
@@ -69,6 +70,7 @@ enum _WorkspaceArea {
   operations,
   certificates,
   helpdesk,
+  staffLeave,
 }
 
 class WorkspaceScreen extends ConsumerWidget {
@@ -181,6 +183,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   CertificateChild? _certificateChild;
   ReleasedBonafide? _certificateRecord;
   final _helpdesk = GlobalKey<_MemberHelpdeskViewState>();
+  final _staffLeave = GlobalKey<_StaffLeaveViewState>();
   final _memberLibrary = GlobalKey<_MemberLibraryViewState>();
   final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
   bool _showInvite = false;
@@ -251,6 +254,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_operations.currentState?._returnToDate() ?? false) {
         return;
       } else if (_conferences.currentState?._back() ?? false) {
+        return;
+      } else if (_staffLeave.currentState?._back() ?? false) {
         return;
       } else if (_helpdesk.currentState?._back() ?? false) {
         return;
@@ -461,6 +466,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.staffLeave => _StaffLeaveView(
+                  key: _staffLeave,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.operations => _SchoolOperationsView(
                   key: _operations,
                   school: school,
@@ -497,6 +507,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   linkedAttendance: () =>
                       setState(() => _area = _WorkspaceArea.linkedAttendance),
                   library: () => setState(() => _area = _WorkspaceArea.library),
+                  staffLeave: () =>
+                      setState(() => _area = _WorkspaceArea.staffLeave),
                   helpdesk: () =>
                       setState(() => _area = _WorkspaceArea.helpdesk),
                   certificates: () =>

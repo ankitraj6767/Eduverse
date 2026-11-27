@@ -466,6 +466,21 @@ checking the history first and uses the same sealed body and operation ID.
 Closed requests show notes but cannot accept new ones. The app has no
 outbound notifications, attachments or participant identifiers in this view.
 
+### Private staff leave
+
+**Staff leave** is a V61 self-service view for staff with `leave.request` in
+the selected school. It rechecks the school's permission and local date,
+then shows only enabled categories and the staff member's own requests.
+An inclusive 1–30 calendar-day range starting today or later requires a
+separate review and explicit confirmation. A pending request can be
+withdrawn only after reviewing its exact dates and fresh revision.
+After an uncertain submission, check your own current requests before
+explicitly retrying the same sealed category and dates with its original
+operation ID. Withdrawals are not automatically replayed. The app clears
+private records, dates and the pending review when leaving or locking.
+No reason text, health or payroll fields, attachments, staff-wide review
+or outbound notifications are included.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

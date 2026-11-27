@@ -25,6 +25,7 @@ class _SchoolTools extends StatelessWidget {
     required this.operations,
     required this.certificates,
     required this.helpdesk,
+    required this.staffLeave,
   });
   final SchoolMembership school;
   final VoidCallback students;
@@ -49,6 +50,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback operations;
   final VoidCallback certificates;
   final VoidCallback helpdesk;
+  final VoidCallback staffLeave;
 
   @override
   Widget build(BuildContext context) {
@@ -220,6 +222,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Read the school’s permitted operational counts.',
           allowed: true,
           open: operations,
+        ),
+      if (school.canRequestStaffLeave)
+        _tool(
+          icon: Icons.event_busy_outlined,
+          label: 'Staff leave',
+          description: 'Request leave or view your own private requests.',
+          allowed: true,
+          open: staffLeave,
         ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);

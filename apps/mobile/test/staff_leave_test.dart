@@ -1,0 +1,530 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable, TextField;
+
+import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _root = '/api/v1/schools/$schoolId/my-staff-leave';
+const _cap = '/api/v1/schools/$schoolId/staff-leave/capabilities';
+const _categories = '$_root/categories';
+const _requests = '$_root/requests';
+const _firstDay = '2028-02-29';
+const _lastDay = '2028-03-29';
+const _label = 'Synthetic leave category 1';
+final _member = {
+  ...activeMember,
+  'permissions': ['leave.request'],
+};
+String _categoryId(int n) =>
+    '83eaf087-3912-4442-aa55-${n.toString().padLeft(12, '0')}';
+String _requestId(int n) =>
+    'ed8b0b3d-7071-4879-be08-${n.toString().padLeft(12, '0')}';
+final _detail = '$_requests/${_requestId(1)}';
+final _withdraw = '$_detail/withdrawal';
+
+Map<String, Object?> _capability({
+  bool allowed = true,
+  String today = _firstDay,
+}) => {
+  'canRequest': allowed,
+  'canReview': true,
+  'canConfigure': false,
+  'schoolToday': today,
+};
+
+Map<String, Object?> _category(int n) => {
+  'id': _categoryId(n),
+  'label': 'Synthetic leave category $n',
+  'code': 'CATEGORY_$n',
+};
+
+Map<String, Object?> _request(
+  int n, {
+  String state = 'PENDING',
+  int revision = 0,
+}) => {
+  'id': _requestId(n),
+  'categoryId': _categoryId(1),
+  'categoryLabel': _label,
+  'startsOn': _firstDay,
+  'endsOn': _lastDay,
+  'state': state,
+  'revision': revision,
+};
+
+(int, Object?) _standard(RequestOptions request) => switch (request.path) {
+  membershipPath => (200, [_member]),
+  _cap => (200, _capability()),
+  _categories => (200, [_category(1)]),
+  _requests when request.method == 'POST' => (201, _request(1)),
+  _requests => (200, [_request(1)]),
+  _ when request.path == _detail => (200, _request(1)),
+  _ when request.path == _withdraw => (
+    200,
+    _request(1, state: 'WITHDRAWN', revision: 1),
+  ),
+  _ => (404, null),
+};
+
+Matcher _issue(StaffLeaveWriteIssue value) => throwsA(
+  isA<StaffLeaveWriteFailure>().having((error) => error.issue, 'issue', value),
+);
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(_member);
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn(DirectoryAdapter adapter) async {
+    dio.httpClientAdapter = adapter;
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<StaffLeaveAccess> authorized(DirectoryAdapter adapter) async {
+    await signIn(adapter);
+    return directory.staffLeaveAccess(school);
+  }
+
+  Future<void> tapList(
+    WidgetTester tester,
+    String label, {
+    bool settle = true,
+  }) async {
+    final target = find.text(label).hitTestable();
+    await tester.scrollUntilVisible(
+      target,
+      125,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(target);
+    if (settle) await tester.pumpAndSettle();
+  }
+
+  Future<void> open(
+    WidgetTester tester,
+    DirectoryAdapter adapter, {
+    bool enter = true,
+  }) async {
+    await signIn(adapter);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    if (enter) await tapList(tester, 'Staff leave');
+  }
+
+  Future<void> compose(WidgetTester tester) async {
+    await tapList(tester, 'Request staff leave');
+    await tapList(tester, _label);
+    final fields = find.byType(TextField);
+    expect(fields, findsNWidgets(2));
+    await tester.enterText(fields.at(0), _firstDay);
+    await tester.enterText(fields.at(1), _lastDay);
+    await tester.pump();
+    await tapList(tester, 'Review staff leave');
+  }
+
+  test(
+    'requires effective self-request permission and exact active capability',
+    () async {
+      var active = false;
+      final adapter = DirectoryAdapter(
+        (r) =>
+            r.path == _cap ? (200, _capability(allowed: active)) : _standard(r),
+      );
+      await signIn(adapter);
+      final reviewer = SchoolMembership.fromJson({
+        ..._member,
+        'permissions': ['leave.review'],
+      });
+      final denied = failure(DirectoryFailureKind.forbidden);
+      await expectLater(directory.staffLeaveAccess(reviewer), denied);
+      expect(adapter.requests, isEmpty);
+      await expectLater(directory.staffLeaveAccess(school), denied);
+      active = true;
+      final access = await directory.staffLeaveAccess(school);
+      expect(access.schoolToday, DateTime.utc(2028, 2, 29));
+      active = false;
+      await expectLater(
+        directory.ownStaffLeaveRequests(school, access),
+        denied,
+      );
+      expect(adapter.requests.map((r) => r.path), [_cap, _cap, _cap]);
+    },
+  );
+
+  test(
+    'pages UUID-sorted own records and binds a cursor to list and membership',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _categories => (200, List.generate(50, (i) => _category(i + 1))),
+          _requests => (
+            200,
+            r.queryParameters.containsKey('after')
+                ? [_request(51)]
+                : List.generate(50, (i) => _request(i + 1)),
+          ),
+          _ => _standard(r),
+        },
+      );
+      final access = await authorized(adapter);
+      final categories = await directory.staffLeaveCategories(school, access);
+      final page = await directory.ownStaffLeaveRequests(school, access);
+      final count = adapter.requests.length;
+      final denied = failure(DirectoryFailureKind.forbidden);
+      await expectLater(
+        directory.ownStaffLeaveRequests(school, access, after: categories.next),
+        denied,
+      );
+      final other = SchoolMembership.fromJson({
+        ...otherMember,
+        'permissions': ['leave.request'],
+      });
+      await expectLater(
+        directory.ownStaffLeave(other, access, page.rows.first),
+        denied,
+      );
+      expect(adapter.requests.length, count);
+      final second = await directory.ownStaffLeaveRequests(
+        school,
+        access,
+        after: page.next,
+      );
+      expect(second.rows.single.categoryLabel, _label);
+      expect(second.next, isNull);
+      expect(adapter.requests.last.queryParameters, {
+        'limit': 50,
+        'after': _requestId(50),
+      });
+      expect(
+        (await directory.ownStaffLeave(
+          school,
+          access,
+          page.rows.first,
+        )).canWithdraw,
+        isTrue,
+      );
+      expect(adapter.requests.last.path, _detail);
+      expect(
+        adapter.requests.every((r) => r.method == 'GET' && !r.followRedirects),
+        isTrue,
+      );
+      expect(adapter.requests.last.headers['Cache-Control'], 'no-store');
+    },
+  );
+
+  test(
+    'only canonical prospective school days within inclusive 1–30 bound',
+    () async {
+      final access = await authorized(DirectoryAdapter(_standard));
+      final category = (await directory.staffLeaveCategories(
+        school,
+        access,
+      )).rows.single;
+      ReviewedStaffLeave? review(String first, String last) =>
+          ReviewedStaffLeave.review(access, category, first, last);
+      expect(review(_firstDay, _firstDay), isNotNull);
+      expect(review(_firstDay, _lastDay)?.endsOn, DateTime.utc(2028, 3, 29));
+      expect(review(_firstDay, '2028-03-30'), isNull);
+      expect(review('2028-02-28', _lastDay), isNull);
+      expect(review('2028-02-30', _lastDay), isNull);
+      expect(review(_lastDay, _firstDay), isNull);
+      expect(review(' $_firstDay', _lastDay), isNull);
+      expect(review(_firstDay, '2028-03-29T00:00Z'), isNull);
+    },
+  );
+
+  test(
+    'a school date rollover or changed category rejects a stale review without POST',
+    () async {
+      var shiftDay = false;
+      var renamed = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _cap => (
+            200,
+            _capability(today: shiftDay ? '2028-03-01' : _firstDay),
+          ),
+          _categories when renamed => (
+            200,
+            [
+              {..._category(1), 'label': 'Changed label'},
+            ],
+          ),
+          _ => _standard(r),
+        },
+      );
+      final access = await authorized(adapter);
+      final category = (await directory.staffLeaveCategories(
+        school,
+        access,
+      )).rows.single;
+      final review = ReviewedStaffLeave.review(
+        access,
+        category,
+        _firstDay,
+        _lastDay,
+      )!;
+      Future<OwnStaffLeave> send() => directory.submitReviewedStaffLeave(
+        school,
+        access,
+        review,
+        cancel: CancelToken(),
+      );
+      shiftDay = true;
+      await expectLater(send(), _issue(StaffLeaveWriteIssue.stale));
+      shiftDay = false;
+      renamed = true;
+      await expectLater(send(), _issue(StaffLeaveWriteIssue.stale));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  test(
+    'exact pending withdrawal rejects fresh revision mismatch and validates success',
+    () async {
+      var approved = false;
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _detail && approved
+            ? (200, _request(1, state: 'APPROVED', revision: 1))
+            : _standard(r),
+      );
+      final access = await authorized(adapter);
+      final row = (await directory.ownStaffLeaveRequests(
+        school,
+        access,
+      )).rows.single;
+      Future<OwnStaffLeave> withdraw() => directory.withdrawReviewedStaffLeave(
+        school,
+        access,
+        row,
+        cancel: CancelToken(),
+      );
+      approved = true;
+      await expectLater(withdraw(), _issue(StaffLeaveWriteIssue.stale));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      approved = false;
+      final saved = await withdraw();
+      expect(saved.state, OwnStaffLeaveState.withdrawn);
+      expect(saved.canWithdraw, isFalse);
+      expect(adapter.requests.last.path, _withdraw);
+      expect(adapter.requests.last.method, 'PUT');
+      expect(adapter.requests.last.data, {'expectedRevision': 0});
+    },
+  );
+
+  test(
+    'foreign detail or malformed range fails without exposing a substitute record',
+    () async {
+      var mismatched = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _requests when mismatched => (
+            200,
+            [
+              {..._request(1), 'endsOn': '2028-03-30'},
+            ],
+          ),
+          _ when r.path == _detail => (200, _request(2)),
+          _ => _standard(r),
+        },
+      );
+      final access = await authorized(adapter);
+      final row = (await directory.ownStaffLeaveRequests(
+        school,
+        access,
+      )).rows.single;
+      await expectLater(
+        directory.ownStaffLeave(school, access, row),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      mismatched = true;
+      await expectLater(
+        directory.ownStaffLeaveRequests(school, access),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+    },
+  );
+
+  testWidgets(
+    'review is mandatory; uncertain submit checks history then reuses exact wire body',
+    (tester) async {
+      var posts = 0;
+      final adapter = DirectoryAdapter(
+        (r) => r.method == 'POST'
+            ? (++posts == 1 ? (503, null) : (200, _request(1)))
+            : _standard(r),
+      );
+      await open(tester, adapter);
+      await compose(tester);
+      expect(posts, 0);
+      expect(find.textContaining('30 days (school calendar)'), findsOneWidget);
+      await tapList(tester, 'Confirm leave request');
+      expect(posts, 1);
+      expect(
+        find.text('The leave change could not be confirmed'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Check my leave requests'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.last.path, _requests);
+      expect(adapter.requests.last.method, 'GET');
+      expect(posts, 1);
+      await tapList(tester, 'Review unchanged leave request');
+      expect(posts, 1);
+      await tapList(tester, 'Retry same leave request');
+      expect(posts, 2);
+      final writes = adapter.requests.where((p) => p.method == 'POST').toList();
+      expect(jsonEncode(writes.first.data), jsonEncode(writes.last.data));
+      final data = writes.last.data as Map;
+      expect(data.keys.toSet(), {
+        'categoryId',
+        'startsOn',
+        'endsOn',
+        'operationId',
+      });
+      expect(data['categoryId'], _categoryId(1));
+      expect(data['startsOn'], _firstDay);
+      expect(data['endsOn'], _lastDay);
+      expect(
+        data['operationId'],
+        matches(
+          r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+        ),
+      );
+      expect(
+        find.text('The school confirmed your leave request.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(_requestId(1)), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'withdrawal requires reviewing one exact pending request, then shows the saved state',
+    (tester) async {
+      var withdrawn = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _withdraw && r.method == 'PUT') {
+          withdrawn = true;
+          return (200, _request(1, state: 'WITHDRAWN', revision: 1));
+        }
+        if (r.path == _detail && withdrawn) {
+          return (200, _request(1, state: 'WITHDRAWN', revision: 1));
+        }
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'My leave requests');
+      await tapList(tester, _label);
+      await tapList(tester, 'Review leave withdrawal');
+      expect(withdrawn, isFalse);
+      expect(find.textContaining('30 days (school calendar)'), findsOneWidget);
+      await tapList(tester, 'Confirm leave withdrawal');
+      expect(withdrawn, isTrue);
+      expect(find.textContaining('Withdrawn'), findsOneWidget);
+      expect(find.text('The school confirmed the withdrawal.'), findsOneWidget);
+      expect(find.text('Review leave withdrawal'), findsNothing);
+      expect(adapter.requests.where((r) => r.method != 'GET').single.data, {
+        'expectedRevision': 0,
+      });
+    },
+  );
+
+  testWidgets(
+    'staff without self-request grant do not see an entry and do not query capability',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == membershipPath
+            ? (
+                200,
+                [
+                  {
+                    ..._member,
+                    'permissions': ['leave.review', 'leave.categories.manage'],
+                  },
+                ],
+              )
+            : _standard(r),
+      );
+      await open(tester, adapter, enter: false);
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -2500));
+      await tester.pumpAndSettle();
+      expect(find.text('Staff leave'), findsNothing);
+      expect(
+        adapter.requests.every((r) => !r.path.contains('staff-leave')),
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'inactivation discards delayed private result and sealed review',
+    (tester) async {
+      final gate = Completer<(int, Object?)>();
+      final started = Completer<void>();
+      final adapter = DirectoryAdapter((r) {
+        if (r.method == 'POST') {
+          started.complete();
+          return gate.future;
+        }
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await compose(tester);
+      await tapList(tester, 'Confirm leave request', settle: false);
+      await tester.pump();
+      for (var i = 0; i < 30 && !started.isCompleted; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(started.isCompleted, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      gate.complete((201, _request(1)));
+      await tester.pump();
+      expect(
+        find.textContaining('The school confirmed your leave request.'),
+        findsNothing,
+      );
+      expect(find.text(_label), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Oak Grove'), findsOneWidget);
+      expect(find.text('Retry same leave request'), findsNothing);
+      expect(adapter.requests.where((r) => r.method == 'POST'), hasLength(1));
+    },
+  );
+}

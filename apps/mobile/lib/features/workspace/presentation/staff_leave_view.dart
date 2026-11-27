@@ -1,0 +1,628 @@
+part of 'workspace_screen.dart';
+
+enum _LeaveScreen {
+  home,
+  categories,
+  form,
+  reviewSubmit,
+  requests,
+  detail,
+  reviewWithdraw,
+}
+
+class _StaffLeaveView extends StatefulWidget {
+  const _StaffLeaveView({
+    required this.school,
+    required this.runtime,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+
+  @override
+  State<_StaffLeaveView> createState() => _StaffLeaveViewState();
+}
+
+class _StaffLeaveViewState extends State<_StaffLeaveView> {
+  final _start = TextEditingController();
+  final _end = TextEditingController();
+  StaffLeaveAccess? _access;
+  StaffLeaveCategory? _category;
+  ReviewedStaffLeave? _review;
+  OwnStaffLeave? _request;
+  _LeaveScreen _stage = _LeaveScreen.home;
+  StaffLeaveWriteIssue? _error;
+  CancelToken? _pending;
+  bool _invalid = false;
+  bool _retrying = false;
+  String? _confirmed;
+
+  void _clearDraft() {
+    _start.clear();
+    _end.clear();
+    _invalid = false;
+    _category = null;
+    _review = null;
+    _retrying = false;
+  }
+
+  @override
+  void dispose() {
+    _pending?.cancel();
+    _start.dispose();
+    _end.dispose();
+    _review = null;
+    _category = null;
+    _request = null;
+    super.dispose();
+  }
+
+  bool _back() {
+    if (_stage == _LeaveScreen.home && _error == null) return false;
+    if (_pending != null) {
+      _pending?.cancel();
+      setState(() {
+        _pending = null;
+        _error = StaffLeaveWriteIssue.unconfirmed;
+      });
+      return true;
+    }
+    if (_error != null) {
+      _recheckAfterWrite();
+      return true;
+    }
+    setState(() {
+      switch (_stage) {
+        case _LeaveScreen.home:
+          break;
+        case _LeaveScreen.categories:
+        case _LeaveScreen.requests:
+          _clearDraft();
+          _request = null;
+          _confirmed = null;
+          _access = null;
+          _stage = _LeaveScreen.home;
+        case _LeaveScreen.form:
+          _clearDraft();
+          _stage = _LeaveScreen.categories;
+        case _LeaveScreen.reviewSubmit:
+          if (_retrying) {
+            _stage = _LeaveScreen.requests;
+          } else {
+            _review = null;
+            _stage = _LeaveScreen.form;
+          }
+        case _LeaveScreen.detail:
+          _request = null;
+          _confirmed = null;
+          _stage = _LeaveScreen.requests;
+        case _LeaveScreen.reviewWithdraw:
+          _stage = _LeaveScreen.detail;
+      }
+    });
+    return true;
+  }
+
+  void _reviewRequest() {
+    final category = _category;
+    final access = _access;
+    if (category == null || access == null) return;
+    final review = ReviewedStaffLeave.review(
+      access,
+      category,
+      _start.text,
+      _end.text,
+    );
+    if (review == null) {
+      setState(() => _invalid = true);
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _review = review;
+      _invalid = false;
+      _stage = _LeaveScreen.reviewSubmit;
+    });
+  }
+
+  void _recheckAfterWrite() {
+    final issue = _error;
+    setState(() {
+      _error = null;
+      _confirmed = null;
+      if (issue == StaffLeaveWriteIssue.denied ||
+          issue == StaffLeaveWriteIssue.signedOut) {
+        _request = null;
+        _access = null;
+        _stage = _LeaveScreen.home;
+      } else if (_stage == _LeaveScreen.reviewSubmit) {
+        if (issue == StaffLeaveWriteIssue.unconfirmed ||
+            issue == StaffLeaveWriteIssue.notSent) {
+          // Only a read-only inspection first. Retry remains an explicit
+          // confirmation with exactly the same sealed request.
+          _retrying = _review != null;
+        } else {
+          _clearDraft();
+        }
+        _stage = _LeaveScreen.requests;
+      } else {
+        _stage = _request == null ? _LeaveScreen.requests : _LeaveScreen.detail;
+      }
+    });
+  }
+
+  Future<void> _send() async {
+    final access = _access;
+    final review = _review;
+    final selected = _request;
+    final opening = _stage == _LeaveScreen.reviewSubmit;
+    if (_pending != null ||
+        _error != null ||
+        access == null ||
+        (opening
+            ? review == null
+            : _stage != _LeaveScreen.reviewWithdraw || selected == null)) {
+      return;
+    }
+    final runtime = widget.runtime;
+    final session = runtime.session;
+    final token = CancelToken();
+    final epoch = session.protectedReadEpoch;
+    final account = session.generation;
+    setState(() {
+      _pending = token;
+      _confirmed = null;
+      _start.clear();
+      _end.clear();
+    });
+    bool current() =>
+        mounted &&
+        identical(token, _pending) &&
+        !token.isCancelled &&
+        session.generation == account &&
+        session.protectedReadEpoch == epoch &&
+        !session.protectedReadsSuspended;
+    try {
+      final saved = opening
+          ? await runtime.directory.submitReviewedStaffLeave(
+              widget.school,
+              access,
+              review!,
+              cancel: token,
+            )
+          : await runtime.directory.withdrawReviewedStaffLeave(
+              widget.school,
+              access,
+              selected!,
+              cancel: token,
+            );
+      if (!current()) return;
+      setState(() {
+        _pending = null;
+        _clearDraft();
+        _request = saved;
+        _confirmed = opening
+            ? 'The school confirmed your leave request.'
+            : 'The school confirmed the withdrawal.';
+        _stage = _LeaveScreen.detail;
+      });
+    } on StaffLeaveWriteFailure catch (failure) {
+      if (!current()) return;
+      _failed(failure.issue);
+    } catch (_) {
+      if (!current()) return;
+      _failed(StaffLeaveWriteIssue.unconfirmed);
+    }
+  }
+
+  void _failed(StaffLeaveWriteIssue issue) {
+    setState(() {
+      _pending = null;
+      _error = issue;
+      if (issue == StaffLeaveWriteIssue.denied ||
+          issue == StaffLeaveWriteIssue.signedOut ||
+          issue == StaffLeaveWriteIssue.stale) {
+        _clearDraft();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_pending != null) return const _Busy();
+    if (_error case final issue?) return _failure(issue);
+    final access = _access;
+    if (access == null || _stage == _LeaveScreen.home) return _entry();
+    return switch (_stage) {
+      _LeaveScreen.home => _entry(),
+      _LeaveScreen.categories => _categories(access),
+      _LeaveScreen.form => _form(),
+      _LeaveScreen.reviewSubmit => _reviewSubmit(),
+      _LeaveScreen.requests => _requests(access),
+      _LeaveScreen.detail => _detail(access, _request!),
+      _LeaveScreen.reviewWithdraw => _reviewWithdraw(_request!),
+    };
+  }
+
+  Widget _entry() {
+    final runtime = widget.runtime;
+    return _WorkspacePager<StaffLeaveAccess, Never>(
+      load: (_, cancel) =>
+          runtime.directory.staffLeaveAccess(widget.school, cancel: cancel),
+      signOut: runtime.session.signOut,
+      errorTitle: 'Staff leave access could not be verified',
+      content: (access, _, _, _) => _List(
+        count: 3,
+        item: (_, index) => switch (index) {
+          0 => _Heading('Staff leave', widget.school.displayName),
+          1 => Card(
+            child: ListTile(
+              title: const Text('My leave requests'),
+              subtitle: const Text('Check your own private requests.'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => setState(() {
+                _access = access;
+                _stage = _LeaveScreen.requests;
+              }),
+            ),
+          ),
+          _ => Card(
+            child: ListTile(
+              title: const Text('Request staff leave'),
+              subtitle: const Text(
+                'Choose a category and school calendar dates.',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => setState(() {
+                _access = access;
+                _stage = _LeaveScreen.categories;
+              }),
+            ),
+          ),
+        },
+      ),
+    );
+  }
+
+  Widget _categories(StaffLeaveAccess access) {
+    final runtime = widget.runtime;
+    return _WorkspacePager<
+      StaffLeavePage<StaffLeaveCategory>,
+      StaffLeaveCursor
+    >(
+      load: (after, cancel) => runtime.directory.staffLeaveCategories(
+        widget.school,
+        access,
+        after: after,
+        cancel: cancel,
+      ),
+      signOut: runtime.session.signOut,
+      errorTitle: 'Leave categories could not be loaded',
+      content: (data, page, first, next) => _List(
+        count: data.rows.length + 3,
+        item: (_, index) {
+          if (index == 0) {
+            return _Heading(
+              'Choose a leave category',
+              widget.school.displayName,
+            );
+          }
+          if (index == 1) {
+            return _WorkspacePageStart(
+              page: page,
+              first: first,
+              label: 'Refresh leave categories',
+            );
+          }
+          if (index == data.rows.length + 2) {
+            return _WorkspacePageEnd(
+              page: page,
+              empty: data.rows.isEmpty
+                  ? 'No leave categories are available on this page.'
+                  : null,
+              onNext: data.next == null ? null : () => next(data.next!),
+            );
+          }
+          final category = data.rows[index - 2];
+          return Card(
+            child: ListTile(
+              title: Text(category.label),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => setState(() {
+                _category = category;
+                _stage = _LeaveScreen.form;
+              }),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _dateField(
+    TextEditingController controller,
+    String label, {
+    bool last = false,
+  }) => TextField(
+    controller: controller,
+    maxLength: 10,
+    decoration: InputDecoration(labelText: label, hintText: 'YYYY-MM-DD'),
+    keyboardType: TextInputType.datetime,
+    textInputAction: last ? TextInputAction.done : TextInputAction.next,
+    onSubmitted: last ? (_) => _reviewRequest() : null,
+    autocorrect: false,
+    enableSuggestions: false,
+    autofillHints: null,
+  );
+
+  Widget _form() => _List(
+    count: 2,
+    item: (context, index) => index == 0
+        ? _Heading(
+            'Enter school calendar dates',
+            '${_category!.label} · ${widget.school.displayName}',
+          )
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 12,
+            children: [
+              Text(
+                'School date at last check: '
+                '${MaterialLocalizations.of(context).formatFullDate(_access!.schoolToday)}. '
+                'Enter an inclusive range of 1 to 30 calendar days, starting on or after that date.',
+              ),
+              _dateField(_start, 'Leave start date'),
+              _dateField(_end, 'Leave end date', last: true),
+              if (_invalid)
+                Semantics(
+                  liveRegion: true,
+                  child: const Text(
+                    'Use real dates in YYYY-MM-DD format, in order, for 1 to 30 calendar days starting on or after the school date.',
+                  ),
+                ),
+              FilledButton(
+                onPressed: _reviewRequest,
+                child: const Text('Review staff leave'),
+              ),
+            ],
+          ),
+  );
+
+  Widget _reviewSubmit() {
+    final review = _review!;
+    return _List(
+      count: 4,
+      item: (context, index) => switch (index) {
+        0 => _Heading(
+          _retrying ? 'Review unchanged leave request' : 'Review staff leave',
+          '${widget.school.displayName} · ${review.category.label}',
+        ),
+        1 => _LeaveDates(review.startsOn, review.endsOn),
+        2 => Text(
+          _retrying
+              ? 'This sends the same category, dates and request reference as before.'
+              : 'Confirm to send only this category and date range to the school for review.',
+        ),
+        _ => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            FilledButton(
+              onPressed: _send,
+              child: Text(
+                _retrying
+                    ? 'Retry same leave request'
+                    : 'Confirm leave request',
+              ),
+            ),
+            TextButton(
+              onPressed: _back,
+              child: Text(
+                _retrying ? 'Back to my leave requests' : 'Edit leave dates',
+              ),
+            ),
+          ],
+        ),
+      },
+    );
+  }
+
+  Widget _requests(StaffLeaveAccess access) {
+    final runtime = widget.runtime;
+    return _WorkspacePager<StaffLeavePage<OwnStaffLeave>, StaffLeaveCursor>(
+      load: (after, cancel) => runtime.directory.ownStaffLeaveRequests(
+        widget.school,
+        access,
+        after: after,
+        cancel: cancel,
+      ),
+      signOut: runtime.session.signOut,
+      errorTitle: 'Leave requests could not be loaded',
+      content: (data, page, first, next) => _List(
+        count: data.rows.length + 4,
+        item: (context, index) {
+          if (index == 0) {
+            return _Heading('My leave requests', widget.school.displayName);
+          }
+          if (index == 1) {
+            return _WorkspacePageStart(
+              page: page,
+              first: first,
+              label: 'Refresh my leave requests',
+            );
+          }
+          if (index == data.rows.length + 2) {
+            return _WorkspacePageEnd(
+              page: page,
+              empty: data.rows.isEmpty
+                  ? 'No leave requests are listed on this page.'
+                  : null,
+              onNext: data.next == null ? null : () => next(data.next!),
+            );
+          }
+          if (index == data.rows.length + 3) {
+            if (!_retrying || _review == null) return const SizedBox.shrink();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'If you still cannot confirm the leave request, review and retry the unchanged submission.',
+                ),
+                OutlinedButton(
+                  onPressed: () =>
+                      setState(() => _stage = _LeaveScreen.reviewSubmit),
+                  child: const Text('Review unchanged leave request'),
+                ),
+              ],
+            );
+          }
+          final row = data.rows[index - 2];
+          return Card(
+            child: ListTile(
+              title: Text(row.categoryLabel),
+              subtitle: Text(
+                '${row.state.label}\n${_labelDateRange(context, row.startsOn, row.endsOn)}',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => setState(() {
+                _request = row;
+                _stage = _LeaveScreen.detail;
+              }),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _detail(StaffLeaveAccess access, OwnStaffLeave selected) {
+    final runtime = widget.runtime;
+    return _WorkspacePager<OwnStaffLeave, Never>(
+      load: (_, cancel) => runtime.directory.ownStaffLeave(
+        widget.school,
+        access,
+        selected,
+        cancel: cancel,
+      ),
+      signOut: runtime.session.signOut,
+      errorTitle: 'Leave request could not be loaded',
+      content: (row, page, first, _) => _List(
+        count: 5,
+        item: (_, index) => switch (index) {
+          0 => _Heading(
+            'Leave request',
+            '${row.categoryLabel} · ${row.state.label}',
+          ),
+          1 => _WorkspacePageStart(
+            page: page,
+            first: first,
+            label: 'Refresh leave request',
+          ),
+          2 => _LeaveDates(row.startsOn, row.endsOn),
+          3 =>
+            _confirmed == null
+                ? const SizedBox.shrink()
+                : Semantics(liveRegion: true, child: Text(_confirmed!)),
+          _ =>
+            !row.canWithdraw || _retrying
+                ? const SizedBox.shrink()
+                : Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: OutlinedButton(
+                      onPressed: () => setState(() {
+                        _request = row;
+                        _stage = _LeaveScreen.reviewWithdraw;
+                      }),
+                      child: const Text('Review leave withdrawal'),
+                    ),
+                  ),
+        },
+      ),
+    );
+  }
+
+  Widget _reviewWithdraw(OwnStaffLeave row) => _List(
+    count: 4,
+    item: (_, index) => switch (index) {
+      0 => _Heading(
+        'Review leave withdrawal',
+        '${widget.school.displayName} · ${row.categoryLabel}',
+      ),
+      1 => _LeaveDates(row.startsOn, row.endsOn),
+      2 => const Text(
+        'Withdraw only this pending request. The school will check that it has not changed.',
+      ),
+      _ => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          FilledButton(
+            onPressed: _send,
+            child: const Text('Confirm leave withdrawal'),
+          ),
+          TextButton(onPressed: _back, child: const Text('Keep leave request')),
+        ],
+      ),
+    },
+  );
+
+  Widget _failure(StaffLeaveWriteIssue issue) {
+    final opening = _stage == _LeaveScreen.reviewSubmit;
+    final (title, copy) = switch (issue) {
+      StaffLeaveWriteIssue.denied => (
+        'Leave access no longer available',
+        'The school does not currently allow this action.',
+      ),
+      StaffLeaveWriteIssue.signedOut => (
+        'Your session is no longer accepted',
+        'Sign in again to check your leave requests.',
+      ),
+      StaffLeaveWriteIssue.stale => (
+        'The leave change was not accepted',
+        'The category, dates or request may no longer be available, or dates may overlap another request. Reload before reviewing again.',
+      ),
+      StaffLeaveWriteIssue.notSent => (
+        'The leave change could not be verified',
+        'No change was sent this time. Check the current school records.',
+      ),
+      StaffLeaveWriteIssue.unconfirmed => (
+        'The leave change could not be confirmed',
+        'The school may have received it. Check the current school records before trying again.',
+      ),
+    };
+    return Semantics(
+      liveRegion: true,
+      child: _Notice(
+        title,
+        copy,
+        actions: [
+          if (issue == StaffLeaveWriteIssue.signedOut)
+            ('Sign out', widget.runtime.session.signOut)
+          else if (issue == StaffLeaveWriteIssue.denied)
+            ('Verify leave access', _recheckAfterWrite)
+          else
+            (
+              opening
+                  ? 'Check my leave requests'
+                  : 'Check current leave request',
+              _recheckAfterWrite,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LeaveDates extends StatelessWidget {
+  const _LeaveDates(this.start, this.end);
+  final DateTime start;
+  final DateTime end;
+
+  @override
+  Widget build(BuildContext context) {
+    final days = end.difference(start).inDays + 1;
+    return Text(
+      '${_labelDateRange(context, start, end)}\n'
+      '$days ${days == 1 ? 'day' : 'days'} (school calendar)',
+    );
+  }
+}
