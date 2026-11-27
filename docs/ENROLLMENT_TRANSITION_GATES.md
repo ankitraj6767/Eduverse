@@ -1,0 +1,28 @@
+# Enrollment transition gates (design, not implemented)
+
+The exact placement provenance view shows the stored V6 source placement and,
+when present, an exact V24 outgoing promotion timestamp. A stored instant or
+academic-year window does not establish current enrollment, participation, a
+transfer, or a withdrawal. A manually added later placement is not a promotion.
+No current workflow or authorization changes as a result of the view.
+
+Before an authoritative withdrawal is enabled, agree whether it ends an exact
+placement interval or school-wide enrollment. Define the inclusive effective date
+in a reviewed school timezone. Store that effective school date separately from
+the trusted recorded-at instant; neither can be inferred from a placement timestamp,
+academic-year boundary, or recorded promotion. Preserve all historical rows and
+permissions that do not depend on current participation.
+
+| Seam | Required cutover decision and acceptance proof |
+| --- | --- |
+| Academic placement and promotion | Direct placement and promotion must honor the same reviewed exact-student/year policy and lock discipline, including competing promotion or overlapping years. No mutation or removal of an existing placement FK target. |
+| Attendance and reviewed batches | Define the cutoff for roster and new marks, including offline revalidation and exact replay. Distinguish legitimate pre-cutoff reviewed corrections from new post-cutoff participation; keep stored attendance and authorized historical views. |
+| Learning, exams and reports | Separate new homework/learning submissions, assigned future experiences, exam/result drafting and report production from already released academic records; test active class and sibling negative controls. |
+| Fees and receipts | Require a specific policy for new billing and pre-existing drafts. Never write off or change an issued invoice, receipt, reversal, or authorized historical fee view as an implicit withdrawal effect. |
+| Credentials and recognition | Reprove current eligibility for new releases. Preserve separately authorized prior certificates, PDFs, recognition and dated graduation records; do not turn historic artifacts into live state. |
+| Accounts, guardian links and visibility | Do not revoke login, school membership, guardian/student linkage, or other children’s access implicitly. Preserve historically authorized reads and review only exact former-vs-current prospective learner feeds. |
+| Capacity and operational cleanup | Decide valid returns, checkouts, reservations, transport, hostel work and cancellations explicitly. Do not silently close or delete obligations, held capacity or allocations. |
+| Deployment proof | Use synthetic two-school, distinct-role, sibling, historical and competing-write fixtures. Exercise date/timezone changes, stale review, real lock waits, unchanged legacy history and no write/audit on denial. |
+
+This is a decision and verification checklist, not a live policy, data migration,
+scheduled transition, or claim that Scenario B is complete.

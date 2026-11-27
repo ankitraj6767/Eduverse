@@ -1,0 +1,57 @@
+openapi: 3.0.3
+info:
+  title: Eduverse exact private placement provenance
+  version: 1.0.0
+  description: >-
+    Read-only staff evidence for one known exact placement. An immutable placement or outgoing
+    promotion record is not evidence of current enrollment, withdrawal, eligibility, account access,
+    or transfer. Nothing is changed, published, exported, or audited by this view.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/students/{student}/placement-provenance:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readExactPlacementProvenance
+      description: >-
+        Requires the default-off placement_provenance module and independent placement_provenance.read,
+        academics.manage and students.read for the current active school member. The exact source
+        school/year/class/known learner tuple must exist. No names, actors, target identifiers,
+        roster, broad discovery, or state. Dates and timestamps are stored facts; the presence of a
+        separately added later placement does not imply an outgoing V24 promotion. Null means no
+        exact outgoing promotion record was observed, not that enrollment is currently active.
+      responses:
+        '200':
+          description: Exact placement window, receipt times and current school date/zone.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExactPlacementProvenance'}
+        '403': {description: Current explicit school policy and all three permissions are required.}
+        '404': {description: Exact configured placement not found in scope.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    ExactPlacementProvenance:
+      type: object
+      additionalProperties: false
+      required: [schoolToday, timezone, academicYearStartsOn, academicYearEndsOn,
+        placementRecordedAt, outgoingPromotionRecordedAt]
+      properties:
+        schoolToday: {type: string, format: date}
+        timezone: {type: string, description: IANA school timezone used to derive schoolToday}
+        academicYearStartsOn: {type: string, format: date}
+        academicYearEndsOn: {type: string, format: date}
+        placementRecordedAt:
+          type: string
+          format: date-time
+          description: Stored immutable placement record timestamp, not an effective enrollment instant.
+        outgoingPromotionRecordedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Stored immutable V24 outgoing record from this exact source placement, with no destination identifier.
