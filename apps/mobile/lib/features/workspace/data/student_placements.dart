@@ -23,7 +23,9 @@ class StudentPlacementLink {
 
 class StudentPlacement {
   const StudentPlacement._(
+    this._student,
     this._yearId,
+    this._classId,
     this.yearLabel,
     this.startsOn,
     this.endsOn,
@@ -31,20 +33,26 @@ class StudentPlacement {
     this.section,
   );
 
+  final StudentPlacementLink _student;
   final String _yearId;
+  final String _classId;
   final String yearLabel;
   final DateTime startsOn;
   final DateTime endsOn;
   final String classLabel;
   final String section;
 
-  static StudentPlacement _parse(Map<String, Object?> data) {
+  static StudentPlacement _parse(
+    StudentPlacementLink student,
+    Map<String, Object?> data,
+  ) {
     final startsOn = _date(data, 'startsOn');
     final endsOn = _date(data, 'endsOn');
     if (endsOn.isBefore(startsOn)) throw _invalid;
-    _id(data, 'classId');
     return StudentPlacement._(
+      student,
       _id(data, 'yearId'),
+      _id(data, 'classId'),
       _field(data, 'yearLabel', 100),
       startsOn,
       endsOn,
@@ -74,7 +82,7 @@ extension StudentPlacementsDirectory on SchoolDirectory {
     final rows = await _get(
       '/api/v1/schools/${school.id}/students/${student._studentId}/placements',
       cancel: cancel,
-      parse: StudentPlacement._parse,
+      parse: (data) => StudentPlacement._parse(student, data),
     );
     if (rows.length > 100) throw _invalid;
     final years = <String>{};

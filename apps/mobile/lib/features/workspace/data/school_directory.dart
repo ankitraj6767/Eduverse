@@ -64,6 +64,7 @@ part 'student_homework.dart';
 part 'student_homework_feedback.dart';
 part 'student_placements.dart';
 part 'student_graduation.dart';
+part 'placement_provenance.dart';
 
 enum DirectoryFailureKind {
   signInRequired,
@@ -161,6 +162,10 @@ class SchoolMembership {
       permissions.contains('academic_rollover.preview') &&
       permissions.contains('academics.manage');
   bool get canReadPlacements => canReadAcademics && canReadStudents;
+  bool get canReadPlacementProvenance =>
+      canReadPlacements &&
+      permissions.contains('academics.manage') &&
+      permissions.contains('placement_provenance.read');
   bool get canReadKnownStudentGraduation =>
       canReadPlacements && permissions.contains('graduation.read');
   bool get canReadClassAttendance =>

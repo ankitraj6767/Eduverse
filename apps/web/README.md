@@ -178,3 +178,5 @@ The read-only staff class agenda opens from an exact class in Academic setup. It
 ### Exact issued-invoice ledger integrity
 
 An authorized staff reader can open a read-only integrity comparison from one issued invoice. It shows school-local date, exact recorded and reversed totals, and bounded discrepancy labels without exposing receipts or personal records. Unverified totals are not inferred. Recorded status never confirms money movement, external settlement, overdue allocation or refund, and no data changes or exports are available.
+
+Exact placement provenance opens only from an already-authorized academic roster row when all independent placement evidence permissions are effective. The read-only view displays the school date/timezone, academic year window, and recorded timestamps with their returned offsets. An absent exact outgoing record is not enrollment evidence. The view does not load a roster or learner identity, expose a promotion destination or make any changes.

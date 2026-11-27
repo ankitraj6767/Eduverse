@@ -6,6 +6,8 @@ import { key, sessionToken } from '../../../../lib/auth';
 import { classAgendaPath } from '../../../../lib/class-agenda-contracts';
 import { sealClassAgenda } from '../../../../lib/class-agenda-ticket';
 import { canAccessAttendance } from '../../../../lib/attendance-contracts';
+import { canReadPlacementProvenance, placementProvenancePath } from '../../../../lib/placement-provenance-contracts';
+import { sealPlacementProvenance } from '../../../../lib/placement-provenance-ticket';
 import { ACADEMICS_MANAGE, ACADEMICS_READ, cursorSchema, schoolIdSchema } from '../../../../lib/contracts';
 import { EduverseMark } from '../../../mark';
 import { AcademicForm } from './form';
@@ -61,6 +63,12 @@ export default async function AcademicSetup({ params, searchParams }: {
       canManage ? authorized(students(token, school.id, studentAfter.data)) : [],
     ])
     : [[], []];
+
+  const displayedRoster = roster.slice(0,DIRECTORY_LIMIT);
+  const placementProvenanceLinks = year && selectedClass && canReadPlacementProvenance(school.permissions)
+    ? new Map(await Promise.all(displayedRoster.map(async(row)=>[row.id,placementProvenancePath(school.id,
+      await sealPlacementProvenance(key(),token,{school:school.id,year:year.id,cls:selectedClass.id,student:row.id}))] as const)))
+    : new Map<string,string>();
 
   const exactAgendaLink = async (yearId: string, classId: string) => classAgendaPath(school.id,
     await sealClassAgenda(key(),token,{school:school.id,year:yearId,cls:classId}));
@@ -132,8 +140,11 @@ export default async function AcademicSetup({ params, searchParams }: {
           <h2 id="roster-heading">Class roster</h2>
           {!canSeeStudents ? <p className="hint">Your account does not have access to student records.</p> : <>
             {roster.length ? <div className="table-scroll academic-table" role="region" tabIndex={0} aria-label="Class roster table">
-              <table><thead><tr><th scope="col">Student number</th><th scope="col">Name</th></tr></thead><tbody>
-                {roster.slice(0, DIRECTORY_LIMIT).map((row) => <tr key={row.id}><td>{row.studentNumber}</td><td>{row.displayName}</td></tr>)}
+              <table><thead><tr><th scope="col">Student number</th><th scope="col">Name</th>
+                {placementProvenanceLinks.size>0&&<th scope="col">Recorded placement</th>}</tr></thead><tbody>
+                {displayedRoster.map((row) => <tr key={row.id}><td>{row.studentNumber}</td><td>{row.displayName}</td>
+                  {placementProvenanceLinks.size>0&&<td>{placementProvenanceLinks.has(row.id)&&
+                    <a href={placementProvenanceLinks.get(row.id)}>View placement provenance</a>}</td>}</tr>)}
               </tbody></table>
             </div> : <p className="hint">No students are listed on this page.</p>}
             {(after.data || roster.length > DIRECTORY_LIMIT) && <nav className="workspace-tools academic-pages" aria-label="Class roster pages">

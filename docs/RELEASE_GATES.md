@@ -440,3 +440,21 @@ and three pre-existing audit rows were unchanged. The first seed attempt
 stopped on an ambiguous generated-series alias; only the synthetic seed was
 corrected. See the [synthetic fixture](../infra/postgres/live-invoice-integrity.sql).
 This records neither external cash movement nor bank or provider settlement.
+
+## Exact historical placement provenance
+
+The V86 signed placement check passed in 670 ms with five genuine synthetic
+Keycloak accounts and fresh PostgreSQL 17.12 after 82 migrations. A direct
+later placement was not treated as promotion. One real reviewed promotion
+returned its exact stored timestamp without a destination or inferred
+effective date. Protected SQL verified the source placement and historical
+attendance, report revision and fee records remained unchanged. Read-only
+requests added no audits. See
+[the synthetic fixture](../infra/postgres/live-placement-provenance.sql).
+
+An additional PostgreSQL test inserted an immutable placement with the
+application role on a fresh database at schema V83, migrated only V86, and
+verified the previously stored timestamp stayed identical. The current
+school date and zone are not evidence of historical enrollment or the
+original local offset. See [transition gates](ENROLLMENT_TRANSITION_GATES.md)
+for the remaining policy and acceptance work before a real withdrawal.

@@ -66,6 +66,7 @@ part 'student_homework_feedback_view.dart';
 part 'student_homework_view.dart';
 part 'student_placements_view.dart';
 part 'student_graduation_view.dart';
+part 'placement_provenance_view.dart';
 part 'workspace_pager.dart';
 
 enum _WorkspaceArea {
@@ -191,6 +192,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   GuardianExamChildSelection? _guardianExamChild;
   FamilyAccess? _familyExams;
   StudentPlacementLink? _studentPlacement;
+  StudentPlacement? _placementProvenance;
   bool _showStudentGraduation = false;
   FamilyAccess? _familyFees;
   FamilyAccess? _familyHomework;
@@ -400,6 +402,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _familyFees = null;
       } else if (_familyHomework != null) {
         _familyHomework = null;
+      } else if (_placementProvenance != null) {
+        _placementProvenance = null;
       } else if (_showStudentGraduation) {
         _showStudentGraduation = false;
       } else if (_studentPlacement != null) {
@@ -1105,6 +1109,16 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   Widget _studentPage(SchoolMembership school) {
     final placement = _studentPlacement;
     if (placement != null) {
+      final provenance = _placementProvenance;
+      if (provenance != null && school.canReadPlacementProvenance) {
+        return _PlacementProvenanceView(
+          key: ObjectKey(provenance),
+          school: school,
+          student: placement,
+          placement: provenance,
+          runtime: widget.runtime,
+        );
+      }
       if (_showStudentGraduation && school.canReadKnownStudentGraduation) {
         return _KnownStudentGraduationView(
           key: ObjectKey(placement),
@@ -1118,6 +1132,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         school: school,
         student: placement,
         runtime: widget.runtime,
+        openProvenance: school.canReadPlacementProvenance
+            ? (record) => setState(() => _placementProvenance = record)
+            : null,
         openGraduation: school.canReadKnownStudentGraduation
             ? () => setState(() => _showStudentGraduation = true)
             : null,
