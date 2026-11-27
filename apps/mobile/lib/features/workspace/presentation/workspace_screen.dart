@@ -22,6 +22,7 @@ part 'fee_plans_view.dart';
 part 'guardian_conference_view.dart';
 part 'guardian_exam_results_view.dart';
 part 'member_announcements_view.dart';
+part 'member_certificates_view.dart';
 part 'member_hostel_view.dart';
 part 'member_learning_progress_view.dart';
 part 'member_learning_quizzes_view.dart';
@@ -64,6 +65,7 @@ enum _WorkspaceArea {
   hostel,
   conferences,
   operations,
+  certificates,
 }
 
 class WorkspaceScreen extends ConsumerWidget {
@@ -172,6 +174,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   HostelChild? _hostelChild;
   final _conferences = GlobalKey<_GuardianConferenceViewState>();
   final _operations = GlobalKey<_SchoolOperationsViewState>();
+  ({MemberCertificateAccess access, bool guardian})? _certificateAudience;
+  CertificateChild? _certificateChild;
+  ReleasedBonafide? _certificateRecord;
   final _memberLibrary = GlobalKey<_MemberLibraryViewState>();
   final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
   bool _showInvite = false;
@@ -243,6 +248,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         return;
       } else if (_conferences.currentState?._back() ?? false) {
         return;
+      } else if (_certificateRecord != null) {
+        _certificateRecord = null;
+      } else if (_certificateChild != null) {
+        _certificateChild = null;
+      } else if (_certificateAudience != null) {
+        _certificateAudience = null;
       } else if (_hostelChild != null) {
         _hostelChild = null;
       } else if (_hostelAudience != null) {
@@ -438,6 +449,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.transport => _transportPage(school),
                 _WorkspaceArea.notices => _noticesPage(school),
                 _WorkspaceArea.hostel => _hostelPage(school),
+                _WorkspaceArea.certificates => _certificatesPage(school),
                 _WorkspaceArea.operations => _SchoolOperationsView(
                   key: _operations,
                   school: school,
@@ -474,6 +486,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   linkedAttendance: () =>
                       setState(() => _area = _WorkspaceArea.linkedAttendance),
                   library: () => setState(() => _area = _WorkspaceArea.library),
+                  certificates: () =>
+                      setState(() => _area = _WorkspaceArea.certificates),
                   operations: () =>
                       setState(() => _area = _WorkspaceArea.operations),
                   conferences: () =>
@@ -489,6 +503,46 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 ),
               },
       ),
+    );
+  }
+
+  Widget _certificatesPage(SchoolMembership school) {
+    final audience = _certificateAudience;
+    final child = _certificateChild;
+    final selected = _certificateRecord;
+    final runtime = widget.runtime;
+    if (audience == null) {
+      return _CertificateEntryView(
+        school: school,
+        runtime: runtime,
+        open: (access, {required guardian}) => setState(
+          () => _certificateAudience = (access: access, guardian: guardian),
+        ),
+      );
+    }
+    if (audience.guardian && child == null) {
+      return _CertificateChildrenView(
+        school: school,
+        runtime: runtime,
+        access: audience.access,
+        select: (child) => setState(() => _certificateChild = child),
+      );
+    }
+    if (selected != null) {
+      return _MemberCertificateDetailView(
+        school: school,
+        runtime: runtime,
+        access: audience.access,
+        child: child,
+        selected: selected,
+      );
+    }
+    return _MemberCertificatesView(
+      school: school,
+      runtime: runtime,
+      access: audience.access,
+      child: child,
+      select: (record) => setState(() => _certificateRecord = record),
     );
   }
 

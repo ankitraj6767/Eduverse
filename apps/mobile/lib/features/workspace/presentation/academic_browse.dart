@@ -23,6 +23,7 @@ class _SchoolTools extends StatelessWidget {
     required this.hostel,
     required this.conferences,
     required this.operations,
+    required this.certificates,
   });
   final SchoolMembership school;
   final VoidCallback students;
@@ -45,6 +46,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback hostel;
   final VoidCallback conferences;
   final VoidCallback operations;
+  final VoidCallback certificates;
 
   @override
   Widget build(BuildContext context) {
@@ -194,6 +196,13 @@ class _SchoolTools extends StatelessWidget {
             'Review conference slots and reservations for linked children.',
         allowed: true,
         open: conferences,
+      ),
+      _tool(
+        icon: Icons.description_outlined,
+        label: 'School certificates',
+        description: 'Read released Bonafide certificate records.',
+        allowed: true,
+        open: certificates,
       ),
       if (school.canReadOperations)
         _tool(

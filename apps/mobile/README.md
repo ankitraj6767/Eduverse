@@ -437,6 +437,16 @@ only reads scores and totals. No answer keys, proctoring or tracking.
 Leaving or locking clears the quiz form, pending review and operation ID;
 responses are not persisted locally.
 
+### Released Bonafide certificate details
+
+**School certificates** opens private V58 metadata for a verified student
+or an explicitly selected linked child. The app rechecks the school module
+and exact account relationship before each page or detail request. It shows
+only released Bonafide records, with school-local issued and capture dates
+and the captured school and placement labels. The screen carries no
+signature or public verification. It does not fetch, share or save a PDF.
+Leaving or locking clears the view and cancels private requests.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge
