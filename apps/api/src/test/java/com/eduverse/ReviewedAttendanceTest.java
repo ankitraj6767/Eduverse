@@ -26,7 +26,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest
@@ -204,8 +204,162 @@ class ReviewedAttendanceTest {
         assertThat(count("reviewed_attendance_receipt",CEDAR,date)).isZero();
     }
 
+    @Test
+    void verificationDoesNotWriteAndExactDiscoveryNeverProbesRosterOrPolicy()throws Exception{
+        var date=today.minusDays(7);
+        var operation=id(30);
+        var strict=org.springframework.test.json.JsonCompareMode.STRICT;
+        capabilities(CEDAR,CLASS,date,ASSIGNED).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(content().json("{\"enabled\":true}",strict));
+        capabilities(CEDAR,OTHER,date,ASSIGNED).andExpect(status().isForbidden());
+        capabilities(WILLOW,CLASS,date,OWNER).andExpect(status().isNotFound());
+        verify(WILLOW,CLASS,date,OWNER,operation,item(A,"PRESENT",0)).andExpect(status().isNotFound());
+        verify(CEDAR,CLASS,date,OWNER,operation,item(A,"PRESENT",0)).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(content().json(unconfirmed(),strict));
+        assertThat(audits(CEDAR,date)).isZero();
+        assertThat(count("class_attendance",CEDAR,date)).isZero();
+        assertThat(count("reviewed_attendance_receipt",CEDAR,date)).isZero();
+        reviewed(CEDAR,CLASS,date,OWNER,operation,item(A,"PRESENT",0),item(B,"ABSENT",0)).andExpect(status().isCreated());
+        legacy(CEDAR,date,OWNER,item(A,"LATE",1)).andExpect(status().isOk());
+        verify(CEDAR,CLASS,date,OWNER,operation,item(B,"ABSENT",0),item(A,"PRESENT",0)).andExpect(status().isOk())
+            .andExpect(content().json("{\"receipt\":"+receipt(operation,2)+"}",strict));
+        verify(CEDAR,CLASS,date,OWNER,operation,item(A,"LATE",0),item(B,"ABSENT",0)).andExpect(status().isOk())
+            .andExpect(content().json(unconfirmed(),strict));
+        verify(CEDAR,CLASS,date,OWNER,operation,item(A,"PRESENT",1),item(B,"ABSENT",0)).andExpect(status().isOk())
+            .andExpect(content().json(unconfirmed(),strict));
+        verify(CEDAR,CLASS,date.minusDays(10),OWNER,operation,item(A,"PRESENT",0),item(B,"ABSENT",0)).andExpect(status().isOk())
+            .andExpect(content().json(unconfirmed(),strict));
+        verify(CEDAR,CLASS,date,ALTERNATE,operation,item(A,"PRESENT",0),item(B,"ABSENT",0)).andExpect(status().isOk())
+            .andExpect(content().json(unconfirmed(),strict));
+        verify(CEDAR,OTHER,date,OWNER,operation,item(A,"PRESENT",0)).andExpect(status().isNotFound());
+        setModule(WILLOW,MODULE,true);
+        try{
+            verify(WILLOW,CLASS,date,OWNER,operation,item(A,"PRESENT",0),item(B,"ABSENT",0)).andExpect(status().isOk())
+                .andExpect(content().json(unconfirmed(),strict));
+            assertThat(audits(WILLOW,date)).isZero();
+        }finally{
+            execute("delete from school_module_setting where school_id='%s' and module_key='%s'".formatted(WILLOW,MODULE));
+        }
+        assertThat(audits(CEDAR,date)).isEqualTo(3);
+        assertThat(count("class_attendance",CEDAR,date)).isEqualTo(2);
+        assertThat(count("reviewed_attendance_receipt",CEDAR,date)).isOne();
+    }
+
+    @Test
+    void verificationStillRequiresCurrentRosterPolicyAndScopeWithoutAuditingDenials()throws Exception{
+        var date=today.minusDays(8);
+        var operation=id(31);
+        var learner=id(32);
+        execute("insert into student(school_id,id,student_number,display_name) values('%s','%s','SYN-VERIFY','Fictional learner')"
+            .formatted(CEDAR,learner));
+        execute("insert into student_placement(school_id,year_id,class_id,student_id) values('%s','%s','%s','%s')"
+            .formatted(CEDAR,YEAR,CLASS,learner));
+        legacy(CEDAR,date,OWNER,item(learner,"PRESENT",0)).andExpect(status().isOk());
+        var review=item(learner,"ABSENT",1);
+        reviewed(CEDAR,CLASS,date,OWNER,operation,review).andExpect(status().isCreated());
+        setModule(CEDAR,"attendance-corrections-required",true);
+        try{
+            verify(CEDAR,CLASS,date,OWNER,operation,review).andExpect(status().isUnprocessableEntity());
+            capabilities(CEDAR,CLASS,date,OWNER).andExpect(status().isOk());
+        }finally{setModule(CEDAR,"attendance-corrections-required",false);}
+        execute("""
+            insert into school_calendar_event(school_id,id,year_id,class_id,title,event_kind,starts_on,ends_on,state,revision)
+            values('%s','%s','%s','%s','Synthetic verification closure','CLOSURE','%s','%s','PUBLISHED',1)
+            """.formatted(CEDAR,id(33),YEAR,CLASS,date,date));
+        verify(CEDAR,CLASS,date,OWNER,operation,review).andExpect(status().isLocked());
+        capabilities(CEDAR,CLASS,date,OWNER).andExpect(status().isOk());
+        execute("update school_calendar_event set state='CANCELLED' where school_id='%s' and id='%s'".formatted(CEDAR,id(33)));
+        execute("update school_membership set active=false where school_id='%s' and subject='%s'".formatted(CEDAR,OWNER));
+        try{
+            verify(CEDAR,CLASS,date,OWNER,operation,review).andExpect(status().isForbidden());
+            capabilities(CEDAR,CLASS,date,OWNER).andExpect(status().isForbidden());
+        }finally{execute("update school_membership set active=true where school_id='%s' and subject='%s'".formatted(CEDAR,OWNER));}
+        // Fixture-only admin cleanup simulates a future roster withdrawal without keeping learner IDs in receipts.
+        execute("delete from class_attendance where school_id='%s' and student_id='%s'".formatted(CEDAR,learner));
+        execute("delete from student_placement where school_id='%s' and student_id='%s'".formatted(CEDAR,learner));
+        verify(CEDAR,CLASS,date,OWNER,operation,review).andExpect(status().isNotFound());
+        assertThat(audits(CEDAR,date)).isEqualTo(2);
+        assertThat(count("reviewed_attendance_receipt",CEDAR,date)).isOne();
+    }
+
+    @Test
+    void verificationWaitsForAlreadyRunningExactWriteAndObservesCommitOrRollback()throws Exception{
+        for(boolean stale:List.of(false,true)){
+            var date=today.minusDays(stale?10:9);
+            var operation=id(stale?35:34);
+            var selection=item(B,"EXCUSED",1);
+            legacy(CEDAR,date,OWNER,item(B,"ABSENT",0)).andExpect(status().isOk());
+            try(var workers=Executors.newFixedThreadPool(2);var blocker=db()){
+                blocker.setAutoCommit(false);
+                try(var row=blocker.createStatement()){
+                    row.executeQuery("select 1 from class_attendance where school_id='%s' and student_id='%s' and session_date='%s' for update"
+                        .formatted(CEDAR,B,date)).close();
+                }
+                var write=workers.submit(()->reviewed(CEDAR,CLASS,date,OWNER,operation,selection).andReturn().getResponse().getStatus());
+                try{
+                    awaitAttendanceRow();
+                    var check=workers.submit(()->verify(CEDAR,CLASS,date,OWNER,operation,selection).andReturn().getResponse());
+                    awaitLock("reviewed_batch_lock");
+                    assertThat(check.isDone()).isFalse();
+                    if(stale){
+                        try(var row=blocker.createStatement()){
+                            row.executeUpdate("update class_attendance set revision=2 where school_id='%s' and student_id='%s' and session_date='%s'"
+                                .formatted(CEDAR,B,date));
+                        }
+                    }
+                    blocker.commit();
+                    assertThat(write.get(10,TimeUnit.SECONDS)).isEqualTo(stale?409:201);
+                    var response=check.get(10,TimeUnit.SECONDS);
+                    assertThat(response.getStatus()).isEqualTo(200);
+                    var expected=stale?unconfirmed():"{\"receipt\":"+receipt(operation,1)+"}";
+                    assertThat(json.readTree(response.getContentAsString())).isEqualTo(json.readTree(expected));
+                }finally{blocker.rollback();}
+            }
+            assertThat(audits(CEDAR,date)).isEqualTo(stale?1:2);
+            assertThat(count("reviewed_attendance_receipt",CEDAR,date)).isEqualTo(stale?0:1);
+        }
+    }
+
+    @Test
+    void verificationReprovesCurrentScopeAfterItsOperationLockWait()throws Exception{
+        var date=today.minusDays(11);
+        var operation=id(36);
+        var selection=item(A,"PRESENT",0);
+        reviewed(CEDAR,CLASS,date,OWNER,operation,selection).andExpect(status().isCreated());
+        try(var worker=Executors.newSingleThreadExecutor();var blocker=db()){
+            blocker.setAutoCommit(false);
+            try(var advisory=blocker.prepareStatement("select pg_advisory_xact_lock(hashtextextended(?,0))")){
+                advisory.setString(1,"eduverse:attendance-reviewed:"+CEDAR+":"+operation+":"+OWNER);
+                advisory.executeQuery().close();
+            }
+            var check=worker.submit(()->verify(CEDAR,CLASS,date,OWNER,operation,selection).andReturn().getResponse().getStatus());
+            try{
+                awaitLock("reviewed_batch_lock");
+                execute("update school_membership set active=false where school_id='%s' and subject='%s'".formatted(CEDAR,OWNER));
+                blocker.commit();
+                assertThat(check.get(10,TimeUnit.SECONDS)).isEqualTo(403);
+            }finally{
+                blocker.rollback();
+                execute("update school_membership set active=true where school_id='%s' and subject='%s'".formatted(CEDAR,OWNER));
+            }
+        }
+        assertThat(audits(CEDAR,date)).isOne();
+        assertThat(count("reviewed_attendance_receipt",CEDAR,date)).isOne();
+    }
+
+    private ResultActions verify(UUID school,UUID cls,LocalDate date,String actor,UUID operation,String... marks)throws Exception{
+        return mvc.perform(post(path(school,cls,date)+"/reviewed/verify").with(jwt().jwt(j->j.subject(actor)))
+            .contentType(MediaType.APPLICATION_JSON).content(review(operation,marks)));
+    }
+    private ResultActions capabilities(UUID school,UUID cls,LocalDate date,String actor)throws Exception{
+        return mvc.perform(get(path(school,cls,date)+"/reviewed/capabilities").with(jwt().jwt(j->j.subject(actor))));
+    }
+    private static String unconfirmed(){return "{\"receipt\":null}";}
     private ResultActions reviewed(UUID school,UUID cls,LocalDate date,String actor,UUID operation,String... marks)throws Exception{
-        return request(path(school,cls,date)+"/reviewed",actor,"{\"operationId\":\""+operation+"\",\"marks\":["+String.join(",",marks)+"]}");
+        return request(path(school,cls,date)+"/reviewed",actor,review(operation,marks));
+    }
+    private static String review(UUID operation,String[] marks){
+        return "{\"operationId\":\""+operation+"\",\"marks\":["+String.join(",",marks)+"]}";
     }
     private ResultActions legacy(UUID school,LocalDate date,String actor,String... marks)throws Exception{
         return request(path(school,CLASS,date),actor,"{\"marks\":["+String.join(",",marks)+"]}");
@@ -235,16 +389,20 @@ class ReviewedAttendanceTest {
             on conflict(school_id,module_key) do update set enabled=excluded.enabled,revision=school_module_setting.revision+1
             """.formatted(school,module,enabled));
     }
-    private static void awaitAttendanceRow()throws Exception{
+    private static void awaitAttendanceRow()throws Exception{awaitLock("update class_attendance set status");}
+    private static void awaitLock(String queryPart)throws Exception{
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);
         while(System.nanoTime()<deadline){
-            if(scalar("""
+            try(var c=db();var s=c.prepareStatement("""
                 select count(*) from pg_stat_activity where datname=current_database() and usename='edu_app'
-                    and wait_event_type='Lock' and query ilike '%update class_attendance set status%'
-                """)>0)return;
+                    and wait_event_type='Lock' and query ilike ?
+                """)){
+                s.setString(1,"%"+queryPart+"%");
+                try(var r=s.executeQuery()){if(r.next()&&r.getLong(1)>0)return;}
+            }
             Thread.sleep(15);
         }
-        throw new AssertionError("Synthetic request did not reach attendance row lock");
+        throw new AssertionError("Synthetic request did not reach expected lock: "+queryPart);
     }
     private static long scalar(String sql)throws Exception{
         try(var c=db();var s=c.createStatement();var r=s.executeQuery(sql)){r.next();return r.getLong(1);}

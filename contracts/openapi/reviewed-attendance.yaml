@@ -26,22 +26,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [operationId, marks]
-              properties:
-                operationId: {type: string, format: uuid}
-                marks:
-                  type: array
-                  minItems: 1
-                  maxItems: 50
-                  items:
-                    type: object
-                    required: [studentId, status, expectedRevision]
-                    properties:
-                      studentId: {type: string, format: uuid}
-                      status: {type: string, enum: [PRESENT, ABSENT, LATE, EXCUSED]}
-                      expectedRevision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740990}
+            schema: {$ref: '#/components/schemas/ExactReviewedAttendanceInput'}
       responses:
         '201':
           description: All marks, audit records and a minimal receipt were recorded atomically.
@@ -64,10 +49,104 @@ paths:
         '409': {description: Selected mark changed or this actor's operation identifies a different review. No changes made.}
         '422': {description: Existing marks in the review require separate correction approval.}
         '423': {description: Published school calendar closure blocks this marking date.}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/attendance/{date}/batch/reviewed/verify:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: date, required: true, schema: {type: string, format: date}}
+    post:
+      operationId: verifyExactReviewedAttendanceReceipt
+      security: [{bearerAuth: []}]
+      description: >-
+        Read-only confirmation for the current authorized actor's exact original operation and review.
+        Uses a request body to validate the same canonical selection and reprove each learner's exact
+        current placement. Never puts learner IDs or marks in the URL or response, writes attendance,
+        creates a receipt, checks current mark revisions, or appends an audit. Treat the body as private;
+        servers and clients must not log or cache it. Waits for already-locked reviewed writes for this
+        actor and operation. A null receipt means no matching committed receipt was observed then; it
+        does not prove an earlier request cannot arrive later and never authorizes an automatic resend.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExactReviewedAttendanceInput'}
+      responses:
+        '200':
+          description: Observed historical confirmation, or null for no exact matching receipt.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExactReviewedAttendanceVerification'}
+        '400': {description: Invalid review, duplicate learner or date outside the current class attendance window.}
+        '401': {description: Authentication required.}
+        '403': {description: Current exact class marking authority required.}
+        '404': {description: Reviewed batch feature disabled or exact class or roster selection not found.}
+        '422': {description: Existing marks in the review require separate correction approval.}
+        '423': {description: Published school calendar closure blocks this marking date.}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/attendance/{date}/batch/reviewed/capabilities:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: date, required: true, schema: {type: string, format: date}}
+    get:
+      operationId: readExactReviewedAttendanceCapability
+      security: [{bearerAuth: []}]
+      description: >-
+        Module discovery for a currently authorized marker in this exact class/date scope only. Does not
+        read a roster, submissions, history, or closure/correction policy. Enabled is not permission to submit.
+      responses:
+        '200':
+          description: This exact class/date scope can discover the reviewed batch feature.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [enabled]
+                properties:
+                  enabled: {type: boolean, enum: [true]}
+        '400': {description: Date outside the current class attendance window.}
+        '401': {description: Authentication required.}
+        '403': {description: Current exact class marking authority required.}
+        '404': {description: Reviewed batch feature disabled or exact class not found.}
 components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
   schemas:
+    ExactReviewedAttendanceInput:
+      type: object
+      required: [operationId, marks]
+      properties:
+        operationId: {type: string, format: uuid}
+        marks:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            required: [studentId, status, expectedRevision]
+            properties:
+              studentId: {type: string, format: uuid}
+              status: {type: string, enum: [PRESENT, ABSENT, LATE, EXCUSED]}
+              expectedRevision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740990}
+    ExactReviewedAttendanceVerification:
+      type: object
+      additionalProperties: false
+      required: [receipt]
+      properties:
+        receipt:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [operationId, appliedCount]
+          properties:
+            operationId: {type: string, format: uuid}
+            appliedCount: {type: integer, minimum: 1, maximum: 50}
     ExactReviewedAttendanceReceipt:
       type: object
       additionalProperties: false

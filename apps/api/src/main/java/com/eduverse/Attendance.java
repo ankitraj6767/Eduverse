@@ -1,5 +1,6 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -16,6 +17,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
@@ -77,6 +79,23 @@ class Attendance {
             .body(save.receipt());
     }
 
+    @PostMapping("/batch/reviewed/verify")
+    ResponseEntity<ReviewedAttendanceVerification> verifyReviewedBatch(@AuthenticationPrincipal Jwt jwt,
+            @PathVariable UUID school,@PathVariable UUID year,@PathVariable UUID classId,
+            @PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate date,
+            @Valid @RequestBody ReviewedAttendanceInput body) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(attendance.verifyReviewedBatch(SchoolDirectory.subject(jwt),school,year,classId,date,body));
+    }
+
+    @GetMapping("/batch/reviewed/capabilities")
+    ResponseEntity<ReviewedAttendanceCapabilities> reviewedCapabilities(@AuthenticationPrincipal Jwt jwt,
+            @PathVariable UUID school,@PathVariable UUID year,@PathVariable UUID classId,
+            @PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate date) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(attendance.reviewedCapabilities(SchoolDirectory.subject(jwt),school,year,classId,date));
+    }
+
     @PutMapping("/{student}")
     AttendanceMark mark(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
             @PathVariable UUID classId,@PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate date,
@@ -97,8 +116,14 @@ record AttendanceBatchResult(List<AttendanceMark> marks) {}
 record ReviewedAttendanceInput(@NotNull UUID operationId,
         @NotNull @Size(min=1,max=50) List<@NotNull @Valid AttendanceBatchItem> marks) {}
 record ReviewedAttendanceReceipt(UUID operationId,int appliedCount) {}
+record ReviewedAttendanceVerification(@JsonInclude(JsonInclude.Include.ALWAYS) ReviewedAttendanceReceipt receipt) {}
+record ReviewedAttendanceCapabilities(boolean enabled) {}
 record ReviewedAttendanceSave(ReviewedAttendanceReceipt receipt,boolean replayed) {}
-record StoredAttendanceReceipt(UUID yearId,UUID classId,LocalDate sessionDate,String reviewDigest,int appliedCount) {}
+record StoredAttendanceReceipt(UUID yearId,UUID classId,LocalDate sessionDate,String reviewDigest,int appliedCount) {
+    boolean matches(UUID year,UUID cls,LocalDate date,String digest) {
+        return yearId.equals(year)&&classId.equals(cls)&&sessionDate.equals(date)&&reviewDigest.equals(digest);
+    }
+}
 record AttendanceBatchOptions(boolean requiresApprovalForExisting,boolean closed) {}
 record AttendanceWindow(LocalDate startsOn,LocalDate endsOn,String timezone) {}
 
@@ -175,21 +200,13 @@ class AttendanceService {
         var ordered=orderedMarks(body.marks());
         var digest=digest(school,year,classId,date,ordered);
 
-        db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as reviewed_batch_lock")
-            .param("key","eduverse:attendance-reviewed:"+school+":"+body.operationId()+":"+actor).query(Integer.class).single();
+        lockReviewedOperation(actor,school,body.operationId(),false);
         reproveReviewed(actor,school,year,classId,date);
         verifyRoster(school,year,classId,ordered);
-        db.sql("select set_config('eduverse.attendance_receipt_actor',:actor,true)").param("actor",actor).query(String.class).single();
-
-        var previous=db.sql("""
-            select year_id,class_id,session_date,review_digest,applied_count from reviewed_attendance_receipt
-            where school_id=:school and actor_subject=:actor and operation_id=:operation
-            """).param("school",school).param("actor",actor).param("operation",body.operationId())
-            .query(StoredAttendanceReceipt.class).optional();
+        var previous=findReviewedReceipt(actor,school,body.operationId());
         if(previous.isPresent()){
             var receipt=previous.get();
-            if(!receipt.yearId().equals(year)||!receipt.classId().equals(classId)||!receipt.sessionDate().equals(date)
-                    ||!receipt.reviewDigest().equals(digest))
+            if(!receipt.matches(year,classId,date,digest))
                 throw new ResponseStatusException(HttpStatus.CONFLICT,"This operation is already bound to a different attendance review");
             reproveReviewed(actor,school,year,classId,date);
             verifyRoster(school,year,classId,ordered);
@@ -207,6 +224,51 @@ class AttendanceService {
             """).param("school",school).param("actor",actor).param("operation",body.operationId())
             .param("year",year).param("class",classId).param("date",date).param("digest",digest).param("count",ordered.size()).update();
         return new ReviewedAttendanceSave(new ReviewedAttendanceReceipt(body.operationId(),ordered.size()),false);
+    }
+
+    @Transactional(readOnly=true)
+    ReviewedAttendanceVerification verifyReviewedBatch(String actor,UUID school,UUID year,UUID classId,LocalDate date,
+            ReviewedAttendanceInput body) {
+        // Acquire the same policy locks in the same order as PUT. No attendance rows are read or written.
+        authorize(actor,school,year,classId,date,true,false);
+        verifyDirectEdit(school,year,classId,date,body.marks().stream().anyMatch(item->item.expectedRevision()!=0));
+        SchoolModuleService.lock(db,school,REVIEWED_MODULE,true);
+        reproveReviewed(actor,school,year,classId,date);
+        var ordered=orderedMarks(body.marks());
+        var digest=digest(school,year,classId,date,ordered);
+        lockReviewedOperation(actor,school,body.operationId(),true);
+        reproveReviewed(actor,school,year,classId,date);
+        verifyRoster(school,year,classId,ordered);
+        var receipt=findReviewedReceipt(actor,school,body.operationId())
+            .filter(saved->saved.matches(year,classId,date,digest))
+            .map(saved->new ReviewedAttendanceReceipt(body.operationId(),saved.appliedCount()));
+        reproveReviewed(actor,school,year,classId,date);
+        verifyRoster(school,year,classId,ordered);
+        // A null observation is neither a proof that no request is in flight nor authorization to retry.
+        return new ReviewedAttendanceVerification(receipt.orElse(null));
+    }
+
+    @Transactional(readOnly=true)
+    ReviewedAttendanceCapabilities reviewedCapabilities(String actor,UUID school,UUID year,UUID classId,LocalDate date) {
+        authorize(actor,school,year,classId,date,true,false);
+        SchoolModuleService.lock(db,school,REVIEWED_MODULE,true);
+        reproveReviewed(actor,school,year,classId,date);
+        return new ReviewedAttendanceCapabilities(true);
+    }
+
+    private void lockReviewedOperation(String actor,UUID school,UUID operation,boolean shared) {
+        String kind=shared?"pg_advisory_xact_lock_shared":"pg_advisory_xact_lock";
+        db.sql("select 1 from (select "+kind+"(hashtextextended(:key,0))) as reviewed_batch_lock")
+            .param("key","eduverse:attendance-reviewed:"+school+":"+operation+":"+actor).query(Integer.class).single();
+    }
+
+    private Optional<StoredAttendanceReceipt> findReviewedReceipt(String actor,UUID school,UUID operation) {
+        db.sql("select set_config('eduverse.attendance_receipt_actor',:actor,true)").param("actor",actor).query(String.class).single();
+        return db.sql("""
+            select year_id,class_id,session_date,review_digest,applied_count from reviewed_attendance_receipt
+            where school_id=:school and actor_subject=:actor and operation_id=:operation
+            """).param("school",school).param("actor",actor).param("operation",operation)
+            .query(StoredAttendanceReceipt.class).optional();
     }
 
     private void reproveReviewed(String actor,UUID school,UUID year,UUID classId,LocalDate date) {
