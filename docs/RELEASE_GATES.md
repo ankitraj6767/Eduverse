@@ -835,3 +835,15 @@ Exact revisions protect label changes and retirement; unchanged writes
 do not add an audit event. It does not create campus memberships or
 change access to any transport, academic, or other record. The native
 PostgreSQL suite passed all 195 API and PDF tests after 91 migrations.
+
+## Signed private campus catalogue acceptance
+
+The [dedicated scenario](../apps/web/qa-campus-directory-live/exact-catalogue.test.mjs)
+passed (1/1) using five verified synthetic Keycloak accounts and a fresh
+native PostgreSQL 17.12 database with 91 migrations. It verified default-off
+access, independent read and manage grants, exact tenant scope, one winner
+for concurrent creation of the same code, revision-checked label changes
+and terminal retirement. The [SQL audit](../infra/postgres/live-campus-directory.sql)
+matched all nine expected events and found no changes to unrelated records.
+This does not verify Docker Compose, production deployment, or campus
+access and assignments.
