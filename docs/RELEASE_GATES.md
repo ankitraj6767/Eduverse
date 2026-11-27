@@ -95,3 +95,20 @@ docker run --rm --pull=never --network none --read-only \
 The script previews by default. Do not use the apply flag until that private
 synthetic preview is reviewed. This exact container command has not run on the
 current cloud runner; it lacks Docker and the full PostgreSQL client toolchain.
+
+
+## Private certificate release and local fonts
+
+The standalone V58 signed-certificate API gate passed against five genuine
+Keycloak synthetic users, fresh PostgreSQL, actual Noto rendering and in-memory
+PDF text extraction. It proved three separate draft/review/release actors,
+exact student and linked-child reads, stale and public-lookup denials, and
+PDF denial after withdrawal or link revocation. It did not send or issue any
+real certificate. This is not the full browser release workflow.
+
+Only the explicit local Noto font pairs in the trusted registry are resolved.
+Latin and Devanagari pairs are mandatory when PDF rendering is configured;
+other allowlisted regional scripts are optional only when both weights are
+installed. Mixed Tamil, Telugu and Bengali certificate text was visually and
+textually checked on an A4 synthetic page; an unconfigured script fails closed.
+Private PDF has no public identifier lookup or digital signature.

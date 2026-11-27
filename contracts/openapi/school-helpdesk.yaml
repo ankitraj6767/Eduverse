@@ -1,0 +1,834 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private school helpdesk
+  version: 0.1.0
+  description: Default-off, in-app only. Active members see their own tickets and enabled categories.
+    Category management, queue read and queue manage are independent grants. A manage-only mutation
+    returns a status receipt and no ticket text. No raw creator or assignee identities, external
+    messaging, public pages, file uploads or attachments.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/helpdesk/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readStaffHelpdeskCapabilities
+      summary: Read the exact independent enabled staff privileges
+      description: Requires any effective helpdesk categories.manage, queue.read or queue.manage
+        grant, and reveals no inventory or queue content.
+      responses:
+        '200':
+          description: Authorized metadata only, no ticket or category data
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffHelpdeskCapability'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/schools/{school}/my-helpdesk/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readMemberHelpdeskCapabilities
+      summary: Read helpdesk availability as an active school member
+      description: An active school member receives enabled=false for a disabled or default-off helpdesk.
+        No tickets or categories are read.
+      responses:
+        '200':
+          description: Authorized metadata only, no ticket or category data
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberHelpdeskCapability'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/schools/{school}/helpdesk/categories:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: listManagedHelpdeskCategories
+      summary: List enabled and disabled category configurations
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/StaffHelpdeskCategory'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createHelpdeskCategory
+      summary: Create an enabled unique category with revision zero
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewHelpdeskCategory'
+      responses:
+        '201':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffHelpdeskCategory'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/helpdesk/categories/{category}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    put:
+      operationId: saveHelpdeskCategory
+      summary: Update an exact category label or enabled flag; code remains immutable
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveHelpdeskCategory'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffHelpdeskCategory'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/my-helpdesk/categories:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: listEnabledHelpdeskCategories
+      summary: List only enabled categories for an active member
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/MemberHelpdeskCategory'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/my-helpdesk/tickets:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: listOwnHelpdeskTickets
+      summary: List only tickets created by this active member
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/MemberHelpdeskTicket'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: openOwnHelpdeskTicket
+      summary: Open an exact ticket or replay the same optional operation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenHelpdeskTicket'
+      responses:
+        '201':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberHelpdeskTicket'
+        '200':
+          description: Existing exact ticket returned for identical creator, operation and normalized
+            content
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberHelpdeskTicket'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/my-helpdesk/tickets/{ticket}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/ticket'
+    get:
+      operationId: readOwnHelpdeskTicket
+      summary: Read the exact ticket as its active creator
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberHelpdeskTicket'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/my-helpdesk/tickets/{ticket}/cancellation:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/ticket'
+    put:
+      operationId: cancelOwnHelpdeskTicket
+      summary: "Cancel the creator\u2019s exact OPEN or IN_PROGRESS ticket revision"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HelpdeskRevision'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberHelpdeskTicket'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/helpdesk/queue:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: listSchoolHelpdeskQueue
+      summary: List school tickets only with explicit queue.read
+      parameters:
+      - $ref: '#/components/parameters/state'
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/StaffHelpdeskTicket'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/helpdesk/queue/{ticket}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/ticket'
+    get:
+      operationId: readSchoolHelpdeskTicket
+      summary: Read exact school queue ticket only with explicit queue.read
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffHelpdeskTicket'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/helpdesk/queue/{ticket}/claim:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/ticket'
+    put:
+      operationId: claimSchoolHelpdeskTicket
+      summary: Claim the exact OPEN revision to the current authorized staff account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HelpdeskRevision'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelpdeskActionReceipt'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/helpdesk/queue/{ticket}/resolution:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/ticket'
+    put:
+      operationId: resolveSchoolHelpdeskTicket
+      summary: Close the exact IN_PROGRESS revision and save its private note; current assignee only
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveHelpdeskTicket'
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelpdeskActionReceipt'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    school:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    category:
+      name: category
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ticket:
+      name: ticket
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    state:
+      name: state
+      in: query
+      schema:
+        type: string
+        enum:
+        - OPEN
+        - IN_PROGRESS
+        - RESOLVED
+        - CANCELLED
+    limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 30
+    after:
+      name: after
+      in: query
+      schema:
+        type: string
+        format: uuid
+      description: Exclusive UUID keyset cursor, ordered by database UUID; use the same filter.
+  schemas:
+    StaffHelpdeskCapability:
+      type: object
+      required:
+      - canRead
+      - canManage
+      - canConfigure
+      properties:
+        canRead:
+          type: boolean
+        canManage:
+          type: boolean
+        canConfigure:
+          type: boolean
+      additionalProperties: false
+    MemberHelpdeskCapability:
+      type: object
+      required:
+      - enabled
+      properties:
+        enabled:
+          type: boolean
+      additionalProperties: false
+    StaffHelpdeskCategory:
+      type: object
+      required:
+      - id
+      - code
+      - label
+      - enabled
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          pattern: ^[A-Z0-9][A-Z0-9_-]{0,31}$
+        label:
+          type: string
+          maxLength: 120
+        enabled:
+          type: boolean
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740991
+      additionalProperties: false
+    MemberHelpdeskCategory:
+      type: object
+      required:
+      - id
+      - code
+      - label
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          pattern: ^[A-Z0-9][A-Z0-9_-]{0,31}$
+        label:
+          type: string
+          maxLength: 120
+      additionalProperties: false
+    NewHelpdeskCategory:
+      type: object
+      required:
+      - code
+      - label
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 32
+          description: Canonical uppercase ASCII code, unique per school and immutable.
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+    SaveHelpdeskCategory:
+      type: object
+      required:
+      - label
+      - enabled
+      - expectedRevision
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        enabled:
+          type: boolean
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740990
+    MemberHelpdeskTicket:
+      type: object
+      required:
+      - id
+      - categoryId
+      - categoryLabel
+      - title
+      - body
+      - state
+      - resolution
+      - createdAt
+      - closedAt
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        categoryId:
+          type: string
+          format: uuid
+        categoryLabel:
+          type: string
+          maxLength: 120
+          description: Label captured when opened.
+        title:
+          type: string
+          minLength: 1
+          maxLength: 160
+          description: Trimmed plain text, single line.
+        body:
+          type: string
+          minLength: 1
+          maxLength: 5000
+          description: Bounded plain text; do not include passwords or personal records.
+        state:
+          type: string
+          enum:
+          - OPEN
+          - IN_PROGRESS
+          - RESOLVED
+          - CANCELLED
+        resolution:
+          oneOf:
+          - type: string
+            minLength: 1
+            maxLength: 2400
+            description: Private plain-text response visible to the ticket creator and authorized
+              queue readers.
+          - type: 'null'
+        createdAt:
+          type: string
+          format: date-time
+        closedAt:
+          oneOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740991
+      additionalProperties: false
+    StaffHelpdeskTicket:
+      type: object
+      required:
+      - id
+      - categoryId
+      - categoryLabel
+      - title
+      - body
+      - state
+      - resolution
+      - createdAt
+      - closedAt
+      - revision
+      - assignedToMe
+      properties:
+        id:
+          type: string
+          format: uuid
+        categoryId:
+          type: string
+          format: uuid
+        categoryLabel:
+          type: string
+          maxLength: 120
+          description: Label captured when opened.
+        title:
+          type: string
+          minLength: 1
+          maxLength: 160
+          description: Trimmed plain text, single line.
+        body:
+          type: string
+          minLength: 1
+          maxLength: 5000
+          description: Bounded plain text; do not include passwords or personal records.
+        state:
+          type: string
+          enum:
+          - OPEN
+          - IN_PROGRESS
+          - RESOLVED
+          - CANCELLED
+        resolution:
+          oneOf:
+          - type: string
+            minLength: 1
+            maxLength: 2400
+            description: Private plain-text response visible to the ticket creator and authorized
+              queue readers.
+          - type: 'null'
+        createdAt:
+          type: string
+          format: date-time
+        closedAt:
+          oneOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740991
+        assignedToMe:
+          type: boolean
+      additionalProperties: false
+    HelpdeskActionReceipt:
+      type: object
+      required:
+      - id
+      - state
+      - revision
+      - assignedToMe
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum:
+          - OPEN
+          - IN_PROGRESS
+          - RESOLVED
+          - CANCELLED
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740991
+        assignedToMe:
+          type: boolean
+      additionalProperties: false
+    OpenHelpdeskTicket:
+      type: object
+      required:
+      - categoryId
+      - title
+      - body
+      properties:
+        categoryId:
+          type: string
+          format: uuid
+        title:
+          type: string
+          minLength: 1
+          maxLength: 160
+          description: Trimmed plain text, single line.
+        body:
+          type: string
+          minLength: 1
+          maxLength: 5000
+          description: Bounded plain text; do not include passwords or personal records.
+        operationId:
+          oneOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          description: Optional UUID scoped to the exact school and current creator. A repeated UUID
+            and identical normalized payload returns the existing ticket; a changed payload conflicts.
+    HelpdeskRevision:
+      type: object
+      required:
+      - expectedRevision
+      properties:
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740990
+    ResolveHelpdeskTicket:
+      type: object
+      required:
+      - expectedRevision
+      - resolution
+      properties:
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740990
+        resolution:
+          type: string
+          minLength: 1
+          maxLength: 2400
+          description: Private plain-text response visible to the ticket creator and authorized queue
+            readers.
+  responses:
+    Invalid:
+      description: Malformed identifier, unsupported state, invalid revision, or invalid plain text.
+    Unauthenticated:
+      description: Missing or invalid authentication.
+    Forbidden:
+      description: Module disabled, school/membership inactive, or the exact role or current-assignee
+        check failed.
+    NotFound:
+      description: Exact category or ticket not visible in this tenant and actor scope.
+    Conflict:
+      description: Duplicate canonical code, stale revision, unavailable transition, or changed normalized
+        payload for the same scoped operation.

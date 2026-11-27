@@ -1,0 +1,401 @@
+package com.eduverse;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api/v1/schools/{school}")
+class SchoolHelpdesk {
+    private static final String CATEGORIES="/helpdesk/categories";
+    private static final String MINE="/my-helpdesk/tickets";
+    private static final String QUEUE="/helpdesk/queue";
+    private final HelpdeskService service;
+    SchoolHelpdesk(HelpdeskService service) { this.service=service; }
+
+    @GetMapping("/helpdesk/capabilities")
+    ResponseEntity<StaffHelpdeskCapability> staffCapabilities(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school) {
+        return ok(service.staffCapabilities(SchoolDirectory.subject(jwt),school));
+    }
+
+    @GetMapping("/my-helpdesk/capabilities")
+    ResponseEntity<MemberHelpdeskCapability> memberCapabilities(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school) {
+        return ok(service.memberCapabilities(SchoolDirectory.subject(jwt),school));
+    }
+
+    @GetMapping(CATEGORIES)
+    ResponseEntity<List<StaffHelpdeskCategory>> staffCategories(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
+        return ok(service.staffCategories(SchoolDirectory.subject(jwt),school,limit,after));
+    }
+
+    @PostMapping(CATEGORIES)
+    ResponseEntity<StaffHelpdeskCategory> addCategory(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @Valid @RequestBody NewHelpdeskCategory input) {
+        return reply(HttpStatus.CREATED,service.addCategory(SchoolDirectory.subject(jwt),school,input));
+    }
+
+    @PutMapping(CATEGORIES+"/{category}")
+    ResponseEntity<StaffHelpdeskCategory> saveCategory(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID category,@Valid @RequestBody SaveHelpdeskCategory input) {
+        return ok(service.saveCategory(SchoolDirectory.subject(jwt),school,category,input));
+    }
+
+    @GetMapping("/my-helpdesk/categories")
+    ResponseEntity<List<MemberHelpdeskCategory>> categories(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
+        return ok(service.categories(SchoolDirectory.subject(jwt),school,limit,after));
+    }
+
+    @GetMapping(MINE)
+    ResponseEntity<List<MemberHelpdeskTicket>> mine(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
+        return ok(service.mine(SchoolDirectory.subject(jwt),school,limit,after));
+    }
+
+    @PostMapping(MINE)
+    ResponseEntity<MemberHelpdeskTicket> open(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @Valid @RequestBody OpenHelpdeskTicket input) {
+        var result=service.open(SchoolDirectory.subject(jwt),school,input);
+        return reply(result.created()?HttpStatus.CREATED:HttpStatus.OK,result.ticket());
+    }
+
+    @GetMapping(MINE+"/{ticket}")
+    ResponseEntity<MemberHelpdeskTicket> own(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID ticket) {
+        return ok(service.own(SchoolDirectory.subject(jwt),school,ticket));
+    }
+
+    @PutMapping(MINE+"/{ticket}/cancellation")
+    ResponseEntity<MemberHelpdeskTicket> cancel(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID ticket,
+        @Valid @RequestBody HelpdeskRevision input) {
+        return ok(service.cancel(SchoolDirectory.subject(jwt),school,ticket,input.expectedRevision()));
+    }
+
+    @GetMapping(QUEUE)
+    ResponseEntity<List<StaffHelpdeskTicket>> queue(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestParam(required=false) HelpdeskState state,@RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,
+        @RequestParam(required=false) UUID after) {
+        return ok(service.queue(SchoolDirectory.subject(jwt),school,state,limit,after));
+    }
+
+    @GetMapping(QUEUE+"/{ticket}")
+    ResponseEntity<StaffHelpdeskTicket> queueItem(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID ticket) {
+        return ok(service.queueItem(SchoolDirectory.subject(jwt),school,ticket));
+    }
+
+    @PutMapping(QUEUE+"/{ticket}/claim")
+    ResponseEntity<HelpdeskActionReceipt> claim(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID ticket,
+        @Valid @RequestBody HelpdeskRevision input) {
+        return ok(service.claim(SchoolDirectory.subject(jwt),school,ticket,input.expectedRevision()));
+    }
+
+    @PutMapping(QUEUE+"/{ticket}/resolution")
+    ResponseEntity<HelpdeskActionReceipt> resolve(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID ticket,
+        @Valid @RequestBody ResolveHelpdeskTicket input) {
+        return ok(service.resolve(SchoolDirectory.subject(jwt),school,ticket,input));
+    }
+
+    private static <T> ResponseEntity<T> ok(T body) { return reply(HttpStatus.OK,body); }
+    private static <T> ResponseEntity<T> reply(HttpStatus status,T body) {
+        return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(body);
+    }
+}
+
+record StaffHelpdeskCapability(boolean canRead,boolean canManage,boolean canConfigure) {}
+record MemberHelpdeskCapability(boolean enabled) {}
+record StaffHelpdeskCategory(UUID id,String code,String label,boolean enabled,long revision) {}
+record MemberHelpdeskCategory(UUID id,String code,String label) {}
+record MemberHelpdeskTicket(UUID id,UUID categoryId,String categoryLabel,String title,String body,String state,String resolution,
+    OffsetDateTime createdAt,OffsetDateTime closedAt,long revision) {}
+record StaffHelpdeskTicket(UUID id,UUID categoryId,String categoryLabel,String title,String body,String state,String resolution,
+    OffsetDateTime createdAt,OffsetDateTime closedAt,long revision,boolean assignedToMe) {}
+record HelpdeskActionReceipt(UUID id,String state,long revision,boolean assignedToMe) {}
+record OpenHelpdeskResult(MemberHelpdeskTicket ticket,boolean created) {}
+record HelpdeskReplay(UUID id,boolean matches) {}
+record HelpdeskTicketState(String state,long revision,String assignedSubject) {}
+enum HelpdeskState { OPEN, IN_PROGRESS, RESOLVED, CANCELLED }
+record NewHelpdeskCategory(@NotBlank @Size(max=32) String code,@NotBlank @Size(max=120) String label) {}
+record SaveHelpdeskCategory(@NotBlank @Size(max=120) String label,@NotNull Boolean enabled,
+    @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+record OpenHelpdeskTicket(@NotNull UUID categoryId,@NotBlank @Size(max=160) String title,
+    @NotBlank @Size(max=5000) String body,UUID operationId) {}
+record HelpdeskRevision(@NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+record ResolveHelpdeskTicket(@NotBlank @Size(max=2400) String resolution,
+    @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+
+@Service
+class HelpdeskService {
+    private static final String CATEGORIES="helpdesk.categories.manage", READ="helpdesk.queue.read", MANAGE="helpdesk.queue.manage";
+    private static final String CATEGORY_FIELDS="id,code,label,enabled,revision";
+    private static final String CATEGORY=" from helpdesk_category where school_id=:school";
+    private static final String TICKET_FIELDS="id,category_id,category_label,title,body,state,resolution,created_at,closed_at,revision";
+    private static final String TICKET=" from helpdesk_ticket where school_id=:school";
+    private static final String OWNER=" and creator_subject=:actor";
+    private static final String STAFF_FIELDS=TICKET_FIELDS+",coalesce(assigned_subject=:actor,false) as assigned_to_me";
+    private final JdbcClient db;
+    private final SchoolService schools;
+    HelpdeskService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
+
+    @Transactional
+    StaffHelpdeskCapability staffCapabilities(String actor,UUID school) {
+        module(school);
+        boolean read=schools.hasPermission(actor,school,READ);
+        boolean manage=schools.hasPermission(actor,school,MANAGE);
+        boolean configure=schools.hasPermission(actor,school,CATEGORIES);
+        if(!read&&!manage&&!configure) throw forbidden();
+        return new StaffHelpdeskCapability(read,manage,configure);
+    }
+
+    @Transactional
+    MemberHelpdeskCapability memberCapabilities(String actor,UUID school) {
+        lockModule(school);
+        member(actor,school);
+        return new MemberHelpdeskCapability(enabled(school));
+    }
+
+    @Transactional
+    List<StaffHelpdeskCategory> staffCategories(String actor,UUID school,int limit,UUID after) {
+        module(school);
+        schools.require(actor,school,CATEGORIES);
+        return page("select "+CATEGORY_FIELDS+CATEGORY,school,limit,after).query(StaffHelpdeskCategory.class).list();
+    }
+
+    @Transactional
+    List<MemberHelpdeskCategory> categories(String actor,UUID school,int limit,UUID after) {
+        module(school);
+        member(actor,school);
+        return page("select id,code,label"+CATEGORY+" and enabled",school,limit,after).query(MemberHelpdeskCategory.class).list();
+    }
+
+    @Transactional
+    StaffHelpdeskCategory addCategory(String actor,UUID school,NewHelpdeskCategory input) {
+        module(school);
+        schools.require(actor,school,CATEGORIES);
+        var item=db.sql("""
+            insert into helpdesk_category(school_id,id,code,label) values(:school,:id,:code,:label)
+            on conflict do nothing returning
+            """+CATEGORY_FIELDS).param("school",school).param("id",UUID.randomUUID())
+            .param("code",canonical(input.code())).param("label",plain(input.label(),false))
+            .query(StaffHelpdeskCategory.class).optional().orElseThrow(HelpdeskService::conflict);
+        schools.require(actor,school,CATEGORIES);
+        audit(actor,school,item.id(),"helpdesk.category.created");
+        return item;
+    }
+
+    @Transactional
+    StaffHelpdeskCategory saveCategory(String actor,UUID school,UUID category,SaveHelpdeskCategory input) {
+        module(school);
+        schools.require(actor,school,CATEGORIES);
+        long revision=exact(db.sql("select revision"+CATEGORY+" and id=:id for update"),school,category)
+            .query(Long.class).optional().orElseThrow(HelpdeskService::notFound);
+        schools.require(actor,school,CATEGORIES);
+        if(revision!=input.expectedRevision()) throw conflict();
+        var item=exact(db.sql("""
+            update helpdesk_category set enabled=:enabled,label=:label,revision=revision+1
+            where school_id=:school and id=:id returning
+            """+CATEGORY_FIELDS),school,category).param("enabled",input.enabled()).param("label",plain(input.label(),false))
+            .query(StaffHelpdeskCategory.class).single();
+        audit(actor,school,category,"helpdesk.category.updated");
+        return item;
+    }
+
+    @Transactional
+    List<MemberHelpdeskTicket> mine(String actor,UUID school,int limit,UUID after) {
+        module(school);
+        member(actor,school);
+        return page("select "+TICKET_FIELDS+TICKET+OWNER,school,limit,after).param("actor",actor).query(MemberHelpdeskTicket.class).list();
+    }
+
+    @Transactional
+    MemberHelpdeskTicket own(String actor,UUID school,UUID id) {
+        module(school);
+        member(actor,school);
+        return ownItem(actor,school,id);
+    }
+
+    @Transactional
+    OpenHelpdeskResult open(String actor,UUID school,OpenHelpdeskTicket input) {
+        module(school);
+        member(actor,school);
+        var title=plain(input.title(),false);
+        var body=plain(input.body(),true);
+        var prior=replay(actor,school,input,title,body);
+        if(prior.isPresent()) return new OpenHelpdeskResult(prior.get(),false);
+        var label=exact(db.sql("select label"+CATEGORY+" and id=:id and enabled for share"),school,input.categoryId())
+            .query(String.class).optional();
+        member(actor,school);
+        if(label.isEmpty()) {
+            // A first request could have committed while this request was
+            // waiting on the category, before it was disabled. Replay still wins.
+            return new OpenHelpdeskResult(replay(actor,school,input,title,body).orElseThrow(HelpdeskService::notFound),false);
+        }
+        UUID id=UUID.randomUUID();
+        int created=exact(db.sql("""
+            insert into helpdesk_ticket(school_id,id,creator_subject,operation_id,category_id,category_label,title,body)
+            values(:school,:id,:actor,:operation,:category,:label,:title,:body) on conflict do nothing
+            """),school,id).param("actor",actor).param("operation",input.operationId(),java.sql.Types.OTHER)
+            .param("category",input.categoryId()).param("label",label.get()).param("title",title).param("body",body).update();
+        member(actor,school);
+        if(created==0) return new OpenHelpdeskResult(replay(actor,school,input,title,body).orElseThrow(HelpdeskService::conflict),false);
+        audit(actor,school,id,"helpdesk.ticket.opened");
+        return new OpenHelpdeskResult(ownItem(actor,school,id),true);
+    }
+
+    @Transactional
+    MemberHelpdeskTicket cancel(String actor,UUID school,UUID id,long expected) {
+        module(school);
+        member(actor,school);
+        var item=lock(actor,school,id,true);
+        member(actor,school);
+        if(item.revision()!=expected||(!item.state().equals("OPEN")&&!item.state().equals("IN_PROGRESS"))) throw conflict();
+        exact(db.sql("""
+            update helpdesk_ticket set state='CANCELLED',closed_at=greatest(clock_timestamp(),created_at),revision=revision+1
+            where school_id=:school and id=:id and creator_subject=:actor
+            """),school,id).param("actor",actor).update();
+        audit(actor,school,id,"helpdesk.ticket.cancelled");
+        return ownItem(actor,school,id);
+    }
+
+    @Transactional
+    List<StaffHelpdeskTicket> queue(String actor,UUID school,HelpdeskState state,int limit,UUID after) {
+        module(school);
+        schools.require(actor,school,READ);
+        var q=page("select "+STAFF_FIELDS+TICKET+(state==null?"":" and state=:state"),school,limit,after).param("actor",actor);
+        if(state!=null)q.param("state",state.name());
+        return q.query(StaffHelpdeskTicket.class).list();
+    }
+
+    @Transactional
+    StaffHelpdeskTicket queueItem(String actor,UUID school,UUID id) {
+        module(school);
+        schools.require(actor,school,READ);
+        return staffItem(actor,school,id);
+    }
+
+    @Transactional
+    HelpdeskActionReceipt claim(String actor,UUID school,UUID id,long expected) {
+        module(school);
+        schools.require(actor,school,MANAGE);
+        var item=lock(actor,school,id,false);
+        schools.require(actor,school,MANAGE);
+        if(item.revision()!=expected||!item.state().equals("OPEN")) throw conflict();
+        exact(db.sql("""
+            update helpdesk_ticket set state='IN_PROGRESS',assigned_subject=:actor,revision=revision+1
+            where school_id=:school and id=:id
+            """),school,id).param("actor",actor).update();
+        audit(actor,school,id,"helpdesk.ticket.claimed");
+        return actionReceipt(actor,school,id);
+    }
+
+    @Transactional
+    HelpdeskActionReceipt resolve(String actor,UUID school,UUID id,ResolveHelpdeskTicket input) {
+        module(school);
+        schools.require(actor,school,MANAGE);
+        var item=lock(actor,school,id,false);
+        schools.require(actor,school,MANAGE);
+        if(item.revision()!=input.expectedRevision()||!item.state().equals("IN_PROGRESS")) throw conflict();
+        if(!actor.equals(item.assignedSubject())) throw forbidden();
+        exact(db.sql("""
+            update helpdesk_ticket set state='RESOLVED',resolution=:resolution,
+              closed_at=greatest(clock_timestamp(),created_at),revision=revision+1
+            where school_id=:school and id=:id and assigned_subject=:actor
+            """),school,id).param("actor",actor).param("resolution",plain(input.resolution(),true)).update();
+        audit(actor,school,id,"helpdesk.ticket.resolved");
+        return actionReceipt(actor,school,id);
+    }
+
+    private Optional<MemberHelpdeskTicket> replay(String actor,UUID school,OpenHelpdeskTicket input,String title,String body) {
+        if(input.operationId()==null) return Optional.empty();
+        var prior=db.sql("""
+            select id,(category_id=:category and title=:title and body=:body) as matches
+            from helpdesk_ticket where school_id=:school and creator_subject=:actor and operation_id=:operation
+            """).param("school",school).param("actor",actor).param("operation",input.operationId())
+            .param("category",input.categoryId()).param("title",title).param("body",body).query(HelpdeskReplay.class).optional();
+        if(prior.isEmpty()) return Optional.empty();
+        if(!prior.get().matches()) throw conflict();
+        return Optional.of(ownItem(actor,school,prior.get().id()));
+    }
+    private HelpdeskTicketState lock(String actor,UUID school,UUID id,boolean owner) {
+        var q=exact(db.sql("select state,revision,assigned_subject"+TICKET+" and id=:id"+(owner?OWNER:"")+" for update"),school,id);
+        if(owner)q.param("actor",actor);
+        return q.query(HelpdeskTicketState.class).optional().orElseThrow(HelpdeskService::notFound);
+    }
+    private MemberHelpdeskTicket ownItem(String actor,UUID school,UUID id) {
+        return exact(db.sql("select "+TICKET_FIELDS+TICKET+" and id=:id"+OWNER),school,id).param("actor",actor)
+            .query(MemberHelpdeskTicket.class).optional().orElseThrow(HelpdeskService::notFound);
+    }
+    private StaffHelpdeskTicket staffItem(String actor,UUID school,UUID id) {
+        return exact(db.sql("select "+STAFF_FIELDS+TICKET+" and id=:id"),school,id).param("actor",actor)
+            .query(StaffHelpdeskTicket.class).optional().orElseThrow(HelpdeskService::notFound);
+    }
+    private HelpdeskActionReceipt actionReceipt(String actor,UUID school,UUID id) {
+        // Queue management is independent of read. A write receipt must never
+        // reveal the ticket body or resolution to a manage-only role.
+        return exact(db.sql("select id,state,revision,coalesce(assigned_subject=:actor,false) as assigned_to_me"
+            +TICKET+" and id=:id"),school,id).param("actor",actor).query(HelpdeskActionReceipt.class).single();
+    }
+    private JdbcClient.StatementSpec page(String sql,UUID school,int limit,UUID after) {
+        var q=db.sql(sql+(after==null?"":" and id>:after")+" order by id limit :limit").param("school",school).param("limit",limit);
+        if(after!=null)q.param("after",after);
+        return q;
+    }
+    private static JdbcClient.StatementSpec exact(JdbcClient.StatementSpec q,UUID school,UUID id) {
+        return q.param("school",school).param("id",id);
+    }
+    private void member(String actor,UUID school) {
+        if(!db.sql("""
+            select exists(select 1 from school_membership m join school s on s.id=m.school_id and s.active
+            where m.school_id=:school and m.subject=:actor and m.active)
+            """).param("school",school).param("actor",actor).query(Boolean.class).single()) throw forbidden();
+    }
+    private void module(UUID school) {
+        lockModule(school);
+        if(!enabled(school)) throw forbidden();
+    }
+    private void lockModule(UUID school) {
+        schools.scope(school);
+        SchoolModuleService.lock(db,school,"helpdesk",true);
+    }
+    private boolean enabled(UUID school) {
+        return db.sql("""
+            select coalesce(s.enabled,c.default_enabled) from school_module_catalog c left join school_module_setting s
+              on s.school_id=:school and s.module_key=c.module_key where c.module_key='helpdesk'
+            """).param("school",school).query(Boolean.class).single();
+    }
+    private static String canonical(String input) {
+        var value=input.strip();
+        if(!value.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,31}")) throw invalid();
+        return value.toUpperCase(Locale.ROOT);
+    }
+    private static String plain(String input,boolean multiline) {
+        String value=multiline?input.replace("\r\n","\n"):input;
+        if(value.strip().isEmpty()||value.codePoints().anyMatch(c->Character.isISOControl(c)&&!(multiline&&(c=='\n'||c=='\t'))))
+            throw invalid();
+        return value.strip();
+    }
+    private void audit(String actor,UUID school,UUID id,String action) {
+        db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id,occurred_at)
+            values(:audit,:school,:actor,:action,:id,clock_timestamp())
+            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
+            .param("id",id).param("action",action).update();
+    }
+    private static ResponseStatusException conflict() { return new ResponseStatusException(HttpStatus.CONFLICT); }
+    private static ResponseStatusException forbidden() { return new ResponseStatusException(HttpStatus.FORBIDDEN); }
+    private static ResponseStatusException invalid() { return new ResponseStatusException(HttpStatus.BAD_REQUEST); }
+    private static ResponseStatusException notFound() { return new ResponseStatusException(HttpStatus.NOT_FOUND); }
+}

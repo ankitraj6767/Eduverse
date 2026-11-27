@@ -3,7 +3,6 @@ package com.eduverse;
 import java.time.LocalDate;
 
 final class CertificatePdfLayout {
-    private static final java.util.regex.Pattern INDIC=java.util.regex.Pattern.compile("[\\p{IsDevanagari}\\u200C\\u200D]+");
     private CertificatePdfLayout() {}
 
     static String bonafide(String school,String learner,String year,String clazz,String section,
@@ -61,15 +60,22 @@ final class CertificatePdfLayout {
 
     private static void block(StringBuilder fo,String text,String trustedFormatting) {
         fo.append("<fo:block ").append(trustedFormatting).append(">");
-        var scripts=INDIC.matcher(text);
-        int end=0;
-        while(scripts.find()) {
-            fo.append(xml(text.substring(end,scripts.start())));
-            fo.append("<fo:inline font-family=\"EduDevanagari\" dominant-baseline=\"alphabetic\" alignment-baseline=\"baseline\">")
-                .append(xml(scripts.group())).append("</fo:inline>");
-            end=scripts.end();
+        for(int start=0;start<text.length();) {
+            int cp=text.codePointAt(start),end=start+Character.charCount(cp);
+            String font=TrustedPrintFonts.alias(cp);
+            while(end<text.length()) {
+                int next=text.codePointAt(end);
+                if(!java.util.Objects.equals(font,TrustedPrintFonts.alias(next))&&next!=0x200c&&next!=0x200d) break;
+                end+=Character.charCount(next);
+            }
+            String escaped=xml(text.substring(start,end));
+            if(font==null) fo.append(escaped);
+            else fo.append("<fo:inline font-family=\"").append(font)
+                .append("\" dominant-baseline=\"alphabetic\" alignment-baseline=\"baseline\">")
+                .append(escaped).append("</fo:inline>");
+            start=end;
         }
-        fo.append(xml(text.substring(end))).append("</fo:block>");
+        fo.append("</fo:block>");
     }
 
     private static String xml(String text) {

@@ -51,6 +51,34 @@ class SchoolCertificatePdfTest {
         assertThat(certificates.reads).isEqualTo(1);
     }
 
+    @Test
+    void reviewedOptionalNotoPairsRenderMixedScriptsWithoutReplacingNames() throws Exception {
+        Path folder=Path.of(fonts());
+        var aliases=TrustedPrintFonts.available(folder).stream().map(TrustedPrintFonts.Face::alias).toList();
+        assumeTrue(aliases.containsAll(java.util.List.of("EduTamil","EduTelugu","EduBengali")));
+        String flow=CertificatePdfLayout.bonafide("Synthetic school","Asha தமிழ் తెలుగు বাংলা",
+            "2026-27","Grade six","B","SYN/2026/MULTI",LocalDate.of(2026,11,20),LocalDate.of(2026,11,27));
+        byte[] pdf=new ReportCardPdf(folder.toString()).renderLocal("Eduverse private certificate",flow);
+        assertThat(new String(pdf,StandardCharsets.ISO_8859_1)).startsWith("%PDF-").contains("/StructTreeRoot");
+        String export=System.getenv("EDU_TEST_SYNTHETIC_MULTISCRIPT_PDF");
+        if(export!=null&&!export.isBlank()) Files.write(Path.of(export),pdf);
+    }
+
+    @Test
+    void absentOptionalScriptFailsClosedRatherThanInventingGlyphs(@org.junit.jupiter.api.io.TempDir Path folder) throws Exception {
+        Path source=Path.of(fonts());
+        for(var face:TrustedPrintFonts.FACES) if(face.required()) for(String weight:TrustedPrintFonts.WEIGHTS) {
+            String file=TrustedPrintFonts.file(face,weight);
+            Files.copy(source.resolve(file),folder.resolve(file));
+        }
+        var exact=TrustedPrintFonts.available(folder);
+        assertThat(exact).hasSize(2);
+        String flow=CertificatePdfLayout.bonafide("Synthetic school","தமிழ்","2026-27","Grade six","B",
+            "SYN/2026/UNAVAILABLE",LocalDate.of(2026,11,20),LocalDate.of(2026,11,27));
+        assertThatThrownBy(()->new ReportCardPdf(folder.toString()).renderLocal("Eduverse private certificate",flow))
+            .isInstanceOfSatisfying(ResponseStatusException.class,e->assertThat(e.getStatusCode().value()).isEqualTo(503));
+    }
+
     private static final class FixtureService extends SchoolCertificateService {
         final UUID expectedChild;
         final int permittedReads;

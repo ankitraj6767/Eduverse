@@ -68,14 +68,6 @@ class ReportCardPdfDownloads {
 class ReportCardPdf {
     private static final URI FONT_BASE=URI.create("file:/eduverse-print-fonts/");
     private static final String FONT="EduSans,EduDevanagari";
-    private static final String CONFIG="""
-        <fop version="1.0"><use-cache>false</use-cache><renderers><renderer mime="application/pdf"><fonts>
-          <font embed-url="NotoSans-Regular.ttf"><font-triplet name="EduSans" style="normal" weight="normal"/></font>
-          <font embed-url="NotoSans-Bold.ttf"><font-triplet name="EduSans" style="normal" weight="bold"/></font>
-          <font embed-url="NotoSansDevanagari-Regular.ttf"><font-triplet name="EduDevanagari" style="normal" weight="normal"/></font>
-          <font embed-url="NotoSansDevanagari-Bold.ttf"><font-triplet name="EduDevanagari" style="normal" weight="bold"/></font>
-        </fonts></renderer></renderers></fop>
-        """;
     private final FopFactory factory;
     private final Semaphore slots=new Semaphore(2);
 
@@ -84,13 +76,15 @@ class ReportCardPdf {
     }
 
     private static FopFactory factory(Path directory) {
-        var roots=Map.of(
-            FONT_BASE.resolve("NotoSans-Regular.ttf"),directory.resolve("NotoSans-Regular.ttf"),
-            FONT_BASE.resolve("NotoSans-Bold.ttf"),directory.resolve("NotoSans-Bold.ttf"),
-            FONT_BASE.resolve("NotoSansDevanagari-Regular.ttf"),directory.resolve("NotoSansDevanagari-Regular.ttf"),
-            FONT_BASE.resolve("NotoSansDevanagari-Bold.ttf"),directory.resolve("NotoSansDevanagari-Bold.ttf"));
-        if(roots.values().stream().anyMatch(p->!Files.isRegularFile(p)||!Files.isReadable(p)))
-            throw new IllegalStateException("Report PDF fonts configured but not all four trusted Noto font files are available");
+        var roots=new java.util.HashMap<URI,Path>();
+        var configText=new StringBuilder("<fop version=\"1.0\"><use-cache>false</use-cache><renderers><renderer mime=\"application/pdf\"><fonts>");
+        for(var face:TrustedPrintFonts.available(directory)) for(String weight:TrustedPrintFonts.WEIGHTS) {
+            String filename=TrustedPrintFonts.file(face,weight);
+            roots.put(FONT_BASE.resolve(filename),directory.resolve(filename));
+            configText.append("<font embed-url=\"").append(filename).append("\"><font-triplet name=\"").append(face.alias())
+                .append("\" style=\"normal\" weight=\"").append(weight.equals("Bold")?"bold":"normal").append("\"/></font>");
+        }
+        configText.append("</fonts></renderer></renderers></fop>");
         ResourceResolver allowedFontsOnly=new ResourceResolver() {
             @Override public Resource getResource(URI uri) throws IOException {
                 Path path=roots.get(uri.normalize());
@@ -101,7 +95,7 @@ class ReportCardPdf {
                 throw new IOException("External report renderer output is disabled");
             }
         };
-        try(var config=new ByteArrayInputStream(CONFIG.getBytes(StandardCharsets.UTF_8))) {
+        try(var config=new ByteArrayInputStream(configText.toString().getBytes(StandardCharsets.UTF_8))) {
             return new FopConfParser(config,FONT_BASE,allowedFontsOnly).getFopFactoryBuilder()
                 .setAccessibility(true).build();
         } catch(Exception invalid) { throw new IllegalStateException("Report PDF renderer configuration is invalid",invalid); }
