@@ -135,3 +135,17 @@ references are denied, movement replay is actor-bound, and disabling and
 re-enabling preserves history. The local command is in
 [the synthetic inventory fixture](../infra/postgres/live-inventory.sql).
 This is not a browser or real-school deployment gate.
+
+## Latest canonical signed browser baseline
+
+The V64 local native replay passed four canonical Chromium scenarios with no
+failures, skips, or flakes: public application, JWT and school scope, platform
+provisioning with owner claim, and the registrar workflow. The isolated stack
+used real signed Keycloak tokens, Next.js and a fresh PostgreSQL 17.12 database
+with all 64 migrations. The separate SQL audit found the two scoped records
+unchanged and no audit rows from denied requests. The check used one browser
+worker and cleaned up the disposable stack.
+
+This supersedes the earlier incomplete V52 local run as the latest native
+baseline. It does not verify the Docker CI workflow, the hosted security and
+recovery controls, a native mobile release, or every requirement in the spec.

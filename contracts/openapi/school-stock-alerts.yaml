@@ -1,0 +1,240 @@
+openapi: 3.1.0
+info:
+  title: Eduverse internal school low-stock alerts
+  version: 0.1.0
+  description: >
+    A current, read-only detection queue for active stock items with an opt-in cutoff.
+    Uses the default-off inventory module and independent inventory.stock.alerts.read
+    and inventory.stock.alerts.manage grants. Stock grants do not convey these rights.
+    Does not send emails, push notifications, create procurement actions or alter the
+    stock item and movement contracts.
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/schools/{school}/inventory/stock/low-stock/capabilities:
+    parameters:
+      - $ref: '#/components/parameters/School'
+    get:
+      operationId: readSchoolStockAlertCapabilities
+      summary: Read independent effective alert flags only (either alert grant)
+      responses:
+        '200':
+          description: Private effective flags; no stock or threshold reads
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlertCapability'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/schools/{school}/inventory/stock/low-stock:
+    parameters:
+      - $ref: '#/components/parameters/School'
+    get:
+      operationId: listSchoolLowStockAlerts
+      summary: List current active configured items with quantity at or below the cutoff
+      description: >
+        Requires inventory.stock.alerts.read. A small keyset page reflects one current database
+        statement; membership can change between pages as items move above or below the cutoff.
+        Disabled and retired items are excluded. No history, actor information, or outbound delivery.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 30
+        - name: after
+          in: query
+          description: Exclusive item UUID from the last row of the prior page; not a reservation.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Matching rows sorted by itemId, no total count
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/LowStockAlert'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/schools/{school}/inventory/stock/items/{item}/low-stock-threshold:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Item'
+    get:
+      operationId: readExactSchoolStockLowThreshold
+      summary: Read only the exact item's threshold and configuration revision
+      description: >
+        Requires inventory.stock.alerts.manage. Returns explicit null with revision zero if
+        never configured, and null with the retained positive revision once disabled.
+        Historical configuration remains readable on a retired item but never triggers an alert.
+      responses:
+        '200':
+          $ref: '#/components/responses/Threshold'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: setExactSchoolStockLowThreshold
+      summary: Set or explicitly disable the exact active item's threshold at the reviewed revision
+      description: >
+        Requires inventory.stock.alerts.manage. Never changes stock quantities or item revisions.
+        Null disables. Zero triggers only at zero. A matching value at the expected current
+        revision returns the same receipt without another audit row. A stale expected revision
+        conflicts even when the requested target matches the current threshold. No writes to retired items.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetThreshold'
+      responses:
+        '200':
+          $ref: '#/components/responses/Threshold'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Stale configuration revision, retired item, or configuration revision exhausted
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    School:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Item:
+      name: item
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  headers:
+    NoStore:
+      schema:
+        type: string
+        const: no-store
+  responses:
+    Invalid:
+      description: Malformed identifier, pagination, or request shape; no strings, floats, unknown or repeated fields are accepted as request integers.
+    Unauthenticated:
+      description: Missing or invalid authentication.
+    Forbidden:
+      description: Inventory disabled or missing the exact effective grant for an active school membership.
+    NotFound:
+      description: Exact stock item not present in this school scope.
+    Threshold:
+      description: Exact private configuration or minimal write receipt
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ThresholdReceipt'
+  schemas:
+    AlertCapability:
+      type: object
+      required: [canRead, canManage]
+      properties:
+        canRead:
+          type: boolean
+        canManage:
+          type: boolean
+      additionalProperties: false
+    ThresholdValue:
+      type: [integer, 'null']
+      minimum: 0
+      maximum: 1000000000
+    SetThreshold:
+      type: object
+      required: [threshold, expectedRevision]
+      properties:
+        threshold:
+          $ref: '#/components/schemas/ThresholdValue'
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740990
+          description: Dedicated threshold revision, not the stock item revision.
+      additionalProperties: false
+    ThresholdReceipt:
+      type: object
+      required: [itemId, threshold, revision]
+      properties:
+        itemId:
+          type: string
+          format: uuid
+        threshold:
+          $ref: '#/components/schemas/ThresholdValue'
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740991
+      additionalProperties: false
+    LowStockAlert:
+      type: object
+      required: [itemId, code, label, unitLabel, quantity, threshold]
+      properties:
+        itemId:
+          type: string
+          format: uuid
+        code:
+          type: string
+          pattern: '^[A-Z0-9][A-Z0-9._-]{0,39}$'
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        unitLabel:
+          type: string
+          minLength: 1
+          maxLength: 32
+        quantity:
+          type: integer
+          minimum: 0
+          maximum: 1000000000
+        threshold:
+          type: integer
+          minimum: 0
+          maximum: 1000000000
+      additionalProperties: false
