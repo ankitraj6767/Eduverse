@@ -6,6 +6,7 @@ import { ApiError, DIRECTORY_LIMIT, memberships, students } from '../../../lib/a
 import { sessionToken } from '../../../lib/auth';
 import { memberHostelEnabled } from '../../../lib/member-hostel-api';
 import { memberConferencesEnabled } from '../../../lib/member-conference-api';
+import { memberCertificateCapability } from '../../../lib/member-certificate-api';
 import { memberTransportEnabled } from '../../../lib/member-transport-api';
 import { memberAnnouncementsEnabled } from '../../../lib/member-announcement-api';
 import { memberLearningEnabled } from '../../../lib/member-learning-api';
@@ -74,6 +75,7 @@ export default async function Directory({ params, searchParams }: {
   const hasMemberAnnouncements = await memberAnnouncementsEnabled(token, school.id).catch(() => false);
   const hasMemberHostel = (hasChildren || hasOwnStudent) && await memberHostelEnabled(token, school.id).catch(() => false);
   const hasMemberConferences = hasChildren && await memberConferencesEnabled(token, school.id).catch(() => false);
+  const hasMemberCertificates = (hasChildren || hasOwnStudent) && await memberCertificateCapability(token, school.id).then((status) => status.enabled).catch(() => false);
   const hasMemberLearning = (hasChildren || hasOwnStudent) && await memberLearningEnabled(token, school.id).catch(() => false);
   const hasExamCalendar = (hasChildren || hasOwnStudent) && await personalExamsAvailable(token, school.id);
   const hasStaffLearning = [LEARNING_READ, LEARNING_MANAGE].some((grant) => school.permissions.includes(grant)) &&
@@ -122,6 +124,7 @@ export default async function Directory({ params, searchParams }: {
         {hasMemberAnnouncements && <a className="button secondary" href={base + '/my-announcements'}>School announcements <span aria-hidden="true">→</span></a>}
         {hasMemberHostel && <a className="button secondary" href={base + '/my-hostel'}>My boarding bed <span aria-hidden="true">→</span></a>}
         {hasMemberConferences && <a className="button secondary" href={base + '/my-conferences'}>Parent–teacher conferences <span aria-hidden="true">→</span></a>}
+        {hasMemberCertificates && <a className="button secondary" href={base + '/my-certificates'}>My certificates <span aria-hidden="true">→</span></a>}
         {hasMemberLearning && <a className="button secondary" href={base + '/my-learning'}>School learning <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-attendance'}>My attendance <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-report-cards'}>My report cards <span aria-hidden="true">→</span></a>}

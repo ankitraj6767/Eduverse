@@ -1,0 +1,44 @@
+import 'server-only';
+import {z} from 'zod';
+import {response} from './api';
+import {schoolIdSchema} from './contracts';
+import {CERT_PAGE,CERT_TRANSITIONS,certActionCapabilities,certCapability,certScope,sameCertificateSnapshot,staffCertificate,
+  type certDraftInput,type CertificateOperation,type CertificateScope,type StaffCertificate} from './staff-certificate-contracts';
+
+const root=(raw:CertificateScope)=>{
+  const {schoolId,studentId}=certScope.parse(raw);
+  return '/api/v1/schools/'+schoolId+'/students/'+studentId+'/certificates';
+};
+const item=(scope:CertificateScope,id:string)=>root(scope)+'/'+schoolIdSchema.parse(id);
+export async function staffCertificateCapability(token:string,scope:CertificateScope){
+  return certCapability.parse(await(await response(root(scope)+'/capabilities',token)).json());
+}
+export async function listStaffCertificates(token:string,scope:CertificateScope,after?:string){
+  const query=new URLSearchParams({limit:String(CERT_PAGE+1),...(after?{after:schoolIdSchema.parse(after)}:{})});
+  const rows=z.array(staffCertificate).max(CERT_PAGE+1).parse(await(await response(root(scope)+'?'+query,token)).json());
+  if(rows.some((row,index)=>row.id<=(index?rows[index-1].id:after??'')))throw new Error('Unexpected certificate order');
+  return rows;
+}
+export async function exactStaffCertificate(token:string,scope:CertificateScope,id:string){
+  const row=staffCertificate.parse(await(await response(item(scope,id),token)).json());
+  if(row.id!==id)throw new Error('Unexpected certificate identity');
+  return row;
+}
+export async function staffCertificateActions(token:string,scope:CertificateScope,id:string){
+  return certActionCapabilities.parse(await(await response(item(scope,id)+'/actions',token)).json());
+}
+export async function newCertificateDraft(token:string,scope:CertificateScope,input:z.output<typeof certDraftInput>){
+  const result=await response(root(scope),token,input,'POST');
+  const row=staffCertificate.parse(await result.json());
+  if(result.status!==201||row.reference!==input.reference||row.state!=='DRAFT'||row.revision!==0)
+    throw new Error('Certificate draft not confirmed');
+  return row;
+}
+export async function changeStaffCertificate(token:string,scope:CertificateScope,before:StaffCertificate,operation:CertificateOperation){
+  const result=await response(item(scope,before.id)+'/'+operation,token,{expectedRevision:before.revision},'PUT');
+  const row=staffCertificate.parse(await result.json());
+  if(result.status!==200||row.id!==before.id||row.reference!==before.reference||row.state!==CERT_TRANSITIONS[operation].to||
+    row.revision!==before.revision+1||!sameCertificateSnapshot(row,before)||(operation!=='release'&&row.issuedOn!==before.issuedOn))
+    throw new Error('Exact certificate transition not confirmed');
+  return row;
+}

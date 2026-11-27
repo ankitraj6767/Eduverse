@@ -99,6 +99,21 @@ const fixtureQuizArchived='ac62bf9b-c44f-4515-8e5c-22573c673c10';
 const fixtureQuizContext={courseTitle:'Fictional course science',courseState:'PUBLISHED',classLabel:'Fictional Quiz Class',section:'A',yearLabel:'Synthetic school year'};
 const fixtureQuizPapers=new Map(fixtureQuizSchools.slice(0,2).map(id=>[id,new Map()]));
 const fixtureQuizEvents=[];
+const fixtureCertificateStaffTokens={
+  drafter:'synthetic-certificate-drafter-access',reviewer:'synthetic-certificate-reviewer-access',publisher:'synthetic-certificate-publisher-access',
+};
+const fixtureCertificateSchool='2f35157e-15f9-41fb-8bea-e7091c7f707d';
+const fixtureCertificateOff='67cd4bd1-8ce6-4fa6-9672-a7f812a8102c';
+const fixtureCertificateLearner='91748b40-e8ce-4c41-974b-bfcc798272f2';
+const fixtureCertificateOther='2a867359-b53a-4750-b1e4-729c845d8659';
+const fixtureCertificateYear='3aff544b-896f-4d2a-965c-330428282589';
+const fixtureCertificateDay='2026-11-27';
+const fixtureCertificateSchoolLabel='Fictional Certificate School';
+const fixtureCertificateProfiles=[
+  {id:fixtureCertificateLearner,studentNumber:'CERT-01',displayName:'Fictional Certificate Learner',revision:0},
+  {id:fixtureCertificateOther,studentNumber:'CERT-02',displayName:'Fictional Unplaced Learner',revision:0},
+];
+const fixtureCertificateRows=new Map(),fixtureCertificateEvents=[];
 let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
 const instructorSchool = '8554818c-eb0d-41af-8c34-e89ed704ac82';
@@ -601,6 +616,14 @@ const memberConferenceSlots = Array.from({ length: 25 }, (_, i) => ({
   startsAt: '2026-11-27T10:00:00Z', endsAt: '2026-11-27T10:15:00Z', timezone: 'Asia/Kolkata',
   classId: 'fixture-private-conference', guardianSubject: 'fixture-private-conference', meetingUrl: 'fixture-private-conference',
 }));
+let memberCertificateMode = null;
+const memberCertificateReads = [];
+const fixtureMemberCertificateRows = Array.from({ length: 25 }, (_, i) => ({
+  id: '5e1a54ee-304a-4129-b19e-' + String(i + 1).padStart(12, '0'),
+  reference: 'CERT-' + String(i + 1).padStart(2, '0'), kind: 'BONAFIDE',
+  schoolLabel: '<b>Fixture school</b>', academicYearLabel: '2026–27', classLabel: 'Fixture class', section: 'A',
+  capturedOn: '2026-11-25', issuedOn: '2026-11-27', issuerSubject: 'fixture-certificate-actor-private',
+}));
 let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
@@ -707,6 +730,7 @@ const requestHandler = async (request, response) => {
   }
   if(path.pathname==='/health/school-operations')return json(200,fixtureOperationsCalls);
   if(path.pathname==='/health/staff-quiz-authoring')return json(200,fixtureQuizEvents);
+  if(path.pathname==='/health/staff-certificates')return json(200,fixtureCertificateEvents);
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
@@ -1100,6 +1124,49 @@ const requestHandler = async (request, response) => {
     }
     return json(405, {});
   }
+  if (path.pathname === '/health/member-certificates') {
+    if (request.method === 'GET') return json(200, memberCertificateReads);
+    if (request.method !== 'POST') return json(405, {});
+    const { mode, reset } = JSON.parse(await read(request));
+    if (![null, 'on', 'off', 'pdf-off', 'bad-pdf', 'withdraw-during-download', 'withdrawn'].includes(mode)) return json(400, {});
+    memberCertificateMode = mode;
+    if (reset) memberCertificateReads.length = 0;
+    return json(200, { mode });
+  }
+  const fixtureMemberCertificates = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-certificates(?:\/(capabilities|(?:children\/([0-9a-f-]+)(?:\/([0-9a-f-]+))?|([0-9a-f-]+))(?:\/(pdf))?))?$/);
+  if (fixtureMemberCertificates && memberCertificateMode !== null) {
+    const [, tenant, pathPart, child, childCertificate, selfCertificate, pdf] = fixtureMemberCertificates;
+    const bearer = request.headers.authorization;
+    if (request.method !== 'GET') return json(405, {});
+    if (tenant !== school || ![familyAccessToken, studentToken, accessToken].some((token) => bearer === 'Bearer ' + token))
+      return json(403, {});
+    if (pathPart === 'capabilities') return json(200, {
+      enabled: memberCertificateMode !== 'off', pdfAvailable: !['off', 'pdf-off'].includes(memberCertificateMode),
+    });
+    if (memberCertificateMode === 'off') return json(403, {});
+    if (child ? bearer !== 'Bearer ' + familyAccessToken || child !== fixtureStudentId : bearer !== 'Bearer ' + studentToken)
+      return json(404, {});
+    const certificate = childCertificate || selfCertificate || null;
+    memberCertificateReads.push({ operation: pdf ? 'pdf' : certificate ? 'detail' : 'list', child: child ?? null, certificate });
+    if (memberCertificateMode === 'withdrawn') return json(404, {});
+    const rows = fixtureMemberCertificateRows.map((row) => ({
+      ...row, studentLabel: child ? 'Linked fixture learner' : 'Own fixture learner', studentId: fixtureStudentId,
+    }));
+    if (!certificate) {
+      const after = path.searchParams.get('after') || '', limit = Number(path.searchParams.get('limit') || '30');
+      return json(200, rows.filter(({ id }) => id > after).slice(0, limit));
+    }
+    const exact = rows.find(({ id }) => id === certificate);
+    if (!exact) return json(404, {});
+    if (!pdf) return json(200, exact);
+    if (memberCertificateMode === 'pdf-off') return json(503, {});
+    if (request.headers.accept !== 'application/pdf') return json(406, {});
+    const file = memberCertificateMode === 'bad-pdf' ? Buffer.from('not a PDF even with a PDF content type %%EOF') : exampleReportPdf();
+    if (memberCertificateMode === 'withdraw-during-download') memberCertificateMode = 'withdrawn';
+    response.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': file.length, 'Cache-Control': 'no-store' });
+    response.end(file);
+    return;
+  }
   if (path.pathname === '/health/my-calendar') return json(200, personalCalendarCalls);
   if (path.pathname === '/health/calendar-events') return json(200, { states: calendarChanges, creates: calendarCreates,
     broadInstructorCalls: instructorCalls.filter((path) => /\/academic-years(?:\/[0-9a-f-]+\/classes)?$/.test(path)) });
@@ -1203,7 +1270,8 @@ const requestHandler = async (request, response) => {
     const family = (request.headers.cookie || '').split(/;\s*/).includes('fixture-family=enabled');
     const student = (request.headers.cookie || '').split(/;\s*/).includes('fixture-student=enabled');
     const correctionReviewer = (request.headers.cookie || '').split(/;\s*/).includes('fixture-correction-reviewer=enabled');
-    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student, correctionReviewer });
+    const certificateActor=(request.headers.cookie||'').match(/(?:^|;\s*)fixture-certificate-staff=(drafter|reviewer|publisher)(?:;|$)/)?.[1];
+    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student, correctionReviewer, certificateActor });
     return go(callback + '?' + new URLSearchParams({ code, state: q.get('state') }));
   }
   if (path.pathname === '/token') {
@@ -1222,8 +1290,8 @@ const requestHandler = async (request, response) => {
     }
     const idToken = await new SignJWT({ nonce: details.nonce })
       .setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).setAudience('fixture').setIssuer(issuer)
-      .setSubject(details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : details.correctionReviewer ? 'synthetic-correction-reviewer' : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
-    return json(200, { access_token: details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : details.correctionReviewer ? correctionReviewerToken : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
+      .setSubject(details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : details.correctionReviewer ? 'synthetic-correction-reviewer' : details.certificateActor ? 'synthetic-certificate-'+details.certificateActor : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    return json(200, { access_token: details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : details.correctionReviewer ? correctionReviewerToken : details.certificateActor ? fixtureCertificateStaffTokens[details.certificateActor] : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
   }
   if (path.pathname === '/end-session') return go(origin + '/workspace');
   if (path.pathname === '/api/v1/public/schools/orchard') {
@@ -1525,6 +1593,67 @@ const requestHandler = async (request, response) => {
       return json(200, view(record));
     }
     return json(405, {});
+  }
+  const certActor=Object.keys(fixtureCertificateStaffTokens).find(key=>request.headers.authorization==='Bearer '+fixtureCertificateStaffTokens[key]);
+  if(certActor){
+    const permissions=certActor==='drafter'?['students.read','certificates.draft','certificates.review','certificates.publish']:
+      certActor==='reviewer'?['certificates.review','certificates.publish']:['certificates.publish'];
+    if(path.pathname==='/api/v1/me/schools')return json(200,[fixtureCertificateSchool,fixtureCertificateOff].map((id,i)=>({
+      id,slug:'fictional-certificates-'+i,displayName:i?'Fictional Disabled School':fixtureCertificateSchoolLabel,permissions,
+    })));
+    const route=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/students\/([0-9a-f-]+)(?:\/certificates(?:\/(capabilities|[0-9a-f-]+)(?:\/(actions|approval|release|withdrawal))?)?)?$/);
+    if(!route)return json(404,{});
+    const [,tenant,student,cert,operation]=route;
+    if(![fixtureCertificateSchool,fixtureCertificateOff].includes(tenant))return json(404,{});
+    const learner=fixtureCertificateProfiles.find(row=>row.id===student);
+    if(!learner)return json(404,{});
+    if(!path.pathname.includes('/certificates'))return permissions.includes('students.read')?json(200,learner):json(403,{});
+    if(tenant===fixtureCertificateOff)return json(403,{});
+    response.setHeader('Cache-Control','no-store');
+    const canDraft=permissions.includes('certificates.draft'),canReview=permissions.includes('certificates.review'),canPublish=permissions.includes('certificates.publish');
+    const placement={academicYearId:fixtureCertificateYear,academicYearLabel:'Fictional current year',classLabel:'Fictional certificate class',section:'A'};
+    if(cert==='capabilities'){
+      fixtureCertificateEvents.push({event:'capabilities',actor:certActor});
+      return json(200,{canDraft,canReview,canPublish,schoolToday:fixtureCertificateDay,schoolLabel:fixtureCertificateSchoolLabel,
+        studentLabel:learner.displayName,eligibleYears:canDraft&&student===fixtureCertificateLearner?[placement]:[]});
+    }
+    if(request.method==='GET'&&!cert){
+      fixtureCertificateEvents.push({event:'list',actor:certActor});
+      const after=path.searchParams.get('after')??'';
+      return json(200,[...fixtureCertificateRows.values()].filter(row=>row.student===student&&row.snapshot.id>after)
+        .map(row=>row.snapshot).sort((a,b)=>a.id.localeCompare(b.id)).slice(0,Number(path.searchParams.get('limit')??40)));
+    }
+    if(request.method==='POST'&&!cert){
+      if(!canDraft)return json(403,{});
+      const {academicYearId,reference}=JSON.parse(await read(request));
+      if(student!==fixtureCertificateLearner||academicYearId!==fixtureCertificateYear)return json(404,{});
+      if([...fixtureCertificateRows.values()].some(row=>row.snapshot.reference===reference))return json(409,{});
+      const id=crypto.randomUUID(),snapshot={id,kind:'BONAFIDE',reference,schoolLabel:fixtureCertificateSchoolLabel,studentLabel:learner.displayName,
+        academicYearLabel:placement.academicYearLabel,classLabel:placement.classLabel,section:placement.section,
+        capturedOn:fixtureCertificateDay,issuedOn:null,state:'DRAFT',revision:0};
+      fixtureCertificateRows.set(id,{snapshot,student,draftedBy:certActor,approvedBy:null});
+      fixtureCertificateEvents.push({event:'draft',actor:certActor,id});
+      return json(201,snapshot);
+    }
+    const row=fixtureCertificateRows.get(cert);
+    if(!row||row.student!==student)return json(404,{});
+    const {snapshot}=row;
+    const actions={canApprove:canReview&&snapshot.state==='DRAFT'&&row.draftedBy!==certActor,
+      canRelease:canPublish&&snapshot.state==='APPROVED'&&row.draftedBy!==certActor&&row.approvedBy!==certActor,
+      canWithdraw:canPublish&&snapshot.state==='RELEASED'};
+    if(request.method==='GET')return operation==='actions'?json(200,actions):json(200,snapshot);
+    if(request.method==='PUT'){
+      const {expectedRevision}=JSON.parse(await read(request));
+      if(snapshot.revision!==expectedRevision)return json(409,{});
+      if(operation==='approval'&&actions.canApprove){snapshot.state='APPROVED';row.approvedBy=certActor;}
+      else if(operation==='release'&&actions.canRelease){snapshot.state='RELEASED';snapshot.issuedOn=fixtureCertificateDay;}
+      else if(operation==='withdrawal'&&actions.canWithdraw){snapshot.state='WITHDRAWN';}
+      else return json(403,{});
+      snapshot.revision++;
+      fixtureCertificateEvents.push({event:operation,actor:certActor,id:cert,expectedRevision});
+      return json(200,snapshot);
+    }
+    return json(405,{});
   }
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   const staffBoarding=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/hostel\/(allocation-capabilities|available-beds|students\/([0-9a-f-]+)\/(allocation-options|allocation)(?:\/([0-9a-f-]+)\/release)?)$/);
