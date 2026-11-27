@@ -1,0 +1,253 @@
+part of 'school_directory.dart';
+
+typedef _CoverScope = (Object authority, String school, int account, int epoch);
+
+final _coverTime = RegExp(r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$');
+final _coverControls = RegExp(
+  r'[\u0000-\u001f\u007f-\u009f\p{Cf}\p{Zl}\p{Zp}]',
+  unicode: true,
+);
+
+String _coverLabel(Map<String, Object?> row, String field) {
+  final label = _field(row, field, 100);
+  if (_coverControls.hasMatch(label)) throw _invalid;
+  return label;
+}
+
+class TeacherCoverWindow {
+  const TeacherCoverWindow._(
+    this._scope,
+    this.schoolToday,
+    this.currentTimezone,
+    this._enabledProfile,
+  );
+
+  final _CoverScope _scope;
+  final DateTime schoolToday;
+  final String currentTimezone;
+  final String? _enabledProfile;
+  bool get profileEnabled => _enabledProfile != null;
+  String get schoolTodayInput => _schoolDatePath(schoolToday);
+  DateTime get earliest => schoolToday.subtract(const Duration(days: 30));
+  DateTime get latest => schoolToday.add(const Duration(days: 30));
+
+  bool _includes(DateTime from, DateTime to) =>
+      !from.isBefore(earliest) &&
+      !to.isAfter(latest) &&
+      !to.isBefore(from) &&
+      to.difference(from).inDays <= 30;
+}
+
+class TeacherCoverDates {
+  const TeacherCoverDates._(this._window, this.from, this.to);
+  final TeacherCoverWindow _window;
+  final DateTime from;
+  final DateTime to;
+
+  static TeacherCoverDates? review(
+    TeacherCoverWindow window,
+    String fromText,
+    String toText,
+  ) {
+    if (!window.profileEnabled) return null;
+    try {
+      final from = _date({'input': fromText.trim()}, 'input');
+      final to = _date({'input': toText.trim()}, 'input');
+      return window._includes(from, to)
+          ? TeacherCoverDates._(window, from, to)
+          : null;
+    } on DirectoryFailure {
+      return null;
+    }
+  }
+
+  bool _sameQuery(TeacherCoverDates other) =>
+      _window._scope == other._window._scope &&
+      _window._enabledProfile == other._window._enabledProfile &&
+      _window.schoolToday == other._window.schoolToday &&
+      _window.currentTimezone == other._window.currentTimezone &&
+      from == other.from &&
+      to == other.to;
+}
+
+class OwnTeacherCover {
+  const OwnTeacherCover._(
+    this._cursor,
+    this.coverOn,
+    this.startsAt,
+    this.endsAt,
+    this.timezone,
+    this.subject,
+    this.classLabel,
+  );
+
+  final String _cursor;
+  final DateTime coverOn;
+  final String startsAt;
+  final String endsAt;
+  final String timezone;
+  final String subject;
+  final String classLabel;
+
+  static OwnTeacherCover _parse(
+    TeacherCoverDates dates,
+    Map<String, Object?> row,
+  ) {
+    // These are server-owned scheduling keys, never rendered or used for
+    // unrelated class, attendance or exam navigation.
+    if (row.length != 11) throw _invalid;
+    for (final key in ['yearId', 'classId', 'termId', 'periodId']) {
+      _id(row, key);
+    }
+    final coverOn = _date(row, 'coverOn');
+    final starts = _field(row, 'startsAt', 5);
+    final ends = _field(row, 'endsAt', 5);
+    final zone = _field(row, 'timezone', 64);
+    if (coverOn.isBefore(dates.from) ||
+        coverOn.isAfter(dates.to) ||
+        _coverTime.stringMatch(starts) != starts ||
+        _coverTime.stringMatch(ends) != ends ||
+        starts.compareTo(ends) >= 0 ||
+        _transportZoneLabel.stringMatch(zone) != zone) {
+      throw _invalid;
+    }
+    return OwnTeacherCover._(
+      _id(row),
+      coverOn,
+      starts,
+      ends,
+      zone,
+      _coverLabel(row, 'subjectLabel'),
+      _coverLabel(row, 'classLabel'),
+    );
+  }
+}
+
+class TeacherCoverCursor {
+  const TeacherCoverCursor._(this._dates, this._last);
+  final TeacherCoverDates _dates;
+  final String _last;
+}
+
+class TeacherCoverPage {
+  const TeacherCoverPage._(this.occurrences, this.next);
+  final List<OwnTeacherCover> occurrences;
+  final TeacherCoverCursor? next;
+}
+
+extension TeacherCoverDirectory on SchoolDirectory {
+  _CoverScope _coverScope(SchoolMembership school) => (
+    _teacherCoverAuthority,
+    school.id,
+    _session.generation,
+    _session.protectedReadEpoch,
+  );
+
+  String _ownCoverPath(SchoolMembership school) =>
+      '/api/v1/schools/${school.id}/my-timetable-substitutions';
+
+  Future<TeacherCoverWindow> teacherCoverWindow(
+    SchoolMembership school, {
+    CancelToken? cancel,
+  }) async {
+    if (!school.canReadOwnTeacherCover) throw _forbidden;
+    final scope = _coverScope(school);
+    final (day, zone) = await _getObject(
+      '/api/v1/schools/${school.id}/timetable-substitutions/capabilities',
+      cancel: cancel,
+      parse: (row) {
+        final canCover = row['canCover'];
+        if (row.length != 6 ||
+            canCover is! bool ||
+            row['canRead'] is! bool ||
+            row['canDraft'] is! bool ||
+            row['canPublish'] is! bool) {
+          throw _invalid;
+        }
+        if (!canCover) throw _forbidden;
+        final zone = _field(row, 'timezone', 64);
+        if (_transportZoneLabel.stringMatch(zone) != zone) throw _invalid;
+        return (_date(row, 'schoolToday'), zone);
+      },
+    );
+    if (scope != _coverScope(school)) throw _forbidden;
+    final profile = await _getObject(
+      '${_ownCoverPath(school)}/profile',
+      cancel: cancel,
+      parse: (row) {
+        final enabled = row['enabled'];
+        if (row.length != 3 ||
+            enabled is! bool ||
+            !row.containsKey('id') ||
+            !row.containsKey('label')) {
+          throw _invalid;
+        }
+        if (row['id'] == null) {
+          if (enabled || row['label'] != null) throw _invalid;
+          return null;
+        }
+        final id = _id(row);
+        _coverLabel(row, 'label');
+        return enabled ? id : null;
+      },
+    );
+    if (scope != _coverScope(school)) throw _forbidden;
+    return TeacherCoverWindow._(scope, day, zone, profile);
+  }
+
+  Future<void> _proveTeacherCover(
+    SchoolMembership school,
+    TeacherCoverDates dates,
+    CancelToken? cancel,
+  ) async {
+    final old = dates._window;
+    if (old._scope != _coverScope(school) || !old.profileEnabled) {
+      throw _forbidden;
+    }
+    final now = await teacherCoverWindow(school, cancel: cancel);
+    if (now._scope != old._scope ||
+        now._enabledProfile != old._enabledProfile) {
+      throw _forbidden;
+    }
+    if (now.schoolToday != old.schoolToday ||
+        now.currentTimezone != old.currentTimezone ||
+        !now._includes(dates.from, dates.to)) {
+      throw _invalidDate;
+    }
+  }
+
+  Future<TeacherCoverPage> myTeacherCover(
+    SchoolMembership school,
+    TeacherCoverDates dates, {
+    TeacherCoverCursor? after,
+    CancelToken? cancel,
+  }) async {
+    if (after != null && !dates._sameQuery(after._dates)) throw _forbidden;
+    await _proveTeacherCover(school, dates, cancel);
+    final occurrences = await _get(
+      _ownCoverPath(school),
+      query: {
+        'from': _schoolDatePath(dates.from),
+        'to': _schoolDatePath(dates.to),
+        'limit': SchoolDirectory.pageSize,
+        'after': ?after?._last,
+      },
+      cancel: cancel,
+      badRequest: _invalidDate,
+      parse: (row) => OwnTeacherCover._parse(dates, row),
+    );
+    if (occurrences.length > SchoolDirectory.pageSize) throw _invalid;
+    var last = after?._last;
+    for (final item in occurrences) {
+      if (last != null && item._cursor.compareTo(last) <= 0) throw _invalid;
+      last = item._cursor;
+    }
+    await _proveTeacherCover(school, dates, cancel);
+    return TeacherCoverPage._(
+      occurrences,
+      occurrences.length == SchoolDirectory.pageSize
+          ? TeacherCoverCursor._(dates, occurrences.last._cursor)
+          : null,
+    );
+  }
+}

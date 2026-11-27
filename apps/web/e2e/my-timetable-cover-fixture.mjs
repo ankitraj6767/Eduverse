@@ -1,0 +1,51 @@
+// TEST ONLY: own timetable profile and confirmed cover, kept apart from staff administration.
+const id=(n)=>'770d154f-abbc-4fd5-b908-'+String(n).padStart(12,'0');
+const day='2026-11-27';
+const timezone='Asia/Kolkata';
+const rows=Array.from({length:25},(_,i)=>({
+  id:id(i+1),yearId:id(51),classId:id(52),termId:id(53),periodId:id(54),coverOn:day,startsAt:'08:35',endsAt:'09:20',timezone,
+  subjectLabel:'Synthetic mathematics '+String(i+1).padStart(2,'0'),classLabel:'Synthetic assigned class',
+  leaveReason:'fixture-cover-private-reason',
+}));
+export function createOwnTimetableCoverFixture({school,accessToken}){
+  const tracePath='/health/my-timetable-cover';
+  const calls=[];
+  let mode=null,enabled=false,exists=false;
+  const grants=()=>mode==='on'?['timetable_substitutions.cover']:mode==='staff-only'?['timetable_substitutions.read']:[];
+  const profile=()=>({id:exists?id(101):null,label:exists?'fixture-cover-profile-person':null,enabled});
+  async function health(request,read,json){
+    if(request.method==='GET')return json(200,calls);
+    if(request.method!=='POST')return json(405,{});
+    const input=JSON.parse(await read(request));
+    if(![null,'on','staff-only','off'].includes(input.mode))return json(400,{});
+    mode=input.mode;
+    if(input.reset){calls.length=0;exists=false;enabled=false;}
+    if(typeof input.enabled==='boolean'){enabled=input.enabled;if(enabled)exists=true;}
+    return json(200,{mode});
+  }
+  async function api(path,request,read,json){
+    if(mode===null)return false;
+    const cap=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/timetable-substitutions\/capabilities$/);
+    const own=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-timetable-substitutions(?:\/(profile))?$/);
+    if((cap??own)?.[1]!==school)return false;
+    const reply=(status,body={})=>{json(status,body);return true;};
+    if(request.headers.authorization!=='Bearer '+accessToken()||mode==='off')return reply(403);
+    if(cap)return reply(200,{canRead:mode==='staff-only',canDraft:false,canPublish:false,canCover:mode==='on',schoolToday:day,timezone});
+    if(mode!=='on')return reply(403);
+    if(own[2]){
+      if(request.method==='GET'){calls.push({action:'profile'});return reply(200,profile());}
+      if(request.method!=='PUT')return reply(405);
+      const input=JSON.parse(await read(request));calls.push({action:'write',input});
+      if(typeof input.enabled!=='boolean'||Object.keys(input).length!==1)return reply(400);
+      enabled=input.enabled;exists=true;
+      return reply(200,profile());
+    }
+    if(request.method!=='GET')return reply(405);
+    const from=path.searchParams.get('from'),to=path.searchParams.get('to'),after=path.searchParams.get('after')??'';
+    const limit=Number(path.searchParams.get('limit')??'30');
+    calls.push({action:'overlay',from,to,after});
+    if(!from||!to||from<'2026-10-28'||to>'2026-12-27'||from>to||Date.parse(to)-Date.parse(from)>30*86_400_000)return reply(400);
+    return reply(200,enabled?rows.filter((row)=>row.id>after&&row.coverOn>=from&&row.coverOn<=to).slice(0,limit):[]);
+  }
+  return {tracePath,health,api,grants};
+}

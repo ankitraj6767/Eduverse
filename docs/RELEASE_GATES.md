@@ -255,3 +255,16 @@ verified the exact action counts, two immutable report snapshots, and one
 promotion. See [the synthetic fixture](../infra/postgres/live-academic-continuity.sql).
 This is a local academic lifecycle proof, not a bulk rollover, Docker runner,
 native-device or production release gate.
+
+## Teacher cover for a single timetable occurrence
+
+The V73 signed teacher cover check passed in 856 ms on fresh PostgreSQL 17.12
+with five genuine synthetic Keycloak staff accounts. A reviewed cover changed
+only the selected school-local Tuesday. The following week and the complete
+base timetable stayed unchanged. An overlapping assignment was rejected,
+an adjacent assignment succeeded, and a durable future cover still blocked
+an overlapping recurring period while intake was paused. Cover did not grant
+attendance write, exam, or unrelated class access. The separate audit
+verified expected cover changes and no denied academic writes.
+[The synthetic fixture](../infra/postgres/live-teacher-cover.sql) gives the
+local command. No real classes or communications were used.

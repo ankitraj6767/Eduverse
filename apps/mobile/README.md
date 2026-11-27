@@ -688,3 +688,16 @@ wall-clock times and stored IANA zone, not converted to device time; the
 server does not supply an offset and the app never guesses one. This view
 lists planned food names only, not allergy, dietary or health information.
 It does not offer ordering, pricing, vendors, uploads, or notifications.
+
+### My confirmed teacher cover
+
+V73 **My teacher cover** is read-only and requires the independent
+timetable cover grant, enabled module and verified own active cover
+profile. Staff explicitly choose up to 31 school dates in the server’s
+30-day past and future window. Each page rechecks membership capability
+and the same own profile before and after fetching only currently eligible
+confirmed occurrences; the server filters outside assignments and closures.
+Rows show the subject, class, school date, and original school wall times
+with the stored time zone. They provide no other teacher’s identity,
+private notes, class navigation, attendance or exam access. No claims,
+coverage consent toggle, HR updates, or external messages are performed.

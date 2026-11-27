@@ -6,6 +6,9 @@ import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { assignedClasses } from '../../../../lib/assigned-class-api';
 import { ACADEMICS_MANAGE, ACADEMICS_READ, schoolIdSchema } from '../../../../lib/contracts';
 import { subjects, timetablePeriods, timetableTerms } from '../../../../lib/curriculum-api';
+import { getTeacherSubstitutionCapabilities } from '../../../../lib/teacher-substitution-capability-api';
+import { SUBSTITUTIONS_DRAFT, SUBSTITUTIONS_READ, teacherSubstitutionGrants } from '../../../../lib/teacher-substitution-capability-contracts';
+import { staffSubstitutionPath } from '../../../../lib/staff-substitution-contracts';
 import { WEEKDAYS } from '../../../../lib/curriculum-contracts';
 import { EduverseMark } from '../../../mark';
 import { PeriodForm } from './form';
@@ -39,6 +42,11 @@ export default async function TimetablePage({ params, searchParams }: {
     timetablePeriods(token, school.id, group.yearId, group.classId, term.id),
     canManage ? subjects(token, school.id, group.yearId) : [],
   ])) : [[], []];
+  const canOpenSubstitutions = periods.length > 0 && [SUBSTITUTIONS_DRAFT, SUBSTITUTIONS_READ].some(grant => school.permissions.includes(grant)) &&
+    await getTeacherSubstitutionCapabilities(token, school.id).then(caps => {
+      const access=teacherSubstitutionGrants(school.permissions,caps);
+      return access.canRead || access.canDraft;
+    }).catch(() => false);
   const workspace = '/workspace/' + school.id;
   const base = workspace + '/timetable';
   const selection = (year: string, cls?: string, term?: string) => base + '?' + new URLSearchParams({
@@ -82,10 +90,12 @@ export default async function TimetablePage({ params, searchParams }: {
         <section className="panel" aria-labelledby="weekly-periods"><h2 id="weekly-periods">Periods for {term.label}</h2>
           {!canManage && <p className="hint">Your account can view this timetable but cannot schedule periods.</p>}
           {periods.length ? <div className="table-scroll academic-table" tabIndex={0} role="region" aria-label="Weekly timetable periods">
-            <table><thead><tr><th scope="col">Day</th><th scope="col">Local time</th><th scope="col">Subject</th><th scope="col">Room</th></tr></thead>
+            <table><thead><tr><th scope="col">Day</th><th scope="col">Local time</th><th scope="col">Subject</th><th scope="col">Room</th>{canOpenSubstitutions&&<th scope="col">Dated cover</th>}</tr></thead>
               <tbody>{periods.map((row) => <tr key={row.id}><td>{WEEKDAYS[row.weekday - 1]}</td>
                 <td><time dateTime={row.startsAt}>{row.startsAt}</time> to <time dateTime={row.endsAt}>{row.endsAt}</time></td>
-                <td>{row.subjectCode} · {row.subjectLabel}</td><td>{row.room ?? 'Not set'}</td></tr>)}</tbody></table>
+                <td>{row.subjectCode} · {row.subjectLabel}</td><td>{row.room ?? 'Not set'}</td>
+                {canOpenSubstitutions&&<td><a href={staffSubstitutionPath(school.id,{year:group.yearId,cls:group.classId,term:term.id,period:row.id})}
+                  aria-label={'Choose a cover date for '+row.subjectLabel+' at '+row.startsAt}>Choose cover date</a></td>}</tr>)}</tbody></table>
           </div> : <p className="hint">No weekly periods have been scheduled.</p>}
           {periods.length === 500 && <p className="hint">Showing the first 500 periods for this term.</p>}
         </section>

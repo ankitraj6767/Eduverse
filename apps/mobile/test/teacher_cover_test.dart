@@ -1,0 +1,454 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable, Size, TextField;
+
+import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _base = '/api/v1/schools/$schoolId';
+const _cap = '$_base/timetable-substitutions/capabilities';
+const _mine = '$_base/my-timetable-substitutions';
+const _profile = '$_mine/profile';
+const _today = '2028-02-29';
+const _permission = 'timetable_substitutions.cover';
+final _member = {
+  ...activeMember,
+  'permissions': [_permission],
+};
+String _id(int n) => 'd5faf405-46c1-4d93-835f-${n.toString().padLeft(12, '0')}';
+
+Map<String, Object?> _capability({
+  String day = _today,
+  String timezone = 'Asia/Kolkata',
+  bool cover = true,
+}) => {
+  'canRead': false,
+  'canDraft': false,
+  'canPublish': false,
+  'canCover': cover,
+  'schoolToday': day,
+  'timezone': timezone,
+};
+Map<String, Object?> _ownProfile({bool? enabled = true, int number = 900}) => {
+  'id': enabled == null ? null : _id(number),
+  'label': enabled == null ? null : 'Synthetic teacher display label',
+  'enabled': enabled ?? false,
+};
+Map<String, Object?> _cover(int n) => {
+  'id': _id(n),
+  'yearId': _id(901),
+  'classId': _id(902),
+  'termId': _id(903),
+  'periodId': _id(904),
+  'coverOn': _today,
+  'startsAt': '09:05',
+  'endsAt': '09:55',
+  'timezone': 'Asia/Kathmandu',
+  'subjectLabel': 'Synthetic math cover',
+  'classLabel': 'Class Cedar',
+};
+
+(int, Object?) _standard(RequestOptions r) => switch (r.path) {
+  membershipPath => (200, [_member]),
+  _cap => (200, _capability()),
+  _profile => (200, _ownProfile()),
+  _mine => (200, [_cover(1)]),
+  _ => (404, null),
+};
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(_member);
+  final forbidden = failure(DirectoryFailureKind.forbidden);
+  final invalid = failure(DirectoryFailureKind.invalidResponse);
+  final staleDate = failure(DirectoryFailureKind.invalidDate);
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn(DirectoryAdapter adapter) async {
+    dio.httpClientAdapter = adapter;
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<TeacherCoverDates> todayDates() async => TeacherCoverDates.review(
+    await directory.teacherCoverWindow(school),
+    _today,
+    _today,
+  )!;
+
+  Future<void> tap(
+    WidgetTester tester,
+    String label, {
+    bool settle = true,
+  }) async {
+    final target = find.text(label).hitTestable();
+    await tester.scrollUntilVisible(
+      target,
+      155,
+      maxScrolls: 100,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(target);
+    if (settle) await tester.pumpAndSettle();
+  }
+
+  Future<void> open(
+    WidgetTester tester,
+    DirectoryAdapter adapter, {
+    bool show = true,
+  }) async {
+    await signIn(adapter);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    if (show) await tap(tester, 'My teacher cover');
+  }
+
+  test(
+    'independent exact cover grant and current capability must precede profile',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _cap
+            ? (200, {..._capability(cover: false), 'canRead': true})
+            : _standard(r),
+      );
+      await signIn(adapter);
+      expect(school.canReadAcademics, isFalse);
+      expect(school.canReadOwnTeacherCover, isTrue);
+      final staffReader = SchoolMembership.fromJson({
+        ...activeMember,
+        'permissions': ['timetable_substitutions.read'],
+      });
+      await expectLater(directory.teacherCoverWindow(staffReader), forbidden);
+      expect(adapter.requests, isEmpty);
+      await expectLater(directory.teacherCoverWindow(school), forbidden);
+      expect(adapter.requests.map((r) => r.path), [_cap]);
+    },
+  );
+
+  test('absent or disabled own profile yields no verified dates', () async {
+    bool? enabled;
+    final adapter = DirectoryAdapter(
+      (r) => r.path == _profile
+          ? (200, _ownProfile(enabled: enabled))
+          : _standard(r),
+    );
+    await signIn(adapter);
+    final absent = await directory.teacherCoverWindow(school);
+    expect(absent.profileEnabled, isFalse);
+    expect(TeacherCoverDates.review(absent, _today, _today), isNull);
+    enabled = false;
+    final disabled = await directory.teacherCoverWindow(school);
+    expect(disabled.profileEnabled, isFalse);
+    expect(TeacherCoverDates.review(disabled, _today, _today), isNull);
+    expect(adapter.requests.map((r) => r.path), [
+      _cap,
+      _profile,
+      _cap,
+      _profile,
+    ]);
+  });
+
+  test(
+    'bounded school dates, opaque page cursor and exact published scope, with no writes',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _mine
+            ? (
+                200,
+                r.queryParameters['after'] == null
+                    ? List.generate(50, (i) => _cover(i + 1))
+                    : [_cover(51)],
+              )
+            : _standard(r),
+      );
+      await signIn(adapter);
+      final window = await directory.teacherCoverWindow(school);
+      expect(window.earliest, DateTime.utc(2028, 1, 30));
+      expect(window.latest, DateTime.utc(2028, 3, 30));
+      expect(TeacherCoverDates.review(window, '2028-01-30', _today), isNotNull);
+      expect(TeacherCoverDates.review(window, _today, '2028-03-30'), isNotNull);
+      expect(
+        TeacherCoverDates.review(window, '2028-01-30', '2028-03-01'),
+        isNull,
+      );
+      expect(TeacherCoverDates.review(window, _today, '2028-03-31'), isNull);
+      expect(TeacherCoverDates.review(window, '2027-02-29', _today), isNull);
+      expect(TeacherCoverDates.review(window, '2028-03-01', _today), isNull);
+      final dates = TeacherCoverDates.review(window, _today, _today)!;
+      final first = await directory.myTeacherCover(school, dates);
+      final next = await directory.myTeacherCover(
+        school,
+        dates,
+        after: first.next,
+      );
+      final cover = next.occurrences.single;
+      expect(next.next, isNull);
+      expect(cover.coverOn, DateTime.utc(2028, 2, 29));
+      expect(cover.startsAt, '09:05');
+      expect(cover.endsAt, '09:55');
+      expect(cover.timezone, 'Asia/Kathmandu');
+      expect(cover.subject, 'Synthetic math cover');
+      expect(cover.classLabel, 'Class Cedar');
+      expect(adapter.requests.map((r) => r.path), [
+        _cap,
+        _profile,
+        _cap,
+        _profile,
+        _mine,
+        _cap,
+        _profile,
+        _cap,
+        _profile,
+        _mine,
+        _cap,
+        _profile,
+      ]);
+      expect(adapter.requests[9].queryParameters, {
+        'from': _today,
+        'to': _today,
+        'limit': 50,
+        'after': _id(50),
+      });
+      expect(
+        adapter.requests.every(
+          (r) =>
+              r.method == 'GET' &&
+              !r.followRedirects &&
+              r.headers['Cache-Control'] == 'no-store',
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'cursor cannot cross ranges, directory, tenant, or app lock epoch',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _mine
+            ? (200, List.generate(50, (i) => _cover(i + 1)))
+            : _standard(r),
+      );
+      await signIn(adapter);
+      final window = await directory.teacherCoverWindow(school);
+      final dates = TeacherCoverDates.review(window, _today, _today)!;
+      final otherDates = TeacherCoverDates.review(
+        window,
+        _today,
+        '2028-03-01',
+      )!;
+      final page = await directory.myTeacherCover(school, dates);
+      final before = adapter.requests.length;
+      await expectLater(
+        directory.myTeacherCover(school, otherDates, after: page.next),
+        forbidden,
+      );
+      await expectLater(
+        directory.myTeacherCover(
+          SchoolMembership.fromJson({
+            ...otherMember,
+            'permissions': [_permission],
+          }),
+          dates,
+        ),
+        forbidden,
+      );
+      await expectLater(
+        SchoolDirectory(dio, session).myTeacherCover(school, dates),
+        forbidden,
+      );
+      session.suspendProtectedReads();
+      await expectLater(directory.myTeacherCover(school, dates), forbidden);
+      expect(adapter.requests, hasLength(before));
+    },
+  );
+
+  test(
+    'malformed local schedule, oversized/unsorted and staff projection fail closed',
+    () async {
+      await signIn(DirectoryAdapter(_standard));
+      final dates = await todayDates();
+      for (final rows in [
+        [_cover(1), _cover(1)],
+        [_cover(2), _cover(1)],
+        List.generate(51, (i) => _cover(i + 1)),
+        [
+          {..._cover(1), 'teacherSubject': 'unrelated account'},
+        ],
+        [
+          {..._cover(1), 'coverOn': '2028-03-01'},
+        ],
+        [
+          {..._cover(1), 'startsAt': '09:05+05:45'},
+        ],
+        [
+          {..._cover(1), 'endsAt': '09:00'},
+        ],
+        [
+          {..._cover(1), 'timezone': '<not a zone>'},
+        ],
+        [
+          {..._cover(1), 'subjectLabel': 'Math\u202e'},
+        ],
+        [
+          {..._cover(1), 'periodId': 'unknown'},
+        ],
+      ]) {
+        dio.httpClientAdapter = DirectoryAdapter(
+          (r) => r.path == _mine ? (200, rows) : _standard(r),
+        );
+        await expectLater(directory.myTeacherCover(school, dates), invalid);
+      }
+    },
+  );
+
+  test(
+    'profile substitution and school day rollover during read suppress the returned rows',
+    () async {
+      var state = 0;
+      late DirectoryAdapter adapter;
+      adapter = DirectoryAdapter((r) {
+        if (r.path == _mine) state++;
+        if (r.path == _profile && state == 1) {
+          return (200, _ownProfile(number: 911));
+        }
+        if (r.path == _cap && state == 3) {
+          return (200, _capability(day: '2028-03-01'));
+        }
+        return _standard(r);
+      });
+      await signIn(adapter);
+      final dates = await todayDates();
+      await expectLater(directory.myTeacherCover(school, dates), forbidden);
+      expect(adapter.requests.last.path, _profile);
+      state = 2;
+      await expectLater(directory.myTeacherCover(school, dates), staleDate);
+      expect(adapter.requests.last.path, _profile);
+    },
+  );
+
+  testWidgets('family/reader has no entry and queries no cover endpoints', (
+    tester,
+  ) async {
+    final adapter = DirectoryAdapter(
+      (r) => r.path == membershipPath ? (200, [activeMember]) : _standard(r),
+    );
+    await open(tester, adapter, show: false);
+    await tap(tester, 'Canteen menus');
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text('My teacher cover'), findsNothing);
+    expect(
+      adapter.requests.where((r) => r.path.contains('substitutions')),
+      isEmpty,
+    );
+  });
+
+  testWidgets('disabled profile renders no date or writes', (tester) async {
+    final adapter = DirectoryAdapter(
+      (r) =>
+          r.path == _profile ? (200, _ownProfile(enabled: null)) : _standard(r),
+    );
+    await open(tester, adapter);
+    expect(find.textContaining('cover profile is not enabled'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(adapter.requests.map((r) => r.path), [
+      membershipPath,
+      _cap,
+      _profile,
+    ]);
+  });
+
+  testWidgets(
+    'large-text flow shows dated class and subject, time, but not staff identities or actions',
+    (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.55;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.binding.setSurfaceSize(const Size(365, 705));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final adapter = DirectoryAdapter(_standard);
+      await open(tester, adapter);
+      expect(find.textContaining('February 29, 2028'), findsOneWidget);
+      expect(adapter.requests.map((r) => r.path), [
+        membershipPath,
+        _cap,
+        _profile,
+      ]);
+      await tap(tester, 'Show my confirmed cover');
+      await tester.scrollUntilVisible(
+        find.textContaining('09:05 to 09:55 · Asia/Kathmandu').hitTestable(),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Synthetic math cover'), findsOneWidget);
+      expect(find.text('Class: Class Cedar'), findsOneWidget);
+      expect(
+        find.text('Tuesday, February 29, 2028 (school date)'),
+        findsOneWidget,
+      );
+      expect(find.text('Synthetic teacher display label'), findsNothing);
+      expect(find.text(_id(902)), findsNothing);
+      expect(find.text('Claim'), findsNothing);
+      expect(find.text('Cancel'), findsNothing);
+      expect(tester.takeException(), isNull);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'app lock cancels pending coverage and does not restore private rows after resume',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _mine ? pending.future : _standard(r),
+      );
+      await open(tester, adapter);
+      await tap(tester, 'Show my confirmed cover', settle: false);
+      for (var i = 0; i < 20 && adapter.requests.last.path != _mine; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final old = adapter.requests.last;
+      expect(old.path, _mine);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(old.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, [_cover(1)]));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic math cover'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _mine), hasLength(1));
+    },
+  );
+}

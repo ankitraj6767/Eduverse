@@ -62,6 +62,8 @@ import { getStaffRecognitionCapability } from '../../../lib/staff-recognition-ap
 import { RECOGNITION_GRANTS, recognitionGrants } from '../../../lib/staff-recognition-contracts';
 import { getStaffCanteenCapability } from '../../../lib/staff-canteen-api';
 import { STAFF_CANTEEN_GRANTS, canteenGrants } from '../../../lib/staff-canteen-contracts';
+import { getTeacherSubstitutionCapabilities } from '../../../lib/teacher-substitution-capability-api';
+import { SUBSTITUTION_GRANTS, teacherSubstitutionGrants } from '../../../lib/teacher-substitution-capability-contracts';
 import { CALENDAR_MANAGE, CALENDAR_READ } from '../../../lib/calendar-event-contracts';
 import { REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT } from '../../../lib/report-template-contracts';
 import { REPORT_CARD_DRAFT } from '../../../lib/report-card-draft-contracts';
@@ -164,6 +166,8 @@ export default async function Directory({ params, searchParams }: {
   const hasStaffCanteen = STAFF_CANTEEN_GRANTS.some((grant) => school.permissions.includes(grant)) &&
     await getStaffCanteenCapability(token, school.id).then((caps) =>
       Object.values(canteenGrants(school.permissions, caps)).some(Boolean)).catch(() => false);
+  const timetableSubstitutionAccess = SUBSTITUTION_GRANTS.some((grant) => school.permissions.includes(grant)) ?
+    await getTeacherSubstitutionCapabilities(token, school.id).then((caps) => teacherSubstitutionGrants(school.permissions, caps)).catch(() => undefined) : undefined;
   const hasCalendarEvents = [CALENDAR_READ, CALENDAR_MANAGE].some((key) => school.permissions.includes(key));
   const hasReportTemplates = [REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT].some((key) => school.permissions.includes(key));
   const hasReportDrafts = school.permissions.includes(REPORT_CARD_DRAFT);
@@ -214,6 +218,10 @@ export default async function Directory({ params, searchParams }: {
           <a className="button secondary" href={base + '/my-staff-surveys'}>My staff surveys <span aria-hidden="true">→</span></a>}
         {hasStaffRecognition && <a className="button secondary" href={base + '/staff-recognition'}>Staff student recognition <span aria-hidden="true">→</span></a>}
         {hasStaffCanteen && <a className="button secondary" href={base + '/staff-canteen'}>Staff canteen schedules <span aria-hidden="true">→</span></a>}
+        {(timetableSubstitutionAccess?.canRead || timetableSubstitutionAccess?.canDraft || timetableSubstitutionAccess?.canPublish) &&
+          <a className="button secondary" href={base + '/staff-timetable-substitutions'}>Staff teacher substitutions <span aria-hidden="true">→</span></a>}
+        {timetableSubstitutionAccess?.canCover &&
+          <a className="button secondary" href={base + '/my-timetable-substitutions'}>My timetable cover <span aria-hidden="true">→</span></a>}
         {hasCalendarEvents && <Link className="button secondary" href={base + '/calendar-events'} prefetch={false}>School calendar events <span aria-hidden="true">→</span></Link>}
         {hasTransportTrips && <a className="button secondary" href={base + '/transport-trips'}>Transport trips <span aria-hidden="true">→</span></a>}
         {hasHostelInventory && <a className="button secondary" href={base + '/hostel-inventory'}>Hostel inventory <span aria-hidden="true">→</span></a>}
