@@ -35,6 +35,14 @@ export type CirculationSearch = z.output<typeof circulationSearchSchema>;
 export type ReviewTicketPayload = z.output<typeof reviewTicketPayload>;
 export type LoanReviewSummary = z.output<typeof loanReviewSummary>;
 
+// Both values are school-local civil dates. Never use the browser clock/timezone.
+export function staffLoanDueStatus({dueOn,returnedOn}:Pick<StaffLoan,'dueOn'|'returnedOn'>,schoolToday?:string) {
+  if(returnedOn!==null)return 'Returned';
+  if(!iso.safeParse(schoolToday).success||!iso.safeParse(dueOn).success||schoolToday===undefined)
+    return 'On loan';
+  return dueOn<schoolToday?'Past due':dueOn===schoolToday?'Due today':'On loan';
+}
+
 export function validLoanDue(dueOn: string, today: string) {
   if (!iso.safeParse(dueOn).success || !iso.safeParse(today).success) return false;
   const days = (Date.parse(dueOn) - Date.parse(today)) / 86_400_000;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {borrowerSchema,circulationId,circulationSearchSchema,loanCapabilitySchema,loanReviewInput,reviewTicketPayload,
-  staffLoanSchema,strictCirculationPage,validLoanDue} from '../lib/library-circulation-contracts.ts';
+  staffLoanDueStatus,staffLoanSchema,strictCirculationPage,validLoanDue} from '../lib/library-circulation-contracts.ts';
 const school='836fe27e-a88d-4222-9ecf-fa8e8f5a450d';
 const copyId='67535cbf-1883-4b7d-b298-0a4a7286624b';
 const bookId='f4201db5-1766-4504-8348-93dfd8349f56';
@@ -14,6 +14,18 @@ test('circulation dates stay exact and school-local, through a leap-year boundar
   for (const raw of ['2024-02-28','2025-03-01','2025-02-29','2024-02-29T00:00:00Z'])
     assert.equal(validLoanDue(raw,'2024-02-29'),false);
   assert.equal(loanCapabilitySchema.safeParse({canRead:false,canIssue:true,schoolToday:'2026-11-26'}).success,false);
+});
+test('staff loan status compares only valid school civil dates; return takes precedence',()=>{
+  const loan={dueOn:'2024-02-29',returnedOn:null};
+  assert.equal(staffLoanDueStatus(loan,'2024-02-28'),'On loan');
+  assert.equal(staffLoanDueStatus(loan,'2024-02-29'),'Due today');
+  assert.equal(staffLoanDueStatus(loan,'2024-03-01'),'Past due');
+  for(const today of [undefined,'','2025-02-29','2024-2-29','2024-02-29T23:45:00+05:30','0000-01-01'])
+    assert.equal(staffLoanDueStatus(loan,today),'On loan');
+  assert.equal(staffLoanDueStatus({...loan,dueOn:'2025-02-29'},'2025-03-01'),'On loan');
+  assert.equal(staffLoanDueStatus({...loan,returnedOn:'2024-03-01'},'2024-03-02'),'Returned');
+  assert.equal(staffLoanDueStatus({...loan,returnedOn:'2024-02-28'},'2024-02-29'),'Returned');
+  assert.equal(staffLoanDueStatus({...loan,returnedOn:'2024-02-28'}),'Returned');
 });
 test('draft review accepts only exact query bounds, canonical ids, and justified selection input',()=>{
   assert.deepEqual(loanReviewInput.parse(issue),issue);

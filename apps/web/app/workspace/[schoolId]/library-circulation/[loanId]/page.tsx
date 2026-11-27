@@ -16,13 +16,13 @@ export default async function CirculationLoan({params}: {params:Promise<{schoolI
   const ids = await params;
   const id = circulationId.safeParse(ids.loanId);
   if (!id.success) notFound();
-  const {token,school,canIssue,base} = await circulationAccess(ids.schoolId);
+  const {token,school,canIssue,base,schoolToday} = await circulationAccess(ids.schoolId);
   const loan = await academicView(schoolLibraryLoan(token,school.id,id.data));
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={loan.title} caption="Staff circulation">
     <Link prefetch={false} className="text-link" href={base}>Back to circulation</Link>
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="loan-record">
       <h2 id="loan-record">Exact loan record</h2>
-      <LoanProjection loan={loan}/>
+      <LoanProjection loan={loan} schoolToday={schoolToday}/>
       {canIssue && !loan.returnedOn && <ReturnLoanForm school={school.id} loan={loan.id}
         accessionCode={loan.accessionCode} borrower={loan.studentName}/>}
     </section>

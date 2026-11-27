@@ -16,7 +16,7 @@ export default async function Circulation({params,searchParams}: {
 }) {
   const query = circulationPageQuery.safeParse(await searchParams);
   if (!query.success) notFound();
-  const {token,school,canIssue,base} = await circulationAccess((await params).schoolId);
+  const {token,school,canIssue,base,schoolToday} = await circulationAccess((await params).schoolId);
   const all = await academicView(schoolLibraryLoans(token,school.id,query.data.after));
   const rows = all.slice(0,CIRCULATION_PAGE);
   const more = all.length > CIRCULATION_PAGE && rows.at(-1)?.id;
@@ -27,7 +27,7 @@ export default async function Circulation({params,searchParams}: {
       <h2 id="staff-loans">Loan records</h2>
       {rows.length ? <ul className={styles.items}>{rows.map((loan)=><li key={loan.id} className={styles.item}>
         <h3><Link prefetch={false} className="text-link" href={base+'/'+loan.id}>{loan.title}</Link></h3>
-        <LoanProjection loan={loan}/>
+        <LoanProjection loan={loan} schoolToday={schoolToday}/>
       </li>)}</ul> : <p>No circulation records on this page.</p>}
       {(query.data.after || more) && <nav aria-label="Loan record pages" className="pagination">
         {query.data.after && <Link prefetch={false} className="button secondary" href={base}>First page</Link>}
