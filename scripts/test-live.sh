@@ -8,27 +8,30 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 repo=$PWD
 web=$repo/apps/web
 die() { printf 'Live acceptance: %s\n' "$*" >&2; exit 1; }
-usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--library | --verified-applicant-status]' \
+usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--library | --verified-applicant-status | --admission-lifecycle]' \
   '  No option: run the four default live acceptance scenarios.' \
   '  --library: run the standalone synthetic checkout, history, and return gate.' \
-  '  --verified-applicant-status: run only the synthetic Flutter signed-wire applicant status gate.'; }
+  '  --verified-applicant-status: run only the synthetic Flutter signed-wire applicant status gate.' \
+  '  --admission-lifecycle: run the ordered synthetic V101–V103 signed lifecycle.'; }
 mode=canonical
 if (($#)); then
   [[ $# == 1 ]] || { usage >&2; die 'pass at most one option.'; }
   case $1 in
     --library) mode=library ;;
     --verified-applicant-status) mode=verified-applicant-status ;;
+    --admission-lifecycle) mode=admission-lifecycle ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die 'unsupported option.' ;;
   esac
 fi
 
 tools=(docker java mvn python3 openssl timeout curl)
-if [[ $mode == verified-applicant-status ]]; then
-  tools+=(flutter)
-else
-  tools+=(npm node)
-fi
+signed_local=false
+case $mode in
+  verified-applicant-status) signed_local=true; tools+=(flutter) ;;
+  admission-lifecycle) signed_local=true; tools+=(node sha256sum) ;;
+  *) tools+=(npm node) ;;
+esac
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || die "missing prerequisite: $tool"
 done
@@ -40,7 +43,7 @@ else
   docker_host=$(docker context inspect --format '{{.Endpoints.docker.Host}}') || die 'could not inspect Docker context.'
 fi
 [[ $docker_host = unix://* ]] || die 'a local Docker Unix socket is required.'
-if [[ $mode != verified-applicant-status ]]; then
+if [[ $signed_local == false ]]; then
   [[ -x $web/node_modules/.bin/next && -x $web/node_modules/.bin/playwright ]] || die 'run npm ci in apps/web first.'
   for file in .env .env.local .env.development .env.development.local; do
     [[ ! -e $web/$file && ! -L $web/$file ]] || die "move apps/web/$file aside; this test must not load local application settings."
@@ -59,11 +62,11 @@ version = re.fullmatch(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:\+[0-9A-Za-z]+(?:[.\-]
 sys.exit(0 if version and tuple(map(int, version.groups())) >= (28, 0, 0) else 1)
 PY_STATUS_ENGINE
   then
-    die 'verified applicant status needs Docker Engine server v28.0.0 or newer (stable).'
+    die "$mode needs Docker Engine server v28.0.0 or newer (stable)."
   fi
   # Compose's opt-in !override tag must replace, not merge, host bindings.
   compose_version=$(docker compose version --short) || die 'could not read the Docker Compose version.'
-  python3 - "$compose_version" <<'PY_STATUS_COMPOSE' || die 'verified applicant status needs Docker Compose v2.24.4 or newer (stable).'
+  python3 - "$compose_version" <<'PY_STATUS_COMPOSE' || die "$mode needs Docker Compose v2.24.4 or newer (stable)."
 import re, sys
 version = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:[-+]desktop(?:[.\d]+)?)?", sys.argv[1])
 sys.exit(0 if version and tuple(map(int, version.groups())) >= (2, 24, 4) else 1)
@@ -71,8 +74,31 @@ PY_STATUS_COMPOSE
   for path in /tmp "$repo"; do
     available=$(df -Pk -- "$path" | awk 'END {print $4}')
     [[ $available =~ ^[0-9]+$ && $available -ge 2097152 ]] ||
-      die 'verified applicant status needs at least 2 GiB free on the checkout and temporary filesystems.'
+      die "$mode needs at least 2 GiB free on the checkout and temporary filesystems."
   done
+fi
+
+if [[ $mode == admission-lifecycle ]]; then
+  ((EUID != 0)) || die 'admission lifecycle requires a non-root local user.'
+  node_bin=$(type -P node) || die 'install Node.js 24.22.3.'
+  [[ $node_bin = /* ]] || die 'use an absolute trusted Node.js 24.22.3 binary in PATH.'
+  if ! lifecycle_node_version=$(timeout -k 2s 10s env -i PATH=/usr/bin:/bin "$node_bin" --version); then
+    die 'could not verify the admission lifecycle Node runtime.'
+  fi
+  [[ $lifecycle_node_version == v24.22.3 ]] || die 'admission lifecycle requires Node.js 24.22.3.'
+  if ! python3 -I - <<'PY_ADMISSION_DAY'
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+import sys
+today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+sys.exit(0 if date(2026, 11, 20) <= today <= date(2027, 9, 25) else 1)
+PY_ADMISSION_DAY
+  then
+    die 'admission lifecycle exact fixtures require school-local 2026-11-20 through 2027-09-25.'
+  fi
+  if ! sha256sum -c --status scripts/lib/live-admission-lifecycle.sha256; then
+    die 'exact V101–V103 signed fixture or helper changed.'
+  fi
 fi
 
 check_ports() {
@@ -101,20 +127,24 @@ if [[ $mode == verified-applicant-status ]]; then
   api_port=18080
   kc_port=18081
   check_ports "$pg_port" "$api_port" "$kc_port"
+elif [[ $mode == admission-lifecycle ]]; then
+  # Frozen Node specs/helpers require the original 8080/8081 pair.
+  pg_port=15432
+  check_ports "$pg_port" "$api_port" "$kc_port"
 else
   check_ports 3000 5432 8080 8081
 fi
 issuer="http://localhost:$kc_port/realms/eduverse"
 probe_host=localhost
 probe_curl=(curl)
-if [[ $mode == verified-applicant-status ]]; then
+if [[ $signed_local == true ]]; then
   probe_host=127.0.0.1
   # First argument suppresses curlrc settings (proxy, credentials, redirects).
   probe_curl+=(--disable)
 fi
 
 project="eduverse-live-$(openssl rand -hex 12)"
-if [[ $mode == verified-applicant-status ]]; then
+if [[ $signed_local == true ]]; then
   tmp=$(mktemp -d /tmp/edu-auth-check.XXXXXX)
 else
   tmp=$(mktemp -d)
@@ -182,18 +212,18 @@ for key in EDU_MIGRATION_PASSWORD EDU_DB_PASSWORD KEYCLOAK_BOOTSTRAP_ADMIN_PASSW
   printf -v "$key" '%s' "$(openssl rand -hex 32)"
   printf '%s=%s\n' "$key" "${!key}" >> "$tmp/compose.env"
 done
-if [[ $mode == verified-applicant-status ]]; then
-  cat >"$tmp/compose.override.yaml" <<'YAML'
+if [[ $signed_local == true ]]; then
+  cat >"$tmp/compose.override.yaml" <<YAML
 services:
   postgres:
-    ports: !override ["127.0.0.1:15432:5432"]
+    ports: !override ["127.0.0.1:$pg_port:5432"]
     logging:
       driver: local
       options: {max-size: "10m", max-file: "1"}
   keycloak:
-    ports: !override ["127.0.0.1:18081:8080"]
+    ports: !override ["127.0.0.1:$kc_port:8080"]
     environment:
-      KC_HOSTNAME: http://localhost:18081
+      KC_HOSTNAME: http://localhost:$kc_port
     logging:
       driver: local
       options: {max-size: "10m", max-file: "1"}
@@ -216,14 +246,14 @@ unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NODE_USE
 export NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1
 session_key=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')
 
-if [[ $mode == verified-applicant-status ]]; then
+if [[ $signed_local == true ]]; then
   # Inspect the actual Compose merge without emitting the resolved environment
   # configuration (it contains this run's temporary credentials).
   if ! timeout -k 5s 20s "${compose[@]}" config --format json \
     >"$tmp/status-compose-resolved.json" 2>"$tmp/status-compose-config.log"; then
-    die 'could not resolve the private verified-status Compose configuration.'
+    die 'could not resolve the isolated signed Compose configuration.'
   fi
-  if ! python3 - "$tmp/status-compose-resolved.json" 2>/dev/null <<'PY_STATUS_PORTS'
+  if ! python3 - "$tmp/status-compose-resolved.json" "$mode" 2>/dev/null <<'PY_STATUS_PORTS'
 import json, sys
 from pathlib import Path
 try:
@@ -231,7 +261,8 @@ try:
     services = config["services"]
     if set(services) != {"postgres", "keycloak"}:
         sys.exit(1)
-    for name, published, target in (("postgres", 15432, 5432), ("keycloak", 18081, 8080)):
+    keycloak_port = {"verified-applicant-status": 18081, "admission-lifecycle": 8081}[sys.argv[2]]
+    for name, published, target in (("postgres", 15432, 5432), ("keycloak", keycloak_port, 8080)):
         item = services[name]
         ports = item["ports"]
         if ("network_mode" in item or len(ports) != 1 or ports[0].get("host_ip") != "127.0.0.1"
@@ -264,8 +295,8 @@ ready() {
 ready Keycloak "http://$probe_host:$kc_port/realms/eduverse/.well-known/openid-configuration" '' 180
 
 fixture_args=()
-if [[ $mode == verified-applicant-status ]]; then
-  fixture_args+=(--verified-applicant-status)
+if [[ $signed_local == true ]]; then
+  fixture_args+=("--$mode")
 fi
 if ! identities=$(export KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD EDUVERSE_SMOKE_PASSWORD EDUVERSE_SMOKE_INVITE_PASSWORD \
   EDUVERSE_SMOKE_OPERATOR_PASSWORD EDUVERSE_SMOKE_OWNER_PASSWORD TMPDIR="$tmp"
@@ -289,8 +320,9 @@ check_ports "$api_port"
 api_pid=$!
 pids+=("$api_pid")
 ready API "http://$probe_host:$api_port/actuator/health" "$api_pid"
+seed_timeout=45s
 seed() {
-  timeout -k 5s 45s "${compose[@]}" exec -T postgres \
+  timeout -k 5s "$seed_timeout" "${compose[@]}" exec -T postgres \
     sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -X -qAt --host 127.0.0.1 --username edu_migrate --dbname eduverse -v ON_ERROR_STOP=1 "$@"' sh \
     -v "registrar_subject=$registrar" "$@"
 }
@@ -299,6 +331,14 @@ if [[ $mode == canonical ]]; then
   { seed < infra/postgres/demo-academic-access.sql &&
     seed -v "willow_subject=$willow_registrar" < infra/postgres/live-auth-matrix.sql; } \
     >>"$tmp/seed.log" 2>&1 || die 'could not load the synthetic academic and JWT fixtures.'
+fi
+if [[ $mode == admission-lifecycle ]]; then
+  ready 'Public school fixture' "http://$probe_host:$api_port/api/v1/public/schools/cedar-school" "$api_pid"
+  # This helper only orchestrates exact checked-in phases; startup, seed,
+  # non-owner API privileges, and cleanup stay in this common launcher.
+  source scripts/lib/live-admission-lifecycle.sh
+  run_admission_lifecycle
+  exit 0
 fi
 if [[ $mode == verified-applicant-status ]]; then
   printf 'Preparing the private verified-status fixture.\n'

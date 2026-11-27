@@ -14,8 +14,9 @@ from pathlib import Path
 # The optional mode selects the exact separate host-side loopback port only.
 # Neither mode accepts an arbitrary provider origin.
 verified_status = sys.argv[2:] == ["--verified-applicant-status"]
-if len(sys.argv) != (3 if verified_status else 2):
-    raise SystemExit("Expected a new local fixture path and optional verified-applicant-status mode.")
+admission_lifecycle = sys.argv[2:] == ["--admission-lifecycle"]
+if len(sys.argv) != (3 if verified_status or admission_lifecycle else 2):
+    raise SystemExit("Expected a local fixture path and optional known fixture mode.")
 root = "http://127.0.0.1:18081" if verified_status else "http://127.0.0.1:8081"
 realms = "/admin/realms/eduverse"
 
@@ -60,8 +61,8 @@ operator = create("synthetic-platform-operator", "platform@example.test", os.env
 create("synthetic-school-owner", "school-owner@example.test", os.environ["EDUVERSE_SMOKE_OWNER_PASSWORD"])
 role = request(realms + "/roles/eduverse-platform-admin", token=token)
 request(realms + "/users/" + operator + "/role-mappings/realm", [role], token)
-if verified_status:
-    # This lane uses only genuine, short-lived tokens from the disposable
+if verified_status or admission_lifecycle:
+    # These lanes use only genuine short-lived tokens from the disposable
     # realm's signing service. It does not install the browser matrix key.
     print(registrar, operator)
     raise SystemExit(0)
