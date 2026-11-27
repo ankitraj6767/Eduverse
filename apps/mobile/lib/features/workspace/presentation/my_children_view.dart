@@ -4,6 +4,7 @@ class _MyChildrenView extends StatefulWidget {
   const _MyChildrenView({
     required this.school,
     required this.runtime,
+    required this.chooseAnotherSchool,
     required this.openFees,
     required this.openHomework,
     required this.openExams,
@@ -12,6 +13,7 @@ class _MyChildrenView extends StatefulWidget {
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
+  final VoidCallback chooseAnotherSchool;
   final ValueChanged<FamilyAccess> openFees;
   final ValueChanged<FamilyAccess> openHomework;
   final ValueChanged<FamilyAccess> openExams;
@@ -35,13 +37,23 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
     _load(null, 1);
   }
 
-  @override
-  void dispose() {
+  void _clearScope() {
     _request?.cancel();
     _children = const [];
     _next = null;
     _familyAccess = null;
     _requestedAfter = null;
+    _error = null;
+  }
+
+  void _chooseAnotherSchool() {
+    _clearScope();
+    widget.chooseAnotherSchool();
+  }
+
+  @override
+  void dispose() {
+    _clearScope();
     super.dispose();
   }
 
@@ -96,7 +108,24 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Column(
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton.icon(
+            onPressed: _chooseAnotherSchool,
+            icon: const Icon(Icons.swap_horiz_rounded),
+            label: const Text('Choose another school'),
+          ),
+        ),
+      ),
+      Expanded(child: _content()),
+    ],
+  );
+
+  Widget _content() {
     if (_request != null) return const _Busy();
     final error = _error;
     if (error != null) {

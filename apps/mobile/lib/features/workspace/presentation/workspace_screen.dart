@@ -1176,10 +1176,32 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     final access = _familyFees;
     final invoice = _familyInvoice;
     if (access == null) {
+      final session = widget.runtime.session;
+      final account = session.generation;
+      final epoch = session.protectedReadEpoch;
       return _MyChildrenView(
         key: ValueKey(('children', school.id)),
         school: school,
         runtime: widget.runtime,
+        chooseAnotherSchool: () {
+          if (!mounted ||
+              !identical(_school, school) ||
+              _area != _WorkspaceArea.children ||
+              _familyFees != null ||
+              _familyHomework != null ||
+              _familyExams != null ||
+              session.phase != SessionPhase.signedIn ||
+              session.generation != account ||
+              session.protectedReadEpoch != epoch ||
+              session.protectedReadsSuspended) {
+            return;
+          }
+          setState(() {
+            _area = null;
+            _school = null;
+            _load();
+          });
+        },
         openFees: (family) => setState(() => _familyFees = family),
         openHomework: (family) => setState(() => _familyHomework = family),
         openExams: (family) => setState(() => _familyExams = family),

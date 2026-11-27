@@ -3,12 +3,13 @@ import 'dart:ui' show Size;
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/design_system/edu_theme.dart';
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show ListTile;
+import 'package:material_ui/material_ui.dart' show Color, ListTile, Theme;
 
 import 'workspace_directory_test.dart'
     show DirectoryAdapter, allowedSchool, failure, schoolId;
@@ -58,14 +59,20 @@ void main() {
     await session.signIn();
   }
 
-  Future<void> mount(WidgetTester tester, DirectoryAdapter adapter) async {
+  Future<void> mount(
+    WidgetTester tester,
+    DirectoryAdapter adapter, {
+    bool withAppearance = false,
+  }) async {
     dio.httpClientAdapter = adapter;
     await signIn();
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           workspaceProvider.overrideWithValue(
-            WorkspaceRuntime(session, directory),
+            withAppearance
+                ? WorkspaceRuntime.forSchoolWorkspace(dio, session)
+                : WorkspaceRuntime(session, directory),
           ),
         ],
         child: const EduverseApp(initialLocation: '/workspace'),
@@ -262,6 +269,102 @@ void main() {
         findsNothing,
       );
       expect(find.text('Linked child 50'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'direct switch cancels old child load, restores neutral picker, and waits for B selection',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      const appearanceA = '/api/v1/schools/$schoolId/workspace-appearance';
+      const appearanceB =
+          '/api/v1/schools/$anotherSchoolId/workspace-appearance';
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          membershipPath => (200, [activeMember, otherMember]),
+          appearanceA => (
+            200,
+            {'schoolId': schoolId, 'schemaVersion': 1, 'accent': '#A12741'},
+          ),
+          appearanceB => (
+            200,
+            {
+              'schoolId': anotherSchoolId,
+              'schemaVersion': 1,
+              'accent': '#155EE5',
+            },
+          ),
+          childrenPath => pending.future,
+          otherChildrenPath => (200, [child(2)]),
+          _ => (404, null),
+        },
+      );
+      await mount(tester, adapter, withAppearance: true);
+      final account = session.generation;
+      final epoch = session.protectedReadEpoch;
+      final neutral = Theme.of(
+        tester.element(find.text('Oak Grove')),
+      ).colorScheme;
+      await open(tester, 'Oak Grove');
+      await tester.pump(const Duration(milliseconds: 30));
+
+      final switchAction = find.text('Choose another school').hitTestable();
+      expect(switchAction, findsOneWidget);
+      expect(
+        Theme.of(tester.element(switchAction)).colorScheme,
+        EduTheme.build(
+          neutral.brightness,
+          brand: const Color(0xffa12741),
+        ).colorScheme,
+      );
+      final old = adapter.requests.singleWhere((r) => r.path == childrenPath);
+      await tester.tap(switchAction);
+      expect(old.cancelToken?.isCancelled, isTrue);
+      await tester.pumpAndSettle();
+      expect(find.text('Your schools'), findsOneWidget);
+      expect(find.text('Choose another school'), findsNothing);
+      expect(
+        Theme.of(tester.element(find.text('Oak Grove'))).colorScheme,
+        neutral,
+      );
+      expect(
+        adapter.requests.where((r) => r.path == membershipPath),
+        hasLength(2),
+      );
+      expect(
+        adapter.requests.where(
+          (r) => r.path == appearanceB || r.path == otherChildrenPath,
+        ),
+        isEmpty,
+      );
+
+      await open(tester, 'Cedar Creek');
+      await tester.pumpAndSettle();
+      final linkedB = find.text('Linked child 2');
+      expect(linkedB, findsOneWidget);
+      final brandB = EduTheme.build(
+        neutral.brightness,
+        brand: const Color(0xff155ee5),
+      ).colorScheme;
+      expect(Theme.of(tester.element(linkedB)).colorScheme, brandB);
+
+      // The adapter completes A even though its transport token was cancelled.
+      pending.complete((200, [child(1)]));
+      await tester.pumpAndSettle();
+      expect(find.text('Linked child 1'), findsNothing);
+      expect(Theme.of(tester.element(linkedB)).colorScheme, brandB);
+      expect(session.phase, SessionPhase.signedIn);
+      expect(session.generation, account);
+      expect(session.protectedReadEpoch, epoch);
+      expect(
+        adapter.requests.where((r) => r.path == childrenPath),
+        hasLength(1),
+      );
+      expect(
+        adapter.requests.where((r) => r.path == otherChildrenPath),
+        hasLength(1),
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
 
