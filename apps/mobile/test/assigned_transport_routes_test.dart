@@ -1,0 +1,498 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable, Size;
+
+import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _base = '/api/v1/schools/$schoolId/transport';
+const _caps = '$_base/route-capabilities';
+const _routes = '$_base/routes';
+final _exact = '$_routes/${_id(1)}';
+const _zone = 'Asia/Kathmandu';
+const _entry = 'Assigned transport routes';
+const _permission = 'transport.routes.assigned';
+const _manage = 'transport.routes.manage';
+const _read = 'transport.routes.read';
+const _scheduledStop = 'Synthetic North stop';
+String _id(int n) => 'fca98bf2-815e-4a6a-a5b7-${n.toString().padLeft(12, '0')}';
+
+Map<String, Object?> _member([List<String> grants = const [_permission]]) => {
+  ...activeMember,
+  'permissions': grants,
+};
+
+Map<String, Object?> _route(int n, {String state = 'PUBLISHED'}) => {
+  'id': _id(n),
+  'code': 'RUN_$n',
+  'label': 'Synthetic route $n',
+  'state': state,
+  'revision': 3,
+};
+
+Map<String, Object?> _stop(
+  int pos, {
+  int? id,
+  String? pickup = '08:20',
+  String? drop = '15:30',
+}) => {
+  'id': _id(id ?? (80 + pos)),
+  'position': pos,
+  'label': pos == 1 ? _scheduledStop : 'Synthetic stop $pos',
+  'pickup': pickup,
+  'dropOff': drop,
+};
+
+Map<String, Object?> _detail({
+  Map<String, Object?>? route,
+  List<Object?>? stops,
+}) => {
+  'route': route ?? _route(1),
+  'stops': stops ?? [_stop(1, drop: null), _stop(2, pickup: null)],
+};
+
+Map<String, Object?> _capability({
+  bool read = true,
+  bool manage = false,
+  String zone = _zone,
+}) => {'canRead': read, 'canManage': manage, 'timezone': zone};
+
+(int, Object?) _ordinary(RequestOptions r) {
+  if (r.path == membershipPath) return (200, [_member()]);
+  if (r.queryParameters['assignedOnly'] != 'true') return (404, null);
+  return switch (r.path) {
+    _caps => (200, _capability()),
+    _routes => (200, [_route(1)]),
+    _ when r.path == _exact => (200, _detail()),
+    _ => (404, null),
+  };
+}
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(_member());
+  final forbidden = failure(DirectoryFailureKind.forbidden);
+  final invalid = failure(DirectoryFailureKind.invalidResponse);
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> start(DirectoryAdapter adapter) async {
+    dio.httpClientAdapter = adapter;
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<AssignedTransportRoutesPage> page() =>
+      directory.assignedTransportRoutes(school, cancel: CancelToken());
+
+  Future<void> tap(
+    WidgetTester tester,
+    String label, {
+    bool settle = true,
+  }) async {
+    final target = find.text(label).hitTestable();
+    await tester.scrollUntilVisible(
+      target,
+      140,
+      maxScrolls: 100,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(target);
+    if (settle) await tester.pumpAndSettle();
+  }
+
+  Future<void> open(
+    WidgetTester tester,
+    DirectoryAdapter adapter, {
+    bool choose = true,
+  }) async {
+    await start(adapter);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    if (choose) await tap(tester, _entry);
+  }
+
+  test(
+    'strict assignedOnly on all three transport paths, including transient broad server grant',
+    () async {
+      var transientBroad = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _routes || r.path == _exact) {
+          transientBroad = true;
+          // This models why client-side membership snapshots alone are not
+          // proof: only the strict wire flag keeps the broad branch closed.
+          if (r.queryParameters['assignedOnly'] != 'true') {
+            return r.path == _routes
+                ? (200, [_route(1), _route(2)])
+                : (
+                    200,
+                    _detail(
+                      stops: [
+                        {..._stop(1), 'label': 'Unscoped stop'},
+                      ],
+                    ),
+                  );
+          }
+        }
+        if (r.path == membershipPath) transientBroad = false;
+        return _ordinary(r);
+      });
+      await start(adapter);
+      final selected = (await page()).routes.single;
+      expect(selected.label, 'Synthetic route 1');
+      final detail = await directory.assignedTransportRouteDetail(
+        school,
+        selected,
+        cancel: CancelToken(),
+      );
+      expect(detail.timezone, _zone);
+      expect(detail.stops.first.label, _scheduledStop);
+      expect(detail.stops.first.pickup, '08:20');
+      expect(detail.stops.first.dropOff, isNull);
+      expect(detail.stops.last.pickup, isNull);
+      expect(transientBroad, isFalse); // never seen by membership reproof
+      expect(adapter.requests.map((r) => r.path), [
+        membershipPath,
+        _caps,
+        _routes,
+        membershipPath,
+        _caps,
+        membershipPath,
+        _caps,
+        _exact,
+        membershipPath,
+        _caps,
+      ]);
+      for (final request in adapter.requests.where(
+        (r) => r.path.startsWith(_base),
+      )) {
+        expect(request.method, 'GET');
+        expect(request.queryParameters['assignedOnly'], 'true');
+        expect(request.data, isNull);
+        expect(request.followRedirects, isFalse);
+        expect(request.headers['Cache-Control'], 'no-store');
+      }
+      expect(adapter.requests[2].queryParameters, {
+        'assignedOnly': 'true',
+        'limit': 24,
+      });
+    },
+  );
+
+  test(
+    'no published list or detail before current assigned-only permission and strict capability',
+    () async {
+      var enabled = false;
+      var grants = [_permission];
+      var caps = _capability();
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == membershipPath) return (200, [_member(grants)]);
+        if (r.path == _caps) return enabled ? (200, caps) : (403, null);
+        return _ordinary(r);
+      });
+      await start(adapter);
+      for (final permissions in [
+        <String>[],
+        [_read],
+        [_manage],
+        [_permission, _read],
+        [_permission, _manage],
+      ]) {
+        await expectLater(
+          directory.assignedTransportRoutes(
+            SchoolMembership.fromJson(_member(permissions)),
+            cancel: CancelToken(),
+          ),
+          forbidden,
+        );
+      }
+      expect(adapter.requests, isEmpty);
+      await expectLater(page(), forbidden);
+      expect(adapter.requests.map((r) => r.path), [membershipPath, _caps]);
+      enabled = true;
+      final selection = (await page()).routes.single;
+      for (final type in [
+        _capability(read: false),
+        _capability(manage: true),
+      ]) {
+        caps = type;
+        await expectLater(
+          directory.assignedTransportRouteDetail(
+            school,
+            selection,
+            cancel: CancelToken(),
+          ),
+          forbidden,
+        );
+      }
+      caps = _capability();
+      grants = [_permission, _read];
+      await expectLater(
+        directory.assignedTransportRouteDetail(
+          school,
+          selection,
+          cancel: CancelToken(),
+        ),
+        forbidden,
+      );
+      expect(adapter.requests.where((r) => r.path == _exact), isEmpty);
+      expect(adapter.requests.where((r) => r.path == _routes), hasLength(1));
+    },
+  );
+
+  test(
+    'cursor and handle cannot cross directory, school or lock epoch',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _routes
+            ? (
+                200,
+                r.queryParameters.containsKey('after')
+                    ? [_route(25)]
+                    : List.generate(24, (i) => _route(i + 1)),
+              )
+            : _ordinary(r),
+      );
+      await start(adapter);
+      final first = await page();
+      final other = SchoolMembership.fromJson({
+        ...otherMember,
+        'permissions': [_permission],
+      });
+      await expectLater(
+        directory.assignedTransportRoutes(
+          other,
+          after: first.next,
+          cancel: CancelToken(),
+        ),
+        forbidden,
+      );
+      await expectLater(
+        directory.assignedTransportRouteDetail(
+          other,
+          first.routes.first,
+          cancel: CancelToken(),
+        ),
+        forbidden,
+      );
+      await expectLater(
+        SchoolDirectory(dio, session).assignedTransportRouteDetail(
+          school,
+          first.routes.first,
+          cancel: CancelToken(),
+        ),
+        forbidden,
+      );
+      final next = await directory.assignedTransportRoutes(
+        school,
+        after: first.next,
+        cancel: CancelToken(),
+      );
+      expect(next.routes.single.code, 'RUN_25');
+      expect(
+        adapter.requests.where((r) => r.path == _routes).last.queryParameters,
+        {'assignedOnly': 'true', 'limit': 24, 'after': _id(24)},
+      );
+      final epoch = session.suspendProtectedReads();
+      await session.resumeProtectedReads(epoch, revalidate: true);
+      await expectLater(
+        directory.assignedTransportRouteDetail(
+          school,
+          first.routes.first,
+          cancel: CancelToken(),
+        ),
+        forbidden,
+      );
+      await expectLater(
+        directory.assignedTransportRoutes(
+          school,
+          after: first.next,
+          cancel: CancelToken(),
+        ),
+        forbidden,
+      );
+      expect(adapter.requests.where((r) => r.path == _routes), hasLength(2));
+      expect(adapter.requests.where((r) => r.path == _exact), isEmpty);
+    },
+  );
+
+  test(
+    'strict projection and post-proof rejects malformed, denied, or changed schedule metadata',
+    () async {
+      Object rows = [_route(1)];
+      Object exact = _detail();
+      var allowed = true;
+      var timezone = _zone;
+      var after = false;
+      var sawExact = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _routes => (200, rows),
+          _caps when sawExact && !allowed => (403, null),
+          _caps => (
+            200,
+            _capability(zone: sawExact && after ? timezone : _zone),
+          ),
+          _ when r.path == _exact => (() {
+            sawExact = true;
+            return (200, exact);
+          })(),
+          _ => _ordinary(r),
+        },
+      );
+      await start(adapter);
+      for (final wrong in [
+        [_route(1, state: 'DRAFT')],
+        [_route(1, state: 'ARCHIVED')],
+        [_route(2), _route(1)],
+        [_route(1), _route(1)],
+        [
+          {..._route(1), 'driverName': 'Hidden'},
+        ],
+        [
+          {..._route(1), 'code': 'lower'},
+        ],
+        List.generate(25, (i) => _route(i + 1)),
+      ]) {
+        rows = wrong;
+        await expectLater(page(), invalid);
+      }
+      rows = [_route(1)];
+      final selected = (await page()).routes.single;
+      Future<AssignedTransportRouteDetail> readDetail() =>
+          directory.assignedTransportRouteDetail(
+            school,
+            selected,
+            cancel: CancelToken(),
+          );
+      for (final wrong in [
+        _detail(route: _route(2)),
+        _detail(route: {..._route(1), 'revision': 4}),
+      ]) {
+        exact = wrong;
+        await expectLater(readDetail(), forbidden);
+      }
+      for (final wrong in [
+        _detail(stops: [_stop(2)]),
+        _detail(stops: [_stop(1, id: 4), _stop(2, id: 4)]),
+        _detail(stops: [_stop(1, pickup: '24:00')]),
+        _detail(stops: [_stop(1, pickup: null, drop: null)]),
+        _detail(
+          stops: [
+            {..._stop(1), 'rider': 'Hidden'},
+          ],
+        ),
+        _detail(stops: List.generate(81, (i) => _stop(i + 1))),
+      ]) {
+        exact = wrong;
+        await expectLater(readDetail(), invalid);
+      }
+      exact = _detail();
+      sawExact = false;
+      allowed = false;
+      await expectLater(readDetail(), forbidden);
+      sawExact = false;
+      allowed = true;
+      after = true;
+      timezone = 'Asia/Kolkata';
+      await expectLater(readDetail(), forbidden);
+    },
+  );
+
+  testWidgets(
+    'dedicated read-only staff surface at large text leaves member transport separate',
+    (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.45;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.binding.setSurfaceSize(const Size(365, 705));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final adapter = DirectoryAdapter(_ordinary);
+      await open(tester, adapter);
+      expect(find.textContaining('not live tracking'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path == _exact), isEmpty);
+      await tap(tester, 'Synthetic route 1');
+      expect(find.text('Scheduled school wall time: $_zone'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.textContaining(_scheduledStop).hitTestable(),
+        90,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Scheduled pickup: 08:20'), findsOneWidget);
+      expect(find.textContaining(_id(81)), findsNothing);
+      expect(find.text('Edit route'), findsNothing);
+      expect(
+        adapter.requests.where((r) => r.path.contains('/my-transport')),
+        isEmpty,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'capability denial cannot probe any route and late exact detail cancels on lock',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      var block = true;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _caps && block) return (403, null);
+        if (r.path == _exact) return pending.future;
+        return _ordinary(r);
+      });
+      await open(tester, adapter);
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(
+        adapter.requests.where((r) => r.path == _routes || r.path == _exact),
+        isEmpty,
+      );
+      block = false;
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      await tap(tester, _entry);
+      await tap(tester, 'Synthetic route 1', settle: false);
+      for (var i = 0; i < 25 && adapter.requests.last.path != _exact; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final old = adapter.requests.last;
+      expect(old.path, _exact);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(old.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, _detail()));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(_scheduledStop), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _exact), hasLength(1));
+    },
+  );
+}

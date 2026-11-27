@@ -42,6 +42,7 @@ part 'member_library_reservation_action_view.dart';
 part 'member_library_reservations_view.dart';
 part 'member_library_view.dart';
 part 'member_transport_view.dart';
+part 'assigned_transport_routes_view.dart';
 part 'member_transport_trips_view.dart';
 part 'my_children_view.dart';
 part 'paged_students.dart';
@@ -90,6 +91,7 @@ enum _WorkspaceArea {
   library,
   learning,
   transport,
+  assignedTransportRoutes,
   notices,
   hostel,
   conferences,
@@ -242,6 +244,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _staffSurveys = GlobalKey<_StaffSurveysViewState>();
   final _staffTime = GlobalKey<_OwnStaffTimeScreenState>();
   final _staffFollowups = GlobalKey<_OwnStaffFollowupsViewState>();
+  final _assignedTransportRoutes =
+      GlobalKey<_AssignedTransportRoutesViewState>();
   final _operationalChecklists = GlobalKey<_OperationalChecklistsViewState>();
   final _studentRecognition = GlobalKey<_StudentRecognitionViewState>();
   final _canteen = GlobalKey<_MemberCanteenViewState>();
@@ -325,6 +329,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_conferences.currentState?._back() ?? false) {
         return;
       } else if (_operationalChecklists.currentState?._back() ?? false) {
+        return;
+      } else if (_assignedTransportRoutes.currentState?._back() ?? false) {
         return;
       } else if (_staffFollowups.currentState?._back() ?? false) {
         return;
@@ -571,6 +577,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.library => _libraryPage(school),
                 _WorkspaceArea.learning => _learningPage(school),
                 _WorkspaceArea.transport => _transportPage(school),
+                _WorkspaceArea.assignedTransportRoutes =>
+                  _AssignedTransportRoutesView(
+                    key: _assignedTransportRoutes,
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
                 _WorkspaceArea.notices => _noticesPage(school),
                 _WorkspaceArea.hostel => _hostelPage(school),
                 _WorkspaceArea.certificates => _certificatesPage(school),
@@ -732,6 +744,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   notices: () => setState(() => _area = _WorkspaceArea.notices),
                   transport: () =>
                       setState(() => _area = _WorkspaceArea.transport),
+                  assignedTransportRoutes: () => setState(
+                    () => _area = _WorkspaceArea.assignedTransportRoutes,
+                  ),
                   learning: () =>
                       setState(() => _area = _WorkspaceArea.learning),
                   calendar: () =>

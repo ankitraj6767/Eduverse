@@ -802,3 +802,14 @@ original behavior. Repeated or malformed flags are rejected. The
 canonical suite passed all 190 PostgreSQL and PDF tests, including a
 real wait where assigned authority was revoked while broader access
 remained. This is read-only and does not add campus or medical scope.
+
+## Assigned transport supervisor workspace in Flutter
+
+The read-only staff view uses the explicit assigned-only mode for
+capabilities, pagination, and a selected published route. It keeps that
+scope across account, school and lock changes and never falls back to a
+broader or member view. Only route labels and the ordered school-local
+stop schedule are displayed. The exact canonical mobile snapshot passed
+598 tests, plus fatal analysis and formatting. This is not physical
+device or production sign-in evidence and does not implement campus
+boundaries, live tracking, staffing or medical access.

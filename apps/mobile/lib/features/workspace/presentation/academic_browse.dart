@@ -19,6 +19,7 @@ class _SchoolTools extends StatelessWidget {
     required this.library,
     required this.learning,
     required this.transport,
+    required this.assignedTransportRoutes,
     required this.notices,
     required this.hostel,
     required this.conferences,
@@ -58,6 +59,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback library;
   final VoidCallback learning;
   final VoidCallback transport;
+  final VoidCallback assignedTransportRoutes;
   final VoidCallback notices;
   final VoidCallback hostel;
   final VoidCallback conferences;
@@ -376,6 +378,15 @@ class _SchoolTools extends StatelessWidget {
           description: 'Read your own follow-ups and recorded states.',
           allowed: true,
           open: staffFollowups,
+        ),
+      if (school.canReadAssignedTransportRoutes)
+        _tool(
+          icon: Icons.route_outlined,
+          label: 'Assigned transport routes',
+          description:
+              'Read only the published route plans assigned to your account.',
+          allowed: true,
+          open: assignedTransportRoutes,
         ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);
