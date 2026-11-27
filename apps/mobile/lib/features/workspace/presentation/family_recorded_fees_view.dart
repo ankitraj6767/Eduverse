@@ -53,9 +53,13 @@ class _FamilyRecordedFeesView extends StatelessWidget {
                 children: [
                   Text('Invoice total: ${data.formattedInvoiceTotal}'),
                   Text('Recorded payments: ${data.formattedRecordedTotal}'),
-                  Text('Remaining balance: ${data.formattedRemaining}'),
+                  Text('Remaining on this invoice: ${data.formattedRemaining}'),
                   const Text(
-                    'This balance uses offline payments recorded by the school. Reversed entries are not counted.',
+                    'This can include future installments. It is not the amount due today. '
+                    'Check the due dates on the issued invoice.',
+                  ),
+                  const Text(
+                    'Only offline payments recorded by the school count. Reversed entries are excluded.',
                   ),
                 ],
               ),

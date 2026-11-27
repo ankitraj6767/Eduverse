@@ -361,13 +361,13 @@ void main() {
       expect(adapter.requests.where((r) => r.path == _ledger), isEmpty);
       await tapList(tester, 'View recorded receipts');
       expect(find.text('Recorded fee receipts'), findsOneWidget);
-      expect(find.text('Remaining balance: KWD 0.002'), findsOneWidget);
-      expect(find.textContaining('February 29, 2028'), findsWidgets);
+      expect(find.text('Remaining on this invoice: KWD 0.002'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.text('Status: Reversed').hitTestable(),
         120,
       );
       expect(find.text('Amount: KWD 0.001'), findsOneWidget);
+      expect(find.textContaining('February 29, 2028'), findsWidgets);
       expect(find.text('Never render reason'), findsNothing);
       expect(find.text(_receipt(1)['id']! as String), findsNothing);
       expect(find.text('Pay now'), findsNothing);
@@ -380,6 +380,59 @@ void main() {
   );
 
   testWidgets(
+    'invoice remainder may include a future installment and is not due today',
+    (tester) async {
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _detail) {
+          return (
+            200,
+            {
+              'invoice': _invoice(_firstId, 1),
+              'lines': [
+                {
+                  'label': 'First term',
+                  'amountMinor': 9999,
+                  'dueOn': '2028-02-29',
+                },
+                {
+                  'label': 'Future term',
+                  'amountMinor': 2,
+                  'dueOn': '2028-10-01',
+                },
+              ],
+            },
+          );
+        }
+        return _standard(r);
+      });
+      await openInvoice(tester, adapter);
+      final before = adapter.requests.length;
+      await tapList(tester, 'View recorded receipts');
+      expect(find.text('Remaining on this invoice: KWD 0.002'), findsOneWidget);
+      expect(
+        find.textContaining('This can include future installments.'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('It is not the amount due today.'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Check the due dates on the issued invoice.'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Reversed entries are excluded.'),
+        findsOneWidget,
+      );
+      expect(adapter.requests.skip(before).map((r) => (r.method, r.path)), [
+        ('GET', _detail),
+        ('GET', _ledger),
+      ]);
+    },
+  );
+
+  testWidgets(
     'denial clears previously visible amounts instead of showing an empty ledger',
     (tester) async {
       var revoked = false;
@@ -388,11 +441,11 @@ void main() {
       );
       await openInvoice(tester, adapter);
       await tapList(tester, 'View recorded receipts');
-      expect(find.text('Remaining balance: KWD 0.002'), findsOneWidget);
+      expect(find.text('Remaining on this invoice: KWD 0.002'), findsOneWidget);
       revoked = true;
       await tapList(tester, 'Refresh receipts');
       expect(find.text('Access no longer available'), findsOneWidget);
-      expect(find.text('Remaining balance: KWD 0.002'), findsNothing);
+      expect(find.text('Remaining on this invoice: KWD 0.002'), findsNothing);
       expect(find.textContaining('No offline payments'), findsNothing);
       expect(adapter.requests.where((r) => r.path == _ledger), hasLength(1));
     },
@@ -421,7 +474,7 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
       expect(find.text('Recorded fee receipts'), findsNothing);
-      expect(find.text('Remaining balance: KWD 0.002'), findsNothing);
+      expect(find.text('Remaining on this invoice: KWD 0.002'), findsNothing);
       expect(adapter.requests.where((r) => r.path == _ledger), hasLength(1));
     },
   );

@@ -39,8 +39,9 @@ export default async function FamilyReceiptsPage({ params, searchParams }: {
       <dl className={styles.totals}>
         <div><dt>Invoice total</dt><dd>{amount(balance.invoiceMinor)}</dd></div>
         <div><dt>Recorded payments</dt><dd>{amount(balance.recordedMinor)}</dd></div>
-        <div><dt>Remaining balance</dt><dd>{amount(balance.remainingMinor)}</dd></div>
+        <div><dt>Remaining on this invoice</dt><dd>{amount(balance.remainingMinor)}</dd></div>
       </dl>
+      {balance.remainingMinor > 0 && <p className="hint">This may include installments that are not yet due. Check the dates on the issued invoice.</p>}
       <p className="hint">This page shows payments recorded by the school. It does not collect payments or issue refunds.</p>
     </section>
     <section className="panel" aria-labelledby="receipts">

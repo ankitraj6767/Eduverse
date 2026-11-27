@@ -28,7 +28,7 @@ export default async function StaffSubstitutionOccurrence({params,searchParams}:
     })):null,
   ]);
   const seen=records?.slice(0,SUBSTITUTION_PAGE),options=candidates?.slice(0,SUBSTITUTION_PAGE);
-  const lastRecord=seen?.at(-1),lastCandidate=options?.at(-1),base=staffSubstitutionPath(school.id,scope);
+  const lastRecord=seen?.at(-1),lastCandidate=options?.at(-1);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Manual timetable" title="Exact dated timetable occurrence">
     <p><a href={staffSubstitutionPath(school.id,{...scope,date:undefined})}>Change the manual period or date</a></p>
     <section className="panel" aria-labelledby="exact-period-heading">
@@ -43,7 +43,7 @@ export default async function StaffSubstitutionOccurrence({params,searchParams}:
         <p>Recorded school timezone: {row.timezone} · Revision {row.revision}</p>
       </li>)}</ul>:<p>No substitution records on this page.</p>}
       {(coverAfter||(lastRecord&&records.length>SUBSTITUTION_PAGE))&&<nav className="pagination" aria-label="Exact substitution records pages">
-        {coverAfter&&<a href={base}>First records page</a>}
+        {coverAfter&&<a href={staffSubstitutionPath(school.id,scope,undefined,{candidateAfter})}>First records page</a>}
         {lastRecord&&records.length>SUBSTITUTION_PAGE&&<a href={staffSubstitutionPath(school.id,scope,undefined,{coverAfter:lastRecord.id,candidateAfter})}>Next records page</a>}
       </nav>}
     </section>}
