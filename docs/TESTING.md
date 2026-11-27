@@ -54,3 +54,19 @@ For manual live browser acceptance, use only disposable Keycloak and PostgreSQL 
 The optional platform live test uses disposable users `synthetic-platform-operator` and `synthetic-school-owner`. Assign the operator the local realm role `eduverse-platform-admin` and explicitly allowlist that exact synthetic identity on the API. Configure the test owner with verified `school-owner@example.test`, set `EDUVERSE_SMOKE_OPERATOR_PASSWORD` and `EDUVERSE_SMOKE_OWNER_PASSWORD` only in the test environment, and run the same live suite. The test verifies private creation, no operator membership, prior code invalidation, school owner access, and rotation refusal after claim.
 
 The synthetic fixture also publishes one application form. A live browser test signs in with `synthetic-new-member`, submits one verified application, checks its private receipt after reload, and confirms that an applicant has no school workspace membership merely by applying.
+
+## Exact campus grants: two-phase signed acceptance
+
+The [signed test](../apps/web/qa-campus-access-live/review-epoch.test.mjs)
+passed once before and once after the [owner-only synthetic membership
+rotation](../infra/postgres/live-campus-access-epoch.sql), with five
+verified synthetic Keycloak accounts and native PostgreSQL 17.12
+after 92 migrations. The tested API archive SHA-256 was
+`3e501578527c240ddeb53d5807d438afa2e1a13567cdd0d1ffb32ef9614078ea`.
+
+The final SQL audit matched seven expected events: four module changes,
+two grants and one revocation. The committed old grant stayed inert,
+the never-submitted old review did not create a grant, the fresh grant
+ended revoked, and unrelated records stayed unchanged. This disposable
+native run does not verify Docker Compose, physical devices or production
+deployment.
