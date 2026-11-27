@@ -139,6 +139,22 @@ const fixtureHelpdeskPermissions=id=>[
   ...([fixtureHelpdeskFull,fixtureHelpdeskManage,fixtureHelpdeskOff].includes(id)?['helpdesk.queue.manage']:[]),
   ...([fixtureHelpdeskConfig,fixtureHelpdeskOff].includes(id)?['helpdesk.categories.manage']:[]),
 ];
+const fixtureStaffMessageTicket='c31fec96-f7d4-4b52-9379-6d5a11e5ff2f';
+const fixtureStaffMessageDecline='10877dc0-3c12-4a33-a963-ba09a8f2da19';
+const fixtureStaffMessageScopes=[fixtureHelpdeskFull,fixtureHelpdeskRead,fixtureHelpdeskManage];
+const fixtureStaffMessageEvents=[],fixtureStaffMessageNotes=new Map(),fixtureStaffMessageOps=new Map();
+let fixtureStaffMessageMode='normal';
+for(const tenant of fixtureStaffMessageScopes){
+  const rows=fixtureHelpdeskRows.get(tenant),source=rows.get(fixtureHelpdeskTicket);
+  for(const ticket of [fixtureStaffMessageTicket,fixtureStaffMessageDecline]){
+    rows.set(ticket,{...source,id:ticket,title:'Fictional follow-up ticket',state:'IN_PROGRESS',assignedToMe:true,revision:1});
+    fixtureStaffMessageNotes.set(tenant+':'+ticket,Array.from({length:22},(_,i)=>({
+      id:'fb112800-4d68-49d3-8d2f-'+String(i+1).padStart(12,'0'),sequence:i+1,
+      authorKind:i%2?'SUPPORT':'MEMBER',body:i===0?'<em>Fictional original note.</em>':'Fictional follow-up note '+(i+1),
+      createdAt:'2026-11-27T10:00:00Z',
+    })));
+  }
+}
 let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
 const instructorSchool = '8554818c-eb0d-41af-8c34-e89ed704ac82';
@@ -649,6 +665,11 @@ const fixtureMemberCertificateRows = Array.from({ length: 25 }, (_, i) => ({
   schoolLabel: '<b>Fixture school</b>', academicYearLabel: '2026–27', classLabel: 'Fixture class', section: 'A',
   capturedOn: '2026-11-25', issuedOn: '2026-11-27', issuerSubject: 'fixture-certificate-actor-private',
 }));
+let memberHelpdeskNotesMode = null;
+const memberHelpdeskNotesCalls = [];
+let memberHelpdeskFixtureNotes = [];
+let memberHelpdeskNoteOperations = new Map();
+const memberHelpdeskFixtureNoteId = (sequence) => '58d86ce0-22b4-40e5-9b7c-' + String(sequence).padStart(12, '0');
 let memberHelpdeskMode = null;
 const memberHelpdeskCalls = [];
 const memberHelpdeskClock = '2026-11-27T08:00:00Z';
@@ -772,6 +793,13 @@ const requestHandler = async (request, response) => {
   if(path.pathname==='/health/staff-quiz-authoring')return json(200,fixtureQuizEvents);
   if(path.pathname==='/health/staff-certificates')return json(200,fixtureCertificateEvents);
   if(path.pathname==='/health/staff-helpdesk')return json(200,fixtureHelpdeskStaffCalls);
+  if(path.pathname==='/health/staff-helpdesk-messages'){
+    if(request.method==='POST'){
+      const {mode}=JSON.parse(await read(request));
+      if(['normal','lost','twice','closed'].includes(mode))fixtureStaffMessageMode=mode;
+    }
+    return json(200,fixtureStaffMessageEvents);
+  }
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
@@ -1207,6 +1235,53 @@ const requestHandler = async (request, response) => {
     response.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': file.length, 'Cache-Control': 'no-store' });
     response.end(file);
     return;
+  }
+  if (path.pathname === '/health/member-helpdesk-notes') {
+    if (request.method === 'GET') return json(200, memberHelpdeskNotesCalls);
+    if (request.method !== 'POST') return json(405, {});
+    const { mode, reset } = JSON.parse(await read(request));
+    if (![null, 'on', 'ambiguous', 'closing'].includes(mode)) return json(400, {});
+    memberHelpdeskNotesMode = mode;
+    if (reset) {
+      memberHelpdeskNotesCalls.length = 0;
+      memberHelpdeskNoteOperations = new Map();
+      memberHelpdeskFixtureNotes = Array.from({ length: 25 }, (_, i) => ({
+        id: memberHelpdeskFixtureNoteId(i + 1), sequence: i + 1, authorKind: i % 2 ? 'MEMBER' : 'SUPPORT',
+        body: 'Synthetic note ' + (i + 1) + '.', createdAt: memberHelpdeskClock, authorSubject: 'fixture-author-private',
+      }));
+    }
+    return json(200, { mode });
+  }
+  const fixtureMemberHelpdeskNotes = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-helpdesk\/tickets\/([0-9a-f-]+)\/messages$/);
+  if (fixtureMemberHelpdeskNotes && memberHelpdeskNotesMode !== null) {
+    const [, tenant, ticket] = fixtureMemberHelpdeskNotes;
+    if (tenant !== school || memberHelpdeskMode === 'off') return json(403, {});
+    if (request.headers.authorization !== 'Bearer ' + accessToken || ticket !== memberHelpdeskOriginal.id) return json(404, {});
+    const parent = memberHelpdeskRows.find(({ id }) => id === ticket);
+    if (!parent) return json(404, {});
+    if (request.method === 'GET') {
+      const after = Number(path.searchParams.get('after') || '0'), limit = Number(path.searchParams.get('limit') || '30');
+      memberHelpdeskNotesCalls.push({ action: 'read', after });
+      return json(200, memberHelpdeskFixtureNotes.filter(({ sequence }) => sequence > after).slice(0, limit));
+    }
+    if (request.method !== 'POST') return json(405, {});
+    const input = JSON.parse(await read(request));
+    memberHelpdeskNotesCalls.push({ action: 'append', input });
+    if (memberHelpdeskNotesMode === 'closing') {
+      Object.assign(parent, { state: 'CANCELLED', revision: parent.revision + 1, closedAt: memberHelpdeskClock });
+      memberHelpdeskNotesMode = 'on';
+    }
+    if (!['OPEN', 'IN_PROGRESS'].includes(parent.state)) return json(409, {});
+    if (!/^[0-9a-f-]{36}$/.test(input.operationId || '') || typeof input.body !== 'string') return json(400, {});
+    const prior = memberHelpdeskNoteOperations.get(input.operationId);
+    if (prior) return prior.body === input.body ? json(200, prior) : json(409, {});
+    const sequence = memberHelpdeskFixtureNotes.length + 1;
+    const note = { id: memberHelpdeskFixtureNoteId(sequence), sequence, authorKind: 'MEMBER',
+      body: input.body, createdAt: memberHelpdeskClock, authorSubject: 'fixture-author-private' };
+    memberHelpdeskFixtureNotes.push(note);
+    memberHelpdeskNoteOperations.set(input.operationId, note);
+    if (memberHelpdeskNotesMode === 'ambiguous') return json(503, {});
+    return json(201, note);
   }
   if (path.pathname === '/health/member-helpdesk') {
     if (request.method === 'GET') return json(200, memberHelpdeskCalls);
@@ -1908,6 +1983,33 @@ const requestHandler = async (request, response) => {
       admissions:full||limited?{cases:0}:null,
       libraryInventory:full?{publishedTitles:390,physicalCopies:500}:null,circulation:full?{openLoans:80,overdueToday:10}:null,
       transport:full?{publishedRoutes:2}:null,hostel:full?{activeBeds:50}:null});
+  }
+  const staffHelpdeskMessageAPI=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/helpdesk\/queue\/([0-9a-f-]+)\/messages$/);
+  if(staffHelpdeskMessageAPI&&fixtureStaffMessageScopes.includes(staffHelpdeskMessageAPI[1])){
+    const [,tenant,ticket]=staffHelpdeskMessageAPI,method=request.method;
+    fixtureStaffMessageEvents.push({tenant,ticket,method});
+    if(tenant===fixtureHelpdeskManage)return json(403,{});
+    const rows=fixtureStaffMessageNotes.get(tenant+':'+ticket),parent=fixtureHelpdeskRows.get(tenant).get(ticket);
+    if(!rows||!parent)return json(404,{});
+    response.setHeader('Cache-Control','no-store');
+    if(method==='GET'){
+      const after=Number(path.searchParams.get('after')??0),limit=Number(path.searchParams.get('limit')??30);
+      return json(200,rows.filter(row=>row.sequence>after).slice(0,limit));
+    }
+    if(tenant!==fixtureHelpdeskFull||!parent.assignedToMe)return json(403,{});
+    if(parent.state!=='IN_PROGRESS')return json(409,{});
+    if(method==='POST'){
+      const {operationId,body}=JSON.parse(await read(request));
+      Object.assign(fixtureStaffMessageEvents.at(-1),{operationId,body});
+      const key=tenant+':'+ticket+':'+operationId;
+      const prior=fixtureStaffMessageOps.get(key);
+      if(prior)return prior.body!==body?json(409,{}):fixtureStaffMessageMode==='twice'?json(503,{}):json(200,prior);
+      const note={id:crypto.randomUUID(),sequence:rows.length+1,authorKind:'SUPPORT',body,createdAt:'2026-11-27T10:10:00Z'};
+      rows.push(note);fixtureStaffMessageOps.set(key,note);
+      if(fixtureStaffMessageMode==='closed')Object.assign(parent,{state:'RESOLVED',revision:2,resolution:'Fictional closed while sending.',closedAt:'2026-11-27T10:10:00Z'});
+      return fixtureStaffMessageMode!=='normal'?json(503,{}):json(201,note);
+    }
+    return json(405,{});
   }
   const staffHelpdeskAPi=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/helpdesk\/(capabilities|categories|queue)(?:\/([0-9a-f-]+)(?:\/(claim|resolution))?)?$/);
   if(staffHelpdeskAPi&&fixtureHelpdeskStaffSchools.includes(staffHelpdeskAPi[1])){

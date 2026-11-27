@@ -48,6 +48,7 @@ Copy `.env.example` to `.env.local` and configure valid values. The Keycloak con
 - **Course quizzes** lets a verified student review every answer before one scored submission. A retry of the same ambiguous submission keeps the same operation and exact answers. Guardians may view only an exactly linked child’s published quiz score, never the paper or answers. No proctoring or external service is used.
 - **My certificates** lets verified students and guardians who explicitly choose an exactly linked child view school-issued, released bonafide certificate details. Where enabled, a PDF can be downloaded only after the certificate is opened privately and the user selects Download. There is no public lookup or sharing link.
 - **My helpdesk** lets active school members explicitly review and open private plain-text tickets in enabled categories, see only their own requests and staff responses, and review cancellation of open or in-progress tickets. No email, text, attachments, or emergency routing is sent.
+- **My helpdesk follow-ups** open only from the exact ticket. Members can read ordered private history after closure and explicitly confirm a plain-text note on open or in-progress tickets. Notes are immutable and do not send notifications.
 - **My school calendar** is read-only for active members and lists published school dates plus class-specific dates authorized by an exact assignment or linked placement. Choose an explicit school-local date range; attendance closures do not erase past records.
 - **My attendance** is read-only. A verified student or linked guardian selects an explicit school-local date range to see recorded marks, newest first. Unmarked days and private administrative reasons are omitted.
 - **Class homework** supports class-scoped reads and drafts for staff with homework permissions. Publishing or withdrawing a draft is separate and revision-checked. **My homework** shows published items for linked classes only. No notifications, file attachments or submissions.
@@ -88,3 +89,7 @@ The default-off certificate workspace starts at an exact student record. Staff s
 ### Private staff helpdesk
 
 The optional staff helpdesk separates queue reading, queue operations and category configuration. Authorized staff can open an exact filtered queue, self-claim an open revision and resolve only tickets assigned to their own account. A manage-only account may act on a known ticket UUID and revision without opening its text; it sees a status receipt only. Category updates are revision-checked and do not rewrite existing tickets. These workflows do not send messages outside Eduverse.
+
+### Staff follow-up notes
+
+Queue readers can open an exact ticket’s immutable notes, including after closure. The assigned staff account needs both queue permissions to add a note while a ticket is in progress. Posting requires an explicit reviewed note. If the result cannot be confirmed, the staff member can retry that exact reviewed operation once without duplicating it. No files, editing, identities, external delivery or notifications are provided.

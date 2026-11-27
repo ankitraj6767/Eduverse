@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { helpdeskNoteUrl } from '../../../../lib/member-helpdesk-note-contracts';
+import { sealHelpdeskNote } from '../../../../lib/member-helpdesk-note-ticket';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { key } from '../../../../lib/auth';
 import { memberHelpdeskAvailable, memberHelpdeskCategories, memberHelpdeskTicket, memberHelpdeskTickets } from '../../../../lib/member-helpdesk-api';
@@ -62,6 +64,9 @@ export default async function MyHelpdesk({ params, searchParams }: {
     ? await link({ kind: 'categories', after: pageCategories.at(-1)!.id }) : null;
   const nextTicket = view?.kind === 'tickets' && tickets.length > MEMBER_HELPDESK_PAGE
     ? await link({ kind: 'tickets', after: pageTickets.at(-1)!.id }) : null;
+  const historyUrl = view?.kind === 'detail' && item
+    ? helpdeskNoteUrl(school.id, await sealHelpdeskNote(key(), token, school.id, { kind: 'history', ticket: item.id }))
+    : null;
   const cancelUrl = view?.kind === 'detail' && item && canReviewHelpdeskCancellation(item)
     ? await link({ kind: 'cancel', ticket: item.id }) : null;
   const review = view?.kind === 'cancel' && item && canReviewHelpdeskCancellation(item)
@@ -103,6 +108,7 @@ export default async function MyHelpdesk({ params, searchParams }: {
       {item && <section className="panel" aria-labelledby="helpdesk-exact">
         <h2 id="helpdesk-exact">{view?.kind === 'cancel' ? 'Review ticket cancellation' : 'Ticket details'}</h2>
         <TicketText ticket={item} />
+        {historyUrl && <p><a className="button secondary" href={historyUrl}>View follow-up history</a></p>}
         {cancelUrl && <a className="button secondary" href={cancelUrl}>Review cancellation</a>}
         {detailUrl && <p><a href={detailUrl}>Back to current ticket</a></p>}
         {view?.kind === 'cancel' && (review ? <HelpdeskCancellationForm school={school.id} selection={review} />
