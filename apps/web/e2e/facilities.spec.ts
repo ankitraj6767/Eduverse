@@ -1,0 +1,114 @@
+import { expect as standardExpect, test, type Page } from '@playwright/test';
+
+const expect = standardExpect.configure({ timeout: 20_000 });
+test.describe.configure({ timeout: 130_000 });
+const school = '/workspace/4b015a56-bceb-48ae-bdcd-536e529ee9e6';
+const root = school + '/facilities';
+const trace = 'http://127.0.0.1:8024/health/facilities';
+const category = '09cbfc22-552a-4300-9ec3-000000000001';
+const room = 'cb0670ce-3647-4a76-8cbd-000000000001';
+async function login(page: Page) {
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+}
+async function refs(page: Page) {
+  await page.getByLabel('Category reference').fill(category);
+  await page.getByLabel('Facility reference').fill(room);
+}
+async function booking(page: Page, day: string, start: string, end: string) {
+  await page.goto(root);
+  await page.getByRole('link', { name: 'Book a known facility' }).click();
+  await expect(page.getByRole('button', { name: 'Verify school offsets' })).toBeEnabled();
+  await refs(page);
+  await page.getByLabel('Start day').fill(day);
+  await page.getByLabel('Start time').fill(start);
+  await page.getByLabel('End day').fill(day);
+  await page.getByLabel('End time').fill(end);
+  await page.getByRole('button', { name: 'Verify school offsets' }).click();
+}
+test('book-only never reads catalogue or schedule, rejects a DST gap and retries one exact repeated-hour booking', async ({ page, request }) => {
+  await login(page);
+  await request.post(trace, { data:{ mode:'book', schoolToday:'2027-03-01', reset:true } });
+  try {
+    await booking(page,'2027-03-14','02:15','04:00');
+    const form = page.getByRole('region', { name:'Prepare a reservation' });
+    await expect(form.getByRole('alert')).toContainText('The start time does not exist');
+    expect(await (await request.get(trace)).json()).toEqual([]);
+    await request.post(trace, { data:{ mode:'book', schoolToday:'2027-10-01' } });
+    await booking(page,'2027-11-07','01:45','01:15');
+    await expect(form.getByText('This school-local hour occurs more than once', {exact:false})).toBeVisible();
+    await expect(form.getByRole('link', { name:'View a schedule' })).toHaveCount(0);
+    await expect(page.getByRole('link', { name:'Browse facility categories' })).toHaveCount(0);
+    const startOffset = form.getByLabel('Start UTC offset'), endOffset = form.getByLabel('End UTC offset');
+    await expect(startOffset.getByRole('option', { name:'UTC-04:00' })).toHaveCount(1);
+    await expect(startOffset.getByRole('option', { name:'UTC-05:00' })).toHaveCount(1);
+    await expect(form.getByRole('button', { name:'Review booking' })).toBeDisabled();
+    await startOffset.selectOption('-04:00');
+    await endOffset.selectOption('-05:00');
+    await form.getByRole('button', { name:'Review booking' }).click();
+    const review = form.getByRole('region', { name:'Book facility' });
+    await expect(review.getByRole('heading')).toBeFocused();
+    await expect(review.getByText('2027-11-07 01:45 UTC-04:00 (America/New_York)')).toBeVisible();
+    await expect(review.getByText('2027-11-07 01:15 UTC-05:00 (America/New_York)')).toBeVisible();
+    await expect(review.getByRole('button', { name:'Confirm change' })).toBeDisabled();
+    expect(await (await request.get(trace)).json()).toEqual([]);
+    await review.getByRole('checkbox').check();
+    await review.getByRole('button', { name:'Confirm change' }).click();
+    await expect(review.getByRole('alert')).toContainText('We could not verify the booking.');
+    await review.getByRole('button', { name:'Retry same booking' }).click();
+    await expect(review.getByRole('status')).toContainText('Original booking receipt confirmed.');
+    const events = await (await request.get(trace)).json();
+    expect(events).toHaveLength(2);
+    expect(events[0]).toEqual(events[1]);
+    expect(events[0]).toMatchObject({ action:'book', input:{ startsAt:'2027-11-07T01:45:00-04:00',
+      endsAt:'2027-11-07T01:15:00-05:00', operationId:expect.stringMatching(/^[0-9a-f-]{36}$/) } });
+  } finally { await request.post(trace, { data:{ mode:null } }); }
+});
+test('independent schedule reader manually selects exact dates and only a manager may cancel the reviewed future row', async ({ page, request }) => {
+  await login(page);
+  await request.post(trace, { data:{ mode:'scheduler', schoolToday:'2027-10-01', reset:true } });
+  try {
+    await page.goto(school);
+    const entry = page.getByRole('link', { name:'School facilities' });
+    await entry.focus();
+    expect(await (await request.get(trace)).json()).toEqual([]);
+    await entry.press('Enter');
+    await expect(page.getByRole('heading', { name:'School facilities' })).toBeVisible();
+    await page.getByRole('link', { name:'View a schedule' }).click();
+    await expect(page.getByRole('button', { name:'Show schedule' })).toBeEnabled();
+    await expect(page.getByRole('link', { name:'Browse facility categories' })).toHaveCount(0);
+    await refs(page);
+    await page.getByLabel('First day').fill('2027-11-07');
+    await page.getByLabel('Last day').fill('2027-11-07');
+    await page.getByRole('button', { name:'Show schedule' }).click();
+    const schedule = page.getByRole('region', { name:'Private facility schedule' });
+    await expect(schedule.getByText('2027-11-07 01:45 UTC-04:00 (America/New_York)')).toBeVisible();
+    await expect(schedule.getByText('2027-11-07 01:15 UTC-05:00 (America/New_York)')).toBeVisible();
+    expect(await page.content()).not.toContain('private-fixture-booker');
+    expect(page.url()).not.toContain(room);
+    await page.setViewportSize({ width:320, height:760 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    const href = (await schedule.getByRole('link', { name:'Review cancellation' }).getAttribute('href'))!;
+    await request.post(trace, { data:{ mode:'schedule' } });
+    await page.reload();
+    await expect(schedule.getByRole('link', { name:'Review cancellation' })).toHaveCount(0);
+    expect((await page.goto(href))?.status()).toBe(404);
+    await request.post(trace, { data:{ mode:'scheduler' } });
+    await page.goto(href);
+    await expect(page.getByRole('button', {name:'Review change'})).toBeEnabled();
+    await page.getByRole('button', {name:'Review change'}).click();
+    const review = page.getByRole('region', { name:'Cancel reservation', exact:true });
+    await expect(review.getByRole('button', { name:'Confirm change' })).toBeDisabled();
+    await review.getByRole('checkbox').check();
+    await review.getByRole('button', { name:'Confirm change' }).click();
+    await expect(review.getByRole('status')).toContainText('Reservation cancelled.');
+    await page.getByRole('link', { name:'Back to schedule' }).click();
+    await expect(schedule.getByText('Cancelled', {exact:true})).toBeVisible();
+    const events = await (await request.get(trace)).json();
+    expect(events.every(({action}:{action:string}) => ['schedule','cancel'].includes(action))).toBe(true);
+    expect(events.filter(({action}:{action:string}) => action === 'cancel')).toEqual([{action:'cancel',input:{expectedRevision:0}}]);
+    await request.post(trace, { data:{ mode:'off' } });
+    expect((await page.goto(root))?.status()).toBe(404);
+  } finally { await request.post(trace, { data:{ mode:null } }); }
+});

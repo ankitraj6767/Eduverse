@@ -1,0 +1,578 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable, Size, TextField;
+
+import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _root = '/api/v1/schools/$schoolId/facilities';
+const _cap = '$_root/capabilities';
+const _cats = '$_root/categories';
+const _category = 'Synthetic shared rooms';
+const _room = 'Synthetic study hall';
+const _readCat = 'facilities.catalog.read';
+const _readSchedule = 'facilities.reservations.read';
+const _date = '2028-11-05';
+const _zone = 'Asia/Kolkata';
+const _bookingZone = 'America/New_York';
+final _member = {
+  ...activeMember,
+  'permissions': [_readCat, _readSchedule],
+};
+String _catId(int n) =>
+    '10a00300-e7d1-4457-a500-${n.toString().padLeft(12, '0')}';
+String _facilityId(int n) =>
+    '20a00300-e7d1-4457-a500-${n.toString().padLeft(12, '0')}';
+String _slotId(int n) =>
+    '30a00300-e7d1-4457-a500-${n.toString().padLeft(12, '0')}';
+final _items = '$_cats/${_catId(1)}/items';
+final _exact = '$_items/${_facilityId(1)}';
+final _second = '$_items/${_facilityId(2)}';
+final _calendar = '$_exact/reservations';
+
+Map<String, Object?> _capability({
+  bool schedule = true,
+  String day = _date,
+  String zone = _zone,
+}) => {
+  'canReadCatalogue': true,
+  'canManageCatalogue': false,
+  'canReadReservations': schedule,
+  'canBook': true,
+  'canManageReservations': true,
+  'schoolToday': day,
+  'timezone': zone,
+};
+Map<String, Object?> _categoryRow(int n) => {
+  'id': _catId(n),
+  'code': 'ROOMS_$n',
+  'label': n == 1 ? _category : 'Synthetic category $n',
+  'enabled': n != 1,
+  'revision': 3,
+};
+Map<String, Object?> _facility(int n) => {
+  'id': _facilityId(n),
+  'categoryId': _catId(1),
+  'code': 'HALL.$n',
+  'label': n == 1 ? _room : 'Synthetic facility $n',
+  'capacity': 1200,
+  'state': 'AVAILABLE',
+  'revision': 0,
+};
+Map<String, Object?> _dst(int n, {bool cancelled = false}) => {
+  'id': _slotId(n),
+  'startsAt': '${_date}T01:45:00-04:00',
+  'endsAt': '${_date}T01:15:00-05:00',
+  'timezone': _bookingZone,
+  'state': cancelled ? 'CANCELLED' : 'BOOKED',
+  'revision': cancelled ? 1 : 0,
+};
+Map<String, Object?> _standardSlot(int n) => {
+  ..._dst(n, cancelled: true),
+  'startsAt': '${_date}T23:00:00+05:30',
+  'endsAt': '2028-11-06T00:00:00+05:30',
+  'timezone': _zone,
+};
+
+(int, Object?) _standard(RequestOptions req) => switch (req.path) {
+  membershipPath => (200, [_member]),
+  _cap => (200, _capability()),
+  _cats => (200, [_categoryRow(1), _categoryRow(2)]),
+  _ when req.path == _items => (200, [_facility(1), _facility(2)]),
+  _ when req.path == _exact => (200, _facility(1)),
+  _ when req.path == _second => (200, _facility(2)),
+  _ when req.path == _calendar => (200, [_dst(1), _standardSlot(2)]),
+  _ => (404, null),
+};
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(_member);
+  final denied = failure(DirectoryFailureKind.forbidden);
+  final bad = failure(DirectoryFailureKind.invalidResponse);
+  final obsolete = failure(DirectoryFailureKind.invalidDate);
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn(DirectoryAdapter adapter) async {
+    dio.httpClientAdapter = adapter;
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<FacilityCataloguePage<PrivateFacility>> items(
+    SchoolMembership selectedSchool,
+  ) async {
+    final categories = await directory.facilityCategories(selectedSchool);
+    return directory.categoryFacilities(selectedSchool, categories.rows.first);
+  }
+
+  Future<FacilityScheduleSelection> reviewed(DirectoryAdapter adapter) async {
+    await signIn(adapter);
+    final selected = (await items(school)).rows.first;
+    final detail = await directory.facilityDetail(school, selected);
+    return FacilityScheduleSelection.review(detail.schedule!, _date, _date)!;
+  }
+
+  Future<void> tap(
+    WidgetTester tester,
+    String text, {
+    bool settle = true,
+  }) async {
+    final target = find.text(text).hitTestable();
+    await tester.scrollUntilVisible(
+      target,
+      135,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(target);
+    if (settle) await tester.pumpAndSettle();
+  }
+
+  Future<void> showRoom(WidgetTester tester, DirectoryAdapter adapter) async {
+    await signIn(adapter);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    await tap(tester, 'School facilities');
+    await tap(tester, _category);
+    await tap(tester, _room);
+  }
+
+  Future<void> fillDates(WidgetTester tester, String start, String end) async {
+    final fields = find.byType(TextField);
+    await tester.scrollUntilVisible(
+      fields.at(0).hitTestable(),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.enterText(fields.at(0), start);
+    await tester.scrollUntilVisible(
+      fields.at(1).hitTestable(),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.enterText(fields.at(1), end);
+    await tester.pump();
+  }
+
+  test(
+    'catalogue and schedule reads remain separate from write roles',
+    () async {
+      final adapter = DirectoryAdapter(_standard);
+      await signIn(adapter);
+      for (final permission in [
+        _readSchedule,
+        'facilities.catalog.manage',
+        'facilities.reservations.book',
+        'facilities.reservations.manage',
+      ]) {
+        final noDiscovery = SchoolMembership.fromJson({
+          ..._member,
+          'permissions': [permission],
+        });
+        await expectLater(directory.facilityCategories(noDiscovery), denied);
+      }
+      expect(adapter.requests, isEmpty);
+      final catOnly = SchoolMembership.fromJson({
+        ..._member,
+        'permissions': [_readCat],
+      });
+      final catalogue = await items(catOnly);
+      final detail = await directory.facilityDetail(
+        catOnly,
+        catalogue.rows.first,
+      );
+      expect(detail.record.label, _room);
+      expect(detail.schedule, isNull);
+      expect(
+        adapter.requests.where((r) => r.path.endsWith('/reservations')),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'bounded catalogue pagination and fresh exact proof reject substitute records',
+    () async {
+      Map<String, Object?> exact = _facility(1);
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _cats => (200, List.generate(50, (i) => _categoryRow(i + 1))),
+          _ when r.path == _items => (
+            200,
+            r.queryParameters.containsKey('after')
+                ? [_facility(51)]
+                : List.generate(50, (i) => _facility(i + 1)),
+          ),
+          _ when r.path == _exact => (200, exact),
+          _ => _standard(r),
+        },
+      );
+      await signIn(adapter);
+      final cats = await directory.facilityCategories(school);
+      final cat = cats.rows.first;
+      final first = await directory.categoryFacilities(school, cat);
+      final before = adapter.requests.length;
+      await expectLater(
+        directory.categoryFacilities(school, cat, after: cats.next),
+        denied,
+      );
+      await expectLater(
+        directory.categoryFacilities(school, cats.rows.last, after: first.next),
+        denied,
+      );
+      expect(adapter.requests.length, before);
+      final next = await directory.categoryFacilities(
+        school,
+        cat,
+        after: first.next,
+      );
+      expect(next.rows.single.code, 'HALL.51');
+      expect(next.next, isNull);
+      expect(adapter.requests.last.queryParameters, {
+        'limit': 50,
+        'after': _facilityId(50),
+      });
+      final selected = first.rows.first;
+      exact = _facility(2);
+      await expectLater(directory.facilityDetail(school, selected), denied);
+      exact = {..._facility(1), 'categoryId': _catId(2)};
+      await expectLater(directory.facilityDetail(school, selected), bad);
+      exact = {..._facility(1), 'label': 'Changed with no revision'};
+      await expectLater(directory.facilityDetail(school, selected), bad);
+      expect(
+        adapter.requests.every(
+          (r) =>
+              r.method == 'GET' &&
+              !r.followRedirects &&
+              r.headers['Cache-Control'] == 'no-store',
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'date review honors inclusive 31-day window and school-relative outer caps',
+    () async {
+      await signIn(DirectoryAdapter(_standard));
+      final room = (await items(school)).rows.first;
+      final proof = (await directory.facilityDetail(school, room)).schedule!;
+      expect(proof.schoolToday, DateTime.utc(2028, 11, 5));
+      expect(proof.earliest, DateTime.utc(2028, 10, 6));
+      expect(proof.latest, DateTime.utc(2029, 2, 3));
+      expect(
+        FacilityScheduleSelection.review(proof, '2028-10-06', _date),
+        isNotNull,
+      );
+      expect(
+        FacilityScheduleSelection.review(proof, '2029-02-03', '2029-02-03'),
+        isNotNull,
+      );
+      for (final (start, end) in [
+        ('2028-10-05', _date),
+        ('2028-10-06', '2028-11-06'),
+        (_date, '2028-11-04'),
+        ('2029-02-03', '2029-02-04'),
+        ('2028-11-31', '2028-11-31'),
+        ('${_date}T00:00Z', _date),
+      ]) {
+        expect(FacilityScheduleSelection.review(proof, start, end), isNull);
+      }
+    },
+  );
+
+  test(
+    'schedule cursor ties exact facility, date range, account and keyset ordering',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _calendar
+            ? (
+                200,
+                r.queryParameters.containsKey('after')
+                    ? [_standardSlot(51)]
+                    : List.generate(50, (i) => _dst(i + 1, cancelled: true)),
+              )
+            : _standard(r),
+      );
+      await signIn(adapter);
+      final candidates = await items(school);
+      final proof = (await directory.facilityDetail(
+        school,
+        candidates.rows.first,
+      )).schedule!;
+      final second = (await directory.facilityDetail(
+        school,
+        candidates.rows.last,
+      )).schedule!;
+      final selected = FacilityScheduleSelection.review(proof, _date, _date)!;
+      final first = await directory.facilitySchedule(school, selected);
+      final before = adapter.requests.length;
+      for (final other in [
+        FacilityScheduleSelection.review(proof, '2028-11-04', _date)!,
+        FacilityScheduleSelection.review(second, _date, _date)!,
+      ]) {
+        await expectLater(
+          directory.facilitySchedule(school, other, after: first.next),
+          denied,
+        );
+      }
+      final foreign = SchoolMembership.fromJson({
+        ...otherMember,
+        'permissions': [_readCat, _readSchedule],
+      });
+      await expectLater(
+        directory.facilitySchedule(foreign, selected, after: first.next),
+        denied,
+      );
+      expect(adapter.requests.length, before);
+      final next = await directory.facilitySchedule(
+        school,
+        selected,
+        after: first.next,
+      );
+      expect(
+        next.reservations.single.state,
+        FacilityReservationState.cancelled,
+      );
+      expect(next.next, isNull);
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _cap,
+        _exact,
+        _calendar,
+        _cap,
+      ]);
+      expect(adapter.requests[before + 2].queryParameters, {
+        'from': _date,
+        'to': _date,
+        'limit': 50,
+        'after': _slotId(50),
+      });
+      final epoch = session.suspendProtectedReads();
+      await session.resumeProtectedReads(epoch, revalidate: true);
+      await expectLater(
+        directory.facilitySchedule(school, selected, after: first.next),
+        denied,
+      );
+    },
+  );
+
+  test(
+    'repeated local clock preserves both offsets while instant duration stays correct',
+    () async {
+      final chosen = await reviewed(DirectoryAdapter(_standard));
+      final data = await directory.facilitySchedule(school, chosen);
+      final repeated = data.reservations.first;
+      expect(chosen.timezone, _zone);
+      expect(repeated.bookingTimezone, _bookingZone);
+      expect(repeated.starts.offset, 'UTC-04:00');
+      expect(repeated.ends.offset, 'UTC-05:00');
+      expect(repeated.starts.hour, 1);
+      expect(repeated.starts.minute, 45);
+      expect(repeated.ends.minute, 15);
+      expect(
+        repeated.ends.instant.difference(repeated.starts.instant),
+        const Duration(minutes: 30),
+      );
+      expect(data.reservations.last.ends.schoolDay, DateTime.utc(2028, 11, 6));
+      expect(data.reservations.last.ends.offset, 'UTC+05:30');
+    },
+  );
+
+  test(
+    'malformed intervals, mismatched state, or owner data reject entire page',
+    () async {
+      var row = _dst(1);
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _calendar ? (200, [row]) : _standard(r),
+      );
+      final choice = await reviewed(adapter);
+      for (final extra in <Map<String, Object?>>[
+        {'ownerName': 'Synthetic hidden owner'},
+        {'revision': 1},
+        {'state': 'DRAFT'},
+        {'timezone': 'not a zone'},
+        {'endsAt': '${_date}T01:15:00-04:00'},
+        {'startsAt': '${_date}T01:45:09-04:00'},
+        {'startsAt': '${_date}T01:45:00+18:10'},
+        {'endsAt': '2028-11-06T00:15:00-05:00'},
+        {
+          'startsAt': '2028-11-15T01:45:00-04:00',
+          'endsAt': '2028-11-15T02:45:00-04:00',
+        },
+      ]) {
+        row = {..._dst(1), ...extra};
+        await expectLater(directory.facilitySchedule(school, choice), bad);
+      }
+    },
+  );
+
+  test(
+    'changed school clock or revoked schedule right invalidates the window',
+    () async {
+      var between = false;
+      var before = false;
+      var revoke = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _cap && revoke) {
+          return (200, _capability(schedule: false));
+        }
+        if (r.path == _cap && before) {
+          return (200, _capability(day: '2028-11-06'));
+        }
+        if (r.path == _calendar && between) before = true;
+        return _standard(r);
+      });
+      final choice = await reviewed(adapter);
+      between = true;
+      await expectLater(directory.facilitySchedule(school, choice), obsolete);
+      expect(adapter.requests.where((r) => r.path == _calendar), hasLength(1));
+      await expectLater(directory.facilitySchedule(school, choice), obsolete);
+      expect(adapter.requests.where((r) => r.path == _calendar), hasLength(1));
+      before = false;
+      revoke = true;
+      await expectLater(directory.facilitySchedule(school, choice), denied);
+      expect(adapter.requests.where((r) => r.path == _calendar), hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'large text exact schedule uses explicit dates, offsets and no identities',
+    (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.45;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.binding.setSurfaceSize(const Size(365, 705));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final adapter = DirectoryAdapter(_standard);
+      await showRoom(tester, adapter);
+      expect(find.textContaining('Capacity: 1,200'), findsOneWidget);
+      await tap(tester, 'Choose reservation dates');
+      expect(adapter.requests.where((r) => r.path == _calendar), isEmpty);
+      await fillDates(tester, '2028-10-04', _date);
+      await tap(tester, 'Show recorded reservations');
+      expect(
+        find.textContaining('Enter valid YYYY-MM-DD dates'),
+        findsOneWidget,
+      );
+      expect(adapter.requests.where((r) => r.path == _calendar), isEmpty);
+      await tester.scrollUntilVisible(
+        find.byType(TextField).first.hitTestable(),
+        -120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await fillDates(tester, _date, _date);
+      await tap(tester, 'Show recorded reservations');
+      expect(
+        find.textContaining('Date filter time zone: $_zone'),
+        findsOneWidget,
+      );
+      final starts = find.textContaining('1:45 AM (UTC-04:00)');
+      await tester.scrollUntilVisible(
+        starts.hitTestable(),
+        110,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(starts, findsOneWidget);
+      expect(find.textContaining('1:15 AM (UTC-05:00)'), findsOneWidget);
+      expect(find.text('Booking time zone: $_bookingZone'), findsOneWidget);
+      expect(find.text(_slotId(1)), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('catalogue-only user sees details but not scheduling controls', (
+    tester,
+  ) async {
+    final adapter = DirectoryAdapter(
+      (r) => r.path == membershipPath
+          ? (
+              200,
+              [
+                {
+                  ..._member,
+                  'permissions': [_readCat],
+                },
+              ],
+            )
+          : _standard(r),
+    );
+    await showRoom(tester, adapter);
+    expect(
+      find.textContaining('State: Available', findRichText: true),
+      findsNothing,
+    );
+    expect(find.textContaining('Catalogue state: Available'), findsOneWidget);
+    expect(find.text('Choose reservation dates'), findsNothing);
+    expect(
+      adapter.requests.where((r) => r.path.endsWith('/reservations')),
+      isEmpty,
+    );
+  });
+
+  testWidgets(
+    'lock cancels current schedule; date drafts and late bookings do not survive',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final started = Completer<void>();
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _calendar) {
+          started.complete();
+          return pending.future;
+        }
+        return _standard(r);
+      });
+      await showRoom(tester, adapter);
+      await tap(tester, 'Choose reservation dates');
+      await fillDates(tester, _date, _date);
+      await tap(tester, 'Show recorded reservations', settle: false);
+      await tester.pump();
+      for (var i = 0; i < 30 && !started.isCompleted; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(started.isCompleted, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      pending.complete((200, [_dst(1)]));
+      await tester.pump();
+      expect(find.text('Booked'), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Oak Grove'), findsOneWidget);
+      expect(find.text(_room), findsNothing);
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('Booked'), findsNothing);
+    },
+  );
+}

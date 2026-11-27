@@ -149,3 +149,14 @@ worker and cleaned up the disposable stack.
 This supersedes the earlier incomplete V52 local run as the latest native
 baseline. It does not verify the Docker CI workflow, the hosted security and
 recovery controls, a native mobile release, or every requirement in the spec.
+
+## Private facility reservation permissions
+
+The optional V66 facility API check passed in 707 ms on a fresh PostgreSQL
+17.12 database with five genuine synthetic Keycloak actors. It proved
+default-off behavior despite role grants, independent catalogue and schedule
+permissions, exact cross-school resource denials, original booking offset
+serialization, actor-bound replay, and precise cancellation. Schedule records
+did not expose staff identities. The local setup is in
+[the synthetic facilities fixture](../infra/postgres/live-facilities.sql).
+It does not verify a hosted school or a mobile device.

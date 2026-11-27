@@ -1,0 +1,68 @@
+// TEST ONLY: synthetic facilities and historic timezone cases. Not deployed.
+const category = '09cbfc22-552a-4300-9ec3-000000000001';
+const room = 'cb0670ce-3647-4a76-8cbd-000000000001';
+const reservation = 'ae1bc2fe-a268-4f89-840c-000000000001';
+const newReservation = 'ae1bc2fe-a268-4f89-840c-000000000002';
+const timezone = 'America/New_York';
+const fallDay = '2027-11-07';
+const seed = { id:reservation, startsAt:fallDay+'T01:45:00-04:00', endsAt:fallDay+'T01:15:00-05:00',
+  timezone, state:'BOOKED', revision:0, owner:'private-fixture-booker', title:'private-fixture-booking-title' };
+export function createFacilitiesFixture({ school, accessToken }) {
+  const calls = [];
+  let mode = null, today = '2027-10-01', rows = [{ ...seed }], operations = new Map();
+  const tracePath = '/health/facilities';
+  async function health(request, read, json) {
+    if (request.method === 'GET') return json(200,calls);
+    if (request.method !== 'POST') return json(405,{});
+    const body = JSON.parse(await read(request));
+    if (![null,'off','book','schedule','scheduler','catalog'].includes(body.mode)) return json(400,{});
+    if (body.reset) { calls.length = 0; rows = [{ ...seed }]; operations = new Map(); }
+    if (body.schoolToday) today = body.schoolToday;
+    mode = body.mode;
+    return json(200,{ mode });
+  }
+  async function api(path, request, read, json) {
+    const match = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/facilities\/(capabilities|categories)(?:\/([0-9a-f-]+)\/items(?:\/([0-9a-f-]+)(?:\/reservations(?:\/([0-9a-f-]+)\/(cancellation))?)?)?)?$/);
+    if (!match || mode === null || match[1] !== school) return false;
+    const [, , type, cat, facility, resv, cancellation] = match;
+    const isSchedule = path.pathname.includes('/reservations');
+    const reply = (status, body = {}) => { json(status, body); return true; };
+    if (request.headers.authorization !== 'Bearer ' + accessToken() || mode === 'off') return reply(403);
+    if (type === 'capabilities') return reply(200,{ canReadCatalogue:mode==='catalog', canManageCatalogue:false,
+      canReadReservations:['schedule','scheduler'].includes(mode), canBook:mode==='book', canManageReservations:mode==='scheduler',
+      schoolToday:today, timezone });
+    if (cat && cat !== category || facility && facility !== room) return reply(404);
+    if (request.method === 'GET') {
+      calls.push({ action:isSchedule?'schedule':facility?'detail':cat?'items':'categories' });
+      if (isSchedule) {
+        if (!['schedule','scheduler'].includes(mode)) return reply(403);
+        if (path.searchParams.get('from') !== fallDay || path.searchParams.get('to') !== fallDay) return reply(400);
+        return reply(200,rows);
+      }
+      if (mode !== 'catalog') return reply(403);
+      const item = { id:room, categoryId:category, code:'SYNTH-CONF', label:'Synthetic conference room', capacity:8, state:'AVAILABLE', revision:0 };
+      return !cat ? reply(200,[{id:category, code:'SYNTH', label:'Synthetic rooms', enabled:true, revision:0}])
+        : facility ? reply(200,item) : reply(200,[item]);
+    }
+    const input = JSON.parse(await read(request));
+    if (cancellation && request.method === 'PUT') {
+      calls.push({ action:'cancel', input });
+      if (mode !== 'scheduler') return reply(403);
+      const row = rows.find(({ id }) => id===resv);
+      if (!row || row.state !== 'BOOKED' || input.expectedRevision !== 0) return reply(409);
+      row.state = 'CANCELLED'; row.revision = 1;
+      return reply(200,{id:row.id, revision:1});
+    }
+    if (isSchedule && request.method === 'POST') {
+      calls.push({ action:'book',input });
+      if (mode !== 'book') return reply(403);
+      const old = operations.get(input.operationId);
+      if (old) return JSON.stringify(old) === JSON.stringify(input) ? reply(200,{id:newReservation,revision:0}) : reply(409);
+      if (!input.startsAt.endsWith('-04:00') || !input.endsAt.endsWith('-05:00') || !input.operationId) return reply(400);
+      operations.set(input.operationId,input);
+      return reply(503);
+    }
+    return reply(405);
+  }
+  return { tracePath, health, api };
+}

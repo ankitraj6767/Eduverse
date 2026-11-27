@@ -1,0 +1,67 @@
+import 'server-only';
+import { z } from 'zod';
+import { response } from './api';
+import { FACILITY_PAGE, facilityCaps, facilityCategory, facilityId, facilityItem, facilityReceipt,
+  facilityReservation, orderedFacilities, type FacilityReview, type KnownFacility } from './facility-contracts';
+
+const base = (school: string) => '/api/v1/schools/' + facilityId.parse(school) + '/facilities';
+const categories = (school: string) => base(school) + '/categories';
+const category = (school: string, id: string) => categories(school) + '/' + facilityId.parse(id);
+const items = (school: string, id: string) => category(school, id) + '/items';
+const facility = (school: string, target: KnownFacility) => items(school, target.category) + '/' + facilityId.parse(target.facility);
+const reservations = (school: string, target: KnownFacility) => facility(school, target) + '/reservations';
+const paged = (path: string, after?: string, filter: Record<string, string> = {}) =>
+  path + '?' + new URLSearchParams({ ...filter, limit: String(FACILITY_PAGE + 1), ...(after ? { after } : {}) });
+export async function getFacilityCapabilities(token: string, school: string) {
+  return facilityCaps.parse(await (await response(base(school) + '/capabilities', token)).json());
+}
+export async function getFacilityCategories(token: string, school: string, after?: string) {
+  const rows = z.array(facilityCategory).max(FACILITY_PAGE + 1).parse(await (await response(paged(categories(school), after), token)).json());
+  if (!orderedFacilities(rows, after)) throw new Error('Unexpected facility category page');
+  return rows;
+}
+export async function getFacilityItems(token: string, school: string, id: string, after?: string) {
+  const rows = z.array(facilityItem).max(FACILITY_PAGE + 1).parse(await (await response(paged(items(school, id), after), token)).json());
+  if (!orderedFacilities(rows, after) || rows.some(({ categoryId }) => categoryId !== id)) throw new Error('Unexpected exact facility page');
+  return rows;
+}
+export async function getFacilityItem(token: string, school: string, target: KnownFacility) {
+  const result = facilityItem.parse(await (await response(facility(school, target), token)).json());
+  if (result.id !== target.facility || result.categoryId !== target.category) throw new Error('Unexpected exact facility');
+  return result;
+}
+export async function getFacilityReservations(token: string, school: string, target: KnownFacility, from: string, to: string, after?: string) {
+  const rows = z.array(facilityReservation).max(FACILITY_PAGE + 1).parse(await (await response(
+    paged(reservations(school, target), after, { from, to }), token)).json());
+  if (!orderedFacilities(rows, after)) throw new Error('Unexpected exact facility schedule');
+  return rows;
+}
+export async function submitFacilityChange(token: string, school: string, change: FacilityReview) {
+  const res = change.kind === 'category-new'
+    ? await response(categories(school), token, { code: change.code, label: change.label }, 'POST')
+    : change.kind === 'category-edit'
+      ? await response(category(school, change.category), token, { label: change.label, enabled: change.enabled, expectedRevision: change.expectedRevision }, 'PUT')
+      : change.kind === 'facility-new'
+        ? await response(items(school, change.category), token, { code: change.code, label: change.label, capacity: change.capacity }, 'POST')
+        : change.kind === 'facility-details'
+          ? await response(facility(school, change) + '/details', token, { label: change.label, capacity: change.capacity, expectedRevision: change.expectedRevision }, 'PUT')
+          : change.kind === 'facility-state'
+            ? await response(facility(school, change) + '/state', token, { state: change.state, expectedRevision: change.expectedRevision }, 'PUT')
+            : change.kind === 'book'
+              ? await response(reservations(school, change), token, { startsAt: change.startsAt, endsAt: change.endsAt, operationId: change.operation }, 'POST')
+              : await response(reservations(school, change) + '/' + change.reservation + '/cancellation', token, { expectedRevision: 0 }, 'PUT');
+  const receipt = facilityReceipt.parse(await res.json());
+  if (change.kind === 'book') {
+    if (![200, 201].includes(res.status) || receipt.revision !== 0) throw new Error('Unexpected facility reservation receipt');
+  } else if (change.kind === 'category-new' || change.kind === 'facility-new') {
+    if (res.status !== 201 || receipt.revision !== 0) throw new Error('Unexpected facility creation receipt');
+  } else if (change.kind === 'cancel') {
+    if (res.status !== 200 || receipt.id !== change.reservation || receipt.revision !== 1) throw new Error('Unexpected cancellation receipt');
+  } else {
+    const exact = change.kind === 'category-edit' ? change.category : change.facility;
+    if (res.status !== 200 || receipt.id !== exact || ![change.expectedRevision, change.expectedRevision + 1].includes(receipt.revision))
+      throw new Error('Unexpected revision receipt');
+  }
+  return { ...receipt, replay: change.kind === 'book' && res.status === 200,
+    unchanged: 'expectedRevision' in change && receipt.revision === change.expectedRevision };
+}

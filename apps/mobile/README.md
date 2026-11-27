@@ -535,6 +535,24 @@ reservation. It does not open stock records or edit thresholds, send
 notifications or create procurement actions. Leaving or locking clears the
 queue and cancels private reads.
 
+### Read-only school facilities
+
+**School facilities** is a V66 catalogue view for active members with
+`facilities.catalog.read` in the selected school. Open an exact facility
+to see recorded code, capacity and catalogue state. Schedule access also
+requires `facilities.reservations.read`. A schedule-only role cannot
+discover rooms in this app, and there is no input for raw facility IDs.
+
+For an authorized exact facility, select up to 31 school calendar days
+from the server's −30 through +90 day window. Recorded and cancelled
+reservations show their original booking time zone and each endpoint's
+explicit offset, including repeated hours. That zone can differ from
+the school's current date-filter zone. The app rechecks the current
+window and both permissions on every page; a changed day or time zone
+requires reviewing the dates again. Records and date drafts clear on
+leaving or locking. No reservation ownership, booking, amendments,
+cancellations, exports or outbound messages are exposed.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

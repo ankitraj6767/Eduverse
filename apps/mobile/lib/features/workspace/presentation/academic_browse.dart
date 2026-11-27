@@ -28,6 +28,7 @@ class _SchoolTools extends StatelessWidget {
     required this.stock,
     required this.stockAlerts,
     required this.assets,
+    required this.facilities,
     required this.hostelAttendance,
     required this.staffLeave,
   });
@@ -57,6 +58,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback stock;
   final VoidCallback stockAlerts;
   final VoidCallback assets;
+  final VoidCallback facilities;
   final VoidCallback hostelAttendance;
   final VoidCallback staffLeave;
 
@@ -272,6 +274,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Read items at or below their configured cutoff.',
           allowed: true,
           open: stockAlerts,
+        ),
+      if (school.canReadFacilityCatalogue)
+        _tool(
+          icon: Icons.meeting_room_outlined,
+          label: 'School facilities',
+          description: 'Read private room details and permitted schedules.',
+          allowed: true,
+          open: facilities,
         ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);

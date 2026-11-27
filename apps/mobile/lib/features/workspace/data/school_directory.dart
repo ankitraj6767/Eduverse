@@ -41,6 +41,7 @@ part 'school_calendar.dart';
 part 'school_invitation.dart';
 part 'school_operations.dart';
 part 'school_assets.dart';
+part 'school_facilities.dart';
 part 'school_stock.dart';
 part 'school_stock_alerts.dart';
 part 'staff_leave.dart';
@@ -99,6 +100,10 @@ class SchoolMembership {
   bool get canBrowseHostelAttendance =>
       permissions.contains('hostel.inventory.read') &&
       permissions.contains('hostel.attendance.read');
+  bool get canReadFacilityCatalogue =>
+      permissions.contains('facilities.catalog.read');
+  bool get canReadFacilitySchedule =>
+      permissions.contains('facilities.reservations.read');
   bool get canReadAssets => permissions.contains('inventory.assets.read');
   bool get canReadStockAlerts =>
       permissions.contains('inventory.stock.alerts.read');
@@ -294,6 +299,7 @@ class SchoolDirectory {
   final Object _stockAuthority = Object();
   final Object _stockAlertsAuthority = Object();
   final Object _assetsAuthority = Object();
+  final Object _facilitiesAuthority = Object();
   final Object _staffHostelAuthority = Object();
   final Object _staffLeaveAuthority = Object();
   final Object _attendanceCorrectionAuthority = Object();

@@ -1,5 +1,6 @@
 // TEST ONLY: ephemeral synthetic OIDC and school-API fixtures. Never deploy this process.
 import { createAssetRegisterFixture } from './asset-register-fixture.mjs';
+import { createFacilitiesFixture } from './facility-fixture.mjs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createHostelAttendanceFixture } from './hostel-attendance-fixture.mjs';
@@ -735,6 +736,7 @@ let stockRegisterItems = [];
 let stockRegisterMoves = new Map();
 let stockRegisterOperations = new Map();
 const assetRegisterFixture = createAssetRegisterFixture({ school, accessToken: () => accessToken });
+const facilitiesFixture = createFacilitiesFixture({ school, accessToken: () => accessToken });
 let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
@@ -1554,6 +1556,8 @@ const requestHandler = async (request, response) => {
   }
   if (path.pathname === assetRegisterFixture.tracePath) return assetRegisterFixture.health(request, read, json);
   if (await assetRegisterFixture.api(path, request, read, json)) return;
+  if (path.pathname === facilitiesFixture.tracePath) return facilitiesFixture.health(request, read, json);
+  if (await facilitiesFixture.api(path, request, read, json)) return;
   if (path.pathname === '/health/my-calendar') return json(200, personalCalendarCalls);
   if (path.pathname === '/health/calendar-events') return json(200, { states: calendarChanges, creates: calendarCreates,
     broadInstructorCalls: instructorCalls.filter((path) => /\/academic-years(?:\/[0-9a-f-]+\/classes)?$/.test(path)) });

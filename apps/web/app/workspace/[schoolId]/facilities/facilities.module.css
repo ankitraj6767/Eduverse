@@ -1,0 +1,6 @@
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; }
+.facilities { overflow-wrap: anywhere; }
+.facilities fieldset { min-inline-size: 0; }
+.facilities input:not([type='checkbox']), .facilities select { box-sizing: border-box; max-inline-size: 100%; font: inherit; }
+.schedule { display: grid; gap: .75rem; list-style: none; padding: 0; }
+.schedule li { border: 1px solid var(--line, #d1d5db); border-radius: .45rem; padding: .7rem; }

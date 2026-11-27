@@ -1,14 +1,19 @@
 'use client';
-import {useActionState,useState} from 'react';
+import {useActionState,useState,useSyncExternalStore} from 'react';
 import {HOSTEL_ATTENDANCE_LABELS,hostelMarkStatus,rollCallId,roomRollCallPath,type HostelRollCallBed,type RoomRollCallScope}
   from '../../../../../../lib/hostel-attendance-contracts';
 import styles from '../../../homework/homework.module.css';
 import {markReviewedRoomAttendance,type RollCallSave} from './actions';
 
+const subscribe=()=>()=>{};
+const clientReady=()=>true;
+const serverReady=()=>false;
+
 type Target=Pick<HostelRollCallBed,'allocationId'|'bedCode'>&{after?:string};
 export function MarkHostelAttendanceForm({scope,guided,schoolDay,operationId}:{
   scope:RoomRollCallScope;guided:Target|null;schoolDay:string;operationId:string;
 }){
+  const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [allocation,setAllocation]=useState('');
   const [status,setStatus]=useState('');
   const [checked,setChecked]=useState(false);
@@ -23,7 +28,7 @@ export function MarkHostelAttendanceForm({scope,guided,schoolDay,operationId}:{
   const settled=['saved','stale','uncertain'].includes(outcome.kind);
   const resume=roomRollCallPath(scope,guided?.after?{after:guided.after}:undefined);
   return <form className={styles.form} action={submit} aria-label={guided?'Mark attendance for bed '+guided.bedCode:'Mark a known exact allocation'}>
-    <fieldset className={styles.form} disabled={busy||settled}>
+    <fieldset className={styles.form} disabled={!ready||busy||settled}>
       {!guided&&<label>Known allocation ID<input name="allocationId" required maxLength={36} autoComplete="off" value={allocation}
         onChange={event=>{setAllocation(event.target.value);setChecked(false);}}/></label>}
       <label>Attendance status<select name="status" required value={status} onChange={event=>{setStatus(event.target.value);setChecked(false);}}>
