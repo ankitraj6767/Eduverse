@@ -41,6 +41,8 @@ import { schoolStockAlertCapability } from '../../../lib/stock-alert-api';
 import { STOCK_ALERT_GRANTS, stockAlertGrants } from '../../../lib/stock-alert-contracts';
 import { staffLibraryReservationCapability } from '../../../lib/staff-library-reservation-api';
 import { RESERVATIONS_STAFF_GRANTS, reservationStaffGrants } from '../../../lib/staff-library-reservation-contracts';
+import { staffFacilityMaintenanceCapability } from '../../../lib/staff-maintenance-api';
+import { MAINTENANCE_STAFF_GRANTS, maintenanceStaffGrants } from '../../../lib/staff-maintenance-contracts';
 import { ownStudent } from '../../../lib/student-homework-api';
 import { assignedClasses } from '../../../lib/assigned-class-api';
 import { linkedChildren } from '../../../lib/guardian-api';
@@ -97,6 +99,8 @@ export default async function Directory({ params, searchParams }: {
 
   const hasAssetRegister = await getAssetCapabilities(token, school.id).then(({ canRead, canManage }) => canRead || canManage).catch(() => false);
   const hasFacilityWorkspace = await getFacilityCapabilities(token, school.id).then(hasFacilities).catch(() => false);
+  const maintenanceCaps = await staffFacilityMaintenanceCapability(token, school.id).catch(() => undefined);
+  const canReportFacilityMaintenance = maintenanceCaps?.canReport === true;
   const hasMemberLearning = (hasChildren || hasOwnStudent) && await memberLearningEnabled(token, school.id).catch(() => false);
   const hasExamCalendar = (hasChildren || hasOwnStudent) && await personalExamsAvailable(token, school.id);
   const hasStaffLearning = [LEARNING_READ, LEARNING_MANAGE].some((grant) => school.permissions.includes(grant)) &&
@@ -128,6 +132,8 @@ export default async function Directory({ params, searchParams }: {
   const hasStaffLibraryReservations = RESERVATIONS_STAFF_GRANTS.some((grant) => school.permissions.includes(grant)) &&
     await staffLibraryReservationCapability(token, school.id).then((caps) =>
       Object.values(reservationStaffGrants(school.permissions, caps)).some(Boolean)).catch(() => false);
+  const hasStaffMaintenance = !!maintenanceCaps && MAINTENANCE_STAFF_GRANTS.some((grant) => school.permissions.includes(grant)) &&
+    Object.values(maintenanceStaffGrants(school.permissions, maintenanceCaps)).some(Boolean);
   const hasHomework = [HOMEWORK_READ, HOMEWORK_MANAGE].some((key) => school.permissions.includes(key));
   const hasMarks = [EXAMS_MANAGE, ...MARK_GRANTS].some((key) => school.permissions.includes(key));
   const hasStaffExams = [EXAMS_READ, EXAMS_MANAGE].some((key) => school.permissions.includes(key));
@@ -162,6 +168,7 @@ export default async function Directory({ params, searchParams }: {
         {hasStockRegister && <a className="button secondary" href={base + '/inventory-stock'}>Inventory stock register <span aria-hidden="true">→</span></a>}
         {hasAssetRegister && <a className="button secondary" href={base + '/inventory-assets'}>Physical asset register <span aria-hidden="true">→</span></a>}
         {hasFacilityWorkspace && <a className="button secondary" href={base + '/facilities'}>School facilities <span aria-hidden="true">→</span></a>}
+        {canReportFacilityMaintenance && <a className="button secondary" href={base + '/my-facility-maintenance'}>My facility maintenance <span aria-hidden="true">→</span></a>}
         {hasMemberLearning && <a className="button secondary" href={base + '/my-learning'}>School learning <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-attendance'}>My attendance <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-report-cards'}>My report cards <span aria-hidden="true">→</span></a>}
@@ -183,6 +190,7 @@ export default async function Directory({ params, searchParams }: {
         {hasStaffHelpdesk && <a className="button secondary" href={base + '/helpdesk'}>Staff helpdesk <span aria-hidden="true">→</span></a>}
         {hasStaffLeaveAdmin && <a className="button secondary" href={base + '/staff-leave'}>Staff leave administration <span aria-hidden="true">→</span></a>}
         {hasStockAlerts && <a className="button secondary" href={base + '/stock-alerts'}>Internal low-stock alerts <span aria-hidden="true">→</span></a>}
+        {hasStaffMaintenance && <a className="button secondary" href={base + '/facility-maintenance'}>Staff facility maintenance <span aria-hidden="true">→</span></a>}
         {hasTransportStaff && <a className="button secondary" href={base + '/transport-routes'}>Staff transport routes <span aria-hidden="true">→</span></a>}
         {hasStaffExams && <Link className="button secondary" href={base + '/exams'}>School exam calendar <span aria-hidden="true">→</span></Link>}
         {hasReportTemplates && <Link className="button secondary" href={base + '/report-card-templates'} prefetch={false}>Report card templates <span aria-hidden="true">→</span></Link>}

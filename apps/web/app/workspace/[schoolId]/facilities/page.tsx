@@ -2,10 +2,14 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { key } from '../../../../lib/auth';
+import { staffFacilityMaintenanceCapability } from '../../../../lib/staff-maintenance-api';
+import { MAINTENANCE_STAFF_GRANTS, maintenanceStaffGrants, staffMaintenancePath } from '../../../../lib/staff-maintenance-contracts';
 import { getFacilityCapabilities, getFacilityCategories, getFacilityItems, getFacilityItem, getFacilityReservations } from '../../../../lib/facility-api';
 import { FACILITY_PAGE, facilityQuery, facilityStateText, hasFacilities, facilityUrl, type FacilityChoice, type FacilityReservation } from '../../../../lib/facility-contracts';
 import { openFacility, sealFacility } from '../../../../lib/facility-ticket';
 import { facilityTimeText, validFacilitySchedule } from '../../../../lib/facility-time';
+import { myMaintenanceUrl } from '../../../../lib/my-facility-maintenance-contracts';
+import { sealMyMaintenance } from '../../../../lib/my-facility-maintenance-ticket';
 import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
 import { BookingControls, CancellationControls, CatalogueControls, ScheduleControls } from './controls';
@@ -55,6 +59,10 @@ export default async function SchoolFacilities({ params, searchParams }: {
   if (view?.kind === 'catalog' && !category) notFound();
   const facilities = view?.kind === 'catalog' && category ? await academicView(getFacilityItems(token, school.id, category.id, view.after)) : [];
   const detail = view?.kind === 'detail' ? await academicView(getFacilityItem(token, school.id, view)) : null;
+  const maintenanceCaps = detail ? await staffFacilityMaintenanceCapability(token, school.id).catch(() => undefined) : undefined;
+  const staffMaintenanceHref = detail && maintenanceCaps && MAINTENANCE_STAFF_GRANTS.some((grant) => school.permissions.includes(grant)) &&
+    Object.values(maintenanceStaffGrants(school.permissions, maintenanceCaps)).some(Boolean)
+    ? staffMaintenancePath({school:school.id,category:detail.categoryId,facility:detail.id}) : null;
   const inScope = (view?.kind === 'schedule' || view?.kind === 'cancel-row') && validFacilitySchedule(caps.schoolToday, view.from, view.to);
   if (view?.kind === 'cancel-row' && !inScope) notFound();
   const rows = inScope ? await academicView(getFacilityReservations(token, school.id, view, view.from, view.to, view.after)) : [];
@@ -89,6 +97,10 @@ export default async function SchoolFacilities({ params, searchParams }: {
       ? link({kind:'reservation-form', action:'book', exact:{category:view.category, facility:view.facility}}) : null,
     view?.kind === 'cancel-row' ? link({kind:'schedule', category:view.category, facility:view.facility, from:view.from, to:view.to, after:view.after}) : null,
   ]);
+
+  const ownMaintenance = detail && maintenanceCaps?.canReport
+    ? myMaintenanceUrl(school.id, await sealMyMaintenance(key(), token, school.id,
+      {kind:'target',category:detail.categoryId,facility:detail.id})) : null;
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private staff workspace" title="School facilities">
     <RevalidatePrivatePage />
@@ -128,6 +140,8 @@ export default async function SchoolFacilities({ params, searchParams }: {
           <dt>State</dt><dd>{facilityStateText[detail.state]}</dd><dt>Revision</dt><dd>{detail.revision}</dd>
           <dt>Category reference</dt><dd><code>{detail.categoryId}</code></dd><dt>Facility reference</dt><dd><code>{detail.id}</code></dd></dl>
         <p className={styles.actions}>
+          {staffMaintenanceHref && <a className="button secondary" href={staffMaintenanceHref}>Maintenance triage queue</a>}
+          {ownMaintenance && <a className="button secondary" href={ownMaintenance}>My maintenance requests for this facility</a>}
           {exactSchedule && <a className="button secondary" href={exactSchedule}>Choose dates for this facility</a>}
           {exactBook && <a className="button secondary" href={exactBook}>Book this facility</a>}
         </p>

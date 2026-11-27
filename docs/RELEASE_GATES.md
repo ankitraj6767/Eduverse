@@ -171,3 +171,13 @@ checkout and return worked unchanged. A migration-owner fixture check found no
 losing-attempt or duplicate audit rows. See
 [the synthetic race fixture](../infra/postgres/live-library-reservations.sql)
 for the local command. This is not a production or Docker CI gate.
+
+## Private facility maintenance
+
+The V68 signed maintenance test passed in 806 ms using five genuine synthetic
+Keycloak accounts and PostgreSQL 17.12 with all 68 migrations. It verified
+exact-room and school scope, reporter privacy, independent queue permissions,
+minimal write receipts and idempotent replay. An existing booking was unchanged
+through the maintenance lifecycle. The local command is in
+[the synthetic maintenance fixture](../infra/postgres/live-facility-maintenance.sql).
+No real requests, users or rooms were used.

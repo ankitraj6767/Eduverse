@@ -1,12 +1,17 @@
 'use client';
-import {useActionState,useState} from 'react';
+import {useActionState,useState,useSyncExternalStore} from 'react';
 import {reservationId,reservationRevisionInput,staffReservationPath,type StaffQueueReservation,type StaffReservationScope}
   from '../../../../lib/staff-library-reservation-contracts';
 import styles from '../homework/homework.module.css';
 import {cancelReviewedStaffReservation,type StaffCancellation} from './actions';
 
 type Guide={row:StaffQueueReservation;after?:number};
+const subscribe=()=>()=>{};
+const clientReady=()=>true;
+const serverReady=()=>false;
+
 export function StaffReservationCancelForm({scope,guide}:{scope:StaffReservationScope;guide:Guide|null}){
+  const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [id,setId]=useState('');
   const [revision,setRevision]=useState('');
   const [checked,setChecked]=useState(false);
@@ -17,7 +22,7 @@ export function StaffReservationCancelForm({scope,guide}:{scope:StaffReservation
   const settled=['saved','stale','uncertain'].includes(state.kind);
   const path=staffReservationPath(scope.school,scope.book,guide?.after);
   return <form className={styles.form} action={submit} aria-label={guide?'Cancel exact reservation at position '+guide.row.position:'Cancel a known exact reservation'}>
-    <fieldset className={styles.form} disabled={busy||settled}>
+    <fieldset className={styles.form} disabled={!ready||busy||settled}>
       {!guide&&<>
         <label>Known reservation ID<input name="reservationId" required maxLength={36} autoComplete="off" value={id}
           onChange={event=>{setId(event.target.value);setChecked(false);}}/></label>

@@ -1,0 +1,4 @@
+.maintenance { overflow-wrap: anywhere; }
+.maintenance fieldset { min-inline-size: 0; }
+.maintenance input:not([type='checkbox']), .maintenance select { box-sizing: border-box; max-inline-size: 100%; font: inherit; }
+.actions { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }

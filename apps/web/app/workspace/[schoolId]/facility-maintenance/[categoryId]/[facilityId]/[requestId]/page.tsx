@@ -1,0 +1,38 @@
+import type {Metadata} from 'next';
+import {notFound} from 'next/navigation';
+import {academicView} from '../../../../../../../lib/academic-view';
+import {readExactStaffMaintenanceRequest} from '../../../../../../../lib/staff-maintenance-api';
+import {MAINTENANCE_KIND_LABELS,MAINTENANCE_STATE_LABELS,maintenanceId,nextMaintenanceStates,staffMaintenancePath,staffMaintenanceScope}
+  from '../../../../../../../lib/staff-maintenance-contracts';
+import {HomeworkFrame} from '../../../../homework/frame';
+import styles from '../../../../homework/homework.module.css';
+import {staffMaintenanceAccess} from '../../../access';
+import {MaintenanceTriageForm} from '../../../form';
+
+export const metadata:Metadata={title:'Exact facility maintenance request',robots:{index:false,follow:false},referrer:'no-referrer'};
+export const dynamic='force-dynamic';
+export default async function ExactStaffMaintenanceRequest({params}:{
+  params:Promise<{schoolId:string;categoryId:string;facilityId:string;requestId:string}>;
+}){
+  const {schoolId,categoryId,facilityId,requestId}=await params;
+  const input=staffMaintenanceScope.safeParse({school:schoolId,category:categoryId,facility:facilityId}),id=maintenanceId.safeParse(requestId);
+  if(!input.success||!id.success)notFound();
+  const scope=input.data,{school,token,grants}=await staffMaintenanceAccess(scope.school,'canRead');
+  const row=await academicView(readExactStaffMaintenanceRequest(token,scope,id.data));
+  const format=new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',dateStyle:'medium',timeStyle:'short'});
+  return <HomeworkFrame title="Exact facility maintenance request" caption="Private physical issue" schoolId={school.id} schoolName={school.displayName}>
+    <p><a href={staffMaintenancePath(scope)}>Back to exact facility queue</a></p>
+    <section className={'panel '+styles.panel} aria-label="Physical request details">
+      <h2>{row.summary}</h2>
+      <p>{MAINTENANCE_KIND_LABELS[row.kind]} · {MAINTENANCE_STATE_LABELS[row.state]} · Revision {row.revision}</p>
+      <p className={styles.instructions}>Request reference: {row.id}.</p>
+      <p>Reported <time dateTime={row.reportedAt}>{format.format(new Date(row.reportedAt))}</time> UTC. Last changed{' '}
+        <time dateTime={row.changedAt}>{format.format(new Date(row.changedAt))}</time> UTC.</p>
+    </section>
+    {grants.canManage&&row.revision<3&&nextMaintenanceStates(row.state).length>0&&
+      <section className={'panel '+styles.panel} aria-label="Review a maintenance state">
+        <h2>Review and confirm a transition</h2>
+        <MaintenanceTriageForm key={row.id+':'+row.revision} scope={scope} review={row}/>
+      </section>}
+  </HomeworkFrame>;
+}
