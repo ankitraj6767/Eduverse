@@ -3,7 +3,8 @@ import 'dart:math' show Random;
 
 import 'package:dio/dio.dart';
 
-import '../../schools/data/public_admission_forms.dart' show PublicFormKey;
+import '../../schools/data/public_admission_forms.dart'
+    show DioPublicAdmissionFormsRepository, PublicAdmissionForm, PublicFormKey;
 import '../../schools/domain/school_brand.dart';
 import '../auth/workspace_session.dart';
 import 'fee_currency.dart';
@@ -13,6 +14,7 @@ part 'curriculum_objectives.dart';
 part 'subject_groups.dart';
 part 'admissions_cases.dart';
 part 'applicant_status.dart';
+part 'applicant_submission.dart';
 part 'applicant_cancellation.dart';
 part 'assigned_classes.dart';
 part 'assigned_timetable.dart';
@@ -411,6 +413,7 @@ class SchoolDirectory {
   final Object _familyAttendanceAuthority = Object();
   final Object _admissionsAuthority = Object();
   final Object _applicantStatusAuthority = Object();
+  final _attemptedApplicantForms = <(SchoolSlug, PublicFormKey)>{};
   final Object _feeAuthority = Object();
   final Object _familyAuthority = Object();
   final Object _childrenAuthority = Object();

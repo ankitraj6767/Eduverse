@@ -39,10 +39,12 @@ class PublishedAdmissionForm {
 
 class PublicAdmissionQuestion {
   const PublicAdmissionQuestion._({
+    required this.key,
     required this.label,
     required this.required,
     required this.options,
   });
+  final String key;
   final String label;
   final bool required;
   final List<String> options;
@@ -154,6 +156,7 @@ class DioPublicAdmissionFormsRepository
           throw const FormatException('Duplicate published options');
         }
         return PublicAdmissionQuestion._(
+          key: id,
           label: _readText(question['label'], 100),
           required: required,
           options: List.unmodifiable(options),
@@ -178,6 +181,10 @@ class DioPublicAdmissionFormsRepository
       final response = await _dio.get<Object?>(
         key == null ? path : '$path/${key.value}',
         cancelToken: cancelToken,
+        options: Options(
+          followRedirects: false,
+          headers: {'Cache-Control': 'no-store'},
+        ),
       );
       return parse(response.data);
     } on FormatException {

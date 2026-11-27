@@ -83,7 +83,11 @@ class PublicAdmissionFormsScreen extends ConsumerWidget {
               backLabel: backLabel,
               child: key == null
                   ? _FormsList(brand: brand)
-                  : _FormDetail(brand: brand, formKey: key),
+                  : _FormDetail(
+                      brand: brand,
+                      formKey: key,
+                      exactSlug: rawSlug == slug.value,
+                    ),
             ),
           ),
         );
@@ -150,9 +154,14 @@ class _FormsList extends ConsumerWidget {
 }
 
 class _FormDetail extends ConsumerWidget {
-  const _FormDetail({required this.brand, required this.formKey});
+  const _FormDetail({
+    required this.brand,
+    required this.formKey,
+    required this.exactSlug,
+  });
   final SchoolBrand brand;
   final PublicFormKey formKey;
+  final bool exactSlug;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -177,6 +186,17 @@ class _FormDetail extends ConsumerWidget {
               const Text(
                 'Read-only preview. Nothing is collected or submitted here.',
               ),
+              if (exactSlug)
+                OutlinedButton(
+                  onPressed: () => context.goNamed(
+                    'applicant-submission',
+                    pathParameters: {
+                      'slug': brand.slug.value,
+                      'formKey': formKey.value,
+                    },
+                  ),
+                  child: const Text('Open private application'),
+                ),
               if (form.guidance.trim().isNotEmpty)
                 _PageColumn(
                   children: [
