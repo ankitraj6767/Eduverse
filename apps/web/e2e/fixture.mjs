@@ -19,6 +19,7 @@ import { createStaffSurveyAdminFixture } from './staff-survey-admin-fixture.mjs'
 import { createStaffRecognitionFixture } from './staff-recognition-fixture.mjs';
 import { createStaffCanteenFixture } from './staff-canteen-fixture.mjs';
 import { createStaffSubstitutionFixture } from './staff-substitution-fixture.mjs';
+import { createAcademicRolloverFixture } from './academic-rollover-fixture.mjs';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 const port = 8024;
@@ -204,6 +205,7 @@ const staffSurveyAdminFixture=createStaffSurveyAdminFixture();
 const staffRecognitionFixture=createStaffRecognitionFixture();
 const staffCanteenFixture=createStaffCanteenFixture();
 const staffSubstitutionFixture=createStaffSubstitutionFixture();
+const academicRolloverFixture=createAcademicRolloverFixture();
 let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
 const instructorSchool = '8554818c-eb0d-41af-8c34-e89ed704ac82';
@@ -901,6 +903,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/staff-recognition') return staffRecognitionFixture.health(json);
   if (path.pathname === '/health/staff-canteen') return staffCanteenFixture.health(json);
   if (path.pathname === '/health/staff-substitution') return staffSubstitutionFixture.health(json);
+  if (path.pathname === '/health/academic-rollover') return academicRolloverFixture.health(json);
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
@@ -2392,7 +2395,9 @@ const requestHandler = async (request, response) => {
   if (await staffRecognitionFixture.api(path,request,response,read,json)) return;
   if (await staffCanteenFixture.api(path,request,response,read,json)) return;
   if (await staffSubstitutionFixture.api(path,request,response,read,json)) return;
+  if (await academicRolloverFixture.api(path,request,response,read,json)) return;
   if (path.pathname === '/api/v1/me/schools') return json(200, [
+    ...academicRolloverFixture.memberSchools,
     ...staffSubstitutionFixture.memberSchools,
     ...staffCanteenFixture.memberSchools,
     ...staffRecognitionFixture.memberSchools,

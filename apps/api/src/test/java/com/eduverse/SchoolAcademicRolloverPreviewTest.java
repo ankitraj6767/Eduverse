@@ -116,6 +116,11 @@ class SchoolAcademicRolloverPreviewTest {
             .andExpect(jsonPath("$.enabled").value(true)).andExpect(jsonPath("$.length()").value(1));
         act(get(CAP.replace(CEDAR.toString(),id(99).toString())),PLANNER,null).andExpect(status().isForbidden());
         act(target(get(base.replace(CEDAR.toString(),WILLOW.toString())),NEXT,TARGET),PLANNER,null).andExpect(status().isNotFound());
+        act(get(base).param("targetYearId", NEXT.toString()), PLANNER, null)
+            .andExpect(status().isBadRequest()).andExpect(jsonPath("$.detail").value("Check the request fields."));
+        act(get(base).param("targetYearId", NEXT.toString()).param("targetClassId", "synthetic-private-invalid-input"), PLANNER, null)
+            .andExpect(status().isBadRequest()).andExpect(jsonPath("$.detail").value("Check the request fields."))
+            .andExpect(result -> assertThat(result.getResponse().getContentAsString()).doesNotContain("synthetic-private-invalid-input"));
         act(target(get(base),SOURCE,TARGET),PLANNER,null).andExpect(status().isNotFound());
         act(target(get(base+"/students/"+OUTSIDE),NEXT,TARGET),PLANNER,null).andExpect(status().isNotFound());
         act(target(get(preview(LARGE)),NEXT,TARGET),PLANNER,null).andExpect(status().isUnprocessableEntity());

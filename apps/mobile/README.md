@@ -701,3 +701,16 @@ Rows show the subject, class, school date, and original school wall times
 with the stored time zone. They provide no other teacher’s identity,
 private notes, class navigation, attendance or exam access. No claims,
 coverage consent toggle, HR updates, or external messages are performed.
+
+### Academic rollover preview
+
+V74 **Academic rollover preview** is an opt-in, count-only staff tool.
+The endpoint requires the independent rollover preview, academics manage,
+and students read grants. Flutter also requires academics read to present
+the existing authorized academic year and class selectors. The user
+chooses a distinct target year and explicitly reviews the exact source and
+target classes before requesting counts. The app rechecks current school
+membership, module capability and current exact selections, validates
+the private aggregate projection, and drops results on navigation,
+refresh, revocation or app lock. No learner lookup, names, roster, learner
+diagnostic, promotion, enrollment, export, or background job is offered.

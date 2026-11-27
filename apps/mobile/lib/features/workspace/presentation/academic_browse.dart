@@ -27,6 +27,7 @@ class _SchoolTools extends StatelessWidget {
     required this.studentRecognition,
     required this.canteen,
     required this.teacherCover,
+    required this.academicRollover,
     required this.helpdesk,
     required this.stock,
     required this.stockAlerts,
@@ -61,6 +62,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback studentRecognition;
   final VoidCallback canteen;
   final VoidCallback teacherCover;
+  final VoidCallback academicRollover;
   final VoidCallback helpdesk;
   final VoidCallback stock;
   final VoidCallback stockAlerts;
@@ -322,6 +324,15 @@ class _SchoolTools extends StatelessWidget {
           description: 'Read your own confirmed school-date coverage.',
           allowed: true,
           open: teacherCover,
+        ),
+      if (school.canPreviewAcademicRollover)
+        _tool(
+          icon: Icons.rule_folder_outlined,
+          label: 'Academic rollover preview',
+          description:
+              'Compare one source and target class without moving learners.',
+          allowed: true,
+          open: academicRollover,
         ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);

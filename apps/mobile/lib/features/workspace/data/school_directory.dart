@@ -7,6 +7,7 @@ import '../../schools/domain/school_brand.dart';
 import '../auth/workspace_session.dart';
 import 'fee_currency.dart';
 
+part 'academic_rollover_preview.dart';
 part 'admissions_cases.dart';
 part 'assigned_classes.dart';
 part 'assigned_timetable.dart';
@@ -129,6 +130,11 @@ class SchoolMembership {
   bool get canReadStudents => permissions.contains('students.read');
   bool get canReadAcademics => permissions.contains('academics.read');
   bool get canReadRosters => canReadAcademics && canReadStudents;
+  bool get canPreviewAcademicRollover =>
+      canReadAcademics &&
+      canReadStudents &&
+      permissions.contains('academic_rollover.preview') &&
+      permissions.contains('academics.manage');
   bool get canReadPlacements => canReadAcademics && canReadStudents;
   bool get canReadClassAttendance =>
       canReadRosters && permissions.contains('attendance.read');
@@ -310,6 +316,7 @@ class SchoolDirectory {
   final Object _operationsAuthority = Object();
   final Object _canteenAuthority = Object();
   final Object _teacherCoverAuthority = Object();
+  final Object _rolloverAuthority = Object();
   final Object _certificateAuthority = Object();
   final Object _recognitionAuthority = Object();
   final Object _helpdeskAuthority = Object();
@@ -483,6 +490,7 @@ class SchoolDirectory {
     Map<String, Object>? query,
     CancelToken? cancel,
     DirectoryFailure? badRequest,
+    Exception? unprocessable,
     T Function()? onNotFound,
     bool rawJson = false,
     required T Function(Object?) parse,
@@ -533,6 +541,7 @@ class SchoolDirectory {
           continue;
         }
         if (status == 400 && badRequest != null) throw badRequest;
+        if (status == 422 && unprocessable != null) throw unprocessable;
         if (status == 401) throw _signedOut;
         if (status == 404 && onNotFound != null) {
           if (cancel?.isCancelled ?? false) throw _unavailable;

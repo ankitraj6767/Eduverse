@@ -268,3 +268,15 @@ attendance write, exam, or unrelated class access. The separate audit
 verified expected cover changes and no denied academic writes.
 [The synthetic fixture](../infra/postgres/live-teacher-cover.sql) gives the
 local command. No real classes or communications were used.
+
+## Read-only academic rollover preview
+
+The corrected V74 signed rollover check passed in 653 ms on fresh PostgreSQL
+17.12 and five genuine synthetic Keycloak staff accounts. It verified bounded
+cohort counts, a single already-known learner check, separate permissions, no
+roster, and a stale fingerprint after a separately authorized manual
+promotion. Missing and malformed fields return redacted 400 responses without
+opening a generic error route. The database audit verified that previews did
+not write placements, marks, attendance, fees, or audit events.
+[The synthetic rollover fixture](../infra/postgres/live-academic-rollover.sql)
+gives the local command. No automatic or bulk promotion was used.

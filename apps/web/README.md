@@ -144,3 +144,7 @@ The opt-in canteen module separates staff read, category configuration, drafting
 ### Staff review of dated teacher substitutions
 
 This opt-in workflow starts from an exact existing manual timetable period and a school-local date. Draft and publication are separate grants. A drafter selects an eligible opted-in teacher, not an automatic assignment or availability promise. A different reviewer with exact read access may confirm the saved record after school-calendar, current role, timezone and overlap checks. Cancelled substitutions do not alter any base period. No original teacher's HR details, reasons, family access, new class permissions, or outgoing notices are included.
+
+### Read-only academic rollover class preview
+
+The default-off module requires `academic_rollover.preview`, `academics.manage` and `students.read`. Select exact source and target year/class pairs, or enter independently known IDs. The server returns aggregate reasons for up to 1,000 learners and no roster. An explicitly requested exact learner diagnostic rechecks the displayed snapshot and omits identities from its result; the learner ID stays out of browser URLs. Neither view approves, reserves or executes any promotion, changes enrollment or starts any job.

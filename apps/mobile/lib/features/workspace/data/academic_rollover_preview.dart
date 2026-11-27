@@ -1,0 +1,307 @@
+part of 'school_directory.dart';
+
+typedef _RolloverScope = (
+  Object authority,
+  String school,
+  int account,
+  int epoch,
+);
+
+final _rolloverTextControls = RegExp(
+  r'[\u0000-\u001f\u007f-\u009f\p{Cf}\p{Zl}\p{Zp}]',
+  unicode: true,
+);
+final _rolloverSnapshot = RegExp(r'^[0-9a-f]{64}$');
+
+String _rolloverLabel(Object? value, int maximum, {bool optional = false}) {
+  if (value is! String ||
+      (!optional && value.trim().isEmpty) ||
+      value.length > maximum ||
+      _rolloverTextControls.hasMatch(value)) {
+    throw _invalid;
+  }
+  return value;
+}
+
+class RolloverYear {
+  const RolloverYear._(this._scope, this._year);
+  final _RolloverScope _scope;
+  final AcademicYear _year;
+  String get label => _year.label;
+  DateTime get startsOn => _year.startsOn;
+  DateTime get endsOn => _year.endsOn;
+
+  bool _matches(AcademicYear other) =>
+      _year._schoolId == other._schoolId &&
+      _year.id == other.id &&
+      label == other.label &&
+      startsOn == other.startsOn &&
+      endsOn == other.endsOn;
+}
+
+class RolloverClass {
+  const RolloverClass._(this.year, this._course);
+  final RolloverYear year;
+  final AcademicClass _course;
+  String get label => _course.label;
+  String get section => _course.section;
+
+  bool _matches(AcademicClass other) =>
+      _course._schoolId == other._schoolId &&
+      _course._yearId == other._yearId &&
+      _course.id == other.id &&
+      label == other.label &&
+      section == other.section;
+}
+
+class RolloverSelection {
+  const RolloverSelection._(this.source, this.target);
+  final RolloverClass source;
+  final RolloverClass target;
+
+  static RolloverSelection? review(
+    RolloverClass source,
+    RolloverClass target,
+  ) =>
+      source.year._scope == target.year._scope &&
+          source.year._year.id != target.year._year.id
+      ? RolloverSelection._(source, target)
+      : null;
+}
+
+enum RolloverPreviewIssue implements Exception {
+  changedSelection,
+  cohortTooLarge,
+}
+
+class RolloverCohortCounts {
+  const RolloverCohortCounts._(
+    this.total,
+    this.readyNew,
+    this.readyExisting,
+    this.alreadyRecorded,
+    this.otherDestination,
+    this.targetClassConflict,
+    this.targetNotNextYear,
+  );
+
+  final int total;
+  final int readyNew;
+  final int readyExisting;
+  final int alreadyRecorded;
+  final int otherDestination;
+  final int targetClassConflict;
+  final int targetNotNextYear;
+
+  static RolloverCohortCounts _parse(Object? input, bool isNext) {
+    if (input is! Map<String, Object?> || input.length != 7) throw _invalid;
+    int count(String key) {
+      final value = input[key];
+      if (value is! int || value < 0 || value > 1000) throw _invalid;
+      return value;
+    }
+
+    final total = count('total');
+    final readyNew = count('readyNewPlacement');
+    final readyExisting = count('readyExistingTargetPlacement');
+    final already = count('alreadyPromoted');
+    final elsewhere = count('otherPromotion');
+    final otherClass = count('targetClassConflict');
+    final notNext = count('targetNotNextYear');
+    if (readyNew + readyExisting + already + elsewhere + otherClass + notNext !=
+            total ||
+        (isNext && notNext != 0) ||
+        (!isNext && (readyNew != 0 || readyExisting != 0 || otherClass != 0))) {
+      throw _invalid;
+    }
+    return RolloverCohortCounts._(
+      total,
+      readyNew,
+      readyExisting,
+      already,
+      elsewhere,
+      otherClass,
+      notNext,
+    );
+  }
+}
+
+class AcademicRolloverCohortPreview {
+  const AcademicRolloverCohortPreview._(
+    this.schoolToday,
+    this.targetIsNextYear,
+    this.counts,
+  );
+
+  final DateTime schoolToday;
+  final bool targetIsNextYear;
+  final RolloverCohortCounts counts;
+
+  static AcademicRolloverCohortPreview _parse(
+    RolloverSelection selection,
+    Map<String, Object?> row,
+  ) {
+    final isNext = row['targetIsNextYear'];
+    if (row.length != 7 ||
+        row['policy'] != 'manual-next-year-v1' ||
+        isNext is! bool ||
+        (isNext &&
+            !selection.target.year.startsOn.isAfter(
+              selection.source.year.endsOn,
+            )) ||
+        _rolloverSnapshot.stringMatch(_field(row, 'snapshot', 64)) !=
+            row['snapshot']) {
+      throw _invalid;
+    }
+
+    void proveOffering(Object? content, RolloverClass selected) {
+      if (content is! Map<String, Object?> || content.length != 7) {
+        throw _invalid;
+      }
+      if (_id(content, 'yearId') != selected.year._year.id ||
+          _id(content, 'classId') != selected._course.id) {
+        throw _forbidden;
+      }
+      if (_rolloverLabel(content['yearLabel'], 100) != selected.year.label ||
+          _rolloverLabel(content['classLabel'], 100) != selected.label ||
+          _rolloverLabel(content['section'], 80, optional: true) !=
+              selected.section ||
+          _date(content, 'startsOn') != selected.year.startsOn ||
+          _date(content, 'endsOn') != selected.year.endsOn) {
+        throw RolloverPreviewIssue.changedSelection;
+      }
+    }
+
+    proveOffering(row['source'], selection.source);
+    proveOffering(row['target'], selection.target);
+    // The opaque snapshot is validated but not exposed or persisted; the
+    // mobile counts screen never diagnoses a learner or offers a promotion.
+    return AcademicRolloverCohortPreview._(
+      _date(row, 'schoolToday'),
+      isNext,
+      RolloverCohortCounts._parse(row['counts'], isNext),
+    );
+  }
+}
+
+extension AcademicRolloverDirectory on SchoolDirectory {
+  _RolloverScope _rolloverScope(SchoolMembership school) => (
+    _rolloverAuthority,
+    school.id,
+    _session.generation,
+    _session.protectedReadEpoch,
+  );
+
+  Future<SchoolMembership> _proveRolloverSchool(
+    SchoolMembership school,
+    _RolloverScope scope,
+    CancelToken? cancel,
+  ) async {
+    if (!school.canPreviewAcademicRollover || scope != _rolloverScope(school)) {
+      throw _forbidden;
+    }
+    final current = (await memberships(
+      cancel: cancel,
+    )).where((item) => item.id == school.id).firstOrNull;
+    if (current == null ||
+        !current.canPreviewAcademicRollover ||
+        scope != _rolloverScope(school)) {
+      throw _forbidden;
+    }
+    await _getObject(
+      '/api/v1/schools/${current.id}/academic-rollover/capabilities',
+      cancel: cancel,
+      parse: (row) {
+        if (row.length != 1 || row['enabled'] is! bool) throw _invalid;
+        if (row['enabled'] != true) throw _forbidden;
+        return true;
+      },
+    );
+    if (scope != _rolloverScope(school)) throw _forbidden;
+    return current;
+  }
+
+  Future<List<RolloverYear>> rolloverYears(
+    SchoolMembership school, {
+    RolloverClass? source,
+    CancelToken? cancel,
+  }) async {
+    final scope = _rolloverScope(school);
+    if (source != null && source.year._scope != scope) throw _forbidden;
+    final current = await _proveRolloverSchool(school, scope, cancel);
+    final years = await academicYears(current, cancel: cancel);
+    if (scope != _rolloverScope(school)) throw _forbidden;
+    for (final year in years) {
+      _rolloverLabel(year.label, 100);
+    }
+    return List.unmodifiable([
+      for (final year in years)
+        if (year.id != source?.year._year.id) RolloverYear._(scope, year),
+    ]);
+  }
+
+  Future<List<RolloverClass>> rolloverClasses(
+    SchoolMembership school,
+    RolloverYear year, {
+    CancelToken? cancel,
+  }) async {
+    final current = await _proveRolloverSchool(school, year._scope, cancel);
+    _rolloverLabel(year.label, 100);
+    final classes = await academicClasses(current, year._year, cancel: cancel);
+    if (year._scope != _rolloverScope(school)) throw _forbidden;
+    return List.unmodifiable(
+      classes.map((course) {
+        _rolloverLabel(course.label, 100);
+        _rolloverLabel(course.section, 80, optional: true);
+        return RolloverClass._(year, course);
+      }),
+    );
+  }
+
+  Future<AcademicRolloverCohortPreview> previewAcademicRollover(
+    SchoolMembership school,
+    RolloverSelection selection, {
+    CancelToken? cancel,
+  }) async {
+    final source = selection.source;
+    final target = selection.target;
+    final scope = _rolloverScope(school);
+    if (source.year._scope != scope || target.year._scope != scope) {
+      throw _forbidden;
+    }
+    final current = await _proveRolloverSchool(school, scope, cancel);
+    final years = await academicYears(current, cancel: cancel);
+    for (final selected in [source, target]) {
+      final freshYear = years
+          .where((row) => row.id == selected.year._year.id)
+          .firstOrNull;
+      if (freshYear == null || !selected.year._matches(freshYear)) {
+        throw RolloverPreviewIssue.changedSelection;
+      }
+      final classes = await academicClasses(current, freshYear, cancel: cancel);
+      final freshClass = classes
+          .where((row) => row.id == selected._course.id)
+          .firstOrNull;
+      if (freshClass == null || !selected._matches(freshClass)) {
+        throw RolloverPreviewIssue.changedSelection;
+      }
+    }
+    if (scope != _rolloverScope(school)) throw _forbidden;
+    final preview = await _read(
+      '/api/v1/schools/${current.id}/academic-years/${source.year._year.id}'
+      '/classes/${source._course.id}/rollover-preview',
+      query: {
+        'targetYearId': target.year._year.id,
+        'targetClassId': target._course.id,
+      },
+      cancel: cancel,
+      unprocessable: RolloverPreviewIssue.cohortTooLarge,
+      parse: (data) {
+        if (data is! Map<String, Object?>) throw _invalid;
+        return AcademicRolloverCohortPreview._parse(selection, data);
+      },
+    );
+    await _proveRolloverSchool(school, scope, cancel);
+    return preview;
+  }
+}

@@ -47,6 +47,7 @@ part 'released_report_cards_view.dart';
 part 'school_calendar_view.dart';
 part 'staff_surveys_view.dart';
 part 'teacher_cover_view.dart';
+part 'academic_rollover_preview_view.dart';
 part 'student_recognition_view.dart';
 part 'school_invite_form.dart';
 part 'school_operations_view.dart';
@@ -85,6 +86,7 @@ enum _WorkspaceArea {
   studentRecognition,
   canteen,
   teacherCover,
+  academicRollover,
   helpdesk,
   stock,
   stockAlerts,
@@ -216,6 +218,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _studentRecognition = GlobalKey<_StudentRecognitionViewState>();
   final _canteen = GlobalKey<_MemberCanteenViewState>();
   final _teacherCover = GlobalKey<_OwnTeacherCoverViewState>();
+  final _academicRollover = GlobalKey<_AcademicRolloverViewState>();
   final _memberLibrary = GlobalKey<_MemberLibraryViewState>();
   final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
   bool _showInvite = false;
@@ -300,6 +303,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_stock.currentState?._back() ?? false) {
         return;
       } else if (_helpdesk.currentState?._back() ?? false) {
+        return;
+      } else if (_academicRollover.currentState?._back() ?? false) {
         return;
       } else if (_teacherCover.currentState?._back() ?? false) {
         return;
@@ -512,6 +517,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.notices => _noticesPage(school),
                 _WorkspaceArea.hostel => _hostelPage(school),
                 _WorkspaceArea.certificates => _certificatesPage(school),
+                _WorkspaceArea.academicRollover => _AcademicRolloverView(
+                  key: _academicRollover,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.teacherCover => _OwnTeacherCoverView(
                   key: _teacherCover,
                   school: school,
@@ -619,6 +629,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   certificates: () =>
                       setState(() => _area = _WorkspaceArea.certificates),
                   canteen: () => setState(() => _area = _WorkspaceArea.canteen),
+                  academicRollover: () =>
+                      setState(() => _area = _WorkspaceArea.academicRollover),
                   teacherCover: () =>
                       setState(() => _area = _WorkspaceArea.teacherCover),
                   studentRecognition: () =>
