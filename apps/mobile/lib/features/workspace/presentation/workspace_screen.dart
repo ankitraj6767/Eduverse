@@ -23,6 +23,7 @@ part 'guardian_conference_view.dart';
 part 'guardian_exam_results_view.dart';
 part 'member_announcements_view.dart';
 part 'member_certificates_view.dart';
+part 'member_helpdesk_notes_view.dart';
 part 'member_helpdesk_view.dart';
 part 'member_hostel_view.dart';
 part 'member_learning_progress_view.dart';

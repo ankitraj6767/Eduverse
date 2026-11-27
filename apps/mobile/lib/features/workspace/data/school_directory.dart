@@ -24,6 +24,7 @@ part 'linked_children.dart';
 part 'member_announcements.dart';
 part 'member_certificates.dart';
 part 'member_helpdesk.dart';
+part 'member_helpdesk_notes.dart';
 part 'member_hostel.dart';
 part 'member_learning.dart';
 part 'member_learning_progress.dart';

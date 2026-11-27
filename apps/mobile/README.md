@@ -459,6 +459,13 @@ fresh exact revision; it is never automatically replayed. The app does
 not send messages outside the helpdesk or attach, save or upload files.
 Leaving or locking clears the form and cancels private requests.
 
+**View private notes** on an exact helpdesk request opens read-only V60
+history in original order. Open or in-progress requests accept an explicitly
+reviewed plain-text note. A retry after an uncertain response requires
+checking the history first and uses the same sealed body and operation ID.
+Closed requests show notes but cannot accept new ones. The app has no
+outbound notifications, attachments or participant identifiers in this view.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

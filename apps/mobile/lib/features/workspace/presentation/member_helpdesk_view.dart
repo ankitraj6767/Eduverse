@@ -8,6 +8,7 @@ enum _HelpdeskScreen {
   tickets,
   detail,
   reviewCancel,
+  notes,
 }
 
 class _MemberHelpdeskView extends StatefulWidget {
@@ -27,6 +28,7 @@ class _MemberHelpdeskView extends StatefulWidget {
 class _MemberHelpdeskViewState extends State<_MemberHelpdeskView> {
   final _title = TextEditingController();
   final _body = TextEditingController();
+  final _notes = GlobalKey<_MemberHelpdeskNotesViewState>();
   MemberHelpdeskAccess? _access;
   MemberHelpdeskCategory? _category;
   ReviewedHelpdeskRequest? _review;
@@ -72,6 +74,10 @@ class _MemberHelpdeskViewState extends State<_MemberHelpdeskView> {
       _recheckAfterWrite();
       return true;
     }
+    if (_stage == _HelpdeskScreen.notes &&
+        (_notes.currentState?._back() ?? false)) {
+      return true;
+    }
     setState(() {
       switch (_stage) {
         case _HelpdeskScreen.home:
@@ -98,6 +104,7 @@ class _MemberHelpdeskViewState extends State<_MemberHelpdeskView> {
           _confirmed = null;
           _stage = _HelpdeskScreen.tickets;
         case _HelpdeskScreen.reviewCancel:
+        case _HelpdeskScreen.notes:
           _stage = _HelpdeskScreen.detail;
       }
     });
@@ -237,6 +244,13 @@ class _MemberHelpdeskViewState extends State<_MemberHelpdeskView> {
       _HelpdeskScreen.tickets => _tickets(access),
       _HelpdeskScreen.detail => _detail(access, _ticket!),
       _HelpdeskScreen.reviewCancel => _reviewCancel(_ticket!),
+      _HelpdeskScreen.notes => _MemberHelpdeskNotesView(
+        key: _notes,
+        school: widget.school,
+        runtime: widget.runtime,
+        access: access,
+        ticket: _ticket!,
+      ),
     };
   }
 
@@ -494,7 +508,7 @@ class _MemberHelpdeskViewState extends State<_MemberHelpdeskView> {
       signOut: runtime.session.signOut,
       errorTitle: 'Helpdesk request could not be loaded',
       content: (ticket, page, first, _) => _List(
-        count: 5,
+        count: 6,
         item: (context, index) => switch (index) {
           0 => _Heading(
             'Helpdesk request',
@@ -519,6 +533,16 @@ class _MemberHelpdeskViewState extends State<_MemberHelpdeskView> {
             title: ticket.title,
             body: ticket.body,
             resolution: ticket.resolution,
+          ),
+          4 => Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton(
+              onPressed: () => setState(() {
+                _ticket = ticket;
+                _stage = _HelpdeskScreen.notes;
+              }),
+              child: const Text('View private notes'),
+            ),
           ),
           _ =>
             ticket.canCancel && !_retrying
