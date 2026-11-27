@@ -967,7 +967,10 @@ paths:
       - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
     get:
       operationId: listAcademicTerms
-      description: Requires academics.read.
+      description: >-
+        Requires academics.read. Returns up to 100 configured terms ordered by start date
+        and ID. An academic year can contain overlapping terms; this list does not identify
+        a single current term.
       security: [{bearerAuth: []}]
       responses:
         '200':
@@ -980,7 +983,10 @@ paths:
         '404': {description: School year not found}
     post:
       operationId: createAcademicTerm
-      description: Requires academics.manage. Academic term dates must be within the selected school year.
+      description: >-
+        Requires academics.manage. Calendar dates must fall within the exact selected school
+        year's inclusive date bounds, and the end must be on or after the start. A one-day term
+        is valid. Different term labels may share or overlap date ranges.
       security: [{bearerAuth: []}]
       requestBody:
         required: true
@@ -999,11 +1005,11 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/AcademicTerm'}
-        '400': {description: Invalid input}
+        '400': {description: Invalid input or date range outside the selected year}
         '401': {description: Authentication required}
         '403': {description: Academic management authority required}
         '404': {description: School year not found}
-        '409': {description: Duplicate term label or subject code within the year}
+        '409': {description: Duplicate term label within the selected school year after trimming}
   /api/v1/schools/{school}/academic-years/{year}/subjects:
     parameters:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}

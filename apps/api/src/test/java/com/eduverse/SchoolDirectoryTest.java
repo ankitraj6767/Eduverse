@@ -1166,6 +1166,104 @@ class SchoolDirectoryTest {
     }
 
     @Test
+    void academicTermWindowsAreInclusiveConfiguredDatesWithinTheExactYear() throws Exception {
+        var manager=jwt().jwt(j->j.subject("academics-manager"));
+        var outsider=jwt().jwt(j->j.subject("writer"));
+        String years="/api/v1/schools/{school}/academic-years", terms=years+"/{year}/terms";
+        UUID year=UUID.fromString(id(mvc.perform(post(years,B).with(manager).contentType(MediaType.APPLICATION_JSON)
+            .content("""
+                {"label":"Synthetic Leap Window","startsOn":"2028-02-28","endsOn":"2028-03-02"}
+                """)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()));
+        UUID foreignYear=UUID.randomUUID(), missingYear=UUID.randomUUID();
+        try(var owner=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),
+                    System.getenv("EDU_MIGRATION_PASSWORD"));
+            var seed=owner.prepareStatement("""
+                insert into academic_year(school_id,id,label,starts_on,ends_on)
+                values(?,?,'Synthetic Foreign Leap Window',date '2028-02-28',date '2028-03-02')
+                """)) {
+            seed.setObject(1,A);seed.setObject(2,foreignYear);seed.executeUpdate();
+            try {
+                String full=termPayload("Full configured window","2028-02-28","2028-03-02");
+                String leap=termPayload("Leap day","2028-02-29","2028-02-29");
+                String last=termPayload("Last day","2028-03-02","2028-03-02");
+                mvc.perform(get(terms,B,year).with(manager)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.length()").value(0));
+                for(var body:java.util.List.of(full,leap,last)) {
+                    mvc.perform(post(terms,B,year).with(manager).contentType(MediaType.APPLICATION_JSON).content(body))
+                        .andExpect(status().isCreated());
+                }
+                for(var body:java.util.List.of(
+                    termPayload("Early","2028-02-27","2028-02-28"),
+                    termPayload("Late","2028-03-02","2028-03-03"),
+                    termPayload("Reversed","2028-03-02","2028-02-29"),
+                    termPayload("Invalid civil date","2028-02-30","2028-03-02"))) {
+                    mvc.perform(post(terms,B,year).with(manager).contentType(MediaType.APPLICATION_JSON).content(body))
+                        .andExpect(status().isBadRequest());
+                }
+                mvc.perform(post(terms,B,year).with(manager).contentType(MediaType.APPLICATION_JSON)
+                    .content(termPayload("  Leap day  ","2028-02-28","2028-02-28"))).andExpect(status().isConflict());
+                for(var missing:java.util.List.of(missingYear,foreignYear)) {
+                    mvc.perform(get(terms,B,missing).with(manager)).andExpect(status().isNotFound());
+                    mvc.perform(post(terms,B,missing).with(manager).contentType(MediaType.APPLICATION_JSON).content(full))
+                        .andExpect(status().isNotFound());
+                }
+                mvc.perform(get(terms,A,foreignYear).with(manager)).andExpect(status().isForbidden());
+                mvc.perform(post(terms,A,foreignYear).with(manager).contentType(MediaType.APPLICATION_JSON).content(full))
+                    .andExpect(status().isForbidden());
+                mvc.perform(get(terms,B,year).with(outsider)).andExpect(status().isForbidden());
+                mvc.perform(post(terms,B,year).with(outsider).contentType(MediaType.APPLICATION_JSON).content(full))
+                    .andExpect(status().isForbidden());
+                mvc.perform(get(terms,B,year).with(manager)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.length()").value(3))
+                    .andExpect(jsonPath("$[0].label").value("Full configured window"))
+                    .andExpect(jsonPath("$[0].startsOn").value("2028-02-28"))
+                    .andExpect(jsonPath("$[0].endsOn").value("2028-03-02"))
+                    .andExpect(jsonPath("$[1].label").value("Leap day"))
+                    .andExpect(jsonPath("$[1].startsOn").value("2028-02-29"))
+                    .andExpect(jsonPath("$[1].endsOn").value("2028-02-29"))
+                    .andExpect(jsonPath("$[2].label").value("Last day"))
+                    .andExpect(jsonPath("$[2].startsOn").value("2028-03-02"))
+                    .andExpect(jsonPath("$[2].endsOn").value("2028-03-02"));
+                try(var check=owner.prepareStatement("""
+                    select count(*),count(t.id) from audit_event a
+                    left join academic_term t on t.school_id=a.school_id and t.year_id=a.target_resource_id and t.id=a.resource_id
+                    where a.school_id=? and a.target_resource_id=? and a.action='academic.term.created'
+                    """)) {
+                    check.setObject(1,B);check.setObject(2,year);
+                    try(var rows=check.executeQuery()) {
+                        rows.next();
+                        assertThat(rows.getLong(1)).isEqualTo(3);
+                        assertThat(rows.getLong(2)).isEqualTo(3);
+                    }
+                }
+                try(var check=owner.prepareStatement("""
+                    select (select count(*) from academic_term where school_id=? and year_id=?),
+                           (select count(*) from audit_event where target_resource_id in (?,?) and action='academic.term.created')
+                    """)) {
+                    check.setObject(1,A);check.setObject(2,foreignYear);
+                    check.setObject(3,foreignYear);check.setObject(4,missingYear);
+                    try(var rows=check.executeQuery()) {
+                        rows.next();
+                        assertThat(rows.getLong(1)).isZero();
+                        assertThat(rows.getLong(2)).isZero();
+                    }
+                }
+            } finally {
+                // Other tests may list School A's years. Remove only this explicitly seeded foreign row.
+                try(var clear=owner.prepareStatement("delete from academic_year where school_id=? and id=?")) {
+                    clear.setObject(1,A);clear.setObject(2,foreignYear);clear.executeUpdate();
+                }
+            }
+        }
+    }
+
+    private static String termPayload(String label,String startsOn,String endsOn) {
+        return """
+            {"label":"%s","startsOn":"%s","endsOn":"%s"}
+            """.formatted(label,startsOn,endsOn);
+    }
+
+    @Test
     void timetableRejectsClassTeacherAndRoomClashesButAcceptsAdjacentPeriods() throws Exception {
         var admin=jwt().jwt(j->j.subject("academics-manager"));
         var teacher=jwt().jwt(j->j.subject("timetable-teacher"));
