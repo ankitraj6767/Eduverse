@@ -7,16 +7,20 @@ umask 077
 
 die() { echo "Recovery drill: $*" >&2; exit 1; }
 apply=0
+preflight=0
 case "${1-}:$#" in
   :0) ;;
   --apply-reviewed-synthetic:1) apply=1 ;;
+  --preflight-only:1) preflight=1 ;;
   --help:1)
     cat <<'USAGE'
-Usage: bash scripts/test-recovery.sh [--apply-reviewed-synthetic]
+Usage: bash scripts/test-recovery.sh [--preflight-only | --apply-reviewed-synthetic]
 
 Default: restore a freshly generated synthetic dump and preview one Cedar row.
 The explicit flag applies only that reviewed row to a separate disposable copy.
-Requires PostgreSQL 17 server and client executables (PG_BINDIR is optional).
+Preflight only checks seven locally trusted PostgreSQL tools and the synthetic
+SQL inventory. It does not create a directory, start PostgreSQL, or run SQL.
+Requires matching PostgreSQL 17 patch versions (PG_BINDIR is optional).
 No existing database, user-provided archive, app, or network listener is used.
 USAGE
     exit 0
@@ -29,6 +33,7 @@ esac
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 fixtures="$repo/infra/postgres/recovery"
 migrations="$repo/apps/api/src/main/resources/db/migration"
+pg_patch=
 for utility in initdb pg_ctl postgres psql pg_dump pg_restore createdb; do
   if [[ -n ${PG_BINDIR:-} ]]; then
     [[ $PG_BINDIR = /* && -x $PG_BINDIR/$utility ]] || die "missing trusted PostgreSQL binary: $utility"
@@ -37,9 +42,54 @@ for utility in initdb pg_ctl postgres psql pg_dump pg_restore createdb; do
     binary=$(type -P "$utility") || die "missing PostgreSQL 17 tool: $utility"
     declare "$utility=$binary"
   fi
-  version=$(env -i PATH="$PATH" LC_ALL=C "${!utility}" --version)
-  [[ $version =~ \(PostgreSQL\)\ 17\. ]] || die "$utility must be PostgreSQL 17"
+  if ! version=$(timeout -k 2s 5s env -i PATH="$PATH" LC_ALL=C "${!utility}" --version 2>/dev/null); then
+    die "could not verify PostgreSQL version: $utility"
+  fi
+  [[ $version =~ ^$utility\ \(PostgreSQL\)\ (17\.[0-9]+)([[:space:]]|$) ]] || die "$utility must be PostgreSQL 17"
+  patch=${BASH_REMATCH[1]}
+  [[ -z $pg_patch || $pg_patch == "$patch" ]] || die "PostgreSQL tool patch mismatch: $utility"
+  pg_patch=$patch
 done
+
+# Inventory the exact reviewed source paths before even creating a work area.
+# Version numbers may legitimately have gaps; duplicate numbers may not.
+safe_source() {
+  local path=$1 canonical
+  [[ -f $path && -r $path && -s $path && ! -L $path ]] ||
+    die "missing, empty or non-regular synthetic SQL source: ${path##*/}"
+  canonical=$(realpath -e -- "$path" 2>/dev/null) || die 'cannot resolve synthetic SQL source'
+  [[ $canonical == "$path" ]] || die 'symlink in synthetic SQL source path'
+}
+sources=("$repo/infra/postgres/demo-school.sql" "$repo/infra/postgres/live-report-card.sql")
+for fixture in before.sql assert.sql current.sql preview.sql apply.sql; do
+  sources+=("$fixtures/$fixture")
+done
+for source in "${sources[@]}"; do safe_source "$source"; done
+shopt -s nullglob
+migration_inputs=("$migrations"/V[0-9]*__*.sql)
+shopt -u nullglob
+((${#migration_inputs[@]} >= 41)) || die 'fixture requires V41 or later migrations'
+mapfile -d '' -t ordered < <(printf '%s\0' "${migration_inputs[@]}" | LC_ALL=C sort -zV)
+((${#ordered[@]} == ${#migration_inputs[@]})) || die 'cannot order synthetic migrations'
+declare -A seen=()
+for migration in "${ordered[@]}"; do
+  [[ ${migration##*/} =~ ^V([1-9][0-9]*)__[a-z0-9_]+[.]sql$ ]] || die 'invalid synthetic migration filename'
+  number=${BASH_REMATCH[1]}
+  [[ ! ${seen[$number]+present} ]] || die 'duplicate synthetic migration version'
+  seen[$number]=1
+  safe_source "$migration"
+done
+[[ ${seen[1]+present} && ${seen[41]+present} ]] || die 'synthetic inventory lacks V1 or V41'
+if ((preflight)); then
+  relative=()
+  for source in "${sources[@]}" "${ordered[@]}"; do relative+=("${source#"$repo/"}"); done
+  digest=$(cd -- "$repo" && LC_ALL=C sha256sum -- "${relative[@]}" | sha256sum) ||
+    die 'cannot hash exact synthetic SQL inventory'
+  printf 'Recovery preflight: PostgreSQL %s (7 tools); %s migrations and %s fixture inputs; SQL inventory SHA-256 %s.\n' \
+    "$pg_patch" "${#ordered[@]}" "${#sources[@]}" "${digest%% *}"
+  echo 'Preflight only: no PostgreSQL start, SQL, backup, restore or recovery proof.'
+  exit 0
+fi
 
 work=$(mktemp -d /tmp/eduverse-recovery.XXXXXXXX)
 mkdir -m 700 -- "$work/socket"
@@ -83,8 +133,6 @@ db drill_current
 
 # Migrate only the new source DB; the restored copies get their schema/ACLs
 # exclusively from this run's dump. Flyway history itself is not exercised.
-mapfile -t ordered < <(printf '%s\n' "$migrations"/V[0-9]*__*.sql | sort -V)
-[[ ${#ordered[@]} -ge 41 ]] || die 'fixture requires V41 or later migrations'
 for migration in "${ordered[@]}"; do
   sql drill_source --single-transaction -f "$migration" >/dev/null || die "migration failed: ${migration##*/}"
 done
