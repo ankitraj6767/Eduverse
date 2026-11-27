@@ -116,7 +116,7 @@ Future<Map<String, TokenSet>> _loadFixture() async {
   if (Platform.environment[_loopbackOptIn] != '1' ||
       path == null ||
       !RegExp(
-        r'^/workspace/shared/edu-auth-check\.[a-zA-Z0-9]{6}/report-fixtures\.json$',
+        r'^/(?:tmp|workspace/shared)/edu-auth-check\.[a-zA-Z0-9]{6}/report-fixtures\.json$',
       ).hasMatch(path)) {
     _refuseFixture();
   }

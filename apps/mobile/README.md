@@ -60,6 +60,38 @@ Links) and iOS Universal Links (Associated Domains), its exact Keycloak redirect
 and post-logout URLs in a separate production public client, and use real
 device checks of sign-in, tenant isolation, session restore and logout.
 
+### Optional signed Flutter applicant-status acceptance (Linux host)
+
+Use the normal checked-out repository, a **local** Docker Unix socket with
+Engine server **28.0.0+** (for localhost-only published ports) and Compose
+**v2.24.4+** (for exact replacement of default port bindings), Java 21,
+Maven 3.9+, Flutter **3.50.1** (pinned in `.fvmrc`), Python 3, GNU coreutils
+and the existing OpenSSL/curl prerequisites. This mode uses the repository's
+PostgreSQL 17.12 and Keycloak 26.8.2 images. Allow at least 2 GiB free on the
+checkout and temporary filesystems, plus space for the Docker images/cache.
+Ports 15432, 18080 and 18081 must be free. No Chromium, npm, Android or iOS
+device, externally hosted app, test email service, or real account is needed.
+
+Before running the fixture, pre-cache the Flutter engine for this host and
+locked Dart packages (these setup commands may fetch build dependencies):
+
+```sh
+(cd apps/mobile && flutter pub get --enforce-lockfile)
+flutter precache --linux
+bash scripts/test-live.sh --verified-applicant-status
+```
+
+The launcher uses a fresh, disposable Compose project and database, binds
+all host services only to the fixed alternate loopback addresses, and runs
+one offline Flutter test against Spring. It creates five synthetic Keycloak
+actors, including an unverified control, and provides Flutter only a path to
+a short-lived `0600` bearer file inside a private `0700` temporary directory.
+Do not capture the file, credentials, or private logs. The launcher removes
+its temporary project, volumes, token file and logs, and must report that the
+protected PostgreSQL fixture is unchanged. Status-only behavior is covered;
+this does **not** prove mobile browser OAuth, secure storage, device links,
+TLS or readiness to deploy. The standard browser and library modes are unchanged.
+
 ### Academic browse API
 
 - `GET /api/v1/schools/{schoolId}/academic-years` lists up to 200 years.

@@ -8,20 +8,28 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 repo=$PWD
 web=$repo/apps/web
 die() { printf 'Live acceptance: %s\n' "$*" >&2; exit 1; }
-usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--library]' \
+usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--library | --verified-applicant-status]' \
   '  No option: run the four default live acceptance scenarios.' \
-  '  --library: run the standalone synthetic checkout, history, and return gate.'; }
+  '  --library: run the standalone synthetic checkout, history, and return gate.' \
+  '  --verified-applicant-status: run only the synthetic Flutter signed-wire applicant status gate.'; }
 mode=canonical
 if (($#)); then
   [[ $# == 1 ]] || { usage >&2; die 'pass at most one option.'; }
   case $1 in
     --library) mode=library ;;
+    --verified-applicant-status) mode=verified-applicant-status ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die 'unsupported option.' ;;
   esac
 fi
 
-for tool in docker java mvn npm node python3 openssl timeout curl; do
+tools=(docker java mvn python3 openssl timeout curl)
+if [[ $mode == verified-applicant-status ]]; then
+  tools+=(flutter)
+else
+  tools+=(npm node)
+fi
+for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || die "missing prerequisite: $tool"
 done
 docker compose version >/dev/null || die 'Docker Compose v2 is required.'
@@ -32,10 +40,40 @@ else
   docker_host=$(docker context inspect --format '{{.Endpoints.docker.Host}}') || die 'could not inspect Docker context.'
 fi
 [[ $docker_host = unix://* ]] || die 'a local Docker Unix socket is required.'
-[[ -x $web/node_modules/.bin/next && -x $web/node_modules/.bin/playwright ]] || die 'run npm ci in apps/web first.'
-for file in .env .env.local .env.development .env.development.local; do
-  [[ ! -e $web/$file && ! -L $web/$file ]] || die "move apps/web/$file aside; this test must not load local application settings."
-done
+if [[ $mode != verified-applicant-status ]]; then
+  [[ -x $web/node_modules/.bin/next && -x $web/node_modules/.bin/playwright ]] || die 'run npm ci in apps/web first.'
+  for file in .env .env.local .env.development .env.development.local; do
+    [[ ! -e $web/$file && ! -L $web/$file ]] || die "move apps/web/$file aside; this test must not load local application settings."
+  done
+else
+  # Docker Engine before 28 can expose localhost-published container ports to
+  # other hosts on the same L2 network. Inspect the *server* reached by the
+  # same exact local Unix socket the Compose commands will use.
+  if ! docker_server_version=$(timeout -k 2s 10s env -u DOCKER_CONTEXT -u DOCKER_HOST \
+    docker --host "$docker_host" version --format '{{.Server.Version}}' 2>/dev/null); then
+    die 'could not verify the selected Docker Engine server version.'
+  fi
+  if ! python3 - "$docker_server_version" <<'PY_STATUS_ENGINE'
+import re, sys
+version = re.fullmatch(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:\+[0-9A-Za-z]+(?:[.\-][0-9A-Za-z]+)*)?", sys.argv[1])
+sys.exit(0 if version and tuple(map(int, version.groups())) >= (28, 0, 0) else 1)
+PY_STATUS_ENGINE
+  then
+    die 'verified applicant status needs Docker Engine server v28.0.0 or newer (stable).'
+  fi
+  # Compose's opt-in !override tag must replace, not merge, host bindings.
+  compose_version=$(docker compose version --short) || die 'could not read the Docker Compose version.'
+  python3 - "$compose_version" <<'PY_STATUS_COMPOSE' || die 'verified applicant status needs Docker Compose v2.24.4 or newer (stable).'
+import re, sys
+version = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:[-+]desktop(?:[.\d]+)?)?", sys.argv[1])
+sys.exit(0 if version and tuple(map(int, version.groups())) >= (2, 24, 4) else 1)
+PY_STATUS_COMPOSE
+  for path in /tmp "$repo"; do
+    available=$(df -Pk -- "$path" | awk 'END {print $4}')
+    [[ $available =~ ^[0-9]+$ && $available -ge 2097152 ]] ||
+      die 'verified applicant status needs at least 2 GiB free on the checkout and temporary filesystems.'
+  done
+fi
 
 check_ports() {
   python3 - "$@" <<'PY'
@@ -55,10 +93,32 @@ for port in map(int, sys.argv[1:]):
             sys.exit(f"Live acceptance: cannot reserve loopback port {port}; stop the conflicting service first.")
 PY
 }
-check_ports 3000 5432 8080 8081
+pg_port=5432
+api_port=8080
+kc_port=8081
+if [[ $mode == verified-applicant-status ]]; then
+  pg_port=15432
+  api_port=18080
+  kc_port=18081
+  check_ports "$pg_port" "$api_port" "$kc_port"
+else
+  check_ports 3000 5432 8080 8081
+fi
+issuer="http://localhost:$kc_port/realms/eduverse"
+probe_host=localhost
+probe_curl=(curl)
+if [[ $mode == verified-applicant-status ]]; then
+  probe_host=127.0.0.1
+  # First argument suppresses curlrc settings (proxy, credentials, redirects).
+  probe_curl+=(--disable)
+fi
 
 project="eduverse-live-$(openssl rand -hex 12)"
-tmp=$(mktemp -d)
+if [[ $mode == verified-applicant-status ]]; then
+  tmp=$(mktemp -d /tmp/edu-auth-check.XXXXXX)
+else
+  tmp=$(mktemp -d)
+fi
 started=0
 pids=()
 compose=(env -u DOCKER_CONTEXT -u DOCKER_HOST docker --host "$docker_host" compose
@@ -82,6 +142,34 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+if [[ $mode == verified-applicant-status ]]; then
+  # Prepare only locked offline mobile dependencies and an empty tool home
+  # before creating the realm, database or any credentials.
+  flutter_bin=$(type -P flutter) || die 'Flutter is not installed.'
+  case "$flutter_bin" in /*) ;; *) die 'use an absolute Flutter SDK entry in PATH.' ;; esac
+  pub_cache=${PUB_CACHE:-$HOME/.pub-cache}
+  [[ $pub_cache = /* && -d $pub_cache ]] || die 'preload the locked Flutter dependencies into an absolute PUB_CACHE.'
+  mkdir -m 700 "$tmp/mobile" "$tmp/mobile/qa" "$tmp/flutter-home" "$tmp/flutter-config" "$tmp/flutter-cache"
+  cp -R -- apps/mobile/lib "$tmp/mobile/"
+  cp -- apps/mobile/{pubspec.yaml,pubspec.lock,.fvmrc} "$tmp/mobile/"
+  cp -- apps/mobile/qa/signed_applicant_status_test.dart "$tmp/mobile/qa/"
+  flutter_env=(env -i "PATH=$PATH" LANG=C.UTF-8 "HOME=$tmp/flutter-home" "TMPDIR=$tmp"
+    "XDG_CONFIG_HOME=$tmp/flutter-config" "XDG_CACHE_HOME=$tmp/flutter-cache"
+    "PUB_CACHE=$pub_cache" CI=true FLUTTER_SUPPRESS_ANALYTICS=true DART_SUPPRESS_ANALYTICS=true)
+  (
+    cd "$tmp/mobile" || exit 1
+    ulimit -f 524288 || exit 1
+    timeout -k 5s 45s "${flutter_env[@]}" "$flutter_bin" --no-version-check --version --machine >"$tmp/flutter-version.json" || exit 1
+    python3 - "$tmp/flutter-version.json" .fvmrc <<'PY_STATUS_VERSION' || exit 1
+import json, sys
+from pathlib import Path
+running, pin = [json.loads(Path(name).read_text()) for name in sys.argv[1:]]
+sys.exit(0 if running["frameworkVersion"] == pin["flutter"] else 1)
+PY_STATUS_VERSION
+    timeout -k 5s 90s "${flutter_env[@]}" "$flutter_bin" --no-version-check pub get --offline --enforce-lockfile
+  ) >"$tmp/flutter-setup.log" 2>&1 || die 'preload the pinned Flutter SDK/Linux tester and locked dependencies before running this gate.'
+fi
+
 printf 'Building the API test artifact.\n'
 timeout -k 5s 6m mvn -B -f apps/api/pom.xml -DskipTests clean package
 artifacts=("$repo"/apps/api/target/school-api-*.jar)
@@ -94,12 +182,30 @@ for key in EDU_MIGRATION_PASSWORD EDU_DB_PASSWORD KEYCLOAK_BOOTSTRAP_ADMIN_PASSW
   printf -v "$key" '%s' "$(openssl rand -hex 32)"
   printf '%s=%s\n' "$key" "${!key}" >> "$tmp/compose.env"
 done
-cat >"$tmp/compose.override.yaml" <<'YAML'
+if [[ $mode == verified-applicant-status ]]; then
+  cat >"$tmp/compose.override.yaml" <<'YAML'
+services:
+  postgres:
+    ports: !override ["127.0.0.1:15432:5432"]
+    logging:
+      driver: local
+      options: {max-size: "10m", max-file: "1"}
+  keycloak:
+    ports: !override ["127.0.0.1:18081:8080"]
+    environment:
+      KC_HOSTNAME: http://localhost:18081
+    logging:
+      driver: local
+      options: {max-size: "10m", max-file: "1"}
+YAML
+else
+  cat >"$tmp/compose.override.yaml" <<'YAML'
 services:
   keycloak:
     environment:
       KC_HOSTNAME: http://localhost:8081
 YAML
+fi
 for key in EDUVERSE_SMOKE_PASSWORD EDUVERSE_SMOKE_INVITE_PASSWORD EDUVERSE_SMOKE_OPERATOR_PASSWORD EDUVERSE_SMOKE_OWNER_PASSWORD; do
   printf -v "$key" '%s' "$(openssl rand -hex 20)"
 done
@@ -110,6 +216,37 @@ unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NODE_USE
 export NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1
 session_key=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')
 
+if [[ $mode == verified-applicant-status ]]; then
+  # Inspect the actual Compose merge without emitting the resolved environment
+  # configuration (it contains this run's temporary credentials).
+  if ! timeout -k 5s 20s "${compose[@]}" config --format json \
+    >"$tmp/status-compose-resolved.json" 2>"$tmp/status-compose-config.log"; then
+    die 'could not resolve the private verified-status Compose configuration.'
+  fi
+  if ! python3 - "$tmp/status-compose-resolved.json" 2>/dev/null <<'PY_STATUS_PORTS'
+import json, sys
+from pathlib import Path
+try:
+    config = json.loads(Path(sys.argv[1]).read_text())
+    services = config["services"]
+    if set(services) != {"postgres", "keycloak"}:
+        sys.exit(1)
+    for name, published, target in (("postgres", 15432, 5432), ("keycloak", 18081, 8080)):
+        item = services[name]
+        ports = item["ports"]
+        if ("network_mode" in item or len(ports) != 1 or ports[0].get("host_ip") != "127.0.0.1"
+                or int(ports[0]["published"]) != published or int(ports[0]["target"]) != target
+                or ports[0].get("protocol", "tcp") != "tcp"):
+            sys.exit(1)
+except (OSError, KeyError, IndexError, TypeError, ValueError):
+    sys.exit(1)
+PY_STATUS_PORTS
+  then
+    die 'resolved Compose bindings must be exactly the two alternate IPv4 loopback ports.'
+  fi
+  rm -- "$tmp/status-compose-resolved.json"
+fi
+
 printf 'Starting disposable PostgreSQL and Keycloak.\n'
 started=1
 timeout -k 5s 4m "${compose[@]}" up --detach --wait --wait-timeout 120 >"$tmp/compose.log" 2>&1 ||
@@ -119,35 +256,39 @@ ready() {
   local deadline=$((SECONDS + seconds))
   while ((SECONDS < deadline)); do
     if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null; then die "$label exited during startup."; fi
-    if curl -4 --noproxy '*' --max-time 2 --fail --silent --output /dev/null -- "$url"; then return; fi
+    if "${probe_curl[@]}" -4 --noproxy '*' --max-time 2 --fail --silent --output /dev/null -- "$url"; then return; fi
     sleep 1
   done
   die "$label did not become ready."
 }
-ready Keycloak 'http://localhost:8081/realms/eduverse/.well-known/openid-configuration' '' 180
+ready Keycloak "http://$probe_host:$kc_port/realms/eduverse/.well-known/openid-configuration" '' 180
 
+fixture_args=()
+if [[ $mode == verified-applicant-status ]]; then
+  fixture_args+=(--verified-applicant-status)
+fi
 if ! identities=$(export KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD EDUVERSE_SMOKE_PASSWORD EDUVERSE_SMOKE_INVITE_PASSWORD \
   EDUVERSE_SMOKE_OPERATOR_PASSWORD EDUVERSE_SMOKE_OWNER_PASSWORD TMPDIR="$tmp"
-  timeout -k 5s 2m python3 scripts/lib/live-keycloak-fixtures.py "$tmp/jwt-fixtures.json" 2>"$tmp/keycloak-setup.log"
+  timeout -k 5s 2m python3 scripts/lib/live-keycloak-fixtures.py "$tmp/jwt-fixtures.json" "${fixture_args[@]}" 2>"$tmp/keycloak-setup.log"
 ); then die 'could not provision disposable Keycloak accounts or the JWT fixture.'; fi
 read -r registrar operator willow_registrar <<< "$identities"
 
 printf 'Migrating PostgreSQL and loading synthetic school fixtures.\n'
-check_ports 8080
+check_ports "$api_port"
 (
   # Shell environment assignments (not argv) keep credentials out of process listings.
   unset "${!SPRING_@}" "${!EDU_@}" "${!EDUVERSE_@}" "${!SERVER_@}" JDK_JAVA_OPTIONS JAVA_TOOL_OPTIONS _JAVA_OPTIONS
-  export EDU_DB_URL=jdbc:postgresql://127.0.0.1:5432/eduverse EDU_DB_USER=edu_app
+  export EDU_DB_URL="jdbc:postgresql://127.0.0.1:$pg_port/eduverse" EDU_DB_USER=edu_app
   export EDU_MIGRATION_USER=edu_migrate EDU_DB_PASSWORD=$db_password EDU_MIGRATION_PASSWORD=$migration_password
-  export EDU_OIDC_ISSUER=http://localhost:8081/realms/eduverse EDU_PLATFORM_PROVISIONER_SUBJECTS=$operator
-  export EDU_HTTP_BIND=127.0.0.1 SERVER_PORT=8080
+  export EDU_OIDC_ISSUER=$issuer EDU_PLATFORM_PROVISIONER_SUBJECTS=$operator
+  export EDU_HTTP_BIND=127.0.0.1 SERVER_PORT=$api_port
   export SPRING_CONFIG_LOCATION=classpath:/application.yml
   cd "$tmp"
   exec timeout -k 5s 15m java -Djava.io.tmpdir="$tmp" -jar "${artifacts[0]}"
 ) >"$tmp/api.log" 2>&1 &
 api_pid=$!
 pids+=("$api_pid")
-ready API 'http://localhost:8080/actuator/health' "$api_pid"
+ready API "http://$probe_host:$api_port/actuator/health" "$api_pid"
 seed() {
   timeout -k 5s 45s "${compose[@]}" exec -T postgres \
     sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -X -qAt --host 127.0.0.1 --username edu_migrate --dbname eduverse -v ON_ERROR_STOP=1 "$@"' sh \
@@ -158,6 +299,55 @@ if [[ $mode == canonical ]]; then
   { seed < infra/postgres/demo-academic-access.sql &&
     seed -v "willow_subject=$willow_registrar" < infra/postgres/live-auth-matrix.sql; } \
     >>"$tmp/seed.log" 2>&1 || die 'could not load the synthetic academic and JWT fixtures.'
+fi
+if [[ $mode == verified-applicant-status ]]; then
+  printf 'Preparing the private verified-status fixture.\n'
+  ready 'Public school fixture' "http://$probe_host:$api_port/api/v1/public/schools/cedar-school" "$api_pid"
+  if ! status_identities=$(
+    export KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD EDUVERSE_SMOKE_PASSWORD EDUVERSE_SMOKE_INVITE_PASSWORD \
+      EDUVERSE_SMOKE_OPERATOR_PASSWORD EDUVERSE_SMOKE_OWNER_PASSWORD TMPDIR="$tmp"
+    timeout -k 5s 90s python3 scripts/lib/live-report-card-fixtures.py \
+      "$tmp/report-fixtures.json" --verified-applicant-status
+  ) 2>"$tmp/status-identity.log"; then die 'could not mint the disposable signed status fixture.'; fi
+  read -r status_registrar reviewer publisher guardian student extra <<< "$status_identities"
+  uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  [[ $status_registrar == "$registrar" && $reviewer =~ $uuid && $publisher =~ $uuid &&
+    $guardian =~ $uuid && $student =~ $uuid && -z $extra ]] || die 'invalid disposable status actor fixture.'
+  seed -v "reviewer_subject=$reviewer" -v "publisher_subject=$publisher" \
+    -v "guardian_subject=$guardian" -v "student_subject=$student" \
+    < infra/postgres/live-verified-applicant-status.sql >>"$tmp/seed.log" 2>&1 ||
+    die 'could not install the synthetic verified-status fixture.'
+
+  printf 'Running the signed Flutter applicant status check.\n'
+  (
+    cd "$tmp/mobile"
+    ulimit -f 524288
+    exec timeout -k 5s 130s "${flutter_env[@]}" EDUVERSE_SIGNED_DART_STATUS=1 \
+      "EDUVERSE_SIGNED_DART_STATUS_FIXTURE=$tmp/report-fixtures.json" \
+      "$flutter_bin" --no-version-check test --no-pub --concurrency=1 --reporter json qa/signed_applicant_status_test.dart
+  ) >"$tmp/flutter.json" 2>"$tmp/flutter-test.log" &
+  test_pid=$!
+  pids+=("$test_pid")
+  wait "$test_pid" || die 'signed Flutter applicant status did not pass.'
+  python3 - "$tmp/flutter.json" 2>/dev/null <<'PY_STATUS_RESULT' || die 'incomplete Flutter signed-status report.'
+import json, sys
+from pathlib import Path
+events = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines() if line.startswith('{')]
+title = 'authenticated exact applicant status uses real Dart HTTP and Keycloak'
+ids = [e['test']['id'] for e in events if e.get('type') == 'testStart' and e['test']['name'] == title]
+if len(ids) != 1:
+    sys.exit(1)
+completed = [e for e in events if e.get('type') == 'testDone' and e['testID'] == ids[0]]
+if (len(completed) != 1 or completed[0]['result'] != 'success' or completed[0]['skipped']
+        or not any(e.get('type') == 'done' and e.get('success') is True for e in events)):
+    sys.exit(1)
+PY_STATUS_RESULT
+  if ! audit_state=$(seed 2>"$tmp/auth-audit.log" <<< 'select public.qa_v96_verified_applicant_status_audit();'); then
+    die 'could not verify the protected applicant-status isolation audit.'
+  fi
+  [[ $audit_state == unchanged ]] || die 'the protected applicant-status fixture changed.'
+  printf 'Signed Flutter applicant status: 1 passed, no skips; protected data unchanged.\n'
+  exit 0
 fi
 ready 'Public school fixture' 'http://localhost:8080/api/v1/public/schools/cedar-school' "$api_pid"
 

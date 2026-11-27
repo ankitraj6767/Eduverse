@@ -16,7 +16,12 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-root = "http://127.0.0.1:8081"
+# The optional mode selects the exact separate host-side loopback port only.
+# Neither mode accepts an arbitrary provider origin.
+verified_status = sys.argv[2:] == ["--verified-applicant-status"]
+if len(sys.argv) != (3 if verified_status else 2):
+    raise SystemExit("Expected a new local fixture path and optional verified-applicant-status mode.")
+root = "http://127.0.0.1:18081" if verified_status else "http://127.0.0.1:8081"
 realm = "/admin/realms/eduverse"
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
