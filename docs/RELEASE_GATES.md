@@ -124,3 +124,14 @@ denials held, and the owner's terminal read did not expose staff identity or
 medical details. Use the synthetic setup and command at the top of
 [the SQL fixture](../infra/postgres/live-staff-leave.sql). This is not a
 browser, physical-device, or hosted release gate.
+
+## Private inventory role discovery
+
+The optional signed stock register check passed in 783 ms against the V64 API
+archive, fresh PostgreSQL 17.12 and five synthetic Keycloak actors. It proved
+that the default-off module requires separate authorization to enable, stock
+read and manage grants can be delegated independently, exact cross-school
+references are denied, movement replay is actor-bound, and disabling and
+re-enabling preserves history. The local command is in
+[the synthetic inventory fixture](../infra/postgres/live-inventory.sql).
+This is not a browser or real-school deployment gate.
