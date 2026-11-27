@@ -291,19 +291,25 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
 
     final path = _reviewedPath(school, assigned, scope.$7);
     final pending = PendingReviewedAttendance._(plan);
+    bool current() => _currentReviewed(school, assigned, scope, lease, cancel);
     try {
-      final response = await _dio.put<Object?>(
+      final wire = await _readReviewedWire(
         path,
-        data: plan._body(),
-        cancelToken: cancel,
-        options: _reviewedOptions(lease, (code) => code == 200 || code == 201),
+        method: 'PUT',
+        plan: plan,
+        lease: lease,
+        caller: cancel,
+        current: current,
+        stale: _signedOut,
+        expected: (code) => code == 200 || code == 201,
       );
-      if (!_currentReviewed(school, assigned, scope, lease, cancel)) {
-        throw _signedOut;
-      }
-      return _parseReviewedReceipt(response.data, plan);
+      if (!current()) throw _signedOut;
+      return _matchingReviewedReceipt(
+        _ReviewedReceiptJson(wire).parse()!,
+        plan,
+      );
     } on DioException catch (error) {
-      if (!_currentReviewed(school, assigned, scope, lease, cancel)) {
+      if (!current()) {
         throw const AttendanceBatchFailure(AttendanceBatchIssue.signedOut);
       }
       throw switch (error.response?.statusCode) {
@@ -316,7 +322,7 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
         _ => ReviewedAttendanceUnconfirmed._(pending),
       };
     } catch (_) {
-      if (!_currentReviewed(school, assigned, scope, lease, cancel)) {
+      if (!current()) {
         throw const AttendanceBatchFailure(AttendanceBatchIssue.signedOut);
       }
       throw ReviewedAttendanceUnconfirmed._(pending);
@@ -367,30 +373,26 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
     if (!_currentReviewed(school, assigned, scope, lease, cancel)) {
       throw _forbidden;
     }
+    bool currentScope() =>
+        _currentReviewed(school, assigned, scope, lease, cancel);
     try {
       // A POST with private proof, but the server VERIFIES only. Do not reread
       // names or compare current revisions to the original committed review.
-      final response = await _dio.post<Object?>(
+      final wire = await _readReviewedWire(
         '$reviewedPath/verify',
-        data: plan._body(),
-        cancelToken: cancel,
-        options: _reviewedOptions(lease, (code) => code == 200),
+        method: 'POST',
+        plan: plan,
+        lease: lease,
+        caller: cancel,
+        current: currentScope,
+        stale: _forbidden,
+        expected: (code) => code == 200,
       );
-      if (!_currentReviewed(school, assigned, scope, lease, cancel)) {
-        throw _forbidden;
-      }
-      final data = response.data;
-      if (data is! Map<String, Object?> ||
-          data.length != 1 ||
-          !data.containsKey('receipt')) {
-        throw _invalid;
-      }
-      final receipt = data['receipt'];
-      return receipt == null ? null : _parseReviewedReceipt(receipt, plan);
+      if (!currentScope()) throw _forbidden;
+      final receipt = _ReviewedReceiptJson(wire).parse(verification: true);
+      return receipt == null ? null : _matchingReviewedReceipt(receipt, plan);
     } on DioException catch (error) {
-      if (!_currentReviewed(school, assigned, scope, lease, cancel)) {
-        throw _forbidden;
-      }
+      if (!currentScope()) throw _forbidden;
       throw switch (error.response?.statusCode) {
         401 => _signedOut,
         400 || 403 || 404 || 422 || 423 => _forbidden,
@@ -437,29 +439,200 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
       _session.isCurrent(lease) &&
       scope == _batchScope(school, assigned, scope.$7);
 
-  Options _reviewedOptions(AccessLease lease, ValidateStatus expected) =>
-      Options(
-        followRedirects: false,
-        contentType: Headers.jsonContentType,
-        validateStatus: expected,
-        headers: {
-          'Authorization': 'Bearer ${lease.token}',
-          'Accept': 'application/json',
-          'Cache-Control': 'no-store',
-        },
-      );
+  Future<String> _readReviewedWire(
+    String path, {
+    required String method,
+    required ReviewedAttendancePlan plan,
+    required AccessLease lease,
+    required CancelToken caller,
+    required bool Function() current,
+    required DirectoryFailure stale,
+    required ValidateStatus expected,
+  }) async {
+    if (!current()) throw stale;
+    final transport = CancelToken();
+    // Caller cancellation propagates one way. An invalid/oversized reply or
+    // local timeout must not cancel the screen, which owns uncertainty UI.
+    CancelToken? forward = transport;
+    caller.whenCancel.then<void>((_) {
+      forward?.cancel();
+    });
 
-  ReviewedAttendanceReceipt _parseReviewedReceipt(
-    Object? data,
+    Never stop(DirectoryFailure reason) {
+      transport.cancel();
+      throw reason;
+    }
+
+    Future<String> read() async {
+      final response = await _dio.request<ResponseBody>(
+        path,
+        data: plan._body(),
+        cancelToken: transport,
+        options: Options(
+          method: method,
+          responseType: ResponseType.stream,
+          receiveDataWhenStatusError: false,
+          followRedirects: false,
+          contentType: Headers.jsonContentType,
+          validateStatus: expected,
+          headers: {
+            'Authorization': 'Bearer ${lease.token}',
+            'Accept': 'application/json',
+            'Cache-Control': 'no-store',
+          },
+        ),
+      );
+      if (!current()) stop(stale);
+      final mime = response.headers[Headers.contentTypeHeader];
+      final body = response.data;
+      if (mime == null ||
+          mime.length != 1 ||
+          _reviewedReceiptMime.stringMatch(mime.single) != mime.single ||
+          body == null) {
+        stop(_invalid);
+      }
+      final bytes = <int>[];
+      await for (final chunk in body.stream) {
+        if (!current()) stop(stale);
+        if (chunk.length > _reviewedReceiptMaxBytes - bytes.length) {
+          // Dio's downstream stream cancellation alone does not stop upstream.
+          stop(_invalid);
+        }
+        bytes.addAll(chunk);
+      }
+      if (!current()) throw stale;
+      try {
+        return utf8.decode(bytes, allowMalformed: false);
+      } on FormatException {
+        throw _invalid;
+      }
+    }
+
+    try {
+      // Bound total final receipt time, not just Dio's inter-chunk timeout.
+      return await read().timeout(
+        _reviewedReceiptTimeout,
+        onTimeout: () => stop(_unavailable),
+      );
+    } finally {
+      forward = null;
+    }
+  }
+
+  ReviewedAttendanceReceipt _matchingReviewedReceipt(
+    (String, int) receipt,
     ReviewedAttendancePlan plan,
   ) {
-    if (data is! Map<String, Object?> ||
-        data.length != 2 ||
-        _id(data, 'operationId') != plan._operation ||
-        data['appliedCount'] is! int ||
-        data['appliedCount'] != plan.count) {
+    if (receipt.$1 != plan._operation || receipt.$2 != plan.count) {
       throw _invalid;
     }
     return ReviewedAttendanceReceipt._(plan._access, plan._cursor, plan.count);
+  }
+}
+
+const _reviewedReceiptMaxBytes = 512;
+const _reviewedReceiptTimeout = Duration(seconds: 20);
+final _reviewedReceiptMime = RegExp(
+  r'^[ \t]*application/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?[ \t]*$',
+  caseSensitive: false,
+);
+
+// Two closed grammars, no decoded map or recursive arbitrary JSON. String
+// tokens alone use the standard JSON decoder so escaped keys are identical.
+final class _ReviewedReceiptJson {
+  _ReviewedReceiptJson(this._text);
+
+  final String _text;
+  int _at = 0;
+
+  (String, int)? parse({bool verification = false}) {
+    final (String, int)? receipt;
+    if (verification) {
+      _require(0x7b);
+      if (_string() != 'receipt') throw _invalid;
+      _require(0x3a);
+      _skipWhitespace();
+      if (_text.startsWith('null', _at)) {
+        _at += 4;
+        receipt = null;
+      } else {
+        receipt = _receipt();
+      }
+      _require(0x7d);
+    } else {
+      receipt = _receipt();
+    }
+    _skipWhitespace();
+    if (_at != _text.length) throw _invalid;
+    return receipt;
+  }
+
+  (String, int) _receipt() {
+    _require(0x7b);
+    String? operation;
+    int? count;
+    for (var field = 0; field < 2; field++) {
+      if (field != 0) _require(0x2c);
+      final key = _string();
+      _require(0x3a);
+      switch (key) {
+        case 'operationId' when operation == null:
+          operation = _string();
+        case 'appliedCount' when count == null:
+          count = _count();
+        default:
+          throw _invalid;
+      }
+    }
+    _require(0x7d);
+    if (operation == null || count == null) throw _invalid;
+    return (operation, count);
+  }
+
+  String _string() {
+    _skipWhitespace();
+    final start = _at;
+    _require(0x22);
+    while (_at < _text.length) {
+      final char = _text.codeUnitAt(_at++);
+      if (char == 0x22) {
+        try {
+          final value = jsonDecode(_text.substring(start, _at));
+          if (value is String) return value;
+          throw _invalid;
+        } on FormatException {
+          throw _invalid;
+        }
+      }
+      if (char == 0x5c) _at++;
+    }
+    throw _invalid;
+  }
+
+  int _count() {
+    _skipWhitespace();
+    final start = _at;
+    while (_at < _text.length && _at - start < 2) {
+      final char = _text.codeUnitAt(_at);
+      if (char < 0x30 || char > 0x39) break;
+      _at++;
+    }
+    if (start == _at || _text.codeUnitAt(start) == 0x30) throw _invalid;
+    final count = int.parse(_text.substring(start, _at));
+    if (count > 50) throw _invalid;
+    return count;
+  }
+
+  void _require(int token) {
+    _skipWhitespace();
+    if (_at == _text.length || _text.codeUnitAt(_at++) != token) throw _invalid;
+  }
+
+  void _skipWhitespace() {
+    while (_at < _text.length) {
+      final char = _text.codeUnitAt(_at);
+      if (char != 0x20 && char != 0x09 && char != 0x0a && char != 0x0d) return;
+      _at++;
+    }
   }
 }

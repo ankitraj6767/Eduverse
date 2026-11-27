@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -42,6 +43,36 @@ Map<String, Object?> _receipt(RequestOptions r) {
   ),
   _ => setupResponse(r),
 };
+
+class _RawReceiptAdapter extends DirectoryAdapter {
+  _RawReceiptAdapter(this.wire) : super(_standard);
+
+  final ResponseBody? Function(RequestOptions) wire;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    final response = wire(options);
+    if (response == null) return super.fetch(options, data, cancel);
+    requests.add(options);
+    return response;
+  }
+}
+
+ResponseBody _wire(
+  String text, {
+  int status = 200,
+  String mime = 'application/json',
+}) => ResponseBody.fromString(
+  text,
+  status,
+  headers: {
+    Headers.contentTypeHeader: [mime],
+  },
+);
 
 void main() {
   late WorkspaceSession session;
@@ -403,6 +434,200 @@ void main() {
       expect(
         adapter.requests.where((r) => r.method != 'GET').map((r) => r.method),
         ['PUT', 'POST'],
+      );
+    },
+  );
+
+  test('repeated raw save fields remain unconfirmed with no resend', () async {
+    var useEscapedKey = false;
+    final adapter = _RawReceiptAdapter((r) {
+      if (r.path != _reviewed) return null;
+      final operation = _receipt(r)['operationId'];
+      final key = useEscapedKey ? r'applied\u0043ount' : 'appliedCount';
+      return _wire(
+        '{"operationId":"$operation","appliedCount":2,"$key":1}',
+        status: 201,
+      );
+    });
+    final (assigned, access) = await enter(adapter);
+    for (final useEscape in [false, true]) {
+      useEscapedKey = useEscape;
+      final caller = CancelToken();
+      final plan = await planFor(assigned, access);
+      await expectLater(
+        directory.sendReviewedAttendance(
+          school,
+          assigned,
+          plan,
+          cancel: caller,
+        ),
+        throwsA(isA<ReviewedAttendanceUnconfirmed>()),
+      );
+      expect(caller.isCancelled, isFalse);
+    }
+    expect(
+      adapter.requests
+          .where((r) => r.method != 'GET')
+          .map((r) => (r.method, r.path)),
+      [('PUT', _reviewed), ('PUT', _reviewed)],
+    );
+  });
+
+  test(
+    'only exact raw receipt/null accepted, never a repeated wrapper or nested key',
+    () async {
+      var verify = 'wrapper';
+      final adapter = _RawReceiptAdapter((r) {
+        if (r.path == _reviewed) return _wire('', status: 503);
+        if (r.path != _verify) return null;
+        final operation = _receipt(r)['operationId'];
+        final exact = '{"appliedCount":1,"operationId":"$operation"}';
+        return _wire(switch (verify) {
+          'wrapper' => '{"receipt":null,"receipt":$exact}',
+          'escaped wrapper' => '{"receipt":null,"r\\u0065ceipt":$exact}',
+          'nested' =>
+            '{"receipt":{"operationId":"$operation","appliedCount":2,"appliedCount":1}}',
+          'escaped nested' =>
+            '{"receipt":{"operationId":"$operation","appliedCount":2,"applied\\u0043ount":1}}',
+          'fraction' =>
+            '{"receipt":{"operationId":"$operation","appliedCount":1.0}}',
+          'trailing' => '{"receipt":null}{}',
+          'absent' => '{"receipt":null}',
+          _ => '{"receipt":$exact}',
+        }, mime: 'application/json; charset="UTF-8"');
+      });
+      final (assigned, access) = await enter(adapter);
+      final pending = await sendUnknown(
+        assigned,
+        await planFor(assigned, access),
+      );
+      Future<ReviewedAttendanceReceipt?> read() =>
+          directory.verifyReviewedAttendance(
+            school,
+            assigned,
+            pending,
+            cancel: CancelToken(),
+          );
+
+      for (final scenario in [
+        'wrapper',
+        'escaped wrapper',
+        'nested',
+        'escaped nested',
+        'fraction',
+        'trailing',
+      ]) {
+        verify = scenario;
+        await expectLater(
+          read(),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+      verify = 'absent';
+      expect(await read(), isNull);
+      verify = 'exact';
+      expect((await read())?.appliedCount, 1);
+      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+      expect(adapter.requests.where((r) => r.method == 'POST'), hasLength(8));
+    },
+  );
+
+  test(
+    'bounded transfer accepts inclusive limit and aborts malformed wire without cancelling caller',
+    () async {
+      var scenario = 'inclusive';
+      final adapter = _RawReceiptAdapter((r) {
+        if (r.path == _reviewed) return _wire('', status: 503);
+        if (r.path != _verify) return null;
+        const exact = '{"receipt":null}';
+        return switch (scenario) {
+          'inclusive' => _wire(exact.padRight(512)),
+          'oversize' => _wire(exact.padRight(513)),
+          'type' => _wire(exact, mime: 'text/plain'),
+          'charset' => _wire(
+            exact,
+            mime: 'application/json; charset=ISO-8859-1',
+          ),
+          'untagged' => ResponseBody.fromString(exact, 200),
+          _ => ResponseBody.fromBytes(
+            [0xff],
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['application/json'],
+            },
+          ),
+        };
+      });
+      final (assigned, access) = await enter(adapter);
+      final pending = await sendUnknown(
+        assigned,
+        await planFor(assigned, access),
+      );
+      final caller = CancelToken();
+      Future<ReviewedAttendanceReceipt?> read() => directory
+          .verifyReviewedAttendance(school, assigned, pending, cancel: caller);
+
+      expect(await read(), isNull);
+      for (final invalid in [
+        'oversize',
+        'type',
+        'charset',
+        'untagged',
+        'utf8',
+      ]) {
+        scenario = invalid;
+        await expectLater(
+          read(),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+        expect(caller.isCancelled, isFalse);
+        final transport = adapter.requests.last.cancelToken;
+        expect(transport, isNot(same(caller)));
+        expect(transport?.isCancelled, invalid != 'utf8');
+      }
+      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+      expect(adapter.requests.where((r) => r.method == 'POST'), hasLength(6));
+    },
+  );
+
+  testWidgets(
+    'total receipt deadline aborts only the transport and leaves one save unconfirmed',
+    (tester) async {
+      final wire = StreamController<Uint8List>();
+      addTearDown(wire.close);
+      final adapter = _RawReceiptAdapter((r) {
+        if (r.path != _reviewed) return null;
+        return ResponseBody(
+          wire.stream,
+          201,
+          headers: {
+            Headers.contentTypeHeader: ['application/json'],
+          },
+        );
+      });
+      await openOfficial(tester, adapter);
+      await markReviewed(tester, confirm: false);
+      await tap(tester, find.text('Confirm and save 1 mark'), settle: false);
+      for (var i = 0; i < 25 && adapter.requests.last.path != _reviewed; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final dispatched = adapter.requests.last;
+      expect((dispatched.method, dispatched.path), ('PUT', _reviewed));
+      wire.add(Uint8List.fromList(utf8.encode('{')));
+      await tester.pump(const Duration(seconds: 10));
+      wire.add(Uint8List.fromList(utf8.encode(' ')));
+      await tester.pump(const Duration(seconds: 11));
+      await tester.pumpAndSettle();
+      expect(dispatched.cancelToken?.isCancelled, isTrue);
+      expect(
+        find.text('Attendance save could not be confirmed'),
+        findsOneWidget,
+      );
+      expect(find.text('Check whether saved'), findsOneWidget);
+      expect(find.textContaining('Receipt confirmed'), findsNothing);
+      expect(
+        adapter.requests.where((r) => r.method != 'GET').map((r) => r.path),
+        [_reviewed],
       );
     },
   );
