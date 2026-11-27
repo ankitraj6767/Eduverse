@@ -1,26 +1,19 @@
-# Next milestones: assessment, report cards, and release readiness
+# Next milestones
 
-The exact backlog is in [PRODUCT_REQUIREMENTS.md](PRODUCT_REQUIREMENTS.md); the
-[implementation tracker](IMPLEMENTATION_TRACKER.md) describes verified slices.
+The [product requirements](PRODUCT_REQUIREMENTS.md) define the full scope. The
+[implementation tracker](IMPLEMENTATION_TRACKER.md) lists verified slices, and
+the [release gates](RELEASE_GATES.md) specify what must pass before real use.
+
 These tracks can advance independently with synthetic records:
 
-1. **Assessment:** Complete staff calendar and revision-based marks entry,
-   approval and private release screens; add student and guardian exact-release
-   views. Extend the model to explicit grading scales, weighted components,
-   correction/recheck history and versioned report cards. Test that a draft
-   never leaks through a calendar, page payload, PDF, or export.
-2. **Records and operations:** Continue year transitions, attendance approvals,
-   configurable admissions with real quarantined file bytes, and billing
-   workflows. Treat charges, receipts, and outbound notices as separate
-   integrations; use only test providers until authorized.
-3. **Private web and mobile:** Expand role- and field-scoped access tests across
-   different tenant configurations. Verify Android and iOS device OAuth,
-   background privacy, and verified HTTPS callbacks in a test environment before
-   enabling production sign-in.
-4. **Release assurance:** Run synthetic backend/Chromium CI, expand coverage of
-   disallowed workflows, and verify backups, restore, accessibility, capacity,
-   incident monitoring and secrets. The live Compose runner is checked in; the
-   new CI workflow must still pass against the actual runner. Keep deployment
-   separate until the end-to-end release gates are met.
+| Track | Next evidence | Stop line |
+| --- | --- | --- |
+| Student lifecycle | Prove the dated, school-private graduation record for one exact placement, with separate draft and release actors. Continue toward a complete audited lifecycle that preserves placement and academic history. | A dated record is not withdrawal, enrollment closure, alumni conversion or a public credential. A rollover preview is not a move. |
+| Admissions custody | Keep exact digest, scan ordering and quarantine tests green; prove object-version binding and retention on the chosen synthetic provider. | Do not publish documents, persist real applicant information or represent synthetic PostgreSQL bytes as a storage/scanning integration. |
+| Financial integrity | Extend synthetic exact invoice/receipt and audit scenarios; prove reconciliation, failed payments and refunds with a dedicated sandbox gateway. | No live credentials, payment collection, email or SMS during development. |
+| Mobile | Run signed Android and iOS builds and physical-device background, privacy and verified callback checks before making release sign-in available. Continue online screens and role-scope tests separately in the cloud. | Online attendance receipts are not offline sync. No offline learner records before local key, unlock, purge and backup exclusions are verified on hardware. |
+| Release assurance | Run the pinned Compose workflow on the target CI runner, build and scan OCI images, and execute logical backup/restore, access, accessibility and load rehearsals. | No real tenant, live domain, production deployment or production sign-in until the release gates pass. |
 
-Do not seed production with real school records during development.
+For each completed slice, record the exact commit, runner, test counts and
+remaining limits. Verify a denied mutation with stored records and its audit
+trail where possible; a status code alone is not enough.

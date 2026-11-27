@@ -745,3 +745,17 @@ receipt is followed by a fresh exact read; no optimistic change is shown
 and an uncertain response is never resent. No closing, configuration,
 person data, notes, offline storage or messaging is offered. Routine
 completion is not safety certification.
+
+### Online own staff time
+
+V80 **My staff time** requires the explicit `staff_time.self` grant and
+enabled school module. It reads only the current account’s exact school
+date, today or the preceding 30 days. The server supplies the school day
+and time, the view clearly labels UTC instants and the original recorded
+IANA time zone, and prior dates are read-only. Today’s check-in or
+same-zone check-out requires explicit review and fresh exact reproof.
+An uncertain action is never automatically replayed. Only an unchanged
+authorized current-day entry can unlock one explicit same-operation
+confirmation; an already visible entry is shown without attributing it
+to an unverified operation. No tracking, location, payroll, supervisor
+access, leave data, reminders or background activity is offered.

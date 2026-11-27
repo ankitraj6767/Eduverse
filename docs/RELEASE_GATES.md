@@ -359,3 +359,16 @@ repeated operations wrote nothing. The independent audit verified two
 template versions, four exact check changes and nine authorized events.
 [The synthetic checklist fixture](../infra/postgres/live-operational-checklist.sql)
 gives the local command. These are routine tasks, not safety certification.
+
+## Private self-only school-local staff time
+
+The V80 signed staff-time check passed in 878 ms with five genuine synthetic
+Keycloak sessions and fresh PostgreSQL 17.12 after 78 migrations. Exact
+staff/day/school scope, the inclusive 30-day lookback and the two configured
+school timezones were verified. Concurrent check-in and checkout each
+returned one fresh response and one replay of the same minimal receipt.
+Independent SQL confirmed exactly two new punches and two matching audit
+events, with both older peer rows unchanged. Pausing the module hid data and
+re-enabling it exposed the same unchanged record. See
+[the synthetic fixture](../infra/postgres/live-staff-time.sql). This does
+not verify production identity, payroll, absence rules or location tracking.

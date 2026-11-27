@@ -56,6 +56,7 @@ part 'school_facilities.dart';
 part 'school_stock.dart';
 part 'school_stock_alerts.dart';
 part 'staff_leave.dart';
+part 'staff_time.dart';
 part 'student_homework.dart';
 part 'student_homework_feedback.dart';
 part 'student_placements.dart';
@@ -108,6 +109,7 @@ class SchoolMembership {
   final Set<String> permissions;
 
   bool get canRequestStaffLeave => permissions.contains('leave.request');
+  bool get canReadOwnStaffTime => permissions.contains('staff_time.self');
   bool get canBrowseHostelAttendance =>
       permissions.contains('hostel.inventory.read') &&
       permissions.contains('hostel.attendance.read');
@@ -334,6 +336,7 @@ class SchoolDirectory {
   final Object _facilitiesAuthority = Object();
   final Object _staffHostelAuthority = Object();
   final Object _staffLeaveAuthority = Object();
+  final Object _staffTimeAuthority = Object();
   final Object _staffSurveyAuthority = Object();
   final Object _attendanceCorrectionAuthority = Object();
   final Object _schoolCalendarAuthority = Object();

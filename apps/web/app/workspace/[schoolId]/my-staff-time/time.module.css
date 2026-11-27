@@ -1,0 +1,16 @@
+.picker, .buttons, .confirm {
+  display: flex; flex-wrap: wrap; align-items: end; gap: .75rem;
+}
+.picker label { display: grid; gap: .25rem; }
+.picker input { padding: .55rem; max-width: 100%; }
+.confirm { border: 0; padding: 0; margin: 0; min-width: 0; }
+.confirm label { flex-basis: 100%; }
+.times {
+  display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,12rem),1fr)); gap: .75rem; margin: .75rem 0;
+}
+.times div { border: 1px solid var(--line); border-radius: .55rem; padding: .85rem; }
+.times dt { font-weight: 700; }
+.times dd { margin: .4rem 0 0; overflow-wrap: anywhere; }
+@media (max-width: 420px) {
+  .picker > *, .confirm > *, .buttons > * { width: 100%; }
+}

@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import {randomBytes} from 'node:crypto';
+import test from 'node:test';
+import {oldestStaffTimeDay,staffTimeCapability,staffTimeDateAllowed,staffTimeLocalClock,staffTimeLocalDate,
+  staffTimeReceipt,staffTimeReceiptMatches,staffTimeRecord,type StaffTimeAttempt} from '../lib/my-staff-time-contracts.ts';
+import {openOwnStaffTime,sealOwnStaffTime} from '../lib/my-staff-time-ticket.ts';
+
+const school='f410e65c-ac9c-47a8-b6b2-000000000001';
+const id='f410e65c-ac9c-47a8-b6b2-000000000002';
+const operationId='f410e65c-ac9c-47a8-b6b2-000000000003';
+const other='f410e65c-ac9c-47a8-b6b2-000000000004';
+const day='2026-11-27',timezone='Asia/Kolkata';
+const checkedInAt='2026-11-26T20:30:00Z',checkedOutAt='2026-11-27T10:30:00Z';
+
+test('dates use the authoritative school date across months, years and leap days',()=>{
+  assert.equal(oldestStaffTimeDay(day),'2026-10-28');
+  assert.equal(oldestStaffTimeDay('2024-03-30'),'2024-02-29');
+  assert.equal(oldestStaffTimeDay('2026-01-01'),'2025-12-02');
+  assert.equal(staffTimeDateAllowed('2026-10-28',day),true);
+  assert.equal(staffTimeDateAllowed('2026-10-27',day),false);
+  assert.equal(staffTimeDateAllowed('2026-11-28',day),false);
+  assert.equal(staffTimeDateAllowed('2026-02-30',day),false);
+  assert.equal(staffTimeCapability.safeParse({enabled:true,schoolToday:day,timezone}).success,true);
+  assert.equal(staffTimeCapability.safeParse({enabled:false,schoolToday:day,timezone}).success,false);
+  assert.equal(staffTimeCapability.safeParse({enabled:true,schoolToday:day,timezone:'Invalid/Zone'}).success,false);
+});
+
+test('own exact records retain original zone and refuse cross-day or forged fields',()=>{
+  const record={id,day,timezone,state:'CLOSED',checkedInAt,checkedOutAt};
+  assert.deepEqual(staffTimeRecord.parse(record),record);
+  assert.equal(staffTimeLocalDate(checkedInAt,timezone),day);
+  assert.equal(staffTimeLocalClock(checkedInAt,timezone),'02:00:00 GMT+5:30');
+  assert.equal(staffTimeLocalClock('2026-11-01T05:30:00Z','America/New_York'),'01:30:00 GMT-4');
+  assert.equal(staffTimeLocalClock('2026-11-01T06:30:00Z','America/New_York'),'01:30:00 GMT-5');
+  for(const unsafe of [{...record,day:'2026-11-26'},{...record,state:'OPEN'},{...record,person:'hidden'},
+    {...record,checkedOutAt:null},{...record,checkedOutAt:'2026-11-26T20:00:00Z'}])
+    assert.equal(staffTimeRecord.safeParse(unsafe).success,false);
+});
+
+test('receipt is minimal and only confirms the sealed action, exact date, operation and checkout record',()=>{
+  const attempt:StaffTimeAttempt={school,day,timezone,action:'CHECK_OUT',operationId,entry:id};
+  const receipt=staffTimeReceipt.parse({id,day,action:'CHECK_OUT',operationId,occurredAt:checkedOutAt});
+  assert.equal(staffTimeReceiptMatches(attempt,receipt),true);
+  for(const wrong of [{...receipt,id:other},{...receipt,operationId:other},{...receipt,action:'CHECK_IN' as const},
+    {...receipt,occurredAt:'2026-11-28T10:30:00Z'}])assert.equal(staffTimeReceiptMatches(attempt,wrong),false);
+  assert.equal(staffTimeReceipt.safeParse({...receipt,device:'private'}).success,false);
+});
+
+test('review stays sealed to the exact valid browser session, school, date, zone and operation',async()=>{
+  const key=randomBytes(32);
+  const a='a'.repeat(64),b='b'.repeat(64);
+  const attempt:StaffTimeAttempt={school,day,timezone,action:'CHECK_IN',operationId,entry:null};
+  const ticket=await sealOwnStaffTime(key,a,attempt);
+  assert.equal(ticket.includes(operationId),false);
+  assert.deepEqual(await openOwnStaffTime(key,a,ticket),attempt);
+  assert.equal(await openOwnStaffTime(key,b,ticket),null);
+  assert.equal(await openOwnStaffTime(randomBytes(32),a,ticket),null);
+  assert.equal(await openOwnStaffTime(key,a,ticket+'tamper'),null);
+});

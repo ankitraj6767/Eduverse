@@ -47,6 +47,7 @@ part 'personal_exams_view.dart';
 part 'released_report_cards_view.dart';
 part 'school_calendar_view.dart';
 part 'staff_surveys_view.dart';
+part 'staff_time_view.dart';
 part 'operational_checklists_view.dart';
 part 'teacher_cover_view.dart';
 part 'academic_rollover_preview_view.dart';
@@ -97,6 +98,7 @@ enum _WorkspaceArea {
   hostelAttendance,
   staffLeave,
   staffSurveys,
+  staffTime,
   operationalChecklists,
 }
 
@@ -218,6 +220,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _hostelAttendance = GlobalKey<_StaffHostelAttendanceViewState>();
   final _staffLeave = GlobalKey<_StaffLeaveViewState>();
   final _staffSurveys = GlobalKey<_StaffSurveysViewState>();
+  final _staffTime = GlobalKey<_OwnStaffTimeScreenState>();
   final _operationalChecklists = GlobalKey<_OperationalChecklistsViewState>();
   final _studentRecognition = GlobalKey<_StudentRecognitionViewState>();
   final _canteen = GlobalKey<_MemberCanteenViewState>();
@@ -295,6 +298,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_conferences.currentState?._back() ?? false) {
         return;
       } else if (_operationalChecklists.currentState?._back() ?? false) {
+        return;
+      } else if (_staffTime.currentState?._back() ?? false) {
         return;
       } else if (_staffSurveys.currentState?._back() ?? false) {
         return;
@@ -523,6 +528,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.notices => _noticesPage(school),
                 _WorkspaceArea.hostel => _hostelPage(school),
                 _WorkspaceArea.certificates => _certificatesPage(school),
+                _WorkspaceArea.staffTime => _OwnStaffTimeScreen(
+                  key: _staffTime,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.operationalChecklists =>
                   _OperationalChecklistsView(
                     key: _operationalChecklists,
@@ -626,6 +636,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   library: () => setState(() => _area = _WorkspaceArea.library),
                   staffSurveys: () =>
                       setState(() => _area = _WorkspaceArea.staffSurveys),
+                  staffTime: () =>
+                      setState(() => _area = _WorkspaceArea.staffTime),
                   operationalChecklists: () => setState(
                     () => _area = _WorkspaceArea.operationalChecklists,
                   ),

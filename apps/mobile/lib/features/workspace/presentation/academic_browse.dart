@@ -36,6 +36,7 @@ class _SchoolTools extends StatelessWidget {
     required this.hostelAttendance,
     required this.staffLeave,
     required this.staffSurveys,
+    required this.staffTime,
     required this.operationalChecklists,
   });
   final SchoolMembership school;
@@ -72,6 +73,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback hostelAttendance;
   final VoidCallback staffLeave;
   final VoidCallback staffSurveys;
+  final VoidCallback staffTime;
   final VoidCallback operationalChecklists;
 
   @override
@@ -344,6 +346,15 @@ class _SchoolTools extends StatelessWidget {
               'Read today’s school routines and review permitted updates.',
           allowed: true,
           open: operationalChecklists,
+        ),
+      if (school.canReadOwnStaffTime)
+        _tool(
+          icon: Icons.access_time_outlined,
+          label: 'My staff time',
+          description:
+              'View your own school-day entry or review a time action.',
+          allowed: true,
+          open: staffTime,
         ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);

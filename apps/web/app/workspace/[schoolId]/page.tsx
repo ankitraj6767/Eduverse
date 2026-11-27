@@ -38,6 +38,8 @@ import { OPERATIONS_READ } from '../../../lib/school-operations-contracts';
 import { staffHelpdeskCapabilities } from '../../../lib/staff-helpdesk-api';
 import { HELPDESK_GRANTS, helpdeskGrants } from '../../../lib/staff-helpdesk-contracts';
 import { staffLeaveAdminCapabilities } from '../../../lib/staff-leave-admin-api';
+import { ownStaffTimeCapability } from '../../../lib/my-staff-time-api';
+import { STAFF_TIME_SELF, staffTimePath } from '../../../lib/my-staff-time-contracts';
 import { LEAVE_ADMIN_GRANTS, leaveAdminGrants } from '../../../lib/staff-leave-admin-contracts';
 import { schoolStockAlertCapability } from '../../../lib/stock-alert-api';
 import { STOCK_ALERT_GRANTS, stockAlertGrants } from '../../../lib/stock-alert-contracts';
@@ -112,6 +114,8 @@ export default async function Directory({ params, searchParams }: {
   const hasMemberHelpdesk = await memberHelpdeskAvailable(token, school.id).catch(() => false);
   const staffLeaveCaps = await staffLeaveAdminCapabilities(token, school.id).catch(() => undefined);
   const hasOwnStaffLeave = staffLeaveCaps?.canRequest === true;
+  const hasOwnStaffTime = school.permissions.includes(STAFF_TIME_SELF) &&
+    await ownStaffTimeCapability(token,school.id).then(() => true, () => false);
 
   const hasStockRegister = await getStockCapability(token, school.id).then(({ canRead, canManage }) => canRead || canManage).catch(() => false);
 
@@ -204,6 +208,7 @@ export default async function Directory({ params, searchParams }: {
         {hasMemberCertificates && <a className="button secondary" href={base + '/my-certificates'}>My certificates <span aria-hidden="true">→</span></a>}
         {hasMemberHelpdesk && <a className="button secondary" href={base + '/my-helpdesk'}>My helpdesk <span aria-hidden="true">→</span></a>}
         {hasOwnStaffLeave && <a className="button secondary" href={base + '/my-staff-leave'}>My staff leave <span aria-hidden="true">→</span></a>}
+        {hasOwnStaffTime && <a className="button secondary" href={staffTimePath(school.id)}>My staff time <span aria-hidden="true">→</span></a>}
         {hasStockRegister && <a className="button secondary" href={base + '/inventory-stock'}>Inventory stock register <span aria-hidden="true">→</span></a>}
         {hasAssetRegister && <a className="button secondary" href={base + '/inventory-assets'}>Physical asset register <span aria-hidden="true">→</span></a>}
         {hasFacilityWorkspace && <a className="button secondary" href={base + '/facilities'}>School facilities <span aria-hidden="true">→</span></a>}
