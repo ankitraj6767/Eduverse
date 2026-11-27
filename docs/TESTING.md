@@ -96,3 +96,19 @@ returned `verified` for all seven expected events and unchanged controls.
 This is internal recording evidence only. It does not verify full
 Scenario F, any gateway or callback, movement of money, settlement,
 accounting, refunds, reconciliation, or production behavior.
+
+## Exact placement transition context: signed acceptance
+
+The [signed test](../apps/web/qa-placement-transition-context-live/historical-transition.test.mjs)
+passed 1/1 without skips with five verified synthetic Keycloak accounts
+on native PostgreSQL 17.12 after 93 migrations. API archive SHA-256:
+`a632b0d2a3a5fac50b1446d65d5e648d8f7bf2202c50a2d4c1d146af26e2af1f`.
+
+The same learner's exact historical placement was checked before and
+after an actual promotion, alongside separate direct-placement evidence.
+Own and linked historical attendance and the family's issued invoice were
+unchanged. The [SQL audit](../infra/postgres/live-placement-transition-context.sql)
+returned `unchanged`: only the expected module opt-in, target placement
+and promotion audit occurred; the context reads did not write. This proves
+configured facts only, not enrollment or withdrawal eligibility,
+production deployment, or new access to historical records.
