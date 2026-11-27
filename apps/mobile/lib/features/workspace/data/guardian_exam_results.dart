@@ -46,10 +46,18 @@ class GuardianExamChildrenPage {
 }
 
 class GuardianExamResult {
-  const GuardianExamResult._(this.examTitle, this.childName, this.result);
+  const GuardianExamResult._released(
+    String this.examTitle,
+    String this.childName,
+    ReleasedExamResult this.result,
+  );
+  const GuardianExamResult._unavailable()
+    : examTitle = null,
+      childName = null,
+      result = null;
 
-  final String examTitle;
-  final String childName;
+  final String? examTitle;
+  final String? childName;
   final ReleasedExamResult? result;
 }
 
@@ -144,7 +152,10 @@ extension GuardianExamResultsDirectory on SchoolDirectory {
       onNotFound: () => null,
       parse: _parseReleasedExamResult,
     );
-    return GuardianExamResult._(
+    // Exact 404 also covers authority revoked since the two preflight reads.
+    // Do not carry their labels into an unavailable result.
+    if (result == null) return const GuardianExamResult._unavailable();
+    return GuardianExamResult._released(
       currentExam.title,
       currentChild.displayName,
       result,

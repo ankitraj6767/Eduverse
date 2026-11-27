@@ -214,6 +214,8 @@ void main() {
         selectedChild,
       );
       expect(result.result, isNull);
+      expect(result.examTitle, isNull);
+      expect(result.childName, isNull);
       final recently = adapter.requests.reversed
           .take(3)
           .toList()
@@ -336,6 +338,9 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Grade: A+'), findsNothing);
+      expect(find.textContaining('Linked child 1'), findsNothing);
+      expect(find.text(_exam['title']!), findsNothing);
+      expect(find.text('Linked examination result'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -359,6 +364,60 @@ void main() {
       expect(find.text('Grade: A+'), findsNothing);
       expect(find.textContaining('Linked child 1'), findsNothing);
       expect(adapter.requests.where((r) => r.path == _result), hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'late exact result 404 does not restore preflight child or exam titles',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      var refreshing = false;
+      var revoked = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == childrenPath && revoked) return (200, [child(2)]);
+        if (r.path == _result && refreshing) return pending.future;
+        return standard(r);
+      });
+      await mount(tester, adapter);
+      await tapInList(tester, 'Examinations');
+      await tapInList(tester, 'View linked result');
+      await tapInList(tester, 'Linked child 1');
+      expect(find.text('Grade: A+'), findsOneWidget);
+      expect(find.textContaining('Linked child 1'), findsOneWidget);
+      expect(find.text(_exam['title']!), findsOneWidget);
+
+      refreshing = true;
+      final refresh = find.text('Refresh result').hitTestable();
+      await tester.scrollUntilVisible(refresh, -120);
+      await tester.tap(refresh);
+      bool refreshIssued() =>
+          adapter.requests.where((r) => r.path == _result).length == 2;
+      for (var i = 0; i < 25 && !refreshIssued(); i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      await tester.pump();
+      final beforeDenial = adapter.requests.toList();
+      expect(beforeDenial.last.path, _result);
+      expect(beforeDenial.where((r) => r.path == _result), hasLength(2));
+      expect(find.text('Grade: A+'), findsNothing);
+      expect(find.textContaining('Linked child 1'), findsNothing);
+
+      // The child was verified at preflight, but the API's exact result read
+      // intentionally does not distinguish this late revocation from no mark.
+      revoked = true;
+      pending.complete((404, null));
+      await tester.pumpAndSettle();
+      expect(find.text('Linked examination result'), findsOneWidget);
+      expect(
+        find.text('No released result is available for this examination.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Linked child 1'), findsNothing);
+      expect(find.textContaining('Linked child 2'), findsNothing);
+      expect(find.text(_exam['title']!), findsNothing);
+      expect(find.text('Grade: A+'), findsNothing);
+      expect(adapter.requests, beforeDenial);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
 

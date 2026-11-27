@@ -95,8 +95,11 @@ class _GuardianExamResultView extends StatelessWidget {
           count: 3,
           item: (_, index) => switch (index) {
             0 => _Heading(
-              data.examTitle,
-              '${data.childName} · ${school.displayName}',
+              data.examTitle ?? 'Linked examination result',
+              switch (data.childName) {
+                final name? => '$name · ${school.displayName}',
+                null => school.displayName,
+              },
             ),
             1 => _WorkspacePageStart(
               page: page,
