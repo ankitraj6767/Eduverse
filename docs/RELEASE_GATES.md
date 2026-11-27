@@ -847,3 +847,13 @@ and terminal retirement. The [SQL audit](../infra/postgres/live-campus-directory
 matched all nine expected events and found no changes to unrelated records.
 This does not verify Docker Compose, production deployment, or campus
 access and assignments.
+
+## Private campus directory web workspace
+
+Authorized readers can browse exact school entries; managers without read
+access can create an entry without loading the catalogue. Exact rename
+and terminal retirement require both grants and a fresh, session-bound
+review of the entry and revision. The verified web build passed 316 unit
+tests, type checking, an optimized build, and five Chromium checks
+(three directory scenarios and two existing workspace regressions).
+This does not verify production deployment, campus access or assignments.
