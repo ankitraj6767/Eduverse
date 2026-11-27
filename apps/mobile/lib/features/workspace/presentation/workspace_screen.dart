@@ -36,6 +36,7 @@ part 'member_canteen_view.dart';
 part 'member_certificates_view.dart';
 part 'member_helpdesk_notes_view.dart';
 part 'member_helpdesk_view.dart';
+part 'staff_helpdesk_categories_view.dart';
 part 'member_hostel_view.dart';
 part 'member_learning_progress_view.dart';
 part 'member_learning_quizzes_view.dart';
@@ -112,6 +113,7 @@ enum _WorkspaceArea {
   academicRollover,
   curriculumObjectives,
   helpdesk,
+  staffHelpdeskCategories,
   stock,
   stockAlerts,
   assets,
@@ -657,6 +659,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.staffHelpdeskCategories =>
+                  _StaffHelpdeskCategoriesView(
+                    key: ValueKey(('staff-helpdesk-categories', school.id)),
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
                 _WorkspaceArea.staffSurveys => _StaffSurveysView(
                   key: _staffSurveys,
                   school: school,
@@ -758,6 +766,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   stock: () => setState(() => _area = _WorkspaceArea.stock),
                   helpdesk: () =>
                       setState(() => _area = _WorkspaceArea.helpdesk),
+                  staffHelpdeskCategories: () => setState(
+                    () => _area = _WorkspaceArea.staffHelpdeskCategories,
+                  ),
                   certificates: () =>
                       setState(() => _area = _WorkspaceArea.certificates),
                   curriculumObjectives: () => setState(

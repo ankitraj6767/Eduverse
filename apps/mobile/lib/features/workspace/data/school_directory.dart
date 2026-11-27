@@ -41,6 +41,7 @@ part 'member_announcements.dart';
 part 'member_canteen.dart';
 part 'member_certificates.dart';
 part 'member_helpdesk.dart';
+part 'staff_helpdesk_categories.dart';
 part 'member_helpdesk_notes.dart';
 part 'member_hostel.dart';
 part 'member_learning.dart';
@@ -127,6 +128,8 @@ class SchoolMembership {
   final String displayName;
   final Set<String> permissions;
 
+  bool get canViewHelpdeskConfiguration =>
+      permissions.contains('helpdesk.categories.manage');
   bool get canRequestStaffLeave => permissions.contains('leave.request');
   bool get canReadCampusCatalogue =>
       permissions.contains('campuses.directory.read');
@@ -404,6 +407,7 @@ class SchoolDirectory {
   final Object _certificateAuthority = Object();
   final Object _recognitionAuthority = Object();
   final Object _helpdeskAuthority = Object();
+  final Object _staffHelpdeskCategoryAuthority = Object();
   final Object _stockAuthority = Object();
   final Object _stockAlertsAuthority = Object();
   final Object _assetsAuthority = Object();
