@@ -1,0 +1,321 @@
+openapi: 3.1.0
+info:
+  title: Eduverse exact read-only academic rollover preview
+  version: 0.1.0
+  description: Default-off school academic_rollover module. Requires academic_rollover.preview, academics.manage and
+    students.read. No promotions, enrollment updates, jobs, exports, bulk execution, attendance/result/fee modification,
+    or external actions.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/academic-years/{source}/classes/{sourceClass}/rollover-preview:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/source'
+    - $ref: '#/components/parameters/sourceClass'
+    get:
+      operationId: previewExactAcademicRolloverCohort
+      summary: Preview the exact source class into one exact target class with counts only
+      description: Matches current guarded manual V24 policy without performing enrollment. Earliest configured target
+        start strictly after the source end; ties allowed. An existing exact promotion replay is classified before examining
+        the current next-year rule, a different existing destination conflicts, no target placement is ready, exact existing
+        placement is accepted, and a different existing target class conflicts. No learner records or identifiers.
+      parameters:
+      - $ref: '#/components/parameters/targetYearId'
+      - $ref: '#/components/parameters/targetClassId'
+      responses:
+        '200':
+          description: Private no-store preview from one read-only snapshot.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CohortPreview'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '422':
+          $ref: '#/components/responses/Error422'
+  /api/v1/schools/{school}/academic-years/{source}/classes/{sourceClass}/rollover-preview/students/{student}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/source'
+    - $ref: '#/components/parameters/sourceClass'
+    - $ref: '#/components/parameters/student'
+    get:
+      operationId: explainExactAuthorizedRolloverLearner
+      summary: Explain a known exact learner’s guarded manual eligibility
+      description: No learner lookup or roster; membership in the exact source cohort is mandatory. The optional expectedSnapshot
+        detects reviewed input changes and does not approve or open a manual promotion.
+      parameters:
+      - $ref: '#/components/parameters/targetYearId'
+      - $ref: '#/components/parameters/targetClassId'
+      - $ref: '#/components/parameters/expectedSnapshot'
+      responses:
+        '200':
+          description: Private no-store preview from one read-only snapshot.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExactReason'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '422':
+          $ref: '#/components/responses/Error422'
+  /api/v1/schools/{school}/academic-rollover/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readSchoolAcademicRolloverCapability
+      summary: Discover whether the elected school permits the exact read-only preview
+      description: Requires active school membership, opt-in, academic_rollover.preview, academics.manage and students.read.
+        No years, classes, errors, counts or student data.
+      responses:
+        '200':
+          description: Authorized boolean flag only
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capability'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    school:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    source:
+      name: source
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    sourceClass:
+      name: sourceClass
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    student:
+      name: student
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    targetYearId:
+      name: targetYearId
+      in: query
+      required: true
+      schema:
+        type: string
+        format: uuid
+    targetClassId:
+      name: targetClassId
+      in: query
+      required: true
+      schema:
+        type: string
+        format: uuid
+    expectedSnapshot:
+      name: expectedSnapshot
+      in: query
+      schema:
+        type: string
+        pattern: ^[0-9a-f]{64}$
+        description: Opaque freshness indicator only. Not an approval, mutation token, authorization, reservation, or
+          privilege.
+  headers:
+    NoStore:
+      schema:
+        type: string
+        const: no-store
+  responses:
+    Error400:
+      description: Malformed identifier or expected snapshot.
+    Error401:
+      description: Missing or invalid sign-in.
+    Error403:
+      description: Preview module off or an exact staff authorization is absent.
+    Error404:
+      description: No exact source year/class, target year/class, or learner in the exact cohort.
+    Error409:
+      description: The expected snapshot has changed; refresh and review. No write was attempted.
+    Error422:
+      description: The exact cohort exceeds 1,000 learners; no partial result or exception rows are returned.
+  schemas:
+    Capability:
+      type: object
+      required:
+      - enabled
+      properties:
+        enabled:
+          type: boolean
+          const: true
+      additionalProperties: false
+    AcademicOffering:
+      type: object
+      required:
+      - yearId
+      - yearLabel
+      - startsOn
+      - endsOn
+      - classId
+      - classLabel
+      - section
+      properties:
+        yearId:
+          type: string
+          format: uuid
+        yearLabel:
+          type: string
+          minLength: 1
+          maxLength: 100
+        startsOn:
+          type: string
+          format: date
+        endsOn:
+          type: string
+          format: date
+        classId:
+          type: string
+          format: uuid
+        classLabel:
+          type: string
+          minLength: 1
+          maxLength: 100
+        section:
+          type: string
+          maxLength: 80
+      additionalProperties: false
+    RolloverCounts:
+      type: object
+      required:
+      - total
+      - readyNewPlacement
+      - readyExistingTargetPlacement
+      - alreadyPromoted
+      - otherPromotion
+      - targetClassConflict
+      - targetNotNextYear
+      properties:
+        total:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        readyNewPlacement:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        readyExistingTargetPlacement:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        alreadyPromoted:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        otherPromotion:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        targetClassConflict:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        targetNotNextYear:
+          type: integer
+          minimum: 0
+          maximum: 1000
+      additionalProperties: false
+    CohortPreview:
+      type: object
+      required:
+      - source
+      - target
+      - schoolToday
+      - policy
+      - targetIsNextYear
+      - snapshot
+      - counts
+      properties:
+        source:
+          $ref: '#/components/schemas/AcademicOffering'
+        target:
+          $ref: '#/components/schemas/AcademicOffering'
+        schoolToday:
+          type: string
+          format: date
+        policy:
+          type: string
+          const: manual-next-year-v1
+        targetIsNextYear:
+          type: boolean
+        snapshot:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: Opaque freshness indicator only. Not an approval, mutation token, authorization, reservation,
+            or privilege.
+        counts:
+          $ref: '#/components/schemas/RolloverCounts'
+      additionalProperties: false
+    ExactReason:
+      type: object
+      required:
+      - reason
+      - canUseManualPromotion
+      - snapshot
+      properties:
+        reason:
+          type: string
+          enum:
+          - READY_NEW_PLACEMENT
+          - READY_EXISTING_TARGET_PLACEMENT
+          - ALREADY_PROMOTED
+          - OTHER_PROMOTION
+          - TARGET_CLASS_CONFLICT
+          - TARGET_NOT_NEXT_YEAR
+        canUseManualPromotion:
+          type: boolean
+        snapshot:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: Opaque freshness indicator only. Not an approval, mutation token, authorization, reservation,
+            or privilege.
+      additionalProperties: false
