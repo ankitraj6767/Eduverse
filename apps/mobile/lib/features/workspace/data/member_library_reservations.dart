@@ -21,18 +21,39 @@ enum LibraryReservationState {
 class MemberLibraryReservation {
   const MemberLibraryReservation._(
     this._key,
+    this._book,
+    this._scope,
+    this._before,
+    this._own,
+    this._revision,
     this.title,
     this.state,
     this.position,
     this.expiresOn,
   );
   final String _key;
+  final String _book;
+  final _LibraryScope _scope;
+  final LibraryReservationCursor? _before;
+  final bool _own;
+  final int _revision;
   final String title;
   final LibraryReservationState state;
   final int? position;
   final DateTime expiresOn;
 
-  static MemberLibraryReservation _parse(Map<String, Object?> json) {
+  bool get canReviewCancellation =>
+      _own &&
+      _revision == 0 &&
+      (state == LibraryReservationState.waiting ||
+          state == LibraryReservationState.ready);
+
+  static MemberLibraryReservation _parse(
+    Map<String, Object?> json,
+    _LibraryScope scope,
+    LibraryReservationCursor? before, {
+    required bool own,
+  }) {
     if (json.length != 7) throw _invalid;
     final title = _field(json, 'title', 180);
     final expires = _date(json, 'expiresOn');
@@ -64,9 +85,13 @@ class MemberLibraryReservation {
             revision != 1)) {
       throw _invalid;
     }
-    _id(json, 'bookId');
     return MemberLibraryReservation._(
       _id(json),
+      _id(json, 'bookId'),
+      scope,
+      before,
+      own,
+      revision,
       title,
       state,
       position as int?,
@@ -196,7 +221,12 @@ extension MemberLibraryReservationsDirectory on SchoolDirectory {
       path,
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._last},
       cancel: cancel,
-      parse: MemberLibraryReservation._parse,
+      parse: (row) => MemberLibraryReservation._parse(
+        row,
+        scope,
+        after,
+        own: child == null,
+      ),
     );
     if (scope != _libraryScope(school)) throw _forbidden;
     if (rows.length > SchoolDirectory.pageSize) throw _invalid;

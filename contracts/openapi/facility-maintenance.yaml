@@ -1,0 +1,473 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private physical facility maintenance requests
+  version: 0.1.0
+  description: Uses the default-off facilities module and independent facilities.maintenance.report, facilities.maintenance.read,
+    and facilities.maintenance.manage. The request is about room maintenance, not a person or an emergency. No external
+    messages, personal details, vendors, spend, attachments, or automatic room closures.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/facilities/maintenance/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readFacilityMaintenanceCapabilities
+      summary: Read independent maintenance grants only
+      responses:
+        '200':
+          description: Private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capabilities'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/maintenance/my-requests:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    - $ref: '#/components/parameters/facility'
+    get:
+      operationId: listOwnExactFacilityMaintenanceRequests
+      summary: Reporter lists own requests in exact facility
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenancePage'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+    post:
+      operationId: reportPhysicalFacilityIssue
+      summary: Report one physical issue for an available or unavailable exact facility
+      description: Exact same room, operation ID, current actor, kind and trimmed summary replays the original OPEN revision-zero
+        receipt even after the request closed. Other input conflicts; no additional audit row. New reports on retired
+        facilities conflict.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportIssue'
+      responses:
+        '201':
+          description: Private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceReceipt'
+        '200':
+          description: Private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceReceipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/maintenance/my-requests/{request}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    - $ref: '#/components/parameters/facility'
+    - $ref: '#/components/parameters/request'
+    get:
+      operationId: readOwnExactFacilityMaintenanceRequest
+      summary: Reporter views one own request only
+      responses:
+        '200':
+          description: Private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceRequest'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/maintenance/my-requests/{request}/cancellation:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    - $ref: '#/components/parameters/facility'
+    - $ref: '#/components/parameters/request'
+    put:
+      operationId: cancelOwnExactFacilityMaintenanceRequest
+      summary: Reporter cancels only their own reviewed OPEN report
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelOwnIssue'
+      responses:
+        '200':
+          description: Private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceReceipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/maintenance/requests:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    - $ref: '#/components/parameters/facility'
+    get:
+      operationId: listExactFacilityMaintenanceQueue
+      summary: Authorized queue reader lists exact facility issues
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenancePage'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/maintenance/requests/{request}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    - $ref: '#/components/parameters/facility'
+    - $ref: '#/components/parameters/request'
+    get:
+      operationId: readExactFacilityMaintenanceRequest
+      summary: Authorized queue reader sees one exact issue
+      responses:
+        '200':
+          description: Private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceRequest'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/maintenance/requests/{request}/state:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    - $ref: '#/components/parameters/facility'
+    - $ref: '#/components/parameters/request'
+    put:
+      operationId: triageExactFacilityMaintenanceRequest
+      summary: Manage privilege advanced a reviewed request state
+      description: OPEN → TRIAGED or DECLINED; TRIAGED → IN_PROGRESS or DECLINED; IN_PROGRESS → RESOLVED. Terminal states
+        cannot reopen. Does not read or reveal request summary for manage-only actors. Existing requests may be completed
+        after facility retirement; room availability and bookings do not change.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TriageIssue'
+      responses:
+        '200':
+          description: Private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceReceipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    school:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    category:
+      name: category
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    facility:
+      name: facility
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    request:
+      name: request
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    after:
+      name: after
+      in: query
+      description: Exclusive last UUID from this exact view
+      schema:
+        type: string
+        format: uuid
+    limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 30
+  headers:
+    NoStore:
+      schema:
+        type: string
+        const: no-store
+  responses:
+    Error400:
+      description: Invalid input, unsupported physical issue kind, invalid enum, or invalid pagination.
+    Error401:
+      description: Authentication missing or invalid.
+    Error403:
+      description: Facilities module disabled or exact current privilege absent.
+    Error404:
+      description: Exact room or request not found in authorized scope.
+    Error409:
+      description: Request stale, terminal or invalid transition; facility retired for new intake or exact replay mismatched.
+  schemas:
+    Capabilities:
+      type: object
+      required:
+      - canReport
+      - canRead
+      - canManage
+      properties:
+        canReport:
+          type: boolean
+        canRead:
+          type: boolean
+        canManage:
+          type: boolean
+      additionalProperties: false
+    MaintenanceRequest:
+      type: object
+      required:
+      - id
+      - kind
+      - summary
+      - state
+      - revision
+      - reportedAt
+      - changedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+          - LIGHTING
+          - PLUMBING
+          - HVAC
+          - EQUIPMENT
+          - FURNISHINGS
+          - SURFACE
+          - OTHER
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: One plain line about the physical issue only; do not include child or staff names, contact details,
+            health information, or other personal details.
+        state:
+          type: string
+          enum:
+          - OPEN
+          - TRIAGED
+          - IN_PROGRESS
+          - RESOLVED
+          - DECLINED
+          - CANCELLED
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 3
+        reportedAt:
+          type: string
+          format: date-time
+        changedAt:
+          type: string
+          format: date-time
+      additionalProperties: false
+    MaintenanceReceipt:
+      type: object
+      required:
+      - id
+      - state
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum:
+          - OPEN
+          - TRIAGED
+          - IN_PROGRESS
+          - RESOLVED
+          - DECLINED
+          - CANCELLED
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 3
+      additionalProperties: false
+    ReportIssue:
+      type: object
+      required:
+      - kind
+      - summary
+      - operationId
+      properties:
+        kind:
+          type: string
+          enum:
+          - LIGHTING
+          - PLUMBING
+          - HVAC
+          - EQUIPMENT
+          - FURNISHINGS
+          - SURFACE
+          - OTHER
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: One plain line about the physical issue only; do not include child or staff names, contact details,
+            health information, or other personal details.
+        operationId:
+          type: string
+          format: uuid
+      additionalProperties: false
+    CancelOwnIssue:
+      type: object
+      required:
+      - expectedRevision
+      properties:
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+      additionalProperties: false
+    TriageIssue:
+      type: object
+      required:
+      - state
+      - expectedRevision
+      properties:
+        state:
+          type: string
+          enum:
+          - TRIAGED
+          - IN_PROGRESS
+          - RESOLVED
+          - DECLINED
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+      additionalProperties: false
+    MaintenancePage:
+      type: array
+      maxItems: 100
+      items:
+        $ref: '#/components/schemas/MaintenanceRequest'

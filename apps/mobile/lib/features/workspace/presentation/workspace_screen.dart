@@ -31,6 +31,7 @@ part 'member_learning_progress_view.dart';
 part 'member_learning_quizzes_view.dart';
 part 'member_learning_view.dart';
 part 'member_library_loans_view.dart';
+part 'member_library_reservation_action_view.dart';
 part 'member_library_reservations_view.dart';
 part 'member_library_view.dart';
 part 'member_transport_view.dart';

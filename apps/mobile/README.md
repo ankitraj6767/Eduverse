@@ -553,7 +553,7 @@ requires reviewing the dates again. Records and date drafts clear on
 leaving or locking. No reservation ownership, booking, amendments,
 cancellations, exports or outbound messages are exposed.
 
-### Read-only library reservation history
+### Private library reservations
 
 **Library reservations** is a V67 view for a verified learner or an
 explicitly selected current linked child. The app rechecks both library
@@ -563,9 +563,15 @@ verified linked children only after opening that lane; the reservation
 history itself has no child name, staff or student identifiers, or
 operations. A queue position can change, and “Ready” does not promise a
 specific copy. Expiry uses the school calendar captured at reservation.
-Leaving or locking clears rows and pending reads. No reservation or
-cancellation actions, notifications, fines or lending controls are
-available from the app's V67 history view.
+Guardians can only read history. A verified learner can search a
+dedicated catalogue and review one exact published edition before
+requesting a reservation. If a response cannot be confirmed, explicitly
+check own history before reviewing and retrying the same unchanged
+operation. Cancelling requires separate review and a fresh own exact
+record at the reviewed revision. Cancellation is never replayed
+automatically. Leaving or locking clears rows, pending reviews and
+in-flight requests. No notifications, fines or lending controls are
+included.
 
 ### Native workspace capture privacy
 
