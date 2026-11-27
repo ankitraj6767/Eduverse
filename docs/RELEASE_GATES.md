@@ -762,3 +762,13 @@ The owner confirmed two first-release records, five exact audience
 bindings and fifteen expected workflow actions, with an unchanged
 archived report and no outbound changes. See the [signed test](../apps/web/qa-report-card-availability-live/exact-linked-release.test.mjs)
 and [owner audit](../infra/postgres/live-report-card-availability.sql).
+
+V107 adds a deliberate check inside an already authorized web report list.
+It matches the current session and exact selected scope, validates a small
+private response, and shows only a neutral point-in-time status. It
+does not poll, change report access, show a badge, or include report
+identifiers in the response returned to the browser. Existing detail
+and PDF views do not depend on this check. The canonical web snapshot
+passed 312 units, TypeScript, an optimized build and six Chromium
+cases, including the two availability checks and the existing family
+and PDF paths.

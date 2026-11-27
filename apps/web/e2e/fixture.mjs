@@ -20,6 +20,7 @@ import { createWorkspaceQuickLinksFixture } from './workspace-quick-links-fixtur
 import { createHelpdeskOrphanRecoveryFixture } from './helpdesk-orphan-recovery-fixture.mjs';
 import { createOperationalFollowUpsFixture } from './operational-follow-ups-fixture.mjs';
 import { createReportCardSourceReviewFixture } from './report-card-source-review-fixture.mjs';
+import { createFamilyReportAvailabilityFixture } from './family-report-availability-fixture.mjs';
 import { createApplicantCancellationFixture } from './applicant-cancellation-fixture.mjs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -53,6 +54,7 @@ const workspaceQuickLinksFixture = createWorkspaceQuickLinksFixture();
 const orphanHelpdeskRecoveryFixture = createHelpdeskOrphanRecoveryFixture();
 const operationalFollowUpsFixture = createOperationalFollowUpsFixture();
 const reportCardSourceReviewFixture = createReportCardSourceReviewFixture();
+const familyReportAvailabilityFixture = createFamilyReportAvailabilityFixture();
 const applicantCancellationFixture = createApplicantCancellationFixture();
 const port = 8024;
 const issuer = 'http://127.0.0.1:' + port;
@@ -1510,6 +1512,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/helpdesk-orphan-recovery') return orphanHelpdeskRecoveryFixture.health(request,read,json);
   if (path.pathname === '/health/operational-follow-ups') return operationalFollowUpsFixture.health(request,read,json);
   if (path.pathname === '/health/report-card-source-review') return reportCardSourceReviewFixture.health(request,read,json);
+  if (path.pathname === '/health/family-report-availability') return familyReportAvailabilityFixture.health(request,read,json);
   if (path.pathname === '/health/my-staff-leave') {
     if (request.method === 'GET') return json(200, ownStaffLeaveCalls);
     if (request.method !== 'POST') return json(405, {});
@@ -1892,6 +1895,8 @@ const requestHandler = async (request, response) => {
     return json(200, saved);
   }
   const family = request.headers.authorization === 'Bearer ' + familyAccessToken;
+  if (familyReportAvailabilityFixture.handle({path,request,response,json,school,childId:fixtureStudentId,student,family,
+      linked:familyReportLinked,isActive:studentFixtureAccountActive})) return;
   const familyAttendancePath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-attendance(?:\/children\/([0-9a-f-]+))?$/);
   if (familyAttendancePath) {
     const [, tenant, child] = familyAttendancePath;

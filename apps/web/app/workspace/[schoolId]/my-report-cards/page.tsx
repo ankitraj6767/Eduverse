@@ -3,6 +3,10 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
 import { releasedReport, releasedReportSummaries } from '../../../../lib/family-report-card-api';
+import { key as availabilityKey } from '../../../../lib/auth';
+import type { ReportAvailabilityScope } from '../../../../lib/family-report-availability-contracts';
+import { reportAvailabilitySession } from '../../../../lib/family-report-availability-session';
+import { sealReportAvailability } from '../../../../lib/family-report-availability-ticket';
 import {
   FAMILY_REPORT_PAGE, familyReportQuery, familyReportUrl, matchesReleasedSummary, type FamilyReportQuery,
 } from '../../../../lib/family-report-card-contracts';
@@ -11,6 +15,7 @@ import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import { ownStudent } from '../../../../lib/student-homework-api';
 import { EduverseMark } from '../../../mark';
 import { PrintReport, RevalidatePrivatePage } from './print-controls';
+import { ReportAvailabilityCheck } from './availability-check';
 import { ReportSheet } from './report-sheet';
 import { ReportPdfButton } from './pdf-button';
 import styles from './released-report.module.css';
@@ -58,6 +63,15 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   const details = selected ? await academicView(releasedReport(token, school.id, selected, child)) : null;
   if (details && selected && !matchesReleasedSummary(selected, details)) notFound();
 
+  // Mint from only the existing authorized list view; no signal API is called on page load.
+  const availabilityScope: ReportAvailabilityScope | null = details ? null
+    : mode === 'student' ? {schoolId:school.id,mode}
+    : mode === 'children' && selectedChild ? {schoolId:school.id,mode,child:selectedChild.studentId}
+    : null;
+  const availabilitySession = availabilityScope ? await reportAvailabilitySession() : null;
+  const availabilityTicket = availabilityScope && availabilitySession?.token === token
+    ? await sealReportAvailability(availabilityKey(),availabilitySession.binding,availabilityScope) : null;
+
   const base = familyReportUrl(school.id);
   const route = (values: FamilyReportQuery = {}) => familyReportUrl(school.id, values);
   const inMode = { mode, child, childAfter };
@@ -97,6 +111,7 @@ export default async function MyReportCardsPage({ params, searchParams }: {
           </a>
         </div>
         <h2>Released reports</h2>
+        {availabilityTicket && <ReportAvailabilityCheck key={mode+':'+(child??'')+':'+(after??'')} ticket={availabilityTicket} />}
         {page.length ? <ul className="academic-list">{page.map((row) => <li key={row.cursor}>
           <div><strong>{row.termLabel}</strong><p className="hint">{row.templateLabel} · Released version {row.version}</p></div>
           <a className="button secondary" aria-label={'Open ' + row.termLabel + ' report card version ' + row.version}
