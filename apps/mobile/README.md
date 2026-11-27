@@ -447,6 +447,18 @@ and the captured school and placement labels. The screen carries no
 signature or public verification. It does not fetch, share or save a PDF.
 Leaving or locking clears the view and cancels private requests.
 
+### Private school helpdesk
+
+**School helpdesk** is an optional V59 view for active school members.
+It shows only the signed-in member’s requests and school responses. To
+open a request, choose an enabled category, write plain text, then review
+and explicitly confirm. After an unconfirmed response, the member first
+checks their current requests, then can explicitly retry with the same
+sealed content and operation ID. Cancellation requires a separate review and
+fresh exact revision; it is never automatically replayed. The app does
+not send messages outside the helpdesk or attach, save or upload files.
+Leaving or locking clears the form and cancels private requests.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

@@ -23,6 +23,7 @@ part 'guardian_conference_view.dart';
 part 'guardian_exam_results_view.dart';
 part 'member_announcements_view.dart';
 part 'member_certificates_view.dart';
+part 'member_helpdesk_view.dart';
 part 'member_hostel_view.dart';
 part 'member_learning_progress_view.dart';
 part 'member_learning_quizzes_view.dart';
@@ -66,6 +67,7 @@ enum _WorkspaceArea {
   conferences,
   operations,
   certificates,
+  helpdesk,
 }
 
 class WorkspaceScreen extends ConsumerWidget {
@@ -177,6 +179,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   ({MemberCertificateAccess access, bool guardian})? _certificateAudience;
   CertificateChild? _certificateChild;
   ReleasedBonafide? _certificateRecord;
+  final _helpdesk = GlobalKey<_MemberHelpdeskViewState>();
   final _memberLibrary = GlobalKey<_MemberLibraryViewState>();
   final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
   bool _showInvite = false;
@@ -247,6 +250,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_operations.currentState?._returnToDate() ?? false) {
         return;
       } else if (_conferences.currentState?._back() ?? false) {
+        return;
+      } else if (_helpdesk.currentState?._back() ?? false) {
         return;
       } else if (_certificateRecord != null) {
         _certificateRecord = null;
@@ -450,6 +455,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.notices => _noticesPage(school),
                 _WorkspaceArea.hostel => _hostelPage(school),
                 _WorkspaceArea.certificates => _certificatesPage(school),
+                _WorkspaceArea.helpdesk => _MemberHelpdeskView(
+                  key: _helpdesk,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.operations => _SchoolOperationsView(
                   key: _operations,
                   school: school,
@@ -486,6 +496,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   linkedAttendance: () =>
                       setState(() => _area = _WorkspaceArea.linkedAttendance),
                   library: () => setState(() => _area = _WorkspaceArea.library),
+                  helpdesk: () =>
+                      setState(() => _area = _WorkspaceArea.helpdesk),
                   certificates: () =>
                       setState(() => _area = _WorkspaceArea.certificates),
                   operations: () =>
