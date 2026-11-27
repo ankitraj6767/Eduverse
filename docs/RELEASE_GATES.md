@@ -552,3 +552,17 @@ Owner SQL verified unchanged source data and only four intentional module
 audits. See the
 [synthetic fixture](../infra/postgres/live-report-card-source-review.sql).
 This does not certify whole-card freshness or modify family or PDF access.
+
+## Private attendance evidence captured with report totals
+
+The V93 signed attendance evidence check passed in 1,177 ms with five
+genuine synthetic Keycloak accounts and fresh PostgreSQL 17.12 after 88
+migrations. Two actual drafts had the same totals and different exact
+underlying records. Owner SQL independently recomputed their salted
+fingerprints, verified no legacy backfill, and checked previously seeded
+peer and out-of-term rows and six intended existing audits. Family JSON
+and normalized rendered PDF content stayed unchanged apart from the
+published revision. Targeted PostgreSQL tests also verified atomic
+rollback and isolation. See
+[the synthetic fixture](../infra/postgres/live-report-attendance-evidence.sql).
+No external API or review status changed in this capture-only step.

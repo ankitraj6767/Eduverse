@@ -6,6 +6,8 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
@@ -56,6 +58,9 @@ record DraftExamMark(UUID examId,long markVersion,String examTitle,String subjec
                      BigDecimal points,BigDecimal maximumPoints,String gradeLabel) {}
 record DraftAttendance(String status,int recordedDays) {}
 record CardInputs(List<DraftExamMark> exams,List<DraftAttendance> attendance) {}
+record InternalAttendanceEvidence(UUID salt,byte[] digest,OffsetDateTime capturedAt) {}
+record StoredReportInput(String content,byte[] evidenceDigest,OffsetDateTime sourceCapturedAt) {}
+record CapturedReportInputs(CardInputs inputs,InternalAttendanceEvidence attendanceEvidence) {}
 record CardContent(String studentName,String classLabel,String section,String termLabel,String templateLabel,
                    List<ReportTemplateSection> sections,List<DraftExamMark> exams,List<DraftAttendance> attendance,
                    String teacherRemarks,String principalRemarks) {}
@@ -97,7 +102,9 @@ class ReportCardDraftService {
         boolean examsRequested=kinds.contains("EXAM_RESULTS"), attendanceRequested=kinds.contains("ATTENDANCE_SUMMARY");
         if(attendanceRequested) requireModule(school,"attendance");
         if(examsRequested) requireModule(school,"exams");
-        var inputs=capture(school,year,term,student,target,examsRequested,attendanceRequested);
+        var captured=capture(school,year,term,student,target,examsRequested,attendanceRequested,
+            attendanceRequested&&canCaptureAttendanceEvidence(actor,school,year,target.classId()));
+        var inputs=captured.inputs();
         if(inputs.exams().size()>100) throw new ResponseStatusException(HttpStatus.CONFLICT,"Report-card exam count exceeds this template's supported limit");
         ReportCardIdentity identity;
         if(input.expectedRevision()==0) {
@@ -125,6 +132,8 @@ class ReportCardDraftService {
             values(:school,:card,:version,:template,cast(:snapshot as jsonb))
             """).param("school",school).param("card",identity.id()).param("version",version)
             .param("template",template.id()).param("snapshot",encode(content)).update();
+        if(captured.attendanceEvidence()!=null&&canCaptureAttendanceEvidence(actor,school,year,target.classId()))
+            storeAttendanceEvidence(school,identity.id(),version,target,captured.attendanceEvidence());
         db.sql("update school_report_card set revision=:version where school_id=:school and id=:card")
             .param("version",version).param("school",school).param("card",identity.id()).update();
         db.sql("""
@@ -166,8 +175,17 @@ class ReportCardDraftService {
         if(!active) throw new ResponseStatusException(HttpStatus.CONFLICT);
     }
 
-    private CardInputs capture(UUID school,UUID year,UUID term,UUID student,ReportCardScope scope,boolean exams,boolean attendance) {
-        var input=key("""
+    private boolean canCaptureAttendanceEvidence(String actor,UUID school,UUID year,UUID cls) {
+        // Same active report author/class authority as V35. Not a new attendance browse or review grant.
+        return schools.hasPermission(actor,school,DRAFT)
+            && (schools.hasPermission(actor,school,"academics.manage")||staff.assigned(actor,school,year,cls,false));
+    }
+
+    private CapturedReportInputs capture(UUID school,UUID year,UUID term,UUID student,ReportCardScope scope,
+        boolean exams,boolean attendance,boolean authorizedEvidence) {
+        boolean evidence=attendance&&authorizedEvidence&&ChronoUnit.DAYS.between(scope.startsOn(),scope.endsOn())<=365;
+        UUID salt=UUID.randomUUID();
+        var source=key("""
             with released as (
                 select e.id as "examId",v.version as "markVersion",e.title as "examTitle",u.label as "subjectLabel",
                     v.mark_status as status,v.points,p.maximum_points as "maximumPoints",(
@@ -181,18 +199,41 @@ class ReportCardDraftService {
                 where :exams and m.school_id=:school and m.year_id=:year and e.term_id=:term and m.student_id=:student and m.class_id=:class
                     and e.state='PUBLISHED'
                 order by e.exam_on,e.starts_minute,e.id limit 101
-            ), counted as (
-                select status,count(*) as "recordedDays" from class_attendance
+            ), attendance_rows as materialized (
+                select session_date,status,revision from class_attendance
                 where :attendance and school_id=:school and year_id=:year and class_id=:class and student_id=:student
                     and session_date between :start and :end
-                group by status order by status
+            ), counted as (
+                select status,count(*) as "recordedDays" from attendance_rows group by status order by status
             )
             select jsonb_build_object('exams',coalesce((select jsonb_agg(to_jsonb(released)) from released),'[]'::jsonb),
-                'attendance',coalesce((select jsonb_agg(to_jsonb(counted)) from counted),'[]'::jsonb))::text
+                'attendance',coalesce((select jsonb_agg(to_jsonb(counted)) from counted),'[]'::jsonb))::text as content,
+                case when :evidence then sha256(convert_to(
+                    'eduverse.report-card.attendance/v1|' || cast(:school as text) || '|' || cast(:year as text)
+                    || '|' || cast(:term as text) || '|' || cast(:class as text) || '|' || cast(:student as text)
+                    || '|' || to_char(cast(:start as date),'YYYY-MM-DD') || '|' || to_char(cast(:end as date),'YYYY-MM-DD')
+                    || '|' || cast(:salt as text) || chr(10)
+                    || coalesce((select string_agg(to_char(session_date,'YYYY-MM-DD') || ':' || status || ':' || cast(revision as text),
+                                         chr(10) order by session_date) from attendance_rows),''),
+                    'UTF8')) end as evidence_digest,
+                statement_timestamp() as source_captured_at
             """,school,year,term,student).param("class",scope.classId()).param("start",scope.startsOn()).param("end",scope.endsOn())
-            .param("exams",exams).param("attendance",attendance).query(String.class).single();
-        try { return json.readValue(input,CardInputs.class); }
-        catch(JsonProcessingException problem) { throw new IllegalStateException(problem); }
+            .param("exams",exams).param("attendance",attendance).param("evidence",evidence).param("salt",salt)
+            .query(StoredReportInput.class).single();
+        try {
+            var inputs=json.readValue(source.content(),CardInputs.class);
+            var attestation=evidence?new InternalAttendanceEvidence(salt,source.evidenceDigest(),source.sourceCapturedAt()):null;
+            return new CapturedReportInputs(inputs,attestation);
+        } catch(JsonProcessingException problem) { throw new IllegalStateException(problem); }
+    }
+
+    private void storeAttendanceEvidence(UUID school,UUID card,long version,ReportCardScope scope,InternalAttendanceEvidence evidence) {
+        db.sql("""
+            insert into school_report_attendance_evidence(school_id,card_id,report_version,term_start,term_end,captured_at,salt,digest)
+            values(:school,:card,:version,:start,:end,:captured,:salt,:digest)
+            """).param("school",school).param("card",card).param("version",version)
+            .param("start",scope.startsOn()).param("end",scope.endsOn()).param("captured",evidence.capturedAt())
+            .param("salt",evidence.salt()).param("digest",evidence.digest()).update();
     }
 
     ReportCardIdentity card(UUID school,UUID year,UUID term,UUID student,boolean lock) {
