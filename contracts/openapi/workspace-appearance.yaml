@@ -1,0 +1,70 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private workspace appearance
+  version: 0.1.0
+  description: >-
+    Resolved appearance for an already-selected school in the authenticated
+    workspace. This optional decoration does not grant access to a workspace
+    or any module and never modifies branding.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/workspace-appearance:
+    get:
+      operationId: readSelectedSchoolWorkspaceAppearance
+      description: >-
+        Active membership of the authenticated subject and active school are
+        required. The accent is the exact school's committed branding color;
+        no editor grant, publication, public website, module setting, fallback
+        school, theme content, display fields or branding revision is involved.
+        An unavailable or unsupported response is not an authorization change;
+        clients may use a built-in neutral accent with separately authorized data.
+      parameters:
+        - in: path
+          name: school
+          required: true
+          schema:
+            $ref: '#/components/schemas/SchoolId'
+      responses:
+        '200':
+          description: Exact supported private appearance.
+          headers:
+            Cache-Control: {$ref: '#/components/headers/PrivateNoStore'}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceAppearance'
+        '400':
+          description: Malformed or noncanonical school UUID; no appearance.
+          headers:
+            Cache-Control: {$ref: '#/components/headers/PrivateNoStore'}
+        '401':
+          description: Authentication required; no appearance, not cacheable.
+        '404':
+          description: School or exact active membership unavailable; same empty response in each case.
+          headers:
+            Cache-Control: {$ref: '#/components/headers/PrivateNoStore'}
+        '500':
+          description: Appearance could not be resolved; no default is substituted by the server.
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  headers:
+    PrivateNoStore:
+      schema: {type: string, const: 'no-store, private'}
+  schemas:
+    SchoolId:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$'
+    WorkspaceAppearance:
+      type: object
+      additionalProperties: false
+      required: [schoolId, schemaVersion, accent]
+      properties:
+        schoolId:
+          $ref: '#/components/schemas/SchoolId'
+        schemaVersion: {type: integer, const: 1}
+        accent:
+          type: string
+          pattern: '^#[0-9a-fA-F]{6}$'
+          description: Opaque six-digit RGB color, preserving the stored hex case.

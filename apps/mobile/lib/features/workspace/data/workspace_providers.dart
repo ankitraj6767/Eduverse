@@ -38,11 +38,30 @@ final workspaceProvider = Provider<WorkspaceRuntime?>((ref) {
     session.dispose();
   });
   unawaited(session.restore());
-  return WorkspaceRuntime(session, SchoolDirectory(dio, session));
+  return WorkspaceRuntime.withSchoolAppearance(
+    session,
+    SchoolDirectory(dio, session),
+  );
 });
 
+typedef WorkspaceAppearanceReader =
+    Future<int?> Function(
+      SchoolMembership school, {
+      required CancelToken cancel,
+    });
+
 class WorkspaceRuntime {
-  const WorkspaceRuntime(this.session, this.directory);
+  const WorkspaceRuntime(this.session, this.directory)
+    : schoolAppearance = null;
+
+  const WorkspaceRuntime._(this.session, this.directory, this.schoolAppearance);
+
+  factory WorkspaceRuntime.withSchoolAppearance(
+    WorkspaceSession session,
+    SchoolDirectory directory,
+  ) => WorkspaceRuntime._(session, directory, directory.workspaceSchoolAccent);
+
   final WorkspaceSession session;
   final SchoolDirectory directory;
+  final WorkspaceAppearanceReader? schoolAppearance;
 }

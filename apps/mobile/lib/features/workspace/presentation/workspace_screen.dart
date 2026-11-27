@@ -3,10 +3,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../design_system/edu_theme.dart';
 import '../auth/workspace_session.dart';
 import '../data/school_directory.dart';
 import '../data/workspace_providers.dart';
 
+part 'workspace_appearance_view.dart';
 part 'academic_browse.dart';
 part 'admissions_view.dart';
 part 'assigned_classes_view.dart';
@@ -479,12 +481,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _load();
       }
     });
-    return PopScope(
-      canPop: !isNested,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && isNested) back();
-      },
-      child: _Frame(
+    Widget frame() {
+      return _Frame(
         onSignOut: session.signOut,
         onBack: isNested ? back : null,
         child: _showInvite
@@ -781,7 +779,28 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.calendar),
                 ),
               },
-      ),
+      );
+    }
+
+    final appearance = widget.runtime.schoolAppearance;
+    return PopScope(
+      canPop: !isNested,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && isNested) back();
+      },
+      child: school == null || _showInvite || appearance == null
+          ? frame()
+          : _WorkspaceSchoolAppearance(
+              key: ValueKey((
+                school.id,
+                session.generation,
+                session.protectedReadEpoch,
+              )),
+              school: school,
+              runtime: widget.runtime,
+              readAppearance: appearance,
+              child: frame(),
+            ),
     );
   }
 

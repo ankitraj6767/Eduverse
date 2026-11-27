@@ -9,6 +9,7 @@ import '../../schools/domain/school_brand.dart';
 import '../auth/workspace_session.dart';
 import 'fee_currency.dart';
 
+part 'workspace_appearance.dart';
 part 'academic_rollover_preview.dart';
 part 'curriculum_objectives.dart';
 part 'subject_groups.dart';
