@@ -25,6 +25,7 @@ part 'guardian_conference_view.dart';
 part 'guardian_exam_results_view.dart';
 part 'hostel_attendance_view.dart';
 part 'member_announcements_view.dart';
+part 'member_canteen_view.dart';
 part 'member_certificates_view.dart';
 part 'member_helpdesk_notes_view.dart';
 part 'member_helpdesk_view.dart';
@@ -81,6 +82,7 @@ enum _WorkspaceArea {
   operations,
   certificates,
   studentRecognition,
+  canteen,
   helpdesk,
   stock,
   stockAlerts,
@@ -210,6 +212,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _staffLeave = GlobalKey<_StaffLeaveViewState>();
   final _staffSurveys = GlobalKey<_StaffSurveysViewState>();
   final _studentRecognition = GlobalKey<_StudentRecognitionViewState>();
+  final _canteen = GlobalKey<_MemberCanteenViewState>();
   final _memberLibrary = GlobalKey<_MemberLibraryViewState>();
   final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
   bool _showInvite = false;
@@ -294,6 +297,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_stock.currentState?._back() ?? false) {
         return;
       } else if (_helpdesk.currentState?._back() ?? false) {
+        return;
+      } else if (_canteen.currentState?._back() ?? false) {
         return;
       } else if (_studentRecognition.currentState?._back() ?? false) {
         return;
@@ -502,6 +507,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.notices => _noticesPage(school),
                 _WorkspaceArea.hostel => _hostelPage(school),
                 _WorkspaceArea.certificates => _certificatesPage(school),
+                _WorkspaceArea.canteen => _MemberCanteenView(
+                  key: _canteen,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.studentRecognition => _StudentRecognitionView(
                   key: _studentRecognition,
                   school: school,
@@ -598,6 +608,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.helpdesk),
                   certificates: () =>
                       setState(() => _area = _WorkspaceArea.certificates),
+                  canteen: () => setState(() => _area = _WorkspaceArea.canteen),
                   studentRecognition: () =>
                       setState(() => _area = _WorkspaceArea.studentRecognition),
                   operations: () =>

@@ -675,3 +675,16 @@ screens. Dates are shown as the recorded school dates, not converted to the
 device timezone. Refresh, back, school changes, and app lock discard old visible
 results rather than presenting stale cache. No staff editing, marks, rankings,
 certificates, public sharing, or outgoing notifications are included.
+
+### Published canteen menus
+
+V72 **Canteen menus** is private, read-only and default off. Active school
+members can choose up to 31 school-local dates (within 30 days before through
+90 days after the server's school date) to browse reviewed published menus.
+The app verifies current access before and after each page and exact menu,
+keeps pagination scoped to the reviewed window, and drops old data on refresh,
+navigation, lock or revocation. Serving times are the original school
+wall-clock times and stored IANA zone, not converted to device time; the
+server does not supply an offset and the app never guesses one. This view
+lists planned food names only, not allergy, dietary or health information.
+It does not offer ordering, pricing, vendors, uploads, or notifications.

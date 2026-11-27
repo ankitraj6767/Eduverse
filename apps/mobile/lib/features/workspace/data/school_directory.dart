@@ -25,6 +25,7 @@ part 'guardian_conferences.dart';
 part 'guardian_exam_results.dart';
 part 'linked_children.dart';
 part 'member_announcements.dart';
+part 'member_canteen.dart';
 part 'member_certificates.dart';
 part 'member_helpdesk.dart';
 part 'member_helpdesk_notes.dart';
@@ -304,6 +305,7 @@ class SchoolDirectory {
   final Object _hostelAuthority = Object();
   final Object _conferenceAuthority = Object();
   final Object _operationsAuthority = Object();
+  final Object _canteenAuthority = Object();
   final Object _certificateAuthority = Object();
   final Object _recognitionAuthority = Object();
   final Object _helpdeskAuthority = Object();

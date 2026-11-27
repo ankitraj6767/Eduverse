@@ -25,6 +25,7 @@ class _SchoolTools extends StatelessWidget {
     required this.operations,
     required this.certificates,
     required this.studentRecognition,
+    required this.canteen,
     required this.helpdesk,
     required this.stock,
     required this.stockAlerts,
@@ -57,6 +58,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback operations;
   final VoidCallback certificates;
   final VoidCallback studentRecognition;
+  final VoidCallback canteen;
   final VoidCallback helpdesk;
   final VoidCallback stock;
   final VoidCallback stockAlerts;
@@ -303,6 +305,13 @@ class _SchoolTools extends StatelessWidget {
             'Read private released recognition for a verified learner.',
         allowed: true,
         open: studentRecognition,
+      ),
+      _tool(
+        icon: Icons.restaurant_outlined,
+        label: 'Canteen menus',
+        description: 'Read published serving schedules and planned foods.',
+        allowed: true,
+        open: canteen,
       ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);

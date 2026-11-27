@@ -230,3 +230,14 @@ that denied operations wrote no associated audit events.
 All test accounts, data and services were disposable. This does not verify
 the Docker CI workflow, signed mobile packages on hardware, hosting or final
 release readiness.
+
+## Private school canteen menu publication
+
+The V72 signed canteen check passed in 978 ms using fresh PostgreSQL 17.12
+and five genuine synthetic Keycloak actors. It verified the separate author
+and publisher, active-member-only access, exact school/category isolation,
+immutable original food names and school-local serving times after category
+disablement, and disappearance after withdrawal. The independent fixture
+audit verified the exact stored instants and four workflow events. See
+[the synthetic canteen fixture](../infra/postgres/live-canteen.sql).
+It did not publish a real menu or verify allergy or dietary information.

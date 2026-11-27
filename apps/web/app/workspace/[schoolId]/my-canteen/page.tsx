@@ -1,0 +1,95 @@
+import type { Metadata } from 'next';
+import { notFound } from 'next/navigation';
+import { academicView,signedSchool } from '../../../../lib/academic-view';
+import { ApiError } from '../../../../lib/api';
+import { key } from '../../../../lib/auth';
+import { getMemberCanteenCaps,getPublishedCanteenMenu,getPublishedCanteenMenus } from '../../../../lib/member-canteen-api';
+import { MEMBER_CANTEEN_PAGE,canteenBounds,canteenQuery,canteenRange,canteenRangeAllowed,canteenSelectionQuery,memberCanteenUrl,type CanteenChoice } from '../../../../lib/member-canteen-contracts';
+import { openMemberCanteen,sealMemberCanteen } from '../../../../lib/member-canteen-ticket';
+import { HomeworkFrame } from '../homework/frame';
+import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
+import styles from './canteen.module.css';
+
+export const metadata:Metadata={
+  title:'School canteen menus',robots:{index:false,follow:false},referrer:'no-referrer',formatDetection:{telephone:false,address:false,email:false},
+};
+export const dynamic='force-dynamic';
+
+export default async function MemberCanteen({params,searchParams}:{
+  params:Promise<{schoolId:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>;
+}){
+  const raw=await searchParams;
+  const query=canteenQuery.safeParse(raw);
+  if(!query.success&&Object.keys(raw).some((name)=>name!=='from'&&name!=='to'))notFound();
+  const {school,token}=await signedSchool((await params).schoolId);
+  const capability=await academicView(getMemberCanteenCaps(token,school.id));
+  if(!capability.enabled||!capability.schoolToday)notFound();
+  const today=capability.schoolToday;
+  const addressed=canteenSelectionQuery.safeParse(raw);
+  const input=addressed.success?addressed.data.selection:undefined;
+  const view=input?await openMemberCanteen(key(),token,school.id,input):null;
+  if(input&&!view)notFound();
+  const explicit=canteenRange.safeParse(raw);
+  const range=view?.range??(explicit.success?explicit.data:null);
+  const requestList=view?.kind==='list'||explicit.success;
+  const validRange=range&&canteenRangeAllowed(range,today);
+  if(view?.kind==='detail'&&!canteenRangeAllowed({from:view.servingOn,to:view.servingOn},today))notFound();
+
+  const [items,detail]=await Promise.all([
+    requestList&&validRange&&range?academicView(getPublishedCanteenMenus(token,school.id,range,view?.kind==='list'?view.after:undefined).catch((error:unknown)=>{
+      if(error instanceof ApiError&&error.status===400)return null;
+      throw error;
+    })):[],
+    view?.kind==='detail'?academicView(getPublishedCanteenMenu(token,school.id,view.menu,view.servingOn)):null,
+  ]);
+  const rows=items?.slice(0,MEMBER_CANTEEN_PAGE)??[];
+  const after=view?.kind==='list'?view.after:undefined;
+  const link=async(choice:CanteenChoice)=>memberCanteenUrl(school.id,await sealMemberCanteen(key(),token,school.id,choice));
+  const [entries,first,next,back]=await Promise.all([
+    range?Promise.all(rows.map(async({id,categoryLabel,servingOn,startsAt,endsAt,timezone})=>({categoryLabel,servingOn,startsAt,endsAt,timezone,
+      href:await link({kind:'detail',range,menu:id,servingOn,listAfter:after})}))):[],
+    range&&after?link({kind:'list',range}):null,
+    range&&items&&items.length>rows.length?link({kind:'list',range,after:rows.at(-1)!.id}):null,
+    view?.kind==='detail'?link({kind:'list',range:view.range,after:view.listAfter}):null,
+  ]);
+  const invalid=!query.success||(requestList&&!validRange)||items===null;
+  const root=memberCanteenUrl(school.id);
+  const {min,max}=canteenBounds(today);
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="School canteen menus">
+    <RevalidatePrivatePage/>
+    <div className={styles.canteen}>
+      <section className="panel" aria-labelledby="canteen-disclaimer">
+        <h2 id="canteen-disclaimer">Menu information only</h2>
+        <p>{detail?.disclaimer??capability.disclaimer}</p>
+        <p>This is not allergy, dietary or health guidance. There are no orders or prices here.</p>
+      </section>
+      <section className="panel" aria-labelledby="canteen-range"><h2 id="canteen-range">Choose serving dates</h2>
+        <form action={root} method="get" className={styles.dates} aria-label="Choose canteen serving dates">
+          <label>First serving date<input type="date" name="from" min={min} max={max} defaultValue={range?.from} required/></label>
+          <label>Last serving date<input type="date" name="to" min={min} max={max} defaultValue={range?.to} required/></label>
+          <button type="submit" className="button">Show published menus</button>
+        </form>
+        <p>Choose up to 31 school-local days, between <time dateTime={min}>{min}</time> and <time dateTime={max}>{max}</time>.
+          School today: <time dateTime={today}>{today}</time>.</p>
+        {invalid&&<p role="alert" className="alert">Choose two in-range dates in order, no more than 31 days inclusive.</p>}
+      </section>
+      {requestList&&validRange&&items!==null&&range&&<section className="panel" aria-labelledby="canteen-results">
+        <h2 id="canteen-results">Published canteen menus</h2><p><time dateTime={range.from}>{range.from}</time> to <time dateTime={range.to}>{range.to}</time></p>
+        {entries.length?<ul className="academic-list">{[...entries].sort((a,b)=>a.servingOn.localeCompare(b.servingOn)||a.startsAt.localeCompare(b.startsAt)).map((item)=>
+          <li key={item.href}><div><a href={item.href}>{item.categoryLabel} · {item.servingOn}</a>
+            <p><time dateTime={item.startsAt}>{item.startsAt}</time> to <time dateTime={item.endsAt}>{item.endsAt}</time> ({item.timezone})</p></div></li>)}</ul>:
+          <p>No menus are published on this page.</p>}
+        {(first||next)&&<nav className="pagination" aria-label="Canteen menu pages">
+          {first&&<a href={first}>First page</a>}{next&&<a href={next}>Next page</a>}
+        </nav>}
+      </section>}
+      {detail&&<section className="panel" aria-labelledby="exact-published-menu">
+        <h2 id="exact-published-menu">{detail.categoryLabel} menu</h2>
+        <dl><dt>Service date</dt><dd><time dateTime={detail.servingOn}>{detail.servingOn}</time></dd>
+          <dt>Original serving times</dt><dd><time dateTime={detail.startsAt}>{detail.startsAt}</time> to <time dateTime={detail.endsAt}>{detail.endsAt}</time> ({detail.timezone})</dd></dl>
+        <h3>Listed foods</h3><ul className={styles.foods}>{detail.foods.map((label,index)=><li key={index}>{label}</li>)}</ul>
+        {back&&<p><a href={back}>Back to published menus</a></p>}
+      </section>}
+    </div>
+  </HomeworkFrame>;
+}

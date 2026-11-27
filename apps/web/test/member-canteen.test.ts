@@ -1,0 +1,40 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { canteenBounds,canteenChoice,canteenQuery,canteenRangeAllowed,memberCanteenCaps,memberCanteenMenu,orderedCanteenPage } from '../lib/member-canteen-contracts.ts';
+import { openMemberCanteen,sealMemberCanteen } from '../lib/member-canteen-ticket.ts';
+const school='4b015a56-bceb-48ae-bdcd-536e529ee9e6';
+const other='18fb5383-c059-4782-b33f-052a73d8f850';
+const menu='8ba7ff52-97db-49dc-abdb-000000000001';
+const today='2026-11-27';
+const range={from:'2026-10-28',to:today};
+const disclaimer='Menu information, not allergy or dietary health guidance.';
+const raw={id:menu,categoryLabel:'Lunch',servingOn:today,startsAt:'11:05',endsAt:'12:35',timezone:'Asia/Kolkata',foods:['Rice','Beans'],disclaimer};
+test('member dates use the school authority: minus 30 through plus 90 and at most 31 inclusive',()=>{
+  assert.deepEqual(canteenBounds(today),{min:'2026-10-28',max:'2027-02-25'});
+  assert.equal(canteenRangeAllowed(range,today),true);
+  assert.equal(canteenRangeAllowed({...range,to:'2026-11-28'},today),false);
+  assert.equal(canteenRangeAllowed({from:'2027-02-25',to:'2027-02-26'},today),false);
+  assert.equal(memberCanteenCaps.safeParse({enabled:false,schoolToday:null,disclaimer}).success,true);
+  assert.equal(memberCanteenCaps.safeParse({enabled:false,schoolToday:today,disclaimer}).success,false);
+  assert.equal(memberCanteenCaps.safeParse({enabled:true,schoolToday:null,disclaimer}).success,false);
+});
+test('published snapshots keep exact original HH:mm and timezone and strip outside fields',()=>{
+  const row=memberCanteenMenu.parse({...raw,price:'hidden',author:'hidden',orderUrl:'hidden'});
+  assert.deepEqual(row,raw);
+  assert.equal(memberCanteenMenu.safeParse({...raw,startsAt:'25:00'}).success,false);
+  assert.equal(memberCanteenMenu.safeParse({...raw,endsAt:'01:00'}).success,false);
+  assert.equal(orderedCanteenPage([row],range),true);
+  assert.equal(orderedCanteenPage([row],range,menu),false);
+  assert.equal(orderedCanteenPage([row],{from:'2026-11-01',to:'2026-11-02'}),false);
+});
+test('the exact menu and serving day are bound to the same private range, tenant and session',async()=>{
+  const key=new Uint8Array(32).fill(72);
+  const view={kind:'detail',menu,range,servingOn:today} as const;
+  const selection=await sealMemberCanteen(key,'one',school,view);
+  assert.ok(!selection.includes(menu));
+  assert.deepEqual(await openMemberCanteen(key,'one',school,selection),view);
+  assert.equal(await openMemberCanteen(key,'two',school,selection),null);
+  assert.equal(await openMemberCanteen(key,'one',other,selection),null);
+  assert.equal(canteenQuery.safeParse({menu,from:today,to:today}).success,false);
+  assert.equal(canteenChoice.safeParse({...view,servingOn:'2026-11-28'}).success,false);
+});

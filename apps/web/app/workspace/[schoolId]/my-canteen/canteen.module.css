@@ -1,0 +1,5 @@
+.canteen { overflow-wrap:anywhere; }
+.dates { display:flex; flex-wrap:wrap; align-items:flex-end; gap:.75rem; }
+.dates label { display:grid; gap:.35rem; }
+.dates input { box-sizing:border-box; max-inline-size:100%; font:inherit; }
+.foods { padding-inline-start:1.4rem; }
