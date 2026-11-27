@@ -1,0 +1,95 @@
+openapi: 3.0.3
+info:
+  title: Eduverse private exact staff class agenda
+  version: 1.0.0
+  description: >-
+    A bounded, read-only agenda for one known configured class and academic year.
+    Uses current academics.read and the independent existing staff source gates and modules.
+    No family, V11 assignment fallback, draft/cancelled records, student/teacher/room context,
+    reminders or published public sharing. Titles are existing, authorized source text.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/agenda:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+      - {in: query, name: from, required: true, schema: {type: string, format: date}}
+      - {in: query, name: to, required: true, schema: {type: string, format: date}}
+    get:
+      operationId: readExactPrivateStaffClassAgenda
+      description: >-
+        Inclusive range of 1–31 school-local dates, entirely in the selected academic year.
+        Calendar gate is calendar.read or calendar.manage; Exams gate is exams.read or exams.manage.
+        A denied or disabled source is null without reason. An authorized but empty source has
+        items=[] and truncated=false. Published calendar entries are exact-class or school-wide
+        for this same year, and intersect the requested dates; original span is preserved.
+        Published exams match exact class, year and dates. Each source is independently bounded
+        to 50 rows, and truncated signals only the presence of more authorized matching rows.
+        Calendar order is effective start in range, original start, end, ID. Exam order is day,
+        wall start, ID. Source and ID together identify an entry; do not merge matching titles or IDs.
+        Independently authorized reads do not represent a cross-source transactional timeline.
+      responses:
+        '200':
+          description: Exact private agenda; source values may independently be null.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ClassAgenda'}
+        '400': {description: Missing, malformed, reversed, oversized or outside-year school-date window.}
+        '403': {description: Active school academic read permission required.}
+        '404': {description: Class is not configured for this exact school and academic year.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    ClassAgenda:
+      type: object
+      additionalProperties: false
+      required: [from, to, timezone, calendar, exams]
+      properties:
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        timezone: {type: string, description: School-local timezone for date and wall time display}
+        calendar:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [items, truncated]
+          properties:
+            items:
+              type: array
+              maxItems: 50
+              items: {$ref: '#/components/schemas/CalendarItem'}
+            truncated: {type: boolean}
+        exams:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [items, truncated]
+          properties:
+            items:
+              type: array
+              maxItems: 50
+              items: {$ref: '#/components/schemas/ExamItem'}
+            truncated: {type: boolean}
+    CalendarItem:
+      type: object
+      additionalProperties: false
+      required: [id, title, kind, startsOn, endsOn]
+      properties:
+        id: {type: string, format: uuid}
+        title: {type: string}
+        kind: {type: string, enum: [EVENT, CLOSURE]}
+        startsOn: {type: string, format: date}
+        endsOn: {type: string, format: date}
+    ExamItem:
+      type: object
+      additionalProperties: false
+      required: [id, title, examOn, startsAt, endsAt]
+      properties:
+        id: {type: string, format: uuid}
+        title: {type: string}
+        examOn: {type: string, format: date}
+        startsAt: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+        endsAt: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}

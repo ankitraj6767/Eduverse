@@ -5,6 +5,7 @@ import jakarta.validation.constraints.*;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Optional;
 import java.util.Locale;
 import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -153,6 +154,25 @@ class SchoolCalendarService {
             """,school,from,to,limit,after).param("actor",actor).query(PublishedCalendarEvent.class).list();
     }
 
+    Optional<List<AgendaCalendarItem>> classAgenda(String actor,ClassAgendaScope key,int lookahead) {
+        schools.scope(key.school());
+        if(!canReadStaff(actor,key.school()))return Optional.empty();
+        SchoolModuleService.lock(db,key.school(),MODULE,true);
+        if(!canReadStaff(actor,key.school()))return Optional.empty();
+        var rows=db.sql("""
+            select id,title,event_kind as kind,starts_on,ends_on from school_calendar_event
+            where school_id=:school and year_id=:year and state='PUBLISHED'
+              and (class_id is null or class_id=:class) and starts_on<=:to and ends_on>=:from
+            order by greatest(starts_on,:from),starts_on,ends_on,id limit :limit
+            """).param("school",key.school()).param("year",key.year()).param("class",key.classId())
+            .param("from",key.from()).param("to",key.to()).param("limit",lookahead).query(AgendaCalendarItem.class).list();
+        return canReadStaff(actor,key.school())?Optional.of(rows):Optional.empty();
+    }
+
+    boolean canReadStaff(String actor,UUID school) {
+        return schools.hasPermission(actor,school,MANAGE)||schools.hasPermission(actor,school,READ);
+    }
+
     static boolean closed(JdbcClient db,UUID school,UUID year,UUID cls,LocalDate day) {
         SchoolModuleService.lock(db,school,MODULE,true);
         if(!calendarEnabled(db,school)) return false;
@@ -176,7 +196,7 @@ class SchoolCalendarService {
         schools.scope(school);
         SchoolModuleService.lock(db,school,MODULE,true);
         if(write) schools.require(actor,school,MANAGE);
-        else if(!schools.hasPermission(actor,school,MANAGE)&&!schools.hasPermission(actor,school,READ))
+        else if(!canReadStaff(actor,school))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
