@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+
+const web = fileURLToPath(new URL('../', import.meta.url));
+const requireExternal = createRequire(import.meta.url);
+const base = '/api/v1/public/schools/';
+const brand = { slug: 'orchard-school', displayName: 'Orchard School', brandColor: '#385347', timezone: 'Asia/Kolkata', locale: 'en-IN' };
+const schoolPath = base + brand.slug;
+const forms = [{ formKey:'first-grade', title:'Grade one application' }];
+const about = { kind:'ABOUT', heading:'About Orchard', body:'A fictional local school.' };
+const admissions = { kind:'ADMISSIONS', heading:'Joining Orchard', body:'Contact reception for general guidance.' };
+const faq = { kind:'FAQ', heading:'Common questions', entries:[{question:'When can we visit?',answer:'Contact reception.'}] };
+const notice = '<p class="note" role="status">Online applications are temporarily unavailable.</p>';
+const notFound = new Error('Synthetic notFound boundary');
+
+function fixture(options: { admission?: number | Error | unknown[]; homepage?: number | unknown[]; brand?: number | object } = {}) {
+  const received: string[] = [];
+  const modules = new Map<string, Record<string, unknown>>();
+  const fetchFixture: typeof fetch = async (input, init) => {
+    assert.ok(input instanceof URL);
+    assert.equal(input.origin, 'http://127.0.0.1:8080');
+    assert.ok(init);
+    assert.equal(init.method, 'GET');
+    assert.equal(init.cache, 'no-store');
+    assert.equal(init.redirect, 'error');
+    assert.equal(new Headers(init.headers).has('Authorization'), false);
+    received.push(input.pathname);
+    const value = input.pathname === schoolPath
+      ? options.brand ?? brand
+      : input.pathname === schoolPath + '/admission-forms'
+        ? options.admission ?? forms
+        : input.pathname === schoolPath + '/homepage'
+          ? options.homepage ?? [about, admissions, faq]
+          : 404;
+    if (value instanceof Error) throw value;
+    if (typeof value === 'number') return new Response('Upstream response text must not appear', { status:value });
+    return Response.json(input.pathname.endsWith('/homepage') ? { slug:brand.slug, blocks:value } : value);
+  };
+
+  // Evaluate the actual checked-in route and all of its local API/schema/renderer
+  // modules. Only Next host bindings, CSS and outbound fetch are stood in here.
+  function load(file: string): Record<string, unknown> {
+    const cached = modules.get(file);
+    if (cached) return cached;
+    const output = ts.transpileModule(readFileSync(file, 'utf8'), {
+      fileName:file, reportDiagnostics:true,
+      compilerOptions:{ module:ts.ModuleKind.CommonJS, jsx:ts.JsxEmit.ReactJSX, target:ts.ScriptTarget.ES2022, esModuleInterop:true, ignoreDeprecations:'6.0' },
+    });
+    assert.deepEqual(output.diagnostics, []);
+    const module = { exports:{} };
+    modules.set(file,module.exports);
+    const requireSource = (path: string): unknown => {
+      if (path === 'server-only') return {};
+      if (path === 'next/navigation') return { notFound:() => { throw notFound; } };
+      if (path === 'next/link') return ({children, ...attributes}: {children?:ReactNode;href:string}) => createElement('a',attributes,children);
+      if (path.endsWith('.module.css')) return new Proxy({}, {get:(_target, property) => property === '__esModule' ? false : property});
+      if (!path.startsWith('.')) return requireExternal(path);
+      const local = resolve(dirname(file),path);
+      try { return load(local.endsWith('.ts') ? local : local + '.ts'); }
+      catch (error) {
+        if (!local.endsWith('.ts') && (error as NodeJS.ErrnoException).code === 'ENOENT' && (error as NodeJS.ErrnoException).path === local + '.ts') return load(local + '.tsx');
+        throw error;
+      }
+    };
+    compileFunction(output.outputText,['require','module','exports','fetch','process'],{filename:file})(
+      requireSource,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:'http://127.0.0.1:8080'}},
+    );
+    return module.exports;
+  }
+
+  const route = load(resolve(web,'app/schools/[slug]/page.tsx')) as {default:(props: {params:Promise<{slug:string}>}) => Promise<ReactNode>};
+  return {
+    received,
+    async render(slug = brand.slug) { return renderToStaticMarkup(await route.default({params:Promise.resolve({slug})})); },
+  };
+}
+
+test('public route links to the exact school’s open forms once', async () => {
+  const { render, received } = fixture();
+  const html = await render();
+  assert.equal(html.split('href="/schools/orchard-school/apply/first-grade"').length - 1,1);
+  assert.match(html,/Grade one application/);
+  assert.ok(!html.includes(notice));
+  assert.deepEqual(received,[schoolPath,schoolPath + '/admission-forms',schoolPath + '/homepage']);
+});
+
+test('successful empty list and its established 404 handling remain known empty', async () => {
+  for (const admission of [[],404] as const) {
+    const { render } = fixture({admission:typeof admission === 'number' ? admission : [...admission]});
+    const html = await render();
+    assert.match(html,/No online application forms are currently open/);
+    assert.doesNotMatch(html,/\/apply\/|temporarily unavailable/);
+  }
+  const html = await fixture({admission:[],homepage:[about]}).render();
+  assert.doesNotMatch(html,/Open applications|Online applications|temporarily unavailable/);
+});
+
+test('a 5xx forms outage shows one accessible status alongside published guidance', async () => {
+  const { render, received } = fixture({admission:503});
+  const html = await render();
+  assert.match(html,/<h1 id="school-title">Orchard School<\/h1>/);
+  assert.match(html,/Open school workspace/);
+  assert.match(html,/About Orchard/);
+  assert.match(html,/Common questions/);
+  assert.match(html,/Asia\/Kolkata/);
+  assert.match(html,/Contact reception for general guidance\./);
+  assert.equal(html.split(notice).length - 1,1);
+  assert.doesNotMatch(html,/\/apply\/|No online application forms|Upstream response text/);
+  assert.equal(received.filter(path => path.endsWith('/admission-forms')).length,1);
+});
+
+test('without a published admissions block, 5xx uses the accessible fallback section once', async () => {
+  const html = await fixture({admission:500,homepage:[about,faq]}).render();
+  assert.match(html,/<section class="school-information" aria-labelledby="school-admissions">/);
+  assert.match(html,/<h2 id="school-admissions">Online applications<\/h2>/);
+  assert.equal(html.split(notice).length - 1,1);
+  assert.doesNotMatch(html,/\/apply\/|No online application forms/);
+});
+
+test('the independent CMS outage fallback keeps valid forms and handles a double outage', async () => {
+  const valid = await fixture({homepage:503}).render();
+  assert.match(valid,/School website content is temporarily unavailable/);
+  assert.match(valid,/href="\/schools\/orchard-school\/apply\/first-grade"/);
+  const both = await fixture({homepage:503,admission:502}).render();
+  assert.match(both,/School website content is temporarily unavailable/);
+  assert.equal(both.split(notice).length - 1,1);
+  assert.doesNotMatch(both,/\/apply\/|No online application forms/);
+});
+
+test('non-5xx upstream errors and unexpected exceptions do not masquerade as degraded results', async () => {
+  for (const status of [403,429]) {
+    await assert.rejects(fixture({admission:status}).render(),{status});
+  }
+  const unexpected = Object.assign(new Error('Synthetic transport exception'),{status:503});
+  await assert.rejects(fixture({admission:unexpected}).render(),(error) => error === unexpected);
+  await assert.rejects(fixture({admission:[{formKey:'bad/path',title:'Unexpected schema'}]}).render(),{name:'ZodError'});
+});
+
+test('a forms 5xx does not widen school visibility or hide a homepage visibility rejection', async () => {
+  const unknown = fixture({brand:404,admission:503});
+  await assert.rejects(unknown.render(),(error) => error === notFound);
+  assert.deepEqual(unknown.received,[schoolPath]);
+  const mismatch = fixture({brand:{...brand,slug:'other-school'},admission:503});
+  await assert.rejects(mismatch.render(),/Brand identifier mismatch/);
+  assert.deepEqual(mismatch.received,[schoolPath]);
+  await assert.rejects(fixture({homepage:404,admission:503}).render(),(error) => error === notFound);
+});

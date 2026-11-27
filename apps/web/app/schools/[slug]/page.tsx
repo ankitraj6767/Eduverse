@@ -31,7 +31,10 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 export default async function SchoolPage({ params }: Props) {
   const school = await loadSchool((await params).slug);
   const [admissions, homepage] = await Promise.all([
-    publishedForms(school.slug),
+    publishedForms(school.slug).catch((error: unknown) => {
+      if (error instanceof ApiError && error.status >= 500 && error.status < 600) return null;
+      throw error;
+    }),
     publishedHomepage(school.slug).catch((error: unknown) => {
       if (error instanceof ApiError && error.status === 404) notFound();
       return null;
@@ -58,8 +61,8 @@ export default async function SchoolPage({ params }: Props) {
       {homepage === null
         ? <p role="status">School website content is temporarily unavailable.</p>
         : <SchoolHomepageBlocks blocks={homepage} admissions={{slug:school.slug,forms:admissions}}/>}
-      {!hasAdmissionsBlock && admissions.length > 0 && <section className="school-information" aria-labelledby="school-admissions">
-        <div><p className="eyebrow">Admissions</p><h2 id="school-admissions">Open applications</h2></div>
+      {!hasAdmissionsBlock && (admissions === null || admissions.length > 0) && <section className="school-information" aria-labelledby="school-admissions">
+        <div><p className="eyebrow">Admissions</p><h2 id="school-admissions">{admissions === null ? 'Online applications' : 'Open applications'}</h2></div>
         <SchoolAdmissionLinks slug={school.slug} forms={admissions}/>
       </section>}
       <section className="school-information" aria-labelledby="school-info">

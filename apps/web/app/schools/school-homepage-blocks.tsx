@@ -4,7 +4,8 @@ import type { SchoolHomepageBlock } from '../../lib/school-homepage-contracts';
 import styles from './school-homepage-blocks.module.css';
 import type { z } from 'zod';
 
-type Admissions = { slug: string; forms: readonly z.output<typeof publicFormSummary>[] };
+// Null means the live form list is unavailable, not known empty.
+type Admissions = { slug: string; forms: readonly z.output<typeof publicFormSummary>[] | null };
 const sectionNames = { ABOUT: 'About', ADMISSIONS: 'Admissions', FAQ: 'Frequently asked questions' } as const;
 
 export function SchoolHomepageBlocks({ blocks, admissions, preview = false }: {
@@ -37,6 +38,7 @@ export function SchoolHomepageBlocks({ blocks, admissions, preview = false }: {
 export function SchoolAdmissionLinks({slug,forms,showEmpty = false}: Admissions & {showEmpty?: boolean}) {
   const school = slugSchema.safeParse(slug);
   if (!school.success) return null;
+  if (forms === null) return <p className={styles.note} role="status">Online applications are temporarily unavailable.</p>;
   const exactForms = new Map<string, z.output<typeof publicFormSummary>>();
   for (const form of forms) {
     const parsed = publicFormSummary.safeParse(form);
