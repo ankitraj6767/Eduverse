@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
 import { myCalendarEvents } from '../../../../lib/my-calendar-api';
+import { calendarDay } from '../../../../lib/calendar-event-contracts';
 import { chooseCalendarRange, MY_CALENDAR_PAGE, personalCalendarUrl } from '../../../../lib/my-calendar-contracts';
 import { key } from '../../../../lib/auth';
 import { getMemberEventCaps } from '../../../../lib/member-event-registration-api';
@@ -16,7 +17,11 @@ export default async function MyCalendarPage({ params, searchParams }: {
   params: Promise<{ schoolId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { school, token } = await signedSchool((await params).schoolId);
-  const selection = chooseCalendarRange(await searchParams);
+  const query = await searchParams;
+  const selection = chooseCalendarRange(query);
+  // Keep individually valid date inputs for correction without accepting the range.
+  const from = calendarDay.safeParse(query.from);
+  const to = calendarDay.safeParse(query.to);
   const range = selection.kind === 'valid' ? selection.range : null;
   const result = range ? await academicView(myCalendarEvents(token, school.id, range).catch((error: unknown) => {
     if (error instanceof ApiError && error.status === 403) return null;
@@ -40,8 +45,8 @@ export default async function MyCalendarPage({ params, searchParams }: {
     <section className={'panel ' + styles.panel} aria-labelledby="calendar-range">
       <h2 id="calendar-range">Choose a date range</h2>
       <form method="get" className={styles.form} action={root} aria-label="Choose school calendar dates">
-        <label>From date<input name="from" type="date" min="1900-01-01" max="9999-12-31" defaultValue={range?.from} required /></label>
-        <label>To date<input name="to" type="date" min="1900-01-01" max="9999-12-31" defaultValue={range?.to} required /></label>
+        <label>From date<input name="from" type="date" min="1900-01-01" max="9999-12-31" defaultValue={from.success ? from.data : undefined} required /></label>
+        <label>To date<input name="to" type="date" min="1900-01-01" max="9999-12-31" defaultValue={to.success ? to.data : undefined} required /></label>
         <button type="submit" className="button">Show calendar dates</button>
       </form>
       <p className="hint">Both dates are inclusive. Choose an end date no more than 366 days after the start.</p>
