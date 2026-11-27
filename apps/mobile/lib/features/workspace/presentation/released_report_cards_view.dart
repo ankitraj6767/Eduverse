@@ -69,6 +69,7 @@ class _ReleasedReportCardsView extends StatelessWidget {
     required this.runtime,
     required this.child,
     required this.select,
+    required this.checkAvailability,
     super.key,
   });
 
@@ -76,6 +77,7 @@ class _ReleasedReportCardsView extends StatelessWidget {
   final WorkspaceRuntime runtime;
   final ReportCardChild? child;
   final ValueChanged<ReportCardSelection> select;
+  final ValueChanged<ReportAvailabilityAccess> checkAvailability;
 
   @override
   Widget build(BuildContext context) =>
@@ -89,7 +91,7 @@ class _ReleasedReportCardsView extends StatelessWidget {
         signOut: runtime.session.signOut,
         errorTitle: 'Report cards could not be verified',
         content: (data, page, first, next) => _List(
-          count: data.cards.length + 3,
+          count: data.cards.length + 4,
           item: (_, index) {
             if (index == 0) {
               return _Heading(
@@ -106,8 +108,17 @@ class _ReleasedReportCardsView extends StatelessWidget {
                 label: 'Refresh report cards',
               );
             }
-            if (index < data.cards.length + 2) {
-              final card = data.cards[index - 2];
+            if (index == 2) {
+              return Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: OutlinedButton(
+                  onPressed: () => checkAvailability(data.availabilityAccess),
+                  child: const Text('Check report availability'),
+                ),
+              );
+            }
+            if (index < data.cards.length + 3) {
+              final card = data.cards[index - 3];
               return Card(
                 child: ListTile(
                   title: Text(card.termLabel),

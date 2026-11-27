@@ -1,0 +1,511 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable, Size;
+
+import 'my_children_test.dart'
+    show activeMember, child, childrenPath, membershipPath, otherMember;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _scope = '/api/v1/schools/$schoolId';
+const _student = '$_scope/my-student';
+const _list = '$_scope/my-report-cards';
+const _available = '$_scope/my-report-card-availability';
+const _year = '7d564d01-6627-4f04-a30c-06e72161dcf2';
+const _check = 'Check report availability';
+const _some = 'Recent report availability was found.';
+const _none = 'No recent availability was found here.';
+String _term(int n) =>
+    'fca98bf2-815e-4a6a-a5b7-${n.toString().padLeft(12, '0')}';
+String _linked(String root, int n) => '$root/children/${child(n)['studentId']}';
+Map<String, Object?> _signal(int n) => {
+  'yearId': _year,
+  'termId': _term(n),
+  'version': 9,
+};
+Map<String, Object?> _summary() => {
+  ..._signal(1),
+  'cursor': 'a30bdee4-4b8c-4eae-980b-38f110e59855',
+  'termLabel': 'Fictional term',
+  'templateLabel': 'Progress card',
+};
+
+(int, Object?) _reply(RequestOptions r) => switch (r.path) {
+  membershipPath => (200, [activeMember]),
+  _student => (200, {'displayName': 'Synthetic learner'}),
+  childrenPath => (200, [child(1), child(2)]),
+  _list => (200, [_summary()]),
+  _ when r.path == _linked(_list, 1) || r.path == _linked(_list, 2) => (
+    200,
+    [_summary()],
+  ),
+  _available => (200, [_signal(1)]),
+  _ when r.path == _linked(_available, 1) => (200, [_signal(1)]),
+  _ when r.path == _linked(_available, 2) => (200, []),
+  _ => (404, null),
+};
+
+class _RawAvailabilityAdapter extends DirectoryAdapter {
+  _RawAvailabilityAdapter() : super(_reply);
+
+  List<Uint8List> chunks = [];
+  Stream<Uint8List>? controlledStream;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    if (options.path != _available) return super.fetch(options, data, cancel);
+    requests.add(options);
+    return ResponseBody(
+      controlledStream ?? Stream.fromIterable(chunks),
+      200,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+      },
+    );
+  }
+
+  void setBody(String raw) {
+    final bytes = utf8.encode(raw);
+    final split = bytes.length ~/ 2;
+    chunks = [
+      Uint8List.fromList(bytes.sublist(0, split)),
+      Uint8List.fromList(bytes.sublist(split)),
+    ];
+  }
+}
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  final school = SchoolMembership.fromJson(activeMember);
+
+  setUp(() {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    directory = SchoolDirectory(dio, session);
+  });
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn(DirectoryAdapter wire) async {
+    dio.httpClientAdapter = wire;
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<void> tap(
+    WidgetTester tester,
+    String label, {
+    bool settle = true,
+  }) async {
+    final button = find.text(label).hitTestable();
+    await tester.scrollUntilVisible(
+      button,
+      130,
+      maxScrolls: 100,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(button);
+    if (settle) await tester.pumpAndSettle();
+  }
+
+  Future<void> mount(WidgetTester tester, DirectoryAdapter adapter) async {
+    await signIn(adapter);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+  }
+
+  test(
+    'only verified exact own list mints access; check hits only one private GET',
+    () async {
+      final wire = DirectoryAdapter(_reply);
+      await signIn(wire);
+      final page = await directory.releasedReportCards(school);
+      expect(wire.requests.map((r) => r.path), [_student, _list]);
+      final result = await directory.checkReportAvailability(
+        school,
+        page.availabilityAccess,
+        cancel: CancelToken(),
+      );
+      expect(result, ReportAvailability.recent);
+      expect(wire.requests.map((r) => r.path), [_student, _list, _available]);
+      final read = wire.requests.last;
+      expect(read.method, 'GET');
+      expect(read.data, isNull);
+      expect(read.queryParameters, isEmpty);
+      expect(read.headers['Cache-Control'], 'no-store');
+      expect(read.headers['Authorization'], 'Bearer access-initial');
+      expect(read.followRedirects, isFalse);
+    },
+  );
+
+  test(
+    'proof refuses cross-child, own/guardian swaps, different directory and locked epoch',
+    () async {
+      final wire = DirectoryAdapter(_reply);
+      await signIn(wire);
+      final kids = (await directory.reportCardChildren(school)).children;
+      final own = (await directory.releasedReportCards(
+        school,
+      )).availabilityAccess;
+      final proof = (await directory.releasedReportCards(
+        school,
+        child: kids.first,
+      )).availabilityAccess;
+      final blocked = failure(DirectoryFailureKind.forbidden);
+      final before = wire.requests.length;
+      await expectLater(
+        directory.checkReportAvailability(school, proof, cancel: CancelToken()),
+        blocked,
+      );
+      await expectLater(
+        directory.checkReportAvailability(
+          school,
+          own,
+          child: kids.first,
+          cancel: CancelToken(),
+        ),
+        blocked,
+      );
+      await expectLater(
+        directory.checkReportAvailability(
+          school,
+          proof,
+          child: kids.last,
+          cancel: CancelToken(),
+        ),
+        blocked,
+      );
+      await expectLater(
+        directory.checkReportAvailability(
+          SchoolMembership.fromJson(otherMember),
+          proof,
+          child: kids.first,
+          cancel: CancelToken(),
+        ),
+        blocked,
+      );
+      await expectLater(
+        SchoolDirectory(dio, session).checkReportAvailability(
+          school,
+          proof,
+          child: kids.first,
+          cancel: CancelToken(),
+        ),
+        blocked,
+      );
+      expect(wire.requests, hasLength(before));
+      expect(
+        await directory.checkReportAvailability(
+          school,
+          proof,
+          child: kids.first,
+          cancel: CancelToken(),
+        ),
+        ReportAvailability.recent,
+      );
+      expect(wire.requests.last.path, _linked(_available, 1));
+      final epoch = session.suspendProtectedReads();
+      await session.resumeProtectedReads(epoch, revalidate: true);
+      await expectLater(
+        directory.checkReportAvailability(
+          school,
+          proof,
+          child: kids.first,
+          cancel: CancelToken(),
+        ),
+        blocked,
+      );
+      expect(wire.requests, hasLength(before + 1));
+    },
+  );
+
+  test(
+    'bounded projection validation discards IDs, rejects malformed and revoked distinctly, no fallback',
+    () async {
+      Object payload = [];
+      var status = 200;
+      final wire = DirectoryAdapter(
+        (r) => r.path == _available ? (status, payload) : _reply(r),
+      );
+      await signIn(wire);
+      final proof = (await directory.releasedReportCards(
+        school,
+      )).availabilityAccess;
+      Future<ReportAvailability> check() => directory.checkReportAvailability(
+        school,
+        proof,
+        cancel: CancelToken(),
+      );
+      expect(await check(), ReportAvailability.none);
+      payload = List.generate(20, _signal);
+      expect(await check(), ReportAvailability.recent);
+      for (final wrong in [
+        List.generate(21, _signal),
+        [
+          _signal(1),
+          {..._signal(1), 'version': 10},
+        ],
+        [
+          {..._signal(1), 'name': 'Unexpected'},
+        ],
+        [
+          {..._signal(1), 'yearId': 'bad'},
+        ],
+        [
+          {..._signal(1), 'termId': 'bad'},
+        ],
+        [
+          {..._signal(1), 'version': 0},
+        ],
+        [
+          {..._signal(1), 'version': 1.0},
+        ],
+        [
+          {..._signal(1), 'version': 9007199254740992},
+        ],
+      ]) {
+        payload = wrong;
+        await expectLater(
+          check(),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+      status = 404;
+      await expectLater(check(), failure(DirectoryFailureKind.forbidden));
+      status = 401;
+      final before = wire.requests.length;
+      await expectLater(check(), failure(DirectoryFailureKind.signInRequired));
+      expect(wire.requests, hasLength(before + 1));
+      expect(wire.requests.skip(2).every((r) => r.path == _available), isTrue);
+    },
+  );
+
+  test(
+    'raw stream is bounded, detects escaped-equivalent keys and rejects trailing or nested tokens',
+    () async {
+      final wire = _RawAvailabilityAdapter();
+      await signIn(wire);
+      final proof = (await directory.releasedReportCards(
+        school,
+      )).availabilityAccess;
+      Future<ReportAvailability> load() => directory.checkReportAvailability(
+        school,
+        proof,
+        cancel: CancelToken(),
+      );
+      final term = _term(13);
+      final valid = '[{"yearId":"$_year","termId":"$term","version":3}]';
+      final validEscaped =
+          '[{"termId":"$term", "${r'versi\u006fn'}":3,"yearId":"$_year"}]';
+      wire.setBody(validEscaped);
+      expect(await load(), ReportAvailability.recent);
+      wire.setBody('[]${' ' * (16384 - 2)}');
+      expect(await load(), ReportAvailability.none);
+      wire.setBody('[]${' ' * (16384 - 1)}');
+      await expectLater(load(), failure(DirectoryFailureKind.invalidResponse));
+      expect(wire.requests.last.cancelToken?.isCancelled, isTrue);
+      for (final invalid in [
+        '[{"yearId":"$_year","yearId":"$_year","termId":"$term","version":3}]',
+        '[{"yearId":"$_year","${r'year\u0049d'}":"$_year","termId":"$term","version":3}]',
+        '[{"yearId":"$_year","termId":"$term","version":3,"${r'\u0076ersion'}":9}]',
+        '[{"yearId":"$_year","termId":"$term","version":3,"other":null}]',
+        '[{"yearId":"$_year","termId":"$term","version":{"nested":3}}]',
+        '[{"yearId":"$_year","termId":"$term","version":3e0}]',
+        '[{"yearId":"$_year","termId":"$term","version":03}]',
+        '$valid []',
+        '$valid\u0000',
+        '[[]]',
+      ]) {
+        wire.setBody(invalid);
+        await expectLater(
+          load(),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+      wire.chunks = [
+        Uint8List.fromList([0x5b, 0xff, 0x5d]),
+      ];
+      await expectLater(load(), failure(DirectoryFailureKind.invalidResponse));
+      expect(
+        wire.requests
+            .skip(2)
+            .every(
+              (r) =>
+                  r.path == _available && r.responseType == ResponseType.stream,
+            ),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'a stale stream aborts its own token before returning sign-in-required',
+    () async {
+      final wire = _RawAvailabilityAdapter();
+      await signIn(wire);
+      final proof = (await directory.releasedReportCards(
+        school,
+      )).availabilityAccess;
+      final subscribed = Completer<void>();
+      final stream = StreamController<Uint8List>(onListen: subscribed.complete);
+      wire.controlledStream = stream.stream;
+      final token = CancelToken();
+      final task = directory.checkReportAvailability(
+        school,
+        proof,
+        cancel: token,
+      );
+      final result = expectLater(
+        task,
+        failure(DirectoryFailureKind.signInRequired),
+      );
+      await subscribed.future;
+      session.suspendProtectedReads();
+      expect(token.isCancelled, isFalse);
+      stream.add(Uint8List.fromList([0x5b]));
+      await result;
+      expect(token.isCancelled, isTrue);
+      expect(wire.requests.last.cancelToken, same(token));
+      await stream.close();
+    },
+  );
+
+  testWidgets(
+    'not on dashboard or before audience proof; explicit private result at large text',
+    (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.45;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.binding.setSurfaceSize(const Size(365, 705));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final wire = DirectoryAdapter(_reply);
+      await mount(tester, wire);
+      expect(find.text(_check), findsNothing);
+      await tap(tester, 'My report cards');
+      expect(wire.requests.where((r) => r.path == _available), isEmpty);
+      final before = wire.requests.length;
+      await tap(tester, _check);
+      expect(find.textContaining(_some), findsOneWidget);
+      for (final hidden in [
+        _year,
+        _term(1),
+        'Synthetic learner',
+        'Fictional term',
+        'Reports available: 1',
+      ]) {
+        expect(find.text(hidden), findsNothing);
+      }
+      expect(wire.requests.skip(before).map((r) => r.path), [_available]);
+      await tap(tester, 'Return to report cards');
+      expect(find.textContaining(_some), findsNothing);
+      expect(find.text('Fictional term'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'selected child only; switching child removes old boolean and neutral absence is not no reports',
+    (tester) async {
+      final wire = DirectoryAdapter(_reply);
+      await mount(tester, wire);
+      await tap(tester, 'Linked report cards');
+      expect(find.text(_check), findsNothing);
+      await tap(tester, 'Linked child 1');
+      await tap(tester, _check);
+      expect(find.textContaining(_some), findsOneWidget);
+      expect(find.textContaining('Linked child 1'), findsNothing);
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+      }
+      await tap(tester, 'Linked child 2');
+      expect(find.textContaining(_some), findsNothing);
+      await tap(tester, _check);
+      expect(find.textContaining(_none), findsOneWidget);
+      expect(
+        find.textContaining('does not mean there are no released report cards'),
+        findsOneWidget,
+      );
+      expect(
+        wire.requests
+            .where((r) => r.path.startsWith(_available))
+            .map((r) => r.path),
+        [_linked(_available, 1), _linked(_available, 2)],
+      );
+    },
+  );
+
+  testWidgets(
+    'no exact learner proof means no availability action, no alternate query',
+    (tester) async {
+      final wire = DirectoryAdapter(
+        (r) => r.path == _student ? (404, null) : _reply(r),
+      );
+      await mount(tester, wire);
+      await tap(tester, 'My report cards');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text(_check), findsNothing);
+      expect(
+        wire.requests.where((r) => r.path.startsWith(_available)),
+        isEmpty,
+      );
+      expect(wire.requests.where((r) => r.path.startsWith(_list)), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'late result is cancelled on lock and no badge/result reappears on resume',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final wire = DirectoryAdapter(
+        (r) => r.path == _available ? pending.future : _reply(r),
+      );
+      await mount(tester, wire);
+      await tap(tester, 'My report cards');
+      await tap(tester, _check, settle: false);
+      for (var i = 0; i < 25 && wire.requests.last.path != _available; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final request = wire.requests.last;
+      expect(request.path, _available);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(request.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, [_signal(1)]));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(_some), findsNothing);
+      expect(find.text(_check), findsNothing);
+      expect(wire.requests.where((r) => r.path == _available), hasLength(1));
+    },
+  );
+}

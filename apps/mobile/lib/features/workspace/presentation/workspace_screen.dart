@@ -48,6 +48,7 @@ part 'paged_students.dart';
 part 'personal_exam_result_view.dart';
 part 'personal_exams_view.dart';
 part 'released_report_cards_view.dart';
+part 'report_card_availability_view.dart';
 part 'school_calendar_view.dart';
 part 'staff_surveys_view.dart';
 part 'staff_time_view.dart';
@@ -194,6 +195,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   ExamResultSelection? _examResult;
   ReportCardChild? _reportChild;
   ReportCardSelection? _reportCard;
+  ReportAvailabilityAccess? _reportAvailability;
   GuardianExamSelection? _guardianExam;
   GuardianExamChildSelection? _guardianExamChild;
   FamilyAccess? _familyExams;
@@ -388,6 +390,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _libraryLoans = null;
       } else if (_attendanceChild != null) {
         _attendanceChild = null;
+      } else if (_reportAvailability != null) {
+        _reportAvailability = null;
       } else if (_reportCard != null) {
         _reportCard = null;
       } else if (_reportChild != null) {
@@ -989,6 +993,17 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         select: (child) => setState(() => _reportChild = child),
       );
     }
+    final availability = _reportAvailability;
+    if (availability != null) {
+      return _ReportAvailabilityView(
+        key: ObjectKey(availability),
+        school: school,
+        child: child,
+        access: availability,
+        runtime: widget.runtime,
+        back: () => setState(() => _reportAvailability = null),
+      );
+    }
     if (current != null) {
       return _ReleasedReportCardView(
         key: ObjectKey(current),
@@ -1005,6 +1020,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       runtime: widget.runtime,
       child: child,
       select: (card) => setState(() => _reportCard = card),
+      checkAvailability: (proof) => setState(() => _reportAvailability = proof),
     );
   }
 

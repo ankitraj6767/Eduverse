@@ -58,9 +58,10 @@ class ReportCardSelection {
 }
 
 class ReportCardsPage {
-  const ReportCardsPage._(this.cards, this.next);
+  const ReportCardsPage._(this.cards, this.next, this.availabilityAccess);
   final List<ReportCardSelection> cards;
   final ReportCardCursor? next;
+  final ReportAvailabilityAccess availabilityAccess;
 }
 
 enum ReleasedReportSectionKind { exams, attendance, teacher, principal }
@@ -398,11 +399,15 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       }
       previous = row._cursor;
     }
+    if (_session.protectedReadsSuspended || scope != _reportScope(school)) {
+      throw _forbidden;
+    }
     return ReportCardsPage._(
       rows,
       rows.length == SchoolDirectory.pageSize
           ? ReportCardCursor._(scope, child?._id, rows.last._cursor)
           : null,
+      ReportAvailabilityAccess._(scope, child),
     );
   }
 

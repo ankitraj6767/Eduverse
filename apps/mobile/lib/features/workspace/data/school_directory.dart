@@ -52,6 +52,7 @@ part 'member_transport_trips.dart';
 part 'personal_exam_results.dart';
 part 'personal_exams.dart';
 part 'released_report_cards.dart';
+part 'report_card_availability.dart';
 part 'school_calendar.dart';
 part 'staff_surveys.dart';
 part 'teacher_cover.dart';

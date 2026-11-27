@@ -1,0 +1,56 @@
+part of 'workspace_screen.dart';
+
+class _ReportAvailabilityView extends StatelessWidget {
+  const _ReportAvailabilityView({
+    required this.school,
+    required this.child,
+    required this.access,
+    required this.runtime,
+    required this.back,
+    super.key,
+  });
+  final SchoolMembership school;
+  final ReportCardChild? child;
+  final ReportAvailabilityAccess access;
+  final WorkspaceRuntime runtime;
+  final VoidCallback back;
+
+  @override
+  Widget build(
+    BuildContext context,
+  ) => _WorkspacePager<ReportAvailability, Never>(
+    load: (_, cancel) => runtime.directory.checkReportAvailability(
+      school,
+      access,
+      child: child,
+      cancel: cancel,
+    ),
+    signOut: runtime.session.signOut,
+    errorTitle: 'Report availability could not be checked',
+    content: (data, _, _, _) => _List(
+      count: 3,
+      item: (_, index) => switch (index) {
+        0 => _Heading(
+          'Report availability',
+          'A private check for this report scope.',
+        ),
+        1 => Semantics(
+          liveRegion: true,
+          child: Text(switch (data) {
+            ReportAvailability.recent =>
+              'Recent report availability was found. Open report cards from the list, where access is checked again.',
+            ReportAvailability.none =>
+              'No recent availability was found here. This does not mean there are no released report cards.',
+          }),
+        ),
+        _ => Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton(
+            onPressed: back,
+            child: const Text('Return to report cards'),
+          ),
+        ),
+      },
+    ),
+  );
+}

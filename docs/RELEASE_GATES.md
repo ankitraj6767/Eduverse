@@ -772,3 +772,11 @@ and PDF views do not depend on this check. The canonical web snapshot
 passed 312 units, TypeScript, an optimized build and six Chromium
 cases, including the two availability checks and the existing family
 and PDF paths.
+
+V108 adds the same deliberate check to the existing Flutter report list
+for the verified learner or already selected linked child. The check
+shows only a neutral result and is cleared when leaving the check,
+changing scope, signing out or locking the app. Existing report details
+and sign-in gates do not depend on it. The canonical Flutter snapshot
+passed 592 tests, the fatal analyzer check and formatting. This is not
+a production sign-in, native-device privacy or deployment verification.
