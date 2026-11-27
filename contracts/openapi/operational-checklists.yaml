@@ -1,0 +1,220 @@
+openapi: 3.0.3
+info:
+  title: Eduverse private operational checklists
+  version: 1.0.0
+  description: >-
+    Default-off, online-only school staff routines. Fixed neutral codes, no names, notes, photos,
+    student records or communication. Routine completion is not safety certification.
+    Permissions are independent: operational_checklists.read, .configure, .complete and .close.
+    Mutations return only a receipt; a write grant does not imply read permission.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/operational-checklists/capabilities:
+    parameters: [{$ref: '#/components/parameters/School'}]
+    get:
+      operationId: readOperationalChecklistCapabilities
+      description: Current user's independent effective grants and the server's school-local day, without records or templates.
+      responses:
+        '200':
+          description: Online capability only.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [canRead, canConfigure, canComplete, canClose, schoolToday]
+                properties:
+                  canRead: {type: boolean}
+                  canConfigure: {type: boolean}
+                  canComplete: {type: boolean}
+                  canClose: {type: boolean}
+                  schoolToday: {type: string, format: date}
+        '403': {$ref: '#/components/responses/Denied'}
+  /api/v1/schools/{school}/operational-checklists/templates:
+    parameters: [{$ref: '#/components/parameters/School'}]
+    get:
+      operationId: listOperationalChecklistTemplates
+      description: Read-only bounded catalogue, sorted by kind with at most one template per kind.
+      responses:
+        '200':
+          description: Current template heads and their ordered manifest item codes.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema: {type: array, maxItems: 4, items: {$ref: '#/components/schemas/Template'}}
+        '403': {$ref: '#/components/responses/Denied'}
+  /api/v1/schools/{school}/operational-checklists/templates/{kind}:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Kind'}]
+    put:
+      operationId: saveOperationalChecklistTemplate
+      description: Revision zero creates a template. An exact current revision can append a new immutable manifest; a matching ordered set is a no-op. Retired templates cannot be changed or recreated.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision, itemCodes]
+              properties:
+                expectedRevision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740990}
+                itemCodes: {$ref: '#/components/schemas/Items'}
+      responses:
+        '200': {$ref: '#/components/responses/WriteReceipt'}
+        '400': {description: Invalid fixed kind, item list, duplicate item or revision.}
+        '403': {$ref: '#/components/responses/Denied'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/schools/{school}/operational-checklists/templates/{kind}/retire:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Kind'}]
+    post:
+      operationId: retireOperationalChecklistTemplate
+      description: Stop new day starts; keep prior manifests and opened daily runs unchanged.
+      requestBody: {$ref: '#/components/requestBodies/Revision'}
+      responses:
+        '200': {$ref: '#/components/responses/WriteReceipt'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/schools/{school}/operational-checklists/templates/{kind}/days/{day}:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Kind'}, {$ref: '#/components/parameters/Day'}]
+    get:
+      operationId: readExactOperationalChecklistDay
+      description: Exact opened school-local day only; immutable original manifest with check states at the returned revision. No history listing or identities.
+      responses:
+        '200':
+          description: The exact private daily routine.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DayView'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/schools/{school}/operational-checklists/templates/{kind}/days/{day}/start:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Kind'}, {$ref: '#/components/parameters/Day'}]
+    put:
+      operationId: startOperationalChecklistDay
+      description: Open a routine on the current school-local date with the expected active template revision. If the same day already exists, only the original frozen revision can return the existing receipt; never replace it.
+      requestBody: {$ref: '#/components/requestBodies/Revision'}
+      responses:
+        '200': {$ref: '#/components/responses/WriteReceipt'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/schools/{school}/operational-checklists/templates/{kind}/days/{day}/items/{code}:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Kind'}, {$ref: '#/components/parameters/Day'}, {$ref: '#/components/parameters/Code'}]
+    put:
+      operationId: changeExactOperationalChecklistItem
+      description: Check or explicitly undo a frozen manifest item on an open current school day. Exact current run revision required even for a no-op.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision, state]
+              properties:
+                expectedRevision: {$ref: '#/components/schemas/Revision'}
+                state: {type: string, enum: [CHECKED, UNCHECKED]}
+      responses:
+        '200': {$ref: '#/components/responses/WriteReceipt'}
+        '400': {description: Invalid fixed item code, check state or revision.}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/schools/{school}/operational-checklists/templates/{kind}/days/{day}/close:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Kind'}, {$ref: '#/components/parameters/Day'}]
+    post:
+      operationId: closeOperationalChecklistDay
+      description: Terminal exact review of a fully checked open routine on the current school-local date. Never reopens or backfills.
+      requestBody: {$ref: '#/components/requestBodies/Revision'}
+      responses:
+        '200': {$ref: '#/components/responses/WriteReceipt'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    School: {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    Kind: {in: path, name: kind, required: true, schema: {$ref: '#/components/schemas/Kind'}}
+    Day: {in: path, name: day, required: true, schema: {type: string, format: date}}
+    Code: {in: path, name: code, required: true, schema: {$ref: '#/components/schemas/Code'}}
+  headers:
+    NoStore: {schema: {type: string, enum: [no-store]}}
+  requestBodies:
+    Revision:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [expectedRevision]
+            properties: {expectedRevision: {$ref: '#/components/schemas/Revision'}}
+  responses:
+    Denied: {description: Active school module and the specific staff grant required.}
+    NotFound: {description: No exact authorized template, day or frozen item.}
+    Conflict: {description: Wrong school-local day, stale revision, retired template, terminal day or incomplete review. No change.}
+    WriteReceipt:
+      description: Minimal mutation receipt; no manifest or actor information.
+      headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [id, revision, state]
+            properties:
+              id: {type: string, format: uuid}
+              revision: {$ref: '#/components/schemas/Revision'}
+              state: {type: string, enum: [ACTIVE, RETIRED, OPEN, CLOSED]}
+  schemas:
+    Revision: {type: integer, format: int64, minimum: 1, maximum: 9007199254740990}
+    Kind: {type: string, enum: [OPENING, CLOSING, FACILITY_READINESS, SUPPLIES_REVIEW]}
+    Code:
+      type: string
+      enum: [SHARED_AREAS_READY, CLASSROOM_LAYOUT_READY, LEARNING_SUPPLIES_READY, EQUIPMENT_STORED,
+        SUPPLY_COUNT_REVIEWED, PRINT_MATERIALS_READY, ROOM_BOOKINGS_REVIEWED, MATERIALS_RETURNED,
+        LOST_PROPERTY_STORED, WORKSPACE_TIDIED, SHARED_RESOURCES_RESET, NEXT_DAY_SETUP_READY]
+    Items:
+      type: array
+      minItems: 1
+      maxItems: 12
+      uniqueItems: true
+      items: {$ref: '#/components/schemas/Code'}
+    Template:
+      type: object
+      additionalProperties: false
+      required: [id, kind, revision, version, state, itemCodes]
+      properties:
+        id: {type: string, format: uuid}
+        kind: {$ref: '#/components/schemas/Kind'}
+        revision: {$ref: '#/components/schemas/Revision'}
+        version: {$ref: '#/components/schemas/Revision'}
+        state: {type: string, enum: [ACTIVE, RETIRED]}
+        itemCodes: {$ref: '#/components/schemas/Items'}
+    DayView:
+      type: object
+      additionalProperties: false
+      required: [id, kind, day, templateVersion, state, revision, items]
+      properties:
+        id: {type: string, format: uuid}
+        kind: {$ref: '#/components/schemas/Kind'}
+        day: {type: string, format: date}
+        templateVersion: {$ref: '#/components/schemas/Revision'}
+        state: {type: string, enum: [OPEN, CLOSED]}
+        revision: {$ref: '#/components/schemas/Revision'}
+        items:
+          type: array
+          minItems: 1
+          maxItems: 12
+          items:
+            type: object
+            additionalProperties: false
+            required: [code, checked]
+            properties:
+              code: {$ref: '#/components/schemas/Code'}
+              checked: {type: boolean}
