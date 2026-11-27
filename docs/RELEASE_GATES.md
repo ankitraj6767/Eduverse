@@ -498,3 +498,18 @@ queries to destination record tables. Owner-only SQL confirmed one
 revision-two profile, 12 expected scoped setting/role audits and unchanged
 source records. See the
 [synthetic fixture](../infra/postgres/live-workspace-quick-links.sql).
+
+## Exact orphaned helpdesk claim recovery
+
+The V89 signed recovery check passed in 907 ms with five genuine synthetic
+Keycloak accounts and fresh PostgreSQL 17.12 after 85 migrations. Duplicate
+revision keys were rejected without a write. A restored management grant
+invalidated an earlier recovery review even without a ticket revision
+change. Competing confirmations returned one ticket to the open queue;
+another authorized staff member claimed it separately through the existing
+route. Protected SQL verified the original member ownership, notes and
+control tickets remained unchanged and exactly seven intended scope/workflow
+audits were present. The first fixture failed to seed due to its audit SQL
+parentheses; only the fixture changed. See
+[the synthetic fixture](../infra/postgres/live-helpdesk-recovery.sql).
+This does not revoke separately granted queue read or send a notification.

@@ -17,6 +17,7 @@ import { createDatedLessonPlanFixture } from './dated-lesson-plan-fixture.mjs';
 import { createClassAgendaFixture } from './class-agenda-fixture.mjs';
 import { createPlacementProvenanceFixture } from './placement-provenance-fixture.mjs';
 import { createWorkspaceQuickLinksFixture } from './workspace-quick-links-fixture.mjs';
+import { createHelpdeskOrphanRecoveryFixture } from './helpdesk-orphan-recovery-fixture.mjs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createHostelAttendanceFixture } from './hostel-attendance-fixture.mjs';
@@ -45,6 +46,7 @@ const datedLessonPlanFixture = createDatedLessonPlanFixture();
 const classAgendaFixture = createClassAgendaFixture();
 const placementProvenanceFixture = createPlacementProvenanceFixture();
 const workspaceQuickLinksFixture = createWorkspaceQuickLinksFixture();
+const orphanHelpdeskRecoveryFixture = createHelpdeskOrphanRecoveryFixture();
 const port = 8024;
 const issuer = 'http://127.0.0.1:' + port;
 const origin = 'http://127.0.0.1:3024';
@@ -1496,6 +1498,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/class-agenda') return classAgendaFixture.health(request,read,json);
   if (path.pathname === '/health/placement-provenance') return placementProvenanceFixture.health(request,read,json);
   if (path.pathname === '/health/workspace-quick-links') return workspaceQuickLinksFixture.health(request,read,json);
+  if (path.pathname === '/health/helpdesk-orphan-recovery') return orphanHelpdeskRecoveryFixture.health(request,read,json);
   if (path.pathname === '/health/my-staff-leave') {
     if (request.method === 'GET') return json(200, ownStaffLeaveCalls);
     if (request.method !== 'POST') return json(405, {});
@@ -2445,6 +2448,7 @@ const requestHandler = async (request, response) => {
   if (await invoiceIntegrityFixture.api(path,request,response,read,json)) return;
   if (await staffTerminologyFixture.api(path,request,response,read,json)) return;
   if (path.pathname === '/api/v1/me/schools') return json(200, [
+    ...orphanHelpdeskRecoveryFixture.memberSchools,
     ...workspaceQuickLinksFixture.memberSchools,
     ...staffTerminologyFixture.memberSchools,
     ...placementProvenanceFixture.memberSchools,
@@ -3004,6 +3008,7 @@ const requestHandler = async (request, response) => {
   if (await classAgendaFixture.handle({path,request,json,accessToken})) return;
   if (await placementProvenanceFixture.handle({path,request,json,accessToken})) return;
   if (await workspaceQuickLinksFixture.handle({path,request,read,json,accessToken})) return;
+  if (await orphanHelpdeskRecoveryFixture.handle({path,request,read,json,accessToken})) return;
   const schoolAuditRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/audit-events$/);
   if (schoolAuditRoute) {
     const tenant = schoolAuditRoute[1];

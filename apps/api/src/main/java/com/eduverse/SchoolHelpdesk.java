@@ -1,5 +1,11 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import java.io.IOException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.OffsetDateTime;
@@ -109,6 +115,18 @@ class SchoolHelpdesk {
         return ok(service.resolve(SchoolDirectory.subject(jwt),school,ticket,input));
     }
 
+    @GetMapping(QUEUE+"/{ticket}/recovery")
+    ResponseEntity<HelpdeskRecoveryContext> recoveryContext(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID ticket) {
+        return ok(service.recoveryContext(SchoolDirectory.subject(jwt),school,ticket));
+    }
+
+    @PutMapping(QUEUE+"/{ticket}/recovery")
+    ResponseEntity<HelpdeskRecoveryReceipt> returnToQueue(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID ticket,@RequestBody HelpdeskRecoveryRevision input) {
+        return ok(service.returnToQueue(SchoolDirectory.subject(jwt),school,ticket,input.expectedRevision()));
+    }
+
     private static <T> ResponseEntity<T> ok(T body) { return reply(HttpStatus.OK,body); }
     private static <T> ResponseEntity<T> reply(HttpStatus status,T body) {
         return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(body);
@@ -123,6 +141,26 @@ record MemberHelpdeskTicket(UUID id,UUID categoryId,String categoryLabel,String 
     OffsetDateTime createdAt,OffsetDateTime closedAt,long revision) {}
 record StaffHelpdeskTicket(UUID id,UUID categoryId,String categoryLabel,String title,String body,String state,String resolution,
     OffsetDateTime createdAt,OffsetDateTime closedAt,long revision,boolean assignedToMe) {}
+@JsonDeserialize(using=HelpdeskRecoveryRevision.Decoder.class)
+record HelpdeskRecoveryRevision(long expectedRevision) {
+    static class Decoder extends JsonDeserializer<HelpdeskRecoveryRevision> {
+        @Override
+        public HelpdeskRecoveryRevision deserialize(JsonParser input,DeserializationContext context) throws IOException {
+            // Stream the single expected field. Even two equal field names are rejected
+            // rather than being collapsed by a tree reader or accepted as "last wins".
+            if(input.currentToken()!=JsonToken.START_OBJECT||input.nextToken()!=JsonToken.FIELD_NAME
+                ||!"expectedRevision".equals(input.currentName())||input.nextToken()!=JsonToken.VALUE_NUMBER_INT)
+                return context.reportInputMismatch(HelpdeskRecoveryRevision.class,"One integer expectedRevision required");
+            long revision=input.getLongValue();
+            if(revision<0||revision>HelpdeskService.MAX_RECOVERY_REVISION
+                ||input.nextToken()!=JsonToken.END_OBJECT||input.nextToken()!=null)
+                return context.reportInputMismatch(HelpdeskRecoveryRevision.class,"Invalid exact expectedRevision");
+            return new HelpdeskRecoveryRevision(revision);
+        }
+    }
+}
+record HelpdeskRecoveryContext(long revision,boolean canReturnToQueue) {}
+record HelpdeskRecoveryReceipt(UUID id,String state,long revision) {}
 record HelpdeskActionReceipt(UUID id,String state,long revision,boolean assignedToMe) {}
 record OpenHelpdeskResult(MemberHelpdeskTicket ticket,boolean created) {}
 record HelpdeskReplay(UUID id,boolean matches) {}
@@ -140,6 +178,8 @@ record ResolveHelpdeskTicket(@NotBlank @Size(max=2400) String resolution,
 @Service
 class HelpdeskService {
     private static final String CATEGORIES="helpdesk.categories.manage", READ="helpdesk.queue.read", MANAGE="helpdesk.queue.manage";
+    private static final String RECOVER="helpdesk.queue.recover";
+    static final long MAX_RECOVERY_REVISION=9007199254740990L;
     private static final String CATEGORY_FIELDS="id,code,label,enabled,revision";
     private static final String CATEGORY=" from helpdesk_category where school_id=:school";
     private static final String TICKET_FIELDS="id,category_id,category_label,title,body,state,resolution,created_at,closed_at,revision";
@@ -316,6 +356,45 @@ class HelpdeskService {
             """),school,id).param("actor",actor).param("resolution",plain(input.resolution(),true)).update();
         audit(actor,school,id,"helpdesk.ticket.resolved");
         return actionReceipt(actor,school,id);
+    }
+
+    @Transactional
+    HelpdeskRecoveryContext recoveryContext(String actor,UUID school,UUID id) {
+        module(school);
+        schools.require(actor,school,RECOVER);
+        var item=exact(db.sql("select state,revision,assigned_subject"+TICKET+" and id=:id for share"),school,id)
+            .query(HelpdeskTicketState.class).optional().orElseThrow(HelpdeskService::notFound);
+        boolean canReturn=orphaned(school,item);
+        schools.require(actor,school,RECOVER);
+        return new HelpdeskRecoveryContext(item.revision(),canReturn);
+    }
+
+    @Transactional
+    HelpdeskRecoveryReceipt returnToQueue(String actor,UUID school,UUID id,long expected) {
+        module(school);
+        schools.require(actor,school,RECOVER);
+        // Same module -> exact ticket order as claim, cancellation, resolve and message append.
+        var item=lock(actor,school,id,false);
+        schools.require(actor,school,RECOVER);
+        if(item.revision()!=expected||!orphaned(school,item)) throw conflict();
+        var result=exact(db.sql("""
+            update helpdesk_ticket set state='OPEN',assigned_subject=null,revision=revision+1
+            where school_id=:school and id=:id and state='IN_PROGRESS' and revision=:revision
+              and assigned_subject=:previous
+            returning id,state,revision
+            """),school,id).param("revision",expected).param("previous",item.assignedSubject())
+            .query(HelpdeskRecoveryReceipt.class).optional().orElseThrow(HelpdeskService::conflict);
+        // Grants are not bound to ticket locks. Observe again before accepting;
+        // any failure rolls the entire recovery back, without an audit.
+        schools.require(actor,school,RECOVER);
+        if(schools.hasPermission(item.assignedSubject(),school,MANAGE)) throw conflict();
+        audit(actor,school,id,"helpdesk.ticket.requeued");
+        return result;
+    }
+
+    private boolean orphaned(UUID school,HelpdeskTicketState ticket) {
+        return ticket.state().equals("IN_PROGRESS")&&ticket.assignedSubject()!=null
+            &&ticket.revision()<=MAX_RECOVERY_REVISION&&!schools.hasPermission(ticket.assignedSubject(),school,MANAGE);
     }
 
     private Optional<MemberHelpdeskTicket> replay(String actor,UUID school,OpenHelpdeskTicket input,String title,String body) {
