@@ -1,10 +1,13 @@
 'use client';
-import {useActionState,useState} from 'react';
+import {useActionState,useState,useSyncExternalStore} from 'react';
 import {staffLeaveAdminPath,type LeaveAdminDecision,type StaffLeaveAdminCategory,type StaffLeaveReviewItem}
   from '../../../../lib/staff-leave-admin-contracts';
 import styles from '../homework/homework.module.css';
 import {createReviewedLeaveCategory,decideReviewedStaffLeave,saveReviewedLeaveCategory,type LeaveAdminSave} from './actions';
 
+const subscribe=()=>()=>{};
+const clientReady=()=>true;
+const serverReady=()=>false;
 const idle:LeaveAdminSave={kind:'idle'};
 const done=(state:LeaveAdminSave)=>state.kind==='saved'||state.kind==='stale';
 function Result({state,url}:{state:LeaveAdminSave;url:string}){
@@ -14,11 +17,12 @@ function Result({state,url}:{state:LeaveAdminSave;url:string}){
   </>;
 }
 export function LeaveCategoryForm({school,after,row}:{school:string;after?:string;row?:StaffLeaveAdminCategory}){
+  const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [checked,setChecked]=useState(false);
   const [state,submit,busy]=useActionState<LeaveAdminSave,FormData>((_old,data)=>row?
     saveReviewedLeaveCategory(school,row.id,after,data):createReviewedLeaveCategory(school,data),idle);
   return <form className={styles.form} action={submit} aria-label={row?'Edit leave category '+row.code:'Create leave category'}>
-    <fieldset className={styles.form} disabled={busy||done(state)} onChange={event=>{
+    <fieldset className={styles.form} disabled={!ready||busy||done(state)} onChange={event=>{
       const target=event.target;
       if(!(target instanceof HTMLInputElement)||target.name!=='confirmed')setChecked(false);
     }}>
@@ -39,11 +43,12 @@ export function LeaveCategoryForm({school,after,row}:{school:string;after?:strin
 }
 export function LeaveDecisionForm({school,row}:{school:string;row:StaffLeaveReviewItem}){
   const [decision,setDecision]=useState<LeaveAdminDecision|''>('');
+  const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [checked,setChecked]=useState(false);
   const [state,submit,busy]=useActionState<LeaveAdminSave,FormData>((_old,data)=>decideReviewedStaffLeave(school,row,data),idle);
   const verb=decision==='APPROVE'?'Approve':decision==='REJECT'?'Reject':'Record';
   return <form action={submit} className={styles.form} aria-label="Decide exact staff leave request">
-    <fieldset className={styles.form} disabled={busy||done(state)}>
+    <fieldset className={styles.form} disabled={!ready||busy||done(state)}>
       <label>Leave decision<select name="decision" required value={decision} onChange={event=>{
         const selected=event.target.value;
         setDecision(selected==='APPROVE'||selected==='REJECT'?selected:'');setChecked(false);

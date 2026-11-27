@@ -1,0 +1,87 @@
+'use server';
+
+import { randomUUID } from 'node:crypto';
+import { headers } from 'next/headers';
+import { ApiError, memberships } from '../../../../lib/api';
+import { appOrigin, key, sessionToken } from '../../../../lib/auth';
+import { getStockCapability, getStockItem, submitStockReview } from '../../../../lib/stock-register-api';
+import { stockConfirmation, stockRegisterUrl, stockReviewInput, type StockDraft } from '../../../../lib/stock-register-contracts';
+import { openStockRegister, sealStockRegister } from '../../../../lib/stock-register-ticket';
+
+type Failure = { kind: 'error' | 'denied'; message: string };
+export type ReviewedStockChange = Failure | { kind: 'ready'; selection: string; draft: StockDraft };
+export type StockChangeOutcome = Failure | { kind: 'success'; message: string; item: string; revision: number; url?: string };
+const denied = (message: string): Failure => ({ kind: 'denied', message });
+const failure = (message: string): Failure => ({ kind: 'error', message });
+const unavailable = () => denied('This review or exact item is not available in your school stock register.');
+const sameOrigin = async () => (await headers()).get('origin') === appOrigin();
+
+async function manager(token: string, school: string) {
+  if (!(await memberships(token)).some(({ id }) => id === school)) return null;
+  const capabilities = await getStockCapability(token, school);
+  return capabilities.canManage ? capabilities : null;
+}
+function accessDenial(cause: unknown) {
+  if (!(cause instanceof ApiError)) return null;
+  if (cause.status === 401) return denied('Sign in again before continuing.');
+  if ([403, 404].includes(cause.status)) return unavailable();
+  return null;
+}
+export async function prepareStockChange(raw: unknown): Promise<ReviewedStockChange> {
+  if (!await sameOrigin()) return denied('This request is not permitted.');
+  const parsed = stockReviewInput.safeParse(raw);
+  if (!parsed.success) return failure('Enter a valid item reference and revision or the required item fields. Stock amounts must be whole units from 1 to 1,000,000.');
+  const { school, draft, exact } = parsed.data;
+  const token = await sessionToken();
+  if (!token) return denied('Sign in again before continuing.');
+  try {
+    const capabilities = await manager(token, school);
+    if (!capabilities) return unavailable();
+    if (exact) {
+      if (!capabilities.canRead || draft.kind === 'create') return unavailable();
+      const bound = await openStockRegister(key(), exact, token, school);
+      if (bound?.kind !== 'exact' || bound.item !== draft.item || bound.expectedRevision !== draft.expectedRevision) return unavailable();
+      const item = await getStockItem(token, school, bound.item);
+      if (!item.active || item.revision !== bound.expectedRevision) return denied('This item changed before review. Reopen its current details.');
+      if (draft.kind === 'retire' && item.quantity !== 0) return denied('Only an active item with zero stock can be retired.');
+    }
+    const value = draft.kind === 'movement' ? { ...draft, operationId: randomUUID() } : draft;
+    return { kind: 'ready', draft, selection: await sealStockRegister(key(), token, school, { kind: 'review', value }) };
+  } catch (cause) {
+    return accessDenial(cause) ?? failure('We could not prepare a review. No change was submitted.');
+  }
+}
+
+const successMessage = {
+  create: 'Stock item created.', rename: 'Item label changed.', retire: 'Stock item retired.', movement: 'Stock movement recorded.',
+} as const;
+export async function confirmStockChange(raw: unknown): Promise<StockChangeOutcome> {
+  if (!await sameOrigin()) return denied('This request is not permitted.');
+  const parsed = stockConfirmation.safeParse(raw);
+  if (!parsed.success) return denied('Review and explicitly confirm the exact change first.');
+  const { school, selection } = parsed.data;
+  const token = await sessionToken();
+  if (!token) return denied('Sign in again before continuing.');
+  const reviewed = await openStockRegister(key(), selection, token, school);
+  if (reviewed?.kind !== 'review') return denied('This review expired. Verify whether it was recorded before starting another.');
+  const { kind } = reviewed.value;
+  try {
+    const capabilities = await manager(token, school);
+    if (!capabilities) return unavailable();
+    const receipt = await submitStockReview(token, school, reviewed.value);
+    const url = capabilities.canRead ? stockRegisterUrl(school, await sealStockRegister(key(), token, school, { kind: 'item', item: receipt.item })) : undefined;
+    return { kind: 'success', ...receipt, message: successMessage[kind], url };
+  } catch (cause) {
+    const deniedByApi = accessDenial(cause);
+    if (deniedByApi) return deniedByApi;
+    if (cause instanceof ApiError) {
+      if (cause.status === 409) return denied(kind === 'create'
+        ? 'The school rejected this item code. Verify whether it already exists before trying another code.'
+        : 'The school rejected this exact revision or change. Verify the current item through an authorized stock reader before attempting another change.');
+      if (cause.status === 400) return denied('The school did not accept the reviewed values. Return to verify them.');
+    }
+    return kind === 'movement'
+      ? failure('We could not verify this movement. Retry this same review or ask an authorized stock reader to check it. Do not start a duplicate.')
+      : denied('We could not verify this change. Do not resubmit it until an authorized stock reader checks whether it took effect.');
+  }
+}

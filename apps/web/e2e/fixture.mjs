@@ -720,6 +720,13 @@ const ownStaffLeaveSeed = [1, 2].map((n) => ({
 }));
 let ownStaffLeaveRows = [];
 let ownStaffLeaveOperations = new Map();
+let stockRegisterMode = null;
+const stockRegisterCalls = [];
+const fixtureStockItem = (n) => '61e43257-240e-4d4a-ada3-' + String(n).padStart(12, '0');
+const fixtureStockMove = (n) => '9f5dd44d-18d3-441f-8006-' + String(n).padStart(12, '0');
+let stockRegisterItems = [];
+let stockRegisterMoves = new Map();
+let stockRegisterOperations = new Map();
 let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
@@ -1456,6 +1463,82 @@ const requestHandler = async (request, response) => {
       if (item.state !== 'PENDING' || item.revision !== input.expectedRevision) return json(409, {});
       Object.assign(item, { state: 'WITHDRAWN', revision: item.revision + 1 });
       return json(200, item);
+    }
+    return json(405, {});
+  }
+  if (path.pathname === '/health/stock-register') {
+    if (request.method === 'GET') return json(200, stockRegisterCalls);
+    if (request.method !== 'POST') return json(405, {});
+    const { mode, reset } = JSON.parse(await read(request));
+    if (![null, 'off', 'read', 'manage', 'both'].includes(mode)) return json(400, {});
+    stockRegisterMode = mode;
+    if (reset) {
+      stockRegisterCalls.length = 0;
+      stockRegisterItems = Array.from({ length: 25 }, (_, i) => ({
+        id: fixtureStockItem(i + 1), label: 'Synthetic stock ' + (i + 1), code: 'KIT-' + (i + 1), unitLabel: 'each',
+        active: i < 24, quantity: i === 0 ? 25 : 0, revision: i === 0 ? 50 : i === 24 ? 1 : 0,
+      }));
+      stockRegisterMoves = new Map([[fixtureStockItem(1), Array.from({ length: 25 }, (_, i) => ({
+        id: fixtureStockMove(i + 1), itemRevision: (i + 1) * 2, direction: 'RECEIPT', amount: 1,
+        previousQuantity: i, resultingQuantity: i + 1, movedOn: '2026-11-27', movedAt: '2026-11-26T20:20:00Z',
+        actorSubject: 'stock-actor-private',
+      }))]]);
+      stockRegisterOperations = new Map();
+    }
+    return json(200, { mode });
+  }
+  const fixtureStockRegister = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/inventory\/stock\/(capabilities|items)(?:\/([0-9a-f-]+)(?:\/(label|retirement|movements))?)?$/);
+  if (fixtureStockRegister && stockRegisterMode !== null && fixtureStockRegister[1] === school) {
+    const [, , part, id, operation] = fixtureStockRegister;
+    if (request.headers.authorization !== 'Bearer ' + accessToken || stockRegisterMode === 'off') return json(403, {});
+    const canRead = ['both', 'read'].includes(stockRegisterMode), canManage = ['both', 'manage'].includes(stockRegisterMode);
+    if (part === 'capabilities' && request.method === 'GET') return json(200, { canRead, canManage });
+    if (part !== 'items') return json(404, {});
+    const item = id ? stockRegisterItems.find((row) => row.id === id) : null;
+    if (request.method === 'GET') {
+      stockRegisterCalls.push({ action: operation === 'movements' ? 'ledger' : id ? 'detail' : 'list' });
+      if (!canRead) return json(403, {});
+      const after = path.searchParams.get('after') || '', limit = Number(path.searchParams.get('limit') || '30');
+      if (!id) return json(200, stockRegisterItems.filter((row) => row.id > after).slice(0, limit));
+      if (!item) return json(404, {});
+      if (!operation) return json(200, item);
+      if (operation === 'movements') return json(200, (stockRegisterMoves.get(id) || []).filter((row) => row.itemRevision > Number(after)).slice(0, limit));
+      return json(404, {});
+    }
+    if (!canManage) return json(403, {});
+    const input = JSON.parse(await read(request));
+    const itemReceipt = (row) => ({ id: row.id, revision: row.revision, active: row.active, label: 'fixture-balance-private', quantity: row.quantity });
+    if (!id && request.method === 'POST') {
+      stockRegisterCalls.push({ action: 'create', input });
+      if (stockRegisterItems.some(({ code }) => code === input.code)) return json(409, {});
+      const created = { id: fixtureStockItem(26), ...input, active: true, revision: 0, quantity: 0 };
+      stockRegisterItems.push(created);
+      return json(201, itemReceipt(created));
+    }
+    if (!item) return json(404, {});
+    if (operation === 'movements' && request.method === 'POST') {
+      stockRegisterCalls.push({ action: 'move', input });
+      const prior = stockRegisterOperations.get(input.operationId);
+      if (prior) return prior.item === id && JSON.stringify(prior.input) === JSON.stringify(input) ? json(200, prior.receipt) : json(409, {});
+      if (!item.active || item.revision !== input.expectedRevision ||
+          !Number.isInteger(input.amount) || !['RECEIPT', 'USED'].includes(input.direction)) return json(409, {});
+      const delta = input.direction === 'RECEIPT' ? input.amount : -input.amount;
+      if (item.quantity + delta < 0 || item.quantity + delta > 1_000_000_000) return json(409, {});
+      item.quantity += delta;
+      item.revision++;
+      const receipt = { id: fixtureStockMove(25 + item.revision), itemRevision: item.revision,
+        resultingQuantity: item.quantity, label: 'fixture-balance-private' };
+      stockRegisterOperations.set(input.operationId, { item: id, input, receipt });
+      return json(input.direction === 'RECEIPT' ? 503 : 201, receipt);
+    }
+    if (['label', 'retirement'].includes(operation) && request.method === 'PUT') {
+      stockRegisterCalls.push({ action: operation === 'label' ? 'rename' : 'retire', input });
+      if (!item.active || input.expectedRevision !== item.revision || (operation === 'retirement' && item.quantity !== 0))
+        return json(409, {});
+      item.revision++;
+      if (operation === 'label') item.label = input.label;
+      else item.active = false;
+      return json(200, itemReceipt(item));
     }
     return json(405, {});
   }

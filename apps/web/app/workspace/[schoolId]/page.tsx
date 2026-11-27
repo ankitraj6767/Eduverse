@@ -8,6 +8,7 @@ import { memberHostelEnabled } from '../../../lib/member-hostel-api';
 import { memberConferencesEnabled } from '../../../lib/member-conference-api';
 import { memberCertificateCapability } from '../../../lib/member-certificate-api';
 import { memberHelpdeskAvailable } from '../../../lib/member-helpdesk-api';
+import { getStockCapability } from '../../../lib/stock-register-api';
 import { memberTransportEnabled } from '../../../lib/member-transport-api';
 import { memberAnnouncementsEnabled } from '../../../lib/member-announcement-api';
 import { memberLearningEnabled } from '../../../lib/member-learning-api';
@@ -84,6 +85,8 @@ export default async function Directory({ params, searchParams }: {
   const hasMemberHelpdesk = await memberHelpdeskAvailable(token, school.id).catch(() => false);
   const staffLeaveCaps = await staffLeaveAdminCapabilities(token, school.id).catch(() => undefined);
   const hasOwnStaffLeave = staffLeaveCaps?.canRequest === true;
+
+  const hasStockRegister = await getStockCapability(token, school.id).then(({ canRead, canManage }) => canRead || canManage).catch(() => false);
   const hasMemberLearning = (hasChildren || hasOwnStudent) && await memberLearningEnabled(token, school.id).catch(() => false);
   const hasExamCalendar = (hasChildren || hasOwnStudent) && await personalExamsAvailable(token, school.id);
   const hasStaffLearning = [LEARNING_READ, LEARNING_MANAGE].some((grant) => school.permissions.includes(grant)) &&
@@ -140,6 +143,7 @@ export default async function Directory({ params, searchParams }: {
         {hasMemberCertificates && <a className="button secondary" href={base + '/my-certificates'}>My certificates <span aria-hidden="true">→</span></a>}
         {hasMemberHelpdesk && <a className="button secondary" href={base + '/my-helpdesk'}>My helpdesk <span aria-hidden="true">→</span></a>}
         {hasOwnStaffLeave && <a className="button secondary" href={base + '/my-staff-leave'}>My staff leave <span aria-hidden="true">→</span></a>}
+        {hasStockRegister && <a className="button secondary" href={base + '/inventory-stock'}>Inventory stock register <span aria-hidden="true">→</span></a>}
         {hasMemberLearning && <a className="button secondary" href={base + '/my-learning'}>School learning <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-attendance'}>My attendance <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-report-cards'}>My report cards <span aria-hidden="true">→</span></a>}

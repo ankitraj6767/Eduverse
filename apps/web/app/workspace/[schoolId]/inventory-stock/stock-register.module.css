@@ -1,0 +1,29 @@
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .6rem;
+}
+.stock {
+  overflow-wrap: anywhere;
+}
+.stock fieldset {
+  min-inline-size: 0;
+}
+.stock select,
+.stock input:not([type='checkbox']) {
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  font: inherit;
+}
+.ledger {
+  list-style: none;
+  padding-inline-start: 0;
+  display: grid;
+  gap: .75rem;
+}
+.ledger li {
+  border: 1px solid var(--line, #d1d5db);
+  padding: .8rem;
+  border-radius: .45rem;
+}
