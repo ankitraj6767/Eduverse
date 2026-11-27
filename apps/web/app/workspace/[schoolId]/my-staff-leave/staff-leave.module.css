@@ -1,0 +1,17 @@
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .6rem;
+}
+.leave {
+  overflow-wrap: anywhere;
+}
+.leave fieldset {
+  min-inline-size: 0;
+}
+.leave input[type='date'] {
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  font: inherit;
+}

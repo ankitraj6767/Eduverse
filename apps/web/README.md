@@ -49,6 +49,7 @@ Copy `.env.example` to `.env.local` and configure valid values. The Keycloak con
 - **My certificates** lets verified students and guardians who explicitly choose an exactly linked child view school-issued, released bonafide certificate details. Where enabled, a PDF can be downloaded only after the certificate is opened privately and the user selects Download. There is no public lookup or sharing link.
 - **My helpdesk** lets active school members explicitly review and open private plain-text tickets in enabled categories, see only their own requests and staff responses, and review cancellation of open or in-progress tickets. No email, text, attachments, or emergency routing is sent.
 - **My helpdesk follow-ups** open only from the exact ticket. Members can read ordered private history after closure and explicitly confirm a plain-text note on open or in-progress tickets. Notes are immutable and do not send notifications.
+- **My staff leave** lets explicitly authorized staff choose a current school category, review and request 1–30 consecutive school-local calendar days, see only their own requests, and review withdrawal of an exact pending revision. No reasons, medical details, notifications, payroll updates, or calendar changes are collected or sent.
 - **My school calendar** is read-only for active members and lists published school dates plus class-specific dates authorized by an exact assignment or linked placement. Choose an explicit school-local date range; attendance closures do not erase past records.
 - **My attendance** is read-only. A verified student or linked guardian selects an explicit school-local date range to see recorded marks, newest first. Unmarked days and private administrative reasons are omitted.
 - **Class homework** supports class-scoped reads and drafts for staff with homework permissions. Publishing or withdrawing a draft is separate and revision-checked. **My homework** shows published items for linked classes only. No notifications, file attachments or submissions.
@@ -93,3 +94,7 @@ The optional staff helpdesk separates queue reading, queue operations and catego
 ### Staff follow-up notes
 
 Queue readers can open an exact ticket’s immutable notes, including after closure. The assigned staff account needs both queue permissions to add a note while a ticket is in progress. Posting requires an explicit reviewed note. If the result cannot be confirmed, the staff member can retry that exact reviewed operation once without duplicating it. No files, editing, identities, external delivery or notifications are provided.
+
+### Staff leave administration
+
+The optional staff leave workspace separates category settings, review and self-request access. Administrators edit exact category revisions without changing existing requests. Reviewers see only pending requests from other staff and must confirm an exact revision and decision. Reason text, raw identities, files, notices, payroll and calendar changes are not part of this workflow.

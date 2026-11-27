@@ -155,6 +155,26 @@ for(const tenant of fixtureStaffMessageScopes){
     })));
   }
 }
+const fixtureLeaveAdminReview='18cd7ce7-4723-4747-8f7c-b681729fd5a2';
+const fixtureLeaveAdminConfig='f7af4d96-9e77-4068-b68b-b286b908c12a';
+const fixtureLeaveAdminOwn='70843008-d942-47d6-8039-2401debdbc1b';
+const fixtureLeaveAdminOff='abb61adf-9e30-4b21-84ed-d14cf80ae169';
+const fixtureLeaveAdminSchools=[fixtureLeaveAdminReview,fixtureLeaveAdminConfig,fixtureLeaveAdminOwn,fixtureLeaveAdminOff];
+const fixtureLeaveAdminFirst='812927f9-388b-4101-95f0-51f683d00e28';
+const fixtureLeaveAdminSecond='ca0ccbef-1166-44eb-af9d-8f40e73c614d';
+const fixtureLeaveAdminHidden='7302fbd8-67a8-4e96-907a-82adcb8a367b';
+const fixtureLeaveAdminCategory='075b74bc-84bb-4ea0-b400-dc5da32ed802';
+const fixtureLeaveAdminCalls=[];
+const fixtureLeaveAdminCategories=new Map([[fixtureLeaveAdminCategory,{
+  id:fixtureLeaveAdminCategory,code:'EXAMPLE',label:'Fictional leave category',enabled:true,revision:0,
+}]]);
+const fixtureLeaveAdminRequests=new Map([
+  [fixtureLeaveAdminFirst,'Fictional First Staff'],[fixtureLeaveAdminSecond,'Fictional Second Staff'],
+  [fixtureLeaveAdminHidden,'Fictional Own Record'],
+].map(([id,staffLabel])=>[id,{id,staffLabel,categoryId:fixtureLeaveAdminCategory,categoryLabel:'Fictional leave category',
+  startsOn:'2026-12-02',endsOn:'2026-12-06',state:'PENDING',revision:0}]));
+const fixtureLeaveAdminPermissions=id=>id===fixtureLeaveAdminReview?['leave.review','leave.request']:
+  id===fixtureLeaveAdminConfig?['leave.categories.manage']:id===fixtureLeaveAdminOwn?['leave.request']:['leave.review'];
 let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
 const instructorSchool = '8554818c-eb0d-41af-8c34-e89ed704ac82';
@@ -685,6 +705,21 @@ const memberHelpdeskOriginal = {
 };
 let memberHelpdeskRows = [memberHelpdeskOriginal];
 let memberHelpdeskOperations = new Map();
+let ownStaffLeaveMode = null;
+let ownStaffLeaveToday = '2026-12-31';
+const ownStaffLeaveCalls = [];
+const ownStaffLeaveCategoryFixture = Array.from({ length: 25 }, (_, i) => ({
+  id: '81a1db98-7a83-41d4-937f-' + String(i + 1).padStart(12, '0'),
+  code: 'LEAVE-' + (i + 1), label: 'Synthetic leave category ' + (i + 1),
+}));
+const ownStaffLeaveSeed = [1, 2].map((n) => ({
+  id: '273ac756-11c5-4e45-b553-' + String(n).padStart(12, '0'),
+  categoryId: ownStaffLeaveCategoryFixture[n - 1].id, categoryLabel: ownStaffLeaveCategoryFixture[n - 1].label,
+  startsOn: n === 1 ? '2027-02-01' : '2027-02-04', endsOn: n === 1 ? '2027-02-01' : '2027-02-04',
+  state: 'PENDING', revision: n === 1 ? 0 : 3, staffLabel: 'fixture-leave-private-identity',
+}));
+let ownStaffLeaveRows = [];
+let ownStaffLeaveOperations = new Map();
 let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
@@ -800,6 +835,7 @@ const requestHandler = async (request, response) => {
     }
     return json(200,fixtureStaffMessageEvents);
   }
+  if(path.pathname==='/health/staff-leave-admin')return json(200,fixtureLeaveAdminCalls);
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
@@ -1346,6 +1382,80 @@ const requestHandler = async (request, response) => {
       if (row.revision !== input.expectedRevision || !['OPEN', 'IN_PROGRESS'].includes(row.state)) return json(409, {});
       Object.assign(row, { state: 'CANCELLED', closedAt: memberHelpdeskClock, revision: row.revision + 1 });
       return json(200, row);
+    }
+    return json(405, {});
+  }
+  if (path.pathname === '/health/my-staff-leave') {
+    if (request.method === 'GET') return json(200, ownStaffLeaveCalls);
+    if (request.method !== 'POST') return json(405, {});
+    const { mode, reset } = JSON.parse(await read(request));
+    if (![null, 'off', 'on', 'ambiguous-request', 'stale-withdraw'].includes(mode)) return json(400, {});
+    ownStaffLeaveMode = mode;
+    if (reset) {
+      ownStaffLeaveCalls.length = 0;
+      ownStaffLeaveToday = '2026-12-31';
+      ownStaffLeaveRows = ownStaffLeaveSeed.map((row) => ({ ...row }));
+      ownStaffLeaveOperations = new Map();
+    }
+    return json(200, { mode });
+  }
+  const ownStaffLeaveRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/(?:staff-leave\/(capabilities)|my-staff-leave\/(categories|requests)(?:\/([0-9a-f-]+)(?:\/(withdrawal))?)?)$/);
+  if (ownStaffLeaveRoute && ownStaffLeaveMode !== null && ownStaffLeaveRoute[1] === school) {
+    const [, , cap, part, leave, withdrawal] = ownStaffLeaveRoute;
+    const requester = request.headers.authorization === 'Bearer ' + accessToken;
+    const granted = requester && ownStaffLeaveMode !== 'off';
+    if (cap && request.method === 'GET') {
+      if (!granted && requester) return json(403, {});
+      return json(200, { canRequest: granted, canConfigure: false, canReview: false, schoolToday: ownStaffLeaveToday });
+    }
+    if (!granted) return json(403, {});
+    const after = path.searchParams.get('after') || '', limit = Number(path.searchParams.get('limit') || '30');
+    if (part === 'categories' && request.method === 'GET' && !leave) {
+      ownStaffLeaveCalls.push({ action: 'categories' });
+      return json(200, ownStaffLeaveCategoryFixture.filter(({ id }) => id > after).slice(0, limit));
+    }
+    if (part !== 'requests') return json(404, {});
+    if (!leave && request.method === 'GET') {
+      ownStaffLeaveCalls.push({ action: 'list' });
+      return json(200, ownStaffLeaveRows.filter(({ id }) => id > after).slice(0, limit));
+    }
+    if (!leave && request.method === 'POST') {
+      const input = JSON.parse(await read(request));
+      ownStaffLeaveCalls.push({ action: 'request', input });
+      if (!/^[0-9a-f-]{36}$/.test(input.operationId || '')) return json(400, {});
+      const prior = ownStaffLeaveOperations.get(input.operationId);
+      if (prior) return JSON.stringify(prior.input) === JSON.stringify(input) ? json(200, prior.item) : json(409, {});
+      const category = ownStaffLeaveCategoryFixture.find(({ id }) => id === input.categoryId);
+      if (!category) return json(404, {});
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(input.startsOn) || !/^\d{4}-\d{2}-\d{2}$/.test(input.endsOn) ||
+          input.startsOn < ownStaffLeaveToday || input.endsOn < input.startsOn ||
+          Date.parse(input.endsOn) - Date.parse(input.startsOn) > 29 * 86_400_000) return json(400, {});
+      const item = { id: '273ac756-11c5-4e45-b553-000000000003', categoryId: category.id, categoryLabel: category.label,
+        startsOn: input.startsOn, endsOn: input.endsOn, revision: 0, state: 'PENDING', staffLabel: 'fixture-leave-private-identity' };
+      ownStaffLeaveRows.push(item);
+      ownStaffLeaveOperations.set(input.operationId, { input, item });
+      if (ownStaffLeaveMode === 'ambiguous-request') {
+        ownStaffLeaveToday = '2027-01-31';
+        return json(503, {});
+      }
+      return json(201, item);
+    }
+    const item = ownStaffLeaveRows.find(({ id }) => id === leave);
+    if (!item) return json(404, {});
+    if (!withdrawal && request.method === 'GET') {
+      ownStaffLeaveCalls.push({ action: 'detail' });
+      return json(200, item);
+    }
+    if (withdrawal && request.method === 'PUT') {
+      const input = JSON.parse(await read(request));
+      ownStaffLeaveCalls.push({ action: 'withdraw', input });
+      if (ownStaffLeaveMode === 'stale-withdraw') {
+        Object.assign(item, { state: 'APPROVED', revision: item.revision + 1 });
+        ownStaffLeaveMode = 'on';
+      }
+      if (item.state !== 'PENDING' || item.revision !== input.expectedRevision) return json(409, {});
+      Object.assign(item, { state: 'WITHDRAWN', revision: item.revision + 1 });
+      return json(200, item);
     }
     return json(405, {});
   }
@@ -1967,7 +2077,7 @@ const requestHandler = async (request, response) => {
       return json(405,{});
     }
   }
-  const schoolOperationsApi=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/operations\/(capabilities|overview)$/);
+  const schoolOperationsApi=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/operations\/(capabilities|overview|overview\.csv)$/);
   if(schoolOperationsApi){
     const [,tenant,operation]=schoolOperationsApi;
     fixtureOperationsCalls.push({tenant,operation,day:path.searchParams.get('day')});
@@ -1977,12 +2087,33 @@ const requestHandler = async (request, response) => {
     const today=fixtureOperationsToday,earliest=fixtureOperationsEarliest,day=path.searchParams.get('day')??today;
     if(day<earliest||day>today)return json(400,{});
     const full=tenant===fixtureOperationsFull,limited=tenant===fixtureOperationsLimited;
-    return json(200,{schoolToday:today,earliestAttendanceDay:earliest,attendanceDay:day,timezone:'Asia/Kolkata',
+    const overview={schoolToday:today,earliestAttendanceDay:earliest,attendanceDay:day,timezone:'Asia/Kolkata',
       learners:full?{rostered:110,placedToday:80}:null,
       attendance:full?(day===today?{marked:6,present:3,late:1,absent:1,excused:1}:{marked:0,present:0,late:0,absent:0,excused:0}):null,
       admissions:full||limited?{cases:0}:null,
       libraryInventory:full?{publishedTitles:390,physicalCopies:500}:null,circulation:full?{openLoans:80,overdueToday:10}:null,
-      transport:full?{publishedRoutes:2}:null,hostel:full?{activeBeds:50}:null});
+      transport:full?{publishedRoutes:2}:null,hostel:full?{activeBeds:50}:null};
+    if(operation==='overview.csv'){
+      const rows=['date_basis,school_local_date,section,indicator,count'];
+      const group=(section,values,metrics,isAttendance=false)=>{
+        if(!values)return;
+        for(const [indicator,field] of metrics)
+          rows.push([isAttendance?'attendance_day':'current_school_day',isAttendance?day:today,
+            section,indicator,values[field]].join(','));
+      };
+      group('learners',overview.learners,[['rostered','rostered'],['placed_today','placedToday']]);
+      group('attendance',overview.attendance,['marked','present','late','absent','excused'].map(key=>[key,key]),true);
+      group('admissions',overview.admissions,[['cases','cases']]);
+      group('library_inventory',overview.libraryInventory,[['published_titles','publishedTitles'],['physical_copies','physicalCopies']]);
+      group('circulation',overview.circulation,[['open_loans','openLoans'],['overdue_today','overdueToday']]);
+      group('transport',overview.transport,[['published_routes','publishedRoutes']]);
+      group('hostel',overview.hostel,[['active_beds','activeBeds']]);
+      const csv=rows.join('\r\n')+'\r\n';
+      response.writeHead(200,{'Content-Type':'text/csv; charset=UTF-8','Content-Length':Buffer.byteLength(csv),
+        'Content-Disposition':'attachment; filename="fixture-do-not-forward.html"','Cache-Control':'no-store'});
+      return response.end(csv);
+    }
+    return json(200,overview);
   }
   const staffHelpdeskMessageAPI=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/helpdesk\/queue\/([0-9a-f-]+)\/messages$/);
   if(staffHelpdeskMessageAPI&&fixtureStaffMessageScopes.includes(staffHelpdeskMessageAPI[1])){
@@ -2053,7 +2184,50 @@ const requestHandler = async (request, response) => {
     row.revision++;
     return json(200,{id:row.id,state:row.state,revision:row.revision,assignedToMe:row.assignedToMe});
   }
+  const staffLeaveAdminAPI=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/staff-leave\/(capabilities|categories|review)(?:\/([0-9a-f-]+)(?:\/(decision))?)?$/);
+  if(staffLeaveAdminAPI&&fixtureLeaveAdminSchools.includes(staffLeaveAdminAPI[1])){
+    const [,tenant,operation,id,action]=staffLeaveAdminAPI;
+    if(tenant===fixtureLeaveAdminOff)return json(403,{});
+    const method=request.method,perm=fixtureLeaveAdminPermissions(tenant);
+    const canReview=perm.includes('leave.review'),canRequest=perm.includes('leave.request'),canConfigure=perm.includes('leave.categories.manage');
+    fixtureLeaveAdminCalls.push({tenant,operation,id:id??null,method});
+    response.setHeader('Cache-Control','no-store');
+    const after=path.searchParams.get('after')??'';
+    const page=rows=>[...rows].filter(row=>row.id>after).sort((a,b)=>a.id.localeCompare(b.id)).slice(0,Number(path.searchParams.get('limit')??30));
+    if(operation==='capabilities')return json(200,{canReview,canConfigure,canRequest,schoolToday:'2026-11-27'});
+    if(operation==='categories'){
+      if(!canConfigure)return json(403,{});
+      const rows=fixtureLeaveAdminCategories;
+      if(method==='GET')return json(200,page(rows.values()));
+      const input=JSON.parse(await read(request));
+      if(method==='POST'&&!id){
+        if([...rows.values()].some(row=>row.code===input.code))return json(409,{});
+        const row={...input,id:crypto.randomUUID(),enabled:true,revision:0};
+        rows.set(row.id,row);return json(201,row);
+      }
+      const exact=rows.get(id);
+      if(!exact)return json(404,{});
+      if(exact.revision!==input.expectedRevision)return json(409,{});
+      Object.assign(exact,{label:input.label,enabled:input.enabled,revision:exact.revision+1});return json(200,exact);
+    }
+    if(!canReview)return json(403,{});
+    const rows=fixtureLeaveAdminRequests;
+    if(method==='GET'&&!id)return json(200,page([...rows.values()].filter(row=>row.id!==fixtureLeaveAdminHidden&&row.state==='PENDING')));
+    if(id===fixtureLeaveAdminHidden)return json(method==='GET'?404:403,{});
+    const exact=rows.get(id);
+    if(!exact)return json(404,{});
+    if(method==='GET')return json(200,exact);
+    if(method==='PUT'&&action==='decision'){
+      const {decision,expectedRevision}=JSON.parse(await read(request));
+      if(exact.state!=='PENDING'||exact.revision!==expectedRevision)return json(409,{});
+      Object.assign(exact,{state:decision==='APPROVE'?'APPROVED':'REJECTED',revision:exact.revision+1});return json(200,exact);
+    }
+    return json(405,{});
+  }
   if (path.pathname === '/api/v1/me/schools') return json(200, [
+    ...fixtureLeaveAdminSchools.map((id,i)=>({id,slug:'fictional-leave-staff-'+i,displayName:'Fictional Staff Leave School '+i,
+      permissions:fixtureLeaveAdminPermissions(id)})),
+
     ...fixtureHelpdeskStaffSchools.map((id,i)=>({id,slug:'fictional-staff-helpdesk-'+i,displayName:'Fictional Helpdesk School '+i,
       permissions:fixtureHelpdeskPermissions(id)})),
 

@@ -6,6 +6,8 @@ import {schoolOperationsCapability,schoolOperationsOverview} from '../../../../l
 import {OPERATIONS_READ,operationsDayLabel,operationsPath,operationsQuery,schoolOperationsCards}
   from '../../../../lib/school-operations-contracts';
 import {HomeworkFrame} from '../homework/frame';
+import {operationsCsvPath} from '../../../../lib/operations-csv-contracts';
+import {OperationsCsvDownload} from './download';
 import styles from './operations.module.css';
 
 export const metadata:Metadata={title:'School operations overview',robots:{index:false,follow:false}};
@@ -47,6 +49,8 @@ export default async function OperationsOverview({params,searchParams}:{
         {(result.attendanceDay!==result.schoolToday)&&<a className="button secondary" href={base}>Use school today</a>}
       </form>
     </section>}
+    {result&&cards.length>0&&<div><OperationsCsvDownload url={operationsCsvPath(school.id,result.attendanceDay)}
+      schoolToday={result.schoolToday} day={result.attendanceDay}/></div>}
     {!result&&<p className="alert" role="alert">The requested attendance date is unavailable. The school-local range is{' '}
       <time dateTime={clock.earliestAttendanceDay}>{operationsDayLabel(clock.earliestAttendanceDay)}</time> to{' '}
       <time dateTime={clock.schoolToday}>{operationsDayLabel(clock.schoolToday)}</time>, inclusive. No totals are shown.{' '}

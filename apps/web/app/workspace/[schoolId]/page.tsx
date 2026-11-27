@@ -31,6 +31,8 @@ import { schoolOperationsEnabled } from '../../../lib/school-operations-api';
 import { OPERATIONS_READ } from '../../../lib/school-operations-contracts';
 import { staffHelpdeskCapabilities } from '../../../lib/staff-helpdesk-api';
 import { HELPDESK_GRANTS, helpdeskGrants } from '../../../lib/staff-helpdesk-contracts';
+import { staffLeaveAdminCapabilities } from '../../../lib/staff-leave-admin-api';
+import { LEAVE_ADMIN_GRANTS, leaveAdminGrants } from '../../../lib/staff-leave-admin-contracts';
 import { ownStudent } from '../../../lib/student-homework-api';
 import { assignedClasses } from '../../../lib/assigned-class-api';
 import { linkedChildren } from '../../../lib/guardian-api';
@@ -80,6 +82,8 @@ export default async function Directory({ params, searchParams }: {
   const hasMemberConferences = hasChildren && await memberConferencesEnabled(token, school.id).catch(() => false);
   const hasMemberCertificates = (hasChildren || hasOwnStudent) && await memberCertificateCapability(token, school.id).then((status) => status.enabled).catch(() => false);
   const hasMemberHelpdesk = await memberHelpdeskAvailable(token, school.id).catch(() => false);
+  const staffLeaveCaps = await staffLeaveAdminCapabilities(token, school.id).catch(() => undefined);
+  const hasOwnStaffLeave = staffLeaveCaps?.canRequest === true;
   const hasMemberLearning = (hasChildren || hasOwnStudent) && await memberLearningEnabled(token, school.id).catch(() => false);
   const hasExamCalendar = (hasChildren || hasOwnStudent) && await personalExamsAvailable(token, school.id);
   const hasStaffLearning = [LEARNING_READ, LEARNING_MANAGE].some((grant) => school.permissions.includes(grant)) &&
@@ -103,6 +107,8 @@ export default async function Directory({ params, searchParams }: {
   const hasStaffHelpdesk = HELPDESK_GRANTS.some((grant) => school.permissions.includes(grant)) &&
     await staffHelpdeskCapabilities(token, school.id).then((caps) =>
       Object.values(helpdeskGrants(caps, school.permissions)).some(Boolean)).catch(() => false);
+  const hasStaffLeaveAdmin = !!staffLeaveCaps && LEAVE_ADMIN_GRANTS.some((grant) => school.permissions.includes(grant)) &&
+    Object.values(leaveAdminGrants(staffLeaveCaps, school.permissions)).some(Boolean);
   const hasHomework = [HOMEWORK_READ, HOMEWORK_MANAGE].some((key) => school.permissions.includes(key));
   const hasMarks = [EXAMS_MANAGE, ...MARK_GRANTS].some((key) => school.permissions.includes(key));
   const hasStaffExams = [EXAMS_READ, EXAMS_MANAGE].some((key) => school.permissions.includes(key));
@@ -133,6 +139,7 @@ export default async function Directory({ params, searchParams }: {
         {hasMemberConferences && <a className="button secondary" href={base + '/my-conferences'}>Parent–teacher conferences <span aria-hidden="true">→</span></a>}
         {hasMemberCertificates && <a className="button secondary" href={base + '/my-certificates'}>My certificates <span aria-hidden="true">→</span></a>}
         {hasMemberHelpdesk && <a className="button secondary" href={base + '/my-helpdesk'}>My helpdesk <span aria-hidden="true">→</span></a>}
+        {hasOwnStaffLeave && <a className="button secondary" href={base + '/my-staff-leave'}>My staff leave <span aria-hidden="true">→</span></a>}
         {hasMemberLearning && <a className="button secondary" href={base + '/my-learning'}>School learning <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-attendance'}>My attendance <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-report-cards'}>My report cards <span aria-hidden="true">→</span></a>}
@@ -151,6 +158,7 @@ export default async function Directory({ params, searchParams }: {
         {hasStaffConferences && <a className="button secondary" href={base + '/conference-slots'}>Class conference slots <span aria-hidden="true">→</span></a>}
         {hasSchoolOperations && <a className="button secondary" href={base + '/operations'}>School operations overview <span aria-hidden="true">→</span></a>}
         {hasStaffHelpdesk && <a className="button secondary" href={base + '/helpdesk'}>Staff helpdesk <span aria-hidden="true">→</span></a>}
+        {hasStaffLeaveAdmin && <a className="button secondary" href={base + '/staff-leave'}>Staff leave administration <span aria-hidden="true">→</span></a>}
         {hasTransportStaff && <a className="button secondary" href={base + '/transport-routes'}>Staff transport routes <span aria-hidden="true">→</span></a>}
         {hasStaffExams && <Link className="button secondary" href={base + '/exams'}>School exam calendar <span aria-hidden="true">→</span></Link>}
         {hasReportTemplates && <Link className="button secondary" href={base + '/report-card-templates'} prefetch={false}>Report card templates <span aria-hidden="true">→</span></Link>}

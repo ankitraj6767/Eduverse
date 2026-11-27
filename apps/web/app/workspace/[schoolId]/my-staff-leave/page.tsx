@@ -1,0 +1,115 @@
+import type { Metadata } from 'next';
+import { notFound } from 'next/navigation';
+import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { key } from '../../../../lib/auth';
+import { getMyStaffLeaveCapability, listMyStaffLeave, listMyStaffLeaveCategories, readMyStaffLeave } from '../../../../lib/my-staff-leave-api';
+import {
+  canWithdrawMyStaffLeave, MY_STAFF_LEAVE_PAGE, myStaffLeaveQuery, myStaffLeaveStates, myStaffLeaveUrl,
+  staffLeaveDayCount, type MyStaffLeaveRecord, type MyStaffLeaveSelection,
+} from '../../../../lib/my-staff-leave-contracts';
+import { openMyStaffLeave, sealMyStaffLeave } from '../../../../lib/my-staff-leave-ticket';
+import { HomeworkFrame } from '../homework/frame';
+import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
+import { StaffLeaveDraftForm, StaffLeaveWithdrawalForm } from './forms';
+import styles from './staff-leave.module.css';
+
+export const metadata: Metadata = {
+  title: 'My staff leave', robots: { index: false, follow: false }, referrer: 'no-referrer',
+  formatDetection: { telephone: false, address: false, email: false },
+};
+export const dynamic = 'force-dynamic';
+function LeaveDates({ startsOn, endsOn }: Pick<MyStaffLeaveRecord, 'startsOn' | 'endsOn'>) {
+  return <><time dateTime={startsOn}>{startsOn}</time>{startsOn !== endsOn &&
+    <> to <time dateTime={endsOn}>{endsOn}</time></>}</>;
+}
+function LeaveDetail({ item }: { item: MyStaffLeaveRecord }) {
+  const count = staffLeaveDayCount(item.startsOn, item.endsOn);
+  return <dl>
+    <dt>Category</dt><dd>{item.categoryLabel}</dd>
+    <dt>School-local dates</dt><dd><LeaveDates {...item} /> ({count} {count === 1 ? 'day' : 'days'})</dd>
+    <dt>Status</dt><dd>{myStaffLeaveStates[item.state]}</dd>
+  </dl>;
+}
+export default async function MyStaffLeave({ params, searchParams }: {
+  params: Promise<{ schoolId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const query = myStaffLeaveQuery.safeParse(await searchParams);
+  if (!query.success) notFound();
+  const { school, token } = await signedSchool((await params).schoolId);
+  const capability = await academicView(getMyStaffLeaveCapability(token, school.id));
+  if (!capability.canRequest) notFound();
+  const { selection } = query.data;
+  const view = selection ? await openMyStaffLeave(key(), selection, token, school.id) : null;
+  if (selection && (!view || view.kind === 'submit-review' || view.kind === 'withdraw-review')) notFound();
+  const sign = (choice: MyStaffLeaveSelection) => sealMyStaffLeave(key(), token, school.id, choice);
+  const link = async (choice: MyStaffLeaveSelection) => myStaffLeaveUrl(school.id, await sign(choice));
+  const root = myStaffLeaveUrl(school.id);
+  const [categoriesUrl, recordsUrl] = await Promise.all([link({ kind: 'categories' }), link({ kind: 'records' })]);
+  const categories = view?.kind === 'categories' || view?.kind === 'category'
+    ? await academicView(listMyStaffLeaveCategories(token, school.id, view.after)) : [];
+  const records = view?.kind === 'records' ? await academicView(listMyStaffLeave(token, school.id, view.after)) : [];
+  const item = view?.kind === 'detail' || view?.kind === 'withdraw'
+    ? await academicView(readMyStaffLeave(token, school.id, view.leave)) : null;
+  const pageCategories = categories.slice(0, MY_STAFF_LEAVE_PAGE);
+  const pageRecords = records.slice(0, MY_STAFF_LEAVE_PAGE);
+  const chosen = view?.kind === 'category' ? pageCategories.find(({ id }) => id === view.category) : null;
+  if (view?.kind === 'category' && !chosen) notFound();
+  const categoryLinks = view?.kind === 'categories' ? await Promise.all(pageCategories.map(async ({ id, label }) => ({
+    label, url: await link({ kind: 'category', category: id, after: view.after }),
+  }))) : [];
+  const recordLinks = view?.kind === 'records' ? await Promise.all(pageRecords.map(async ({ id, categoryLabel, startsOn, endsOn, state }) => ({
+    categoryLabel, startsOn, endsOn, state, url: await link({ kind: 'detail', leave: id }),
+  }))) : [];
+  const nextCategory = view?.kind === 'categories' && categories.length > MY_STAFF_LEAVE_PAGE
+    ? await link({ kind: 'categories', after: pageCategories.at(-1)!.id }) : null;
+  const nextRecord = view?.kind === 'records' && records.length > MY_STAFF_LEAVE_PAGE
+    ? await link({ kind: 'records', after: pageRecords.at(-1)!.id }) : null;
+  const withdrawUrl = view?.kind === 'detail' && item && canWithdrawMyStaffLeave(item)
+    ? await link({ kind: 'withdraw', leave: item.id }) : null;
+  const review = view?.kind === 'withdraw' && item && canWithdrawMyStaffLeave(item)
+    ? await sign({ kind: 'withdraw-review', leave: item.id, revision: item.revision }) : null;
+  const detailUrl = view?.kind === 'withdraw' && item ? await link({ kind: 'detail', leave: item.id }) : null;
+
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private staff workspace" title="My staff leave">
+    <RevalidatePrivatePage />
+    <div className={styles.leave}>
+      <p className="lead">Request leave using a school category and dates, or check your own requests. No reasons or documents are collected here.</p>
+      <nav aria-label="My staff leave options" className={styles.actions}>
+        {view && <a href={root}>Staff leave home</a>}
+        <a className="button secondary" href={categoriesUrl}>Request leave</a>
+        <a className="button secondary" href={recordsUrl}>View my requests</a>
+      </nav>
+      {view?.kind === 'categories' && <section className="panel" aria-labelledby="staff-leave-categories">
+        <h2 id="staff-leave-categories">Choose a leave category</h2>
+        {categoryLinks.length ? <ul className="academic-list">{categoryLinks.map(({ label, url }) =>
+          <li key={url}><a href={url}>{label}</a></li>)}</ul> : <p>No leave categories are available on this page.</p>}
+        {(view.after || nextCategory) && <nav aria-label="Leave category pages" className="pagination">
+          {view.after && <a href={categoriesUrl}>First page</a>}
+          {nextCategory && <a href={nextCategory}>Next page</a>}
+        </nav>}
+      </section>}
+      {view?.kind === 'category' && selection && chosen && <section className="panel" aria-labelledby="staff-leave-draft">
+        <h2 id="staff-leave-draft">Draft a leave request</h2>
+        <StaffLeaveDraftForm key={selection} school={school.id} selection={selection} category={chosen.label} schoolToday={capability.schoolToday} />
+      </section>}
+      {view?.kind === 'records' && <section className="panel" aria-labelledby="staff-leave-own">
+        <h2 id="staff-leave-own">My leave requests</h2>
+        {recordLinks.length ? <ul className="academic-list">{recordLinks.map(({ categoryLabel, startsOn, endsOn, state, url }) =>
+          <li key={url}><div><a href={url}>{categoryLabel}: <LeaveDates startsOn={startsOn} endsOn={endsOn} /></a>
+            <p>{myStaffLeaveStates[state]}</p></div></li>)}</ul> : <p>No requests are available on this page.</p>}
+        {(view.after || nextRecord) && <nav aria-label="Leave request pages" className="pagination">
+          {view.after && <a href={recordsUrl}>First page</a>}
+          {nextRecord && <a href={nextRecord}>Next page</a>}
+        </nav>}
+      </section>}
+      {item && <section className="panel" aria-labelledby="staff-leave-exact">
+        <h2 id="staff-leave-exact">{view?.kind === 'withdraw' ? 'Review withdrawal' : 'Leave request details'}</h2>
+        <LeaveDetail item={item} />
+        {withdrawUrl && <a className="button secondary" href={withdrawUrl}>Review withdrawal</a>}
+        {detailUrl && <p><a href={detailUrl}>Back to current request</a></p>}
+        {view?.kind === 'withdraw' && (review ? <StaffLeaveWithdrawalForm school={school.id} selection={review} />
+          : <p>This request can no longer be withdrawn.</p>)}
+      </section>}
+    </div>
+  </HomeworkFrame>;
+}
