@@ -1,0 +1,75 @@
+openapi: 3.1.0
+info:
+  title: Eduverse exact placement transition context
+  version: 0.1.0
+  description: >-
+    Staff-only, explicitly opted-in, read-only evidence for an already known
+    school/year/class/student placement. A configured date window or a record
+    of promotion is not current participation, an enrollment interval, a
+    withdrawal decision, or an effective date. No records, links or grants
+    change, and other placements are never identified or listed.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/students/{student}/placement-transition-context:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readExactPlacementTransitionContext
+      description: >-
+        Requires active school membership, the default-off placement_lifecycle
+        module, and independent effective placement_lifecycle.preview,
+        academics.manage and students.read permissions. Authority and all facts
+        are evaluated in one scoped statement snapshot. Absence is only
+        disclosed to an authorized actor for this exact placement.
+      responses:
+        '200':
+          description: School-local observation and closed configured facts, not an eligibility decision.
+          headers: {Cache-Control: {schema: {type: string, const: no-store}}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PlacementTransitionContext'}
+        '400': {description: Malformed path parameter.}
+        '401': {description: Authentication required.}
+        '403': {description: Inactive school or membership, module unavailable, or an effective permission is missing.}
+        '404': {description: No placement at the exact authorized school, academic year, class and learner tuple.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    PlacementTransitionContext:
+      type: object
+      additionalProperties: false
+      required:
+        - schoolToday
+        - timezone
+        - sourceYearContainsSchoolToday
+        - hasExactOutgoingPromotion
+        - otherPlacementYearIncludesSchoolToday
+        - hasLaterDatedPlacementYear
+      properties:
+        schoolToday: {type: string, format: date, description: Current date observed in the configured school timezone.}
+        timezone: {type: string, minLength: 1, maxLength: 64, description: Current configured school timezone.}
+        sourceYearContainsSchoolToday:
+          type: boolean
+          description: The school's observed date falls within the selected configured academic year, including both endpoints.
+        hasExactOutgoingPromotion:
+          type: boolean
+          description: >-
+            An outgoing promotion record exists for this learner and exact source
+            year. A later direct placement alone does not establish promotion.
+        otherPlacementYearIncludesSchoolToday:
+          type: boolean
+          description: >-
+            At least one different recorded placement for the same learner and
+            school has a configured academic year including the observed date.
+            The check includes both configured endpoints.
+        hasLaterDatedPlacementYear:
+          type: boolean
+          description: >-
+            A different recorded placement exists for the same learner and school in
+            an academic year whose configured start is strictly later than the
+            selected year's start. This includes overlapping configured windows;
+            it does not imply future participation or that placement was a promotion.

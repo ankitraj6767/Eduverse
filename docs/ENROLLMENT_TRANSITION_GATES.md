@@ -41,3 +41,25 @@ state, date, policy, or permission. Other learners and schools retain
 independent locks. No history or existing eligibility rule changes. The
 design assumes the application's PostgreSQL transaction path; it does
 not cover out-of-band writers. The other cutover seams above remain open.
+
+## Exact placement context (read-only)
+
+V115 adds a private, no-store read for an already known exact school,
+academic year, class and learner placement. It requires active school
+membership, the default-off `placement_lifecycle` module and all three
+effective permissions: `placement_lifecycle.preview`, `academics.manage`
+and `students.read`. The migration grants no role this new permission.
+
+Authority and observations use the same database snapshot. The response
+gives the observed school-local date and zone, whether the selected year
+includes that date, whether an exact outgoing promotion was recorded,
+and whether a different recorded placement has an academic year that
+includes today or starts later than the selected year. It does not
+identify those other placements or establish enrollment, participation,
+eligibility, withdrawal, an effective date, or any other access change.
+
+The local offline Maven suite passed 206 tests without skips after 93
+migrations on native PostgreSQL 17.12, including four new opt-in PostgreSQL
+cases and eight PDF tests. API archive SHA-256:
+`a632b0d2a3a5fac50b1446d65d5e648d8f7bf2202c50a2d4c1d146af26e2af1f`.
+Separate signed acceptance is pending; this is not deployment evidence.
