@@ -112,3 +112,17 @@ returned `unchanged`: only the expected module opt-in, target placement
 and promotion audit occurred; the context reads did not write. This proves
 configured facts only, not enrollment or withdrawal eligibility,
 production deployment, or new access to historical records.
+
+## Offline attendance: headless Flutter prerequisite
+
+The isolated attendance draft state model passed 17 focused Flutter tests,
+exact formatting and fatal analysis. It creates one typed send intent only
+after explicit review, fresh adapter proof and a modeled journal
+acknowledgment. An uncertain attempt never resends; a new foreground
+session can model only exact verification and bounded local retirement.
+A historical receipt does not establish current attendance.
+
+This slice is not wired to a screen, live storage, trusted device/session
+proof, networking or the backend. The tests do not establish real reboot
+recovery, production sign-in, the full Flutter suite for this change, or
+complete Scenario E.

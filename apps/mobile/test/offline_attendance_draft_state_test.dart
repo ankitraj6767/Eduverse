@@ -1,0 +1,592 @@
+import 'package:eduverse_mobile/features/workspace/data/offline_attendance_draft_state.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+const _operation = '10000000-0000-4000-8000-000000000001';
+const _differentOperation = '10000000-0000-4000-8000-000000000002';
+const _present = OfflineAttendanceStatus.present;
+const _absent = OfflineAttendanceStatus.absent;
+
+class _Fixture {
+  final actor = OfflineAttendanceHandle();
+  final device = OfflineAttendanceHandle();
+  final school = OfflineAttendanceHandle();
+  final year = OfflineAttendanceHandle();
+  final classId = OfflineAttendanceHandle();
+  final epoch = OfflineAttendanceHandle();
+  final learner = OfflineAttendanceHandle();
+  final other = OfflineAttendanceHandle();
+
+  OfflineAttendanceContext at(
+    int second, {
+    String day = '2026-11-27',
+    OfflineAttendanceHandle? scopeActor,
+    OfflineAttendanceHandle? scopeDevice,
+    OfflineAttendanceHandle? scopeSchool,
+    OfflineAttendanceHandle? scopeYear,
+    OfflineAttendanceHandle? scopeClass,
+    OfflineAttendanceHandle? foreground,
+  }) => (
+    scope: (
+      issuerActor: scopeActor ?? actor,
+      device: scopeDevice ?? device,
+      school: scopeSchool ?? school,
+      year: scopeYear ?? year,
+      classId: scopeClass ?? classId,
+      day: day,
+    ),
+    foregroundEpoch: foreground ?? epoch,
+    tick: Duration(seconds: second),
+  );
+
+  OfflineAttendanceDraftState? prepare({
+    OfflineAttendanceContext? context,
+    Duration expiresAt = const Duration(hours: 2),
+    String operation = _operation,
+    List<({OfflineAttendanceHandle learner, int revision})>? page,
+  }) => OfflineAttendanceDraftState.prepare(
+    context: context ?? at(0),
+    expiresAt: expiresAt,
+    operationId: operation,
+    page:
+        page ??
+        [(learner: learner, revision: 0), (learner: other, revision: 0)],
+  );
+
+  OfflineAttendanceDraftState reviewed() {
+    final draft = prepare()!;
+    expect(draft.edit(at(1), learner, _present), isTrue);
+    expect(draft.review(at(2)), isTrue);
+    return draft;
+  }
+
+  OfflineAttendanceReady ready(OfflineAttendanceDraftState draft) {
+    final request = draft.requestFreshProof(at(3))!;
+    return draft.acceptSendProof(
+      at(4),
+      request,
+      observedAt: at(3).tick,
+      authorized: true,
+      exactRevisions: {learner: 0},
+    )!;
+  }
+
+  OfflineAttendanceSendCommand dispatch(OfflineAttendanceDraftState draft) {
+    final proof = ready(draft);
+    final journal = draft.beginJournal(at(5), proof)!;
+    return draft.dispatchRecorded(at(6), journal, authorityStillCurrent: true)!;
+  }
+
+  OfflineAttendanceVerifyCommand verify(
+    OfflineAttendanceDraftState draft,
+    int second, {
+    OfflineAttendanceHandle? foreground,
+  }) {
+    final context = at(second, foreground: foreground);
+    final request = draft.requestFreshProof(context)!;
+    return draft.acceptVerifyProof(
+      at(second + 1, foreground: foreground),
+      request,
+      observedAt: context.tick,
+      authorized: true,
+    )!;
+  }
+}
+
+void main() {
+  const receipt = (operationId: _operation, appliedCount: 1);
+
+  test(
+    'validates school calendar day, bounded unmarked page, expiry and UUID',
+    () {
+      final f = _Fixture();
+      expect(f.prepare(context: f.at(0, day: '2024-02-29')), isNotNull);
+      for (final day in [
+        '2026-02-29',
+        '0000-01-01',
+        '2026-11-27\n',
+        '2026-11-7',
+      ]) {
+        expect(f.prepare(context: f.at(0, day: day)), isNull);
+      }
+      expect(f.prepare(context: f.at(-1)), isNull);
+      expect(f.prepare(expiresAt: Duration.zero), isNull);
+      expect(f.prepare(expiresAt: const Duration(hours: 25)), isNull);
+      expect(f.prepare(operation: 'invented'), isNull);
+      expect(f.prepare(operation: '$_operation\n'), isNull);
+      expect(f.prepare(page: []), isNull);
+      expect(f.prepare(page: [(learner: f.learner, revision: 1)]), isNull);
+      expect(
+        f.prepare(
+          page: [
+            (learner: f.learner, revision: 0),
+            (learner: f.learner, revision: 0),
+          ],
+        ),
+        isNull,
+      );
+      final page = List.generate(
+        51,
+        (_) => (learner: OfflineAttendanceHandle(), revision: 0),
+      );
+      expect(f.prepare(page: page.take(50).toList()), isNotNull);
+      expect(f.prepare(page: page), isNull);
+    },
+  );
+
+  test(
+    'only prepared selected edits, review snapshot, and explicit send proof',
+    () {
+      final f = _Fixture();
+      final page = [(learner: f.learner, revision: 0)];
+      final draft = f.prepare(page: page)!;
+      page.add((learner: f.other, revision: 0));
+      expect(draft.edit(f.at(0), f.other, _absent), isFalse);
+      expect(draft.review(f.at(1)), isFalse);
+      expect(draft.requestFreshProof(f.at(1)), isNull);
+      expect(draft.edit(f.at(1), f.learner, _present), isTrue);
+      expect(draft.edit(f.at(1), f.learner, null), isTrue);
+      expect(draft.selectedCount, 0);
+      expect(draft.edit(f.at(1), f.learner, _present), isTrue);
+      expect(draft.review(f.at(2)), isTrue);
+      expect(draft.edit(f.at(2), f.learner, _absent), isFalse);
+      final ready = f.ready(draft);
+      final journal = draft.beginJournal(f.at(5), ready)!;
+      expect(journal.scope, f.at(5).scope);
+      expect(journal.operationId, _operation);
+      expect(journal.marks, [
+        (learner: f.learner, status: _present, expectedRevision: 0),
+      ]);
+      expect(journal.marks.clear, throwsUnsupportedError);
+    },
+  );
+
+  test(
+    'foreign school, issuer/actor, device, year, class, date or epoch closes',
+    () {
+      final f = _Fixture();
+      final unknown = OfflineAttendanceHandle();
+      for (final context in [
+        f.at(3, scopeActor: unknown),
+        f.at(3, scopeDevice: unknown),
+        f.at(3, scopeSchool: unknown),
+        f.at(3, scopeYear: unknown),
+        f.at(3, scopeClass: unknown),
+        f.at(3, day: '2026-11-28'),
+        f.at(3, foreground: unknown),
+      ]) {
+        final draft = f.reviewed();
+        expect(draft.requestFreshProof(context), isNull);
+        expect(draft.phase, OfflineAttendancePhase.closed);
+        expect(draft.selectedCount, 0);
+        expect(draft.edit(f.at(3), f.learner, _absent), isFalse);
+      }
+    },
+  );
+
+  test(
+    'expiry, caller-reported revocation, or monotonic rollback clears state',
+    () {
+      final f = _Fixture();
+      final expired = f.prepare(expiresAt: const Duration(seconds: 10))!;
+      expect(expired.edit(f.at(9), f.learner, _present), isTrue);
+      expect(expired.observe(f.at(10)), isFalse);
+      expect(expired.phase, OfflineAttendancePhase.closed);
+      expect(expired.selectedCount, 0);
+      final rollback = f.reviewed();
+      expect(rollback.observe(f.at(1)), isFalse);
+      expect(rollback.phase, OfflineAttendancePhase.closed);
+      final revoked = f.reviewed();
+      final ready = f.ready(revoked);
+      revoked.revoke();
+      expect(revoked.beginJournal(f.at(5), ready), isNull);
+      expect(revoked.phase, OfflineAttendancePhase.closed);
+    },
+  );
+
+  test('old, foreign, future or too-old proof cannot authorize review', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    final old = draft.requestFreshProof(f.at(3))!;
+    final foreign = f.reviewed().requestFreshProof(f.at(3))!;
+    expect(draft.requestFreshProof(f.at(3)), isNull);
+    expect(draft.reopen(f.at(4)), isTrue);
+    expect(draft.edit(f.at(4), f.learner, _absent), isTrue);
+    expect(draft.review(f.at(5)), isTrue);
+    final current = draft.requestFreshProof(f.at(6))!;
+    for (final stale in [old, foreign]) {
+      expect(
+        draft.acceptSendProof(
+          f.at(7),
+          stale,
+          observedAt: f.at(7).tick,
+          authorized: true,
+          exactRevisions: {f.learner: 0},
+        ),
+        isNull,
+      );
+    }
+    expect(
+      draft.acceptSendProof(
+        f.at(7),
+        current,
+        observedAt: f.at(8).tick,
+        authorized: true,
+        exactRevisions: {f.learner: 0},
+      ),
+      isNull,
+    );
+    final oldObservation = draft.requestFreshProof(f.at(8))!;
+    expect(
+      draft.acceptSendProof(
+        f.at(9),
+        oldObservation,
+        observedAt: f.at(7).tick,
+        authorized: true,
+        exactRevisions: {f.learner: 0},
+      ),
+      isNull,
+    );
+    final timeout = draft.requestFreshProof(f.at(10))!;
+    expect(
+      draft.acceptSendProof(
+        f.at(40),
+        timeout,
+        observedAt: f.at(40).tick,
+        authorized: true,
+        exactRevisions: {f.learner: 0},
+      ),
+      isNull,
+    );
+    expect(draft.phase, OfflineAttendancePhase.reviewed);
+  });
+
+  test(
+    'a denial, revision conflict, missing row, or extra row never dispatches',
+    () {
+      final f = _Fixture();
+      for (final proof in [
+        (true, {f.learner: 1}),
+        (true, <OfflineAttendanceHandle, int>{}),
+        (true, {f.learner: 0, f.other: 0}),
+        (true, {f.other: 0}),
+        (false, {f.learner: 0}),
+      ]) {
+        final draft = f.reviewed();
+        final request = draft.requestFreshProof(f.at(3))!;
+        expect(
+          draft.acceptSendProof(
+            f.at(4),
+            request,
+            observedAt: f.at(3).tick,
+            authorized: proof.$1,
+            exactRevisions: proof.$2,
+          ),
+          isNull,
+        );
+        expect(draft.phase, OfflineAttendancePhase.closed);
+        expect(draft.requestFreshProof(f.at(5)), isNull);
+      }
+    },
+  );
+
+  test(
+    'journal reservation precedes one exact send; foreign and double taps fail',
+    () {
+      final f = _Fixture();
+      final draft = f.reviewed();
+      final ready = f.ready(draft);
+      final another = f.reviewed();
+      final foreign = another.beginJournal(f.at(5), f.ready(another))!;
+      final journal = draft.beginJournal(f.at(5), ready)!;
+      expect(draft.phase, OfflineAttendancePhase.journalPending);
+      expect(draft.beginJournal(f.at(5), ready), isNull);
+      expect(draft.reopen(f.at(5)), isFalse);
+      expect(draft.edit(f.at(5), f.learner, _absent), isFalse);
+      expect(
+        draft.dispatchRecorded(f.at(5), foreign, authorityStillCurrent: true),
+        isNull,
+      );
+      final send = draft.dispatchRecorded(
+        f.at(6),
+        journal,
+        authorityStillCurrent: true,
+      )!;
+      expect(draft.phase, OfflineAttendancePhase.dispatchRecorded);
+      expect(
+        draft.dispatchRecorded(f.at(6), journal, authorityStillCurrent: true),
+        isNull,
+      );
+      expect(draft.requestFreshProof(f.at(6)), isNull);
+      expect(send.scope, journal.scope);
+      expect(send.operationId, journal.operationId);
+      expect(send.marks, same(journal.marks));
+    },
+  );
+
+  test('loss of current authority before journal acknowledgement closes', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    final journal = draft.beginJournal(f.at(5), f.ready(draft))!;
+    expect(
+      draft.dispatchRecorded(f.at(6), journal, authorityStillCurrent: false),
+      isNull,
+    );
+    expect(draft.phase, OfflineAttendancePhase.closed);
+    expect(
+      draft.dispatchRecorded(f.at(7), journal, authorityStillCurrent: true),
+      isNull,
+    );
+  });
+
+  test(
+    'delayed acknowledgement or interruption dismisses send permanently',
+    () {
+      final f = _Fixture();
+      final beforeJournal = f.reviewed();
+      final unusedReady = f.ready(beforeJournal);
+      expect(beforeJournal.beginJournal(f.at(33), unusedReady), isNull);
+      expect(beforeJournal.phase, OfflineAttendancePhase.reviewed);
+      beforeJournal.interrupt();
+      expect(beforeJournal.phase, OfflineAttendancePhase.closed);
+
+      for (final interrupt in [false, true]) {
+        final draft = f.reviewed();
+        final journal = draft.beginJournal(f.at(5), f.ready(draft))!;
+        if (interrupt) draft.interrupt();
+        expect(
+          draft.dispatchRecorded(
+            f.at(33),
+            journal,
+            authorityStillCurrent: true,
+          ),
+          isNull,
+        );
+        expect(draft.phase, OfflineAttendancePhase.verifyOnly);
+        final verify = f.verify(
+          draft,
+          34,
+          foreground: interrupt ? OfflineAttendanceHandle() : null,
+        );
+        expect(verify.operationId, journal.operationId);
+        expect(verify.marks, same(journal.marks));
+      }
+    },
+  );
+
+  test(
+    'uncertain write verifies repeatedly only by fresh exact proof; null never resends',
+    () {
+      final f = _Fixture();
+      final draft = f.reviewed();
+      final send = f.dispatch(draft);
+      draft.resolveWriteFailure(
+        f.at(7),
+        send,
+        OfflineAttendanceWriteResult.uncertain,
+      );
+      expect(draft.phase, OfflineAttendancePhase.verifyOnly);
+      expect(draft.resolveReceipt(f.at(8), send, receipt), isFalse);
+      final first = f.verify(draft, 9);
+      expect(draft.resolveReceipt(f.at(11), first, null), isFalse);
+      expect(draft.historicalReceipt, isNull);
+      expect(draft.reopen(f.at(11)), isFalse);
+      expect(draft.review(f.at(11)), isFalse);
+      final second = f.verify(draft, 12);
+      expect(second.operationId, send.operationId);
+      expect(second.marks, same(send.marks));
+      expect(draft.resolveReceipt(f.at(14), first, receipt), isFalse);
+      expect(draft.resolveReceipt(f.at(14), second, receipt), isTrue);
+      expect(draft.historicalReceipt, receipt);
+      expect(draft.phase, OfflineAttendancePhase.confirmedHistorically);
+      expect(draft.selectedCount, 0);
+      expect(draft.requestFreshProof(f.at(15)), isNull);
+      draft.revoke();
+      expect(draft.historicalReceipt, isNull);
+    },
+  );
+
+  test(
+    'changed foreground after dispatch ignores old callback and reproves exact identity',
+    () {
+      final f = _Fixture();
+      final draft = f.reviewed();
+      final send = f.dispatch(draft);
+      draft.interrupt();
+      final foreground = OfflineAttendanceHandle();
+      final verify = f.verify(draft, 8, foreground: foreground);
+      expect(draft.resolveReceipt(f.at(10), send, receipt), isFalse);
+      expect(
+        draft.resolveReceipt(f.at(10, foreground: foreground), verify, receipt),
+        isTrue,
+      );
+
+      final foreign = f.reviewed();
+      f.dispatch(foreign);
+      foreign.interrupt();
+      expect(
+        foreign.requestFreshProof(
+          f.at(8, scopeActor: OfflineAttendanceHandle()),
+        ),
+        isNull,
+      );
+      expect(foreign.phase, OfflineAttendancePhase.closed);
+    },
+  );
+
+  test(
+    'interrupted original foreground cannot reenter or emit any command',
+    () {
+      final f = _Fixture();
+      final draft = f.reviewed();
+      final send = f.dispatch(draft);
+      draft.interrupt();
+
+      expect(draft.requestFreshProof(f.at(8)), isNull);
+      expect(draft.phase, OfflineAttendancePhase.closed);
+      expect(draft.resolveReceipt(f.at(9), send, receipt), isFalse);
+      expect(
+        draft.requestFreshProof(f.at(9, foreground: OfflineAttendanceHandle())),
+        isNull,
+      );
+    },
+  );
+
+  test('A to B to A is rejected even after successful reentry in B', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    f.dispatch(draft);
+    draft.interrupt();
+    final epochB = OfflineAttendanceHandle();
+    final verifyB = f.verify(draft, 8, foreground: epochB);
+    expect(verifyB, isA<OfflineAttendanceVerifyCommand>());
+
+    draft.interrupt();
+    expect(draft.requestFreshProof(f.at(10)), isNull);
+    expect(draft.phase, OfflineAttendancePhase.closed);
+    expect(
+      draft.resolveReceipt(f.at(11, foreground: epochB), verifyB, receipt),
+      isFalse,
+    );
+  });
+
+  test(
+    'stale proof, failure and receipt cannot consume a current exact attempt',
+    () {
+      final f = _Fixture();
+      final draft = f.reviewed();
+      final send = f.dispatch(draft);
+      expect(send, isA<OfflineAttendanceSendCommand>());
+      draft.interrupt();
+
+      final epochB = OfflineAttendanceHandle();
+      final proofB = draft.requestFreshProof(f.at(8, foreground: epochB))!;
+      draft.interrupt();
+      final epochC = OfflineAttendanceHandle();
+      final current = f.at(10, foreground: epochC);
+      final proofC = draft.requestFreshProof(current)!;
+
+      // Even a replay with deliberately invalid times or old context must be
+      // rejected on correlation first, not interpreted as a current handoff.
+      expect(
+        draft.acceptVerifyProof(
+          f.at(8, foreground: epochB),
+          proofB,
+          observedAt: f.at(8).tick,
+          authorized: false,
+        ),
+        isNull,
+      );
+      draft.resolveWriteFailure(
+        f.at(4),
+        send,
+        OfflineAttendanceWriteResult.denied,
+      );
+      expect(draft.resolveReceipt(f.at(4), send, receipt), isFalse);
+      expect(draft.phase, OfflineAttendancePhase.verifyOnly);
+      final verify = draft.acceptVerifyProof(
+        current,
+        proofC,
+        observedAt: current.tick,
+        authorized: true,
+      )!;
+      expect(verify.scope, send.scope);
+      expect(verify.operationId, send.operationId);
+      expect(verify.marks, same(send.marks));
+      expect(
+        draft.resolveReceipt(f.at(11, foreground: epochC), verify, receipt),
+        isTrue,
+      );
+    },
+  );
+
+  test('retirement history stays bounded and closes instead of evicting', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    f.dispatch(draft);
+    for (var i = 0; i < 8; i++) {
+      draft.interrupt();
+      draft.interrupt(); // A duplicate lifecycle signal retires no extra epoch.
+      expect(draft.phase, OfflineAttendancePhase.verifyOnly);
+      f.verify(draft, 8 + 2 * i, foreground: OfflineAttendanceHandle());
+    }
+    draft.interrupt();
+    expect(draft.phase, OfflineAttendancePhase.closed);
+    expect(
+      draft.requestFreshProof(f.at(25, foreground: OfflineAttendanceHandle())),
+      isNull,
+    );
+  });
+
+  test(
+    'definitive conflict/denial is terminal; verification denial closes',
+    () {
+      final f = _Fixture();
+      for (final failure in [
+        OfflineAttendanceWriteResult.conflict,
+        OfflineAttendanceWriteResult.denied,
+      ]) {
+        final draft = f.reviewed();
+        final send = f.dispatch(draft);
+        draft.resolveWriteFailure(f.at(7), send, failure);
+        expect(draft.phase, OfflineAttendancePhase.closed);
+        expect(draft.requestFreshProof(f.at(8)), isNull);
+      }
+      final draft = f.reviewed();
+      final send = f.dispatch(draft);
+      draft.resolveWriteFailure(
+        f.at(7),
+        send,
+        OfflineAttendanceWriteResult.uncertain,
+      );
+      final verify = f.verify(draft, 8);
+      draft.resolveVerifyFailure(
+        f.at(10),
+        verify,
+        OfflineAttendanceReceiptFailure.denied,
+      );
+      expect(draft.phase, OfflineAttendancePhase.closed);
+    },
+  );
+
+  test(
+    'malformed or stale receipts do not affect official marks or allow sends',
+    () {
+      final f = _Fixture();
+      for (final candidate in [
+        (f.at(7), (operationId: _differentOperation, appliedCount: 1)),
+        (f.at(7), (operationId: _operation, appliedCount: 2)),
+        (f.at(36), receipt),
+      ]) {
+        final draft = f.reviewed();
+        final send = f.dispatch(draft);
+        expect(draft.resolveReceipt(candidate.$1, send, candidate.$2), isFalse);
+        expect(draft.phase, OfflineAttendancePhase.verifyOnly);
+        expect(draft.historicalReceipt, isNull);
+      }
+      final draft = f.reviewed();
+      final send = f.dispatch(draft);
+      expect(draft.resolveReceipt(f.at(7), send, receipt), isTrue);
+      expect(draft.historicalReceipt, receipt);
+    },
+  );
+}
