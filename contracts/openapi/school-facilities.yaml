@@ -1,0 +1,748 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private facilities and staff reservations
+  version: 0.1.0
+  description: 'Default-off facilities module, separate from hostel and academic sections. Five exact independently delegated
+    grants: facilities.catalog.read/manage and facilities.reservations.read/book/manage. No student or staff identities
+    in responses, recurrence, approvals, attachments, payments, or outbound communications.'
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/facilities/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readFacilityCapabilities
+      summary: Read distinct private flags plus the current school-local day and timezone
+      responses:
+        '200':
+          description: Exact earlier receipt (replay) or result.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capabilities'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /api/v1/schools/{school}/facilities/categories:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readFacilityCategories
+      summary: Catalogue readers list exact school categories
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Exact earlier receipt (replay) or result.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CategoryList'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+    post:
+      operationId: createFacilityCategory
+      summary: Catalogue manager creates an enabled, canonical immutable code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCategory'
+      responses:
+        '201':
+          description: Created.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/facilities/categories/{category}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    put:
+      operationId: editFacilityCategory
+      summary: Catalogue manager edits label and future registration eligibility only
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EditCategory'
+      responses:
+        '200':
+          description: Exact earlier receipt (replay) or result.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/facilities/categories/{category}/items:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    get:
+      operationId: readExactCategoryFacilities
+      summary: Catalogue reader lists one exact category regardless of registration status
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Exact earlier receipt (replay) or result.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FacilityList'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+    post:
+      operationId: registerPhysicalFacility
+      summary: Catalogue manager registers a physical room AVAILABLE with immutable code/category
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateFacility'
+      responses:
+        '201':
+          description: Created.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    - $ref: '#/components/parameters/facility'
+    get:
+      operationId: readExactPhysicalFacility
+      summary: Catalogue reader gets one exact facility
+      responses:
+        '200':
+          description: Exact earlier receipt (replay) or result.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Facility'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/details:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    - $ref: '#/components/parameters/facility'
+    put:
+      operationId: editPhysicalFacility
+      summary: Catalogue manager edits active catalogue details, not the immutable code/category
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EditFacility'
+      responses:
+        '200':
+          description: Exact earlier receipt (replay) or result.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/state:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    - $ref: '#/components/parameters/facility'
+    put:
+      operationId: changePhysicalFacilityState
+      summary: Catalogue manager applies an exact reviewed state change
+      description: AVAILABLE may become UNAVAILABLE. UNAVAILABLE may become AVAILABLE or terminal RETIRED. Current or
+        upcoming BOOKED reservations prevent moving away from availability; no implicit cancellation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangeFacilityState'
+      responses:
+        '200':
+          description: Exact earlier receipt (replay) or result.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/reservations:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    - $ref: '#/components/parameters/facility'
+    get:
+      operationId: readPrivateFacilitySchedule
+      summary: Schedule readers list an exact facility, without owner identities
+      description: Date window uses current school timezone, inclusive at both date ends, contains at most 31 days, and
+        stays between school today minus 30 days and today plus 90 days. Rows with any overlap are sorted by UUID; response
+        timestamps retain each endpoint’s originally accepted offset and instant, formatted as ISO HH:mm:00 with Z or
+        ±HH:mm. The two offsets may differ across a daylight-saving transition; timezone is the booking-time IANA setting.
+        Cancelled rows remain in this bounded history.
+      parameters:
+      - $ref: '#/components/parameters/from'
+      - $ref: '#/components/parameters/to'
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Exact earlier receipt (replay) or result.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduleRowList'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+    post:
+      operationId: bookPrivatePhysicalFacility
+      summary: Booker creates one exact non-overlapping school facility reservation
+      description: School-valid explicit offsets, minute precision in HH:mm:00, 15 minutes to 8 hours of real duration,
+        start after actual current time on school today through +90, end the same local day or exactly next midnight.
+        The offset explicitly distinguishes repeated local hours. Half-open intervals allow adjacent bookings. Same exact
+        actor, facility, operation UUID, input instants and offsets returns the original create receipt even if now cancelled;
+        it does not renew the booking.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateReservation'
+      responses:
+        '201':
+          description: Created.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '200':
+          description: Exact earlier receipt (replay) or result.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/reservations/{reservation}/cancellation:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    - $ref: '#/components/parameters/facility'
+    - $ref: '#/components/parameters/reservation'
+    put:
+      operationId: cancelPrivateFacilityReservation
+      summary: Booker cancels own or scheduler cancels any exact future reservation
+      description: Cancellation does not change the interval and requires the current revision zero. No disclosure when
+        a booker selects someone else’s booking.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelReservation'
+      responses:
+        '200':
+          description: Exact earlier receipt (replay) or result.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    school:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    category:
+      name: category
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    facility:
+      name: facility
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    reservation:
+      name: reservation
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 30
+    after:
+      name: after
+      in: query
+      schema:
+        type: string
+        format: uuid
+      description: Exclusive last returned UUID, scoped to the same exact collection
+    from:
+      name: from
+      in: query
+      required: true
+      schema:
+        type: string
+        format: date
+      description: First included school-local date
+    to:
+      name: to
+      in: query
+      required: true
+      schema:
+        type: string
+        format: date
+      description: Last included school-local date
+  headers:
+    NoStore:
+      schema:
+        type: string
+        const: no-store
+  responses:
+    Error400:
+      description: Invalid or unsupported input, date window, timezone offset, or malformed identifier.
+    Error401:
+      description: Missing or invalid authentication.
+    Error403:
+      description: Facility module disabled or exact grant/active membership absent.
+    Error404:
+      description: Exact category, facility, or authorized reservation not found; also used for disabled registration
+        category.
+    Error409:
+      description: Duplicate canonical identifier, stale revision, time already passed, conflict, unsafe facility-state
+        change, or mismatched retry.
+  schemas:
+    Capabilities:
+      type: object
+      required:
+      - canReadCatalogue
+      - canManageCatalogue
+      - canReadReservations
+      - canBook
+      - canManageReservations
+      - schoolToday
+      - timezone
+      properties:
+        canReadCatalogue:
+          type: boolean
+        canManageCatalogue:
+          type: boolean
+        canReadReservations:
+          type: boolean
+        canBook:
+          type: boolean
+        canManageReservations:
+          type: boolean
+        schoolToday:
+          type: string
+          format: date
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+      additionalProperties: false
+    Category:
+      type: object
+      required:
+      - id
+      - code
+      - label
+      - enabled
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          pattern: ^[A-Z0-9][A-Z0-9_-]{0,31}$
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        enabled:
+          type: boolean
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+      additionalProperties: false
+    Facility:
+      type: object
+      required:
+      - id
+      - categoryId
+      - code
+      - label
+      - capacity
+      - state
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        categoryId:
+          type: string
+          format: uuid
+        code:
+          type: string
+          pattern: ^[A-Z0-9][A-Z0-9._-]{0,39}$
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 10000
+        state:
+          type: string
+          enum:
+          - AVAILABLE
+          - UNAVAILABLE
+          - RETIRED
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+      additionalProperties: false
+    ScheduleRow:
+      type: object
+      required:
+      - id
+      - startsAt
+      - endsAt
+      - timezone
+      - state
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        startsAt:
+          type: string
+          format: date-time
+          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00(?:Z|[+-][0-9]{2}:[0-9]{2})$
+        endsAt:
+          type: string
+          format: date-time
+          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00(?:Z|[+-][0-9]{2}:[0-9]{2})$
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+        state:
+          type: string
+          enum:
+          - BOOKED
+          - CANCELLED
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 1
+      additionalProperties: false
+    Receipt:
+      type: object
+      required:
+      - id
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+      additionalProperties: false
+    CreateCategory:
+      type: object
+      required:
+      - code
+      - label
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 32
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+      additionalProperties: false
+    EditCategory:
+      type: object
+      required:
+      - label
+      - enabled
+      - expectedRevision
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        enabled:
+          type: boolean
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+      additionalProperties: false
+    CreateFacility:
+      type: object
+      required:
+      - code
+      - label
+      - capacity
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 40
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 10000
+      additionalProperties: false
+    EditFacility:
+      type: object
+      required:
+      - label
+      - capacity
+      - expectedRevision
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 10000
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+      additionalProperties: false
+    ChangeFacilityState:
+      type: object
+      required:
+      - state
+      - expectedRevision
+      properties:
+        state:
+          type: string
+          enum:
+          - AVAILABLE
+          - UNAVAILABLE
+          - RETIRED
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+      additionalProperties: false
+    CreateReservation:
+      type: object
+      required:
+      - startsAt
+      - endsAt
+      - operationId
+      properties:
+        startsAt:
+          type: string
+          format: date-time
+          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00(?:Z|[+-][0-9]{2}:[0-9]{2})$
+        endsAt:
+          type: string
+          format: date-time
+          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00(?:Z|[+-][0-9]{2}:[0-9]{2})$
+        operationId:
+          type: string
+          format: uuid
+      additionalProperties: false
+    CancelReservation:
+      type: object
+      required:
+      - expectedRevision
+      properties:
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 0
+      additionalProperties: false
+    CategoryList:
+      type: array
+      maxItems: 100
+      items:
+        $ref: '#/components/schemas/Category'
+    FacilityList:
+      type: array
+      maxItems: 100
+      items:
+        $ref: '#/components/schemas/Facility'
+    ScheduleRowList:
+      type: array
+      maxItems: 100
+      items:
+        $ref: '#/components/schemas/ScheduleRow'
