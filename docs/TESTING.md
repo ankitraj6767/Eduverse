@@ -78,3 +78,21 @@ the never-submitted old review did not create a grant, the fresh grant
 ended revoked, and unrelated records stayed unchanged. This disposable
 native run does not verify Docker Compose, physical devices or production
 deployment.
+
+## Scenario F: signed internal recorded-payment continuity
+
+The [signed test](../apps/web/qa-recorded-payment-continuity-live/exact-issued-ledger.test.mjs)
+passed 1/1 without skips. It used five verified synthetic Keycloak
+accounts (issuer, recorder, reverser, family and peer) on fresh native
+PostgreSQL 17.12 after 92 migrations. API archive SHA-256:
+`3e501578527c240ddeb53d5807d438afa2e1a13567cdd0d1ffb32ef9614078ea`.
+
+The case proves real invoice issuance, authorized replay and conflict,
+one accepted entry from two concurrent attempts against the same
+balance, append-only reversal, and exact linked-family, peer and foreign
+scope. The [owner SQL audit](../infra/postgres/live-recorded-payment-continuity.sql)
+returned `verified` for all seven expected events and unchanged controls.
+
+This is internal recording evidence only. It does not verify full
+Scenario F, any gateway or callback, movement of money, settlement,
+accounting, refunds, reconciliation, or production behavior.
