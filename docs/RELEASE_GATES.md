@@ -688,3 +688,24 @@ The fixture uses a disposable school calendar and historical-entry case;
 it does not establish real effective enrollment dates. Learner homework,
 examinations, reports, document verification, provider payment and
 notification are not part of this continuous check.
+
+## Verified student account and retained source-class homework
+
+V103 reran the unchanged V101 and V102 checks and owner audits before
+adding a separate sixth disposable verified learner identity to the same
+case and student record. The school issued a private one-time
+student-account invitation, and only its exact intended learner could
+redeem it. A teacher assigned to the original class published one
+assignment, and only the linked learner could save that learner's answer.
+A guardian and a valid verified peer outside the class could not submit.
+
+The exact case, original enrollment and guardian link, source
+attendance, successor promotion and issued invoice stayed unchanged.
+The migration owner verified exactly six new intended actions, for 22
+total across the three checked phases, and no payment, custody or
+outbound changes. See the [signed test](../apps/web/qa-admission-homework-continuity-live/retained-source.test.mjs)
+and [owner audit](../infra/postgres/live-admission-homework-continuity.sql).
+This uses the retained source placement and an open school-local due
+date after promotion. It does not establish active enrollment in the
+old class or prove the full chronological Scenario B, exam/report
+workflow, document review or provider integrations.
