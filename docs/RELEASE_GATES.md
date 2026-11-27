@@ -666,3 +666,25 @@ and [fixture and audit](../infra/postgres/live-admission-invoice-bridge.sql).
 This covers the admissions-to-issued-invoice portion of Scenario B.
 It does not prove document verification, guardian checkout or settlement,
 report notification delivery, or a continuous journey into later academics.
+
+## Signed admission, attendance and promotion continuity
+
+V102 ran the unchanged V101 bridge and its owner audit first, then used
+the same case, newly enrolled learner, guardian, and issued invoice in
+the same isolated database. An exactly assigned teacher recorded one
+synthetic historical school-day mark. Only the linked guardian could
+read it. An authorized registrar promoted the learner to the exact
+successor class once; replay returned the stored result and an alternate
+target was rejected. Both original and new placements were visible to
+authorized staff. The original attendance and private invoice remained
+readable with identical contents.
+
+On fresh PostgreSQL 17.12, the owner audit independently verified the
+13 prior actions and exactly three added actions, preserved the original
+case, guardian, placements and invoice/fee lines, and found no control
+record, payment or custody changes. See the [signed continuation](../apps/web/qa-admission-invoice-continuity-live/historical.test.mjs)
+and [owner audit](../infra/postgres/live-admission-invoice-continuity.sql).
+The fixture uses a disposable school calendar and historical-entry case;
+it does not establish real effective enrollment dates. Learner homework,
+examinations, reports, document verification, provider payment and
+notification are not part of this continuous check.
