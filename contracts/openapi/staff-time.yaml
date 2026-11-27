@@ -1,0 +1,127 @@
+openapi: 3.0.3
+info:
+  title: Eduverse private own staff time
+  version: 1.0.0
+  description: >-
+    Opt-in online own check-in/check-out for the active school and account carrying staff_time.self.
+    Records only explicit single school-local-day in/out actions using server time. No device or
+    location monitoring, overnight/multiple shifts, payroll calculation, leave, supervisor view,
+    absence inference, reminders, or automatic transitions.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/my-staff-time/capabilities:
+    parameters: [{$ref: '#/components/parameters/School'}]
+    get:
+      operationId: readOwnStaffTimeCapability
+      responses:
+        '200':
+          description: Exact current account can use own time; date/zone are server authoritative, no entries.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [enabled, schoolToday, timezone]
+                properties:
+                  enabled: {type: boolean, enum: [true]}
+                  schoolToday: {type: string, format: date}
+                  timezone: {type: string, description: Current school IANA zone}
+        '403': {$ref: '#/components/responses/Denied'}
+  /api/v1/schools/{school}/my-staff-time/days/{day}:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Day'}]
+    get:
+      operationId: readExactOwnStaffTimeDay
+      description: Exact own entry for today or one of the last 30 school-local dates; no operator lookup or roster.
+      responses:
+        '200':
+          description: Immutable time entry with checkout only if recorded on the same school-local day.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, day, timezone, state, checkedInAt, checkedOutAt]
+                properties:
+                  id: {type: string, format: uuid}
+                  day: {type: string, format: date}
+                  timezone: {type: string, description: Original school IANA zone at successful check-in}
+                  state: {type: string, enum: [OPEN, CLOSED]}
+                  checkedInAt: {type: string, format: date-time}
+                  checkedOutAt: {type: string, format: date-time, nullable: true}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {description: No exact own entry, future day, or outside the self-service window.}
+  /api/v1/schools/{school}/my-staff-time/days/{day}/check-in:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Day'}]
+    put:
+      operationId: recordOwnSchoolDayCheckIn
+      description: >-
+        Explicit check-in for current school-local day only, with server-sampled time after locks.
+        One check-in per account/day. Same actor, school, current day, action and operation ID returns
+        the original immutable receipt. Changed action/day or a different attempt on the same day conflicts.
+        After rollover use exact own historical GET instead of writing or replaying a prior day.
+      requestBody: {$ref: '#/components/requestBodies/Operation'}
+      responses:
+        '201': {$ref: '#/components/responses/NewPunch'}
+        '200': {$ref: '#/components/responses/ExactReplay'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/schools/{school}/my-staff-time/days/{day}/check-out:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Day'}]
+    put:
+      operationId: recordOwnSchoolDayCheckOut
+      description: >-
+        Explicit checkout only after same-day check-in in the exact captured IANA timezone. Wall
+        clock inversion, timezone changes, rollover, or already recorded checkout fail closed.
+        An open prior day stays open for historical review; no time is fabricated.
+      requestBody: {$ref: '#/components/requestBodies/Operation'}
+      responses:
+        '201': {$ref: '#/components/responses/NewPunch'}
+        '200': {$ref: '#/components/responses/ExactReplay'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '409': {$ref: '#/components/responses/Conflict'}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    School: {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    Day: {in: path, name: day, required: true, schema: {type: string, format: date}}
+  headers:
+    NoStore: {schema: {type: string, enum: [no-store]}}
+  requestBodies:
+    Operation:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [operationId]
+            properties:
+              operationId: {type: string, format: uuid}
+  responses:
+    Denied: {description: Active exact school, opt-in and current staff_time.self grant required.}
+    Conflict: {description: Wrong or changed day/timezone, clock inversion, incorrect transition, or operation mismatch. No write.}
+    Invalid: {description: Strict operation UUID and exact day only; client timestamp, device/location, names and notes are not accepted.}
+    NewPunch:
+      description: Appended one explicit punch and its authorized internal audit atomically.
+      headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/Receipt'}}}
+    ExactReplay:
+      description: Original exact accepted punch; no new write or audit.
+      headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/Receipt'}}}
+  schemas:
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [id, operationId, day, action, occurredAt]
+      properties:
+        id: {type: string, format: uuid, description: Opaque ID of this own exact day}
+        operationId: {type: string, format: uuid}
+        day: {type: string, format: date}
+        action: {type: string, enum: [CHECK_IN, CHECK_OUT]}
+        occurredAt: {type: string, format: date-time, description: Server-captured instant}
