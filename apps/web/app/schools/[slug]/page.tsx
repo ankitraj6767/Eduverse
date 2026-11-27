@@ -7,7 +7,7 @@ import { ApiError, schoolBrand } from '../../../lib/api';
 import { publishedForms } from '../../../lib/applicant-api';
 import { publishedHomepage } from '../../../lib/school-homepage-api';
 import { SchoolAdmissionLinks, SchoolHomepageBlocks } from '../school-homepage-blocks';
-import { readableAccent, slugSchema } from '../../../lib/contracts';
+import { publicSchoolReadableAccent, slugSchema } from '../../../lib/contracts';
 import { EduverseMark, OrbitArtwork } from '../../mark';
 
 export const dynamic = 'force-dynamic';
@@ -38,7 +38,7 @@ export default async function SchoolPage({ params }: Props) {
     }),
   ]);
   const hasAdmissionsBlock = homepage?.some((block) => block.kind === 'ADMISSIONS');
-  const brand = readableAccent(school.brandColor);
+  const brand = publicSchoolReadableAccent(school.brandColor);
   const initials = school.displayName.split(/\s+/u).slice(0, 2).map((word) => [...word][0]).join('').toLocaleUpperCase();
   return <div className="page-shell" style={{ '--brand': brand, '--school-color': school.brandColor } as CSSProperties}>
     <header className="masthead">

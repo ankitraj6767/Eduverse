@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { schoolMemberSchema, schoolMemberSubject } from '../lib/member-contracts.ts';
 import { attendanceDateSchema, attendanceInputSchema, attendanceRosterRowSchema, canAccessAttendance } from '../lib/attendance-contracts.ts';
-import { newAcademicYearSchema, newAcademicClassSchema, roleAssignmentSchema, brandConfigurationSchema, brandSchema, readableAccent, reviseBrandSchema, slugSchema } from '../lib/contracts.ts';
+import { newAcademicYearSchema, newAcademicClassSchema, roleAssignmentSchema, brandConfigurationSchema, brandSchema, publicSchoolReadableAccent, readableAccent, reviseBrandSchema, slugSchema } from '../lib/contracts.ts';
 import { seal, sessionKey, sessionSchema, unseal } from '../lib/session-crypto.ts';
 
 test('public tenant slug and brand exclude injection, PII, and arbitrary CSS', () => {
@@ -17,6 +18,31 @@ test('readable accent preserves a dark brand and rejects low contrast or invalid
   assert.equal(readableAccent('#ffff00'), '#385347');
   assert.equal(readableAccent('#zzzzzz'), '#385347');
 });
+test('public school accent clears 4.5:1 on the rendered CSS canvas, opaque caption, and white labels', () => {
+  const css = readFileSync(new URL('../app/styles.css', import.meta.url), 'utf8');
+  const canvas = css.match(/:root\{[^}]*\bbackground:(#[0-9a-f]{6})/i)?.[1];
+  const paper = css.match(/:root\{[^}]*--paper:(#[0-9a-f]{6})/i)?.[1];
+  assert.ok(canvas && paper);
+  assert.match(css, /\.school-art \.art-label\{[^}]*\bbackground:var\(--paper\)/);
+  const lum = (hex: string) => [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map(x => x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4))
+    .reduce((total, x, i) => total + x * [0.2126, 0.7152, 0.0722][i], 0);
+  const ratio = (a: string, b: string) => (Math.max(lum(a), lum(b)) + .05) / (Math.min(lum(a), lum(b)) + .05);
+
+  const nearWhiteBoundary = '#767676';
+  assert.equal(readableAccent(nearWhiteBoundary), nearWhiteBoundary);
+  assert.ok(ratio(nearWhiteBoundary, '#ffffff') >= 4.5);
+  assert.ok(ratio(nearWhiteBoundary, canvas) < 4.5);
+  for (const color of [nearWhiteBoundary, '#ffff00', '#gggggg'])
+    assert.equal(publicSchoolReadableAccent(color), '#385347');
+  for (const color of ['#122024', '#9f2033', '#717171'])
+    assert.equal(publicSchoolReadableAccent(color), color);
+  const renderedSurfaces: readonly string[] = [canvas, paper, '#ffffff'];
+  for (const original of [nearWhiteBoundary, '#ffff00', '#gggggg', '#122024', '#9f2033', '#717171'])
+    for (const background of renderedSurfaces)
+      assert.ok(ratio(publicSchoolReadableAccent(original), background) >= 4.5);
+});
+
 test('encrypted session is purpose-bound, tamper-resistant and expiry-bound', async () => {
   const key = sessionKey(Buffer.alloc(32, 71).toString('base64url'));
   assert.throws(() => sessionKey('weak'));

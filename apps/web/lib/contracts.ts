@@ -37,12 +37,26 @@ export const createStudentSchema = z.object({
   displayName: z.string().trim().min(1).max(160),
 });
 
-export function readableAccent(color: string): string {
-  if (!/^#[0-9A-Fa-f]{6}$/.test(color)) return '#385347';
+const fallbackAccent = '#385347';
+function relativeLuminance(color: string): number {
   const rgb = color.slice(1).match(/../g)!.map((hex) => parseInt(hex, 16) / 255);
   const linear = rgb.map((c) => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4);
-  const luminance = linear[0] * .2126 + linear[1] * .7152 + linear[2] * .0722;
-  return (1.05 / (luminance + .05)) >= 4.5 ? color : '#385347';
+  return linear[0] * .2126 + linear[1] * .7152 + linear[2] * .0722;
+}
+
+export function readableAccent(color: string): string {
+  if (!/^#[0-9A-Fa-f]{6}$/.test(color)) return fallbackAccent;
+  return (1.05 / (relativeLuminance(color) + .05)) >= 4.5 ? color : fallbackAccent;
+}
+
+// Public school accent is foreground on the page canvas and opaque art
+// caption, and background under white button/monogram lettering.
+const publicSchoolSurfaces = ['#f8f7f2', '#fffef9', '#ffffff'].map(relativeLuminance);
+export function publicSchoolReadableAccent(color: string): string {
+  if (!/^#[0-9A-Fa-f]{6}$/.test(color)) return fallbackAccent;
+  const accent = relativeLuminance(color);
+  return publicSchoolSurfaces.every((surface) => (surface + .05) / (accent + .05) >= 4.5)
+    ? color : fallbackAccent;
 }
 
 export const ROLE_MANAGE_PERMISSION = 'schools.roles.manage';
