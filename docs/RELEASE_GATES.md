@@ -204,3 +204,14 @@ exact workflow events, and no audit row associated with a respondent.
 See [the synthetic survey fixture](../infra/postgres/live-staff-surveys.sql)
 for the local command. This verifies confidential, not anonymous, handling
 only on the local synthetic stack.
+
+## Private positive recognition release
+
+The V71 signed recognition check passed in 673 ms on fresh PostgreSQL 17.12
+with five genuine synthetic Keycloak actors and all 71 migrations. It required
+three distinct authorized actors, allowed only exact scoped learner or
+eligible guardian reads, and denied late-link, revoked, withdrawn, foreign
+and public requests. The fixture confirmed one withdrawn honour and exactly
+four authorized workflow audit events with no student target or title.
+[The synthetic recognition fixture](../infra/postgres/live-recognition.sql)
+documents the local command. No real student records or artifacts were used.

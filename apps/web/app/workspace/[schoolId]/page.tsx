@@ -12,6 +12,7 @@ import { getStockCapability } from '../../../lib/stock-register-api';
 import { getAssetCapabilities } from '../../../lib/asset-register-api';
 import { getFacilityCapabilities } from '../../../lib/facility-api';
 import { hasFacilities } from '../../../lib/facility-contracts';
+import { getMemberRecognitionCaps } from '../../../lib/member-recognition-api';
 import { memberTransportEnabled } from '../../../lib/member-transport-api';
 import { memberAnnouncementsEnabled } from '../../../lib/member-announcement-api';
 import { memberLearningEnabled } from '../../../lib/member-learning-api';
@@ -56,6 +57,8 @@ import { getEventCapacityCapability } from '../../../lib/event-capacity-api';
 import { EVENT_CAPACITY_GRANTS, eventCapacityGrants } from '../../../lib/event-capacity-contracts';
 import { getStaffSurveyCapabilities } from '../../../lib/staff-survey-capability-api';
 import { STAFF_SURVEY_GRANTS, staffSurveyGrants } from '../../../lib/staff-survey-capability-contracts';
+import { getStaffRecognitionCapability } from '../../../lib/staff-recognition-api';
+import { RECOGNITION_GRANTS, recognitionGrants } from '../../../lib/staff-recognition-contracts';
 import { CALENDAR_MANAGE, CALENDAR_READ } from '../../../lib/calendar-event-contracts';
 import { REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT } from '../../../lib/report-template-contracts';
 import { REPORT_CARD_DRAFT } from '../../../lib/report-card-draft-contracts';
@@ -105,6 +108,7 @@ export default async function Directory({ params, searchParams }: {
   const hasFacilityWorkspace = await getFacilityCapabilities(token, school.id).then(hasFacilities).catch(() => false);
   const maintenanceCaps = await staffFacilityMaintenanceCapability(token, school.id).catch(() => undefined);
   const canReportFacilityMaintenance = maintenanceCaps?.canReport === true;
+  const hasOwnRecognition = hasOwnStudent && await getMemberRecognitionCaps(token, school.id).then(({canReadSelf}) => canReadSelf).catch(() => false);
   const hasMemberLearning = (hasChildren || hasOwnStudent) && await memberLearningEnabled(token, school.id).catch(() => false);
   const hasExamCalendar = (hasChildren || hasOwnStudent) && await personalExamsAvailable(token, school.id);
   const hasStaffLearning = [LEARNING_READ, LEARNING_MANAGE].some((grant) => school.permissions.includes(grant)) &&
@@ -150,6 +154,9 @@ export default async function Directory({ params, searchParams }: {
       Object.values(eventCapacityGrants(school.permissions, caps)).some(Boolean)).catch(() => false);
   const staffSurveyAccess = STAFF_SURVEY_GRANTS.some((grant) => school.permissions.includes(grant)) ?
     await getStaffSurveyCapabilities(token, school.id).then((caps) => staffSurveyGrants(school.permissions, caps)).catch(() => undefined) : undefined;
+  const hasStaffRecognition = RECOGNITION_GRANTS.some((grant) => school.permissions.includes(grant)) &&
+    await getStaffRecognitionCapability(token, school.id).then((caps) =>
+      Object.values(recognitionGrants(school.permissions, caps)).some(Boolean)).catch(() => false);
   const hasCalendarEvents = [CALENDAR_READ, CALENDAR_MANAGE].some((key) => school.permissions.includes(key));
   const hasReportTemplates = [REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT].some((key) => school.permissions.includes(key));
   const hasReportDrafts = school.permissions.includes(REPORT_CARD_DRAFT);
@@ -178,6 +185,7 @@ export default async function Directory({ params, searchParams }: {
         {hasAssetRegister && <a className="button secondary" href={base + '/inventory-assets'}>Physical asset register <span aria-hidden="true">→</span></a>}
         {hasFacilityWorkspace && <a className="button secondary" href={base + '/facilities'}>School facilities <span aria-hidden="true">→</span></a>}
         {canReportFacilityMaintenance && <a className="button secondary" href={base + '/my-facility-maintenance'}>My facility maintenance <span aria-hidden="true">→</span></a>}
+        {hasOwnRecognition && <a className="button secondary" href={base + '/my-recognition'}>Positive recognition <span aria-hidden="true">→</span></a>}
         {hasMemberLearning && <a className="button secondary" href={base + '/my-learning'}>School learning <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-attendance'}>My attendance <span aria-hidden="true">→</span></a>}
         {(hasChildren || hasOwnStudent) && <a className="button secondary" href={base + '/my-report-cards'}>My report cards <span aria-hidden="true">→</span></a>}
@@ -196,6 +204,7 @@ export default async function Directory({ params, searchParams }: {
           <a className="button secondary" href={base + '/staff-surveys'}>Survey administration <span aria-hidden="true">→</span></a>}
         {staffSurveyAccess?.canRespond &&
           <a className="button secondary" href={base + '/my-staff-surveys'}>My staff surveys <span aria-hidden="true">→</span></a>}
+        {hasStaffRecognition && <a className="button secondary" href={base + '/staff-recognition'}>Staff student recognition <span aria-hidden="true">→</span></a>}
         {hasCalendarEvents && <Link className="button secondary" href={base + '/calendar-events'} prefetch={false}>School calendar events <span aria-hidden="true">→</span></Link>}
         {hasTransportTrips && <a className="button secondary" href={base + '/transport-trips'}>Transport trips <span aria-hidden="true">→</span></a>}
         {hasHostelInventory && <a className="button secondary" href={base + '/hostel-inventory'}>Hostel inventory <span aria-hidden="true">→</span></a>}

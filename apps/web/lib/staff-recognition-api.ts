@@ -1,0 +1,46 @@
+import 'server-only';
+import {z} from 'zod';
+import {response} from './api';
+import {RECOGNITION_PAGE,recognitionActionFlags,recognitionDraftContext,recognitionDraftInput,recognitionId,recognitionReceipt,recognitionScope,
+  recognitionStateInput,staffRecognitionCapability,staffRecognitionRow,type RecognitionDraft,type RecognitionScope,type RecognitionUpdate}
+  from './staff-recognition-contracts';
+
+const schoolApi=(school:string)=>'/api/v1/schools/'+recognitionId.parse(school);
+function exact(raw:RecognitionScope,record?:string){
+  const {schoolId,studentId}=recognitionScope.parse(raw);
+  return schoolApi(schoolId)+'/students/'+studentId+'/recognition'+(record?'/'+recognitionId.parse(record):'');
+}
+export async function getStaffRecognitionCapability(token:string,school:string){
+  return staffRecognitionCapability.parse(await(await response(schoolApi(school)+'/recognition/capabilities',token)).json());
+}
+export async function readRecognitionDraftContext(token:string,scope:RecognitionScope){
+  return recognitionDraftContext.parse(await(await response(exact(scope)+'/draft-context',token)).json());
+}
+export async function readRecognitionActions(token:string,scope:RecognitionScope,record:string){
+  return recognitionActionFlags.parse(await(await response(exact(scope,record)+'/actions',token)).json());
+}
+export async function readRecognitionList(token:string,scope:RecognitionScope,after?:string){
+  const query=new URLSearchParams({limit:String(RECOGNITION_PAGE+1),...(after?{after:recognitionId.parse(after)}:{})});
+  const rows=z.array(staffRecognitionRow).max(RECOGNITION_PAGE+1).parse(await(await response(exact(scope)+'?'+query,token)).json());
+  if(rows.some((row,i)=>row.id<=(i?rows[i-1].id:after??'')))throw Error('Unexpected recognition list order');
+  return rows;
+}
+export async function readExactRecognition(token:string,scope:RecognitionScope,record:string){
+  const row=staffRecognitionRow.parse(await(await response(exact(scope,record),token)).json());
+  if(row.id!==record)throw Error('Unexpected recognition record');
+  return row;
+}
+export async function draftRecognition(token:string,scope:RecognitionScope,draft:RecognitionDraft){
+  const res=await response(exact(scope),token,recognitionDraftInput.parse(draft),'POST');
+  const receipt=recognitionReceipt.parse(await res.json());
+  if(res.status!==201||receipt.state!=='DRAFT'||receipt.revision!==0)throw Error('Recognition draft was not confirmed');
+  return receipt;
+}
+export async function advanceRecognition(token:string,scope:RecognitionScope,record:string,raw:RecognitionUpdate){
+  const body=recognitionStateInput.parse(raw);
+  const res=await response(exact(scope,record)+'/state',token,body,'PUT');
+  const receipt=recognitionReceipt.parse(await res.json());
+  if(res.status!==200||receipt.id!==record||receipt.state!==body.state||receipt.revision!==body.expectedRevision+1)
+    throw Error('Recognition change was not confirmed');
+  return receipt;
+}

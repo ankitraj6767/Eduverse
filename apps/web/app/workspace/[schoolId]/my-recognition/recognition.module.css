@@ -1,0 +1,2 @@
+.recognition { overflow-wrap:anywhere; }
+.actions { display:flex; flex-wrap:wrap; gap:.6rem; align-items:center; }

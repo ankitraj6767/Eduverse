@@ -8,6 +8,9 @@ import { key } from '../../../../lib/auth';
 import { getMemberLibraryReservationCapability } from '../../../../lib/member-library-reservation-api';
 import { libraryReservationUrl } from '../../../../lib/member-library-reservation-contracts';
 import { sealLibraryReservation } from '../../../../lib/member-library-reservation-ticket';
+import { getMemberRecognitionCaps } from '../../../../lib/member-recognition-api';
+import { memberRecognitionUrl } from '../../../../lib/member-recognition-contracts';
+import { sealMemberRecognition } from '../../../../lib/member-recognition-ticket';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import { EduverseMark } from '../../../mark';
@@ -37,6 +40,10 @@ export default async function ChildrenPage({ params, searchParams }: {
   const childReservations = reservationCapability?.canReadLinkedChildren ? await Promise.all(children.slice(0, CHILD_PAGE_SIZE).map(async ({ studentId }) =>
     libraryReservationUrl(school.id, await sealLibraryReservation(key(), token, school.id,
       { kind: 'child', child: studentId, childAfter: after })))) : [];
+  const recognitionCaps = children.length ? await getMemberRecognitionCaps(token, school.id).catch(() => null) : null;
+  const childRecognition = recognitionCaps?.canReadLinkedChildren ? await Promise.all(children.slice(0, CHILD_PAGE_SIZE).map(async ({studentId}) =>
+    memberRecognitionUrl(school.id, await sealMemberRecognition(key(), token, school.id,
+      {kind:'list', owner:{kind:'child',child:studentId,childAfter:after}})))) : [];
   const base = '/workspace/' + school.id + '/my-children';
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
@@ -49,6 +56,7 @@ export default async function ChildrenPage({ params, searchParams }: {
         <h2 id="children-heading">Linked students</h2>
         {children.length ? <ul className="academic-list">{children.slice(0, CHILD_PAGE_SIZE).map((child,index) =>
           <li key={child.studentId}><strong>{child.displayName}</strong>
+            {childRecognition[index] && <a className="button secondary" href={childRecognition[index]}>View positive recognition</a>}
             {childReservations[index] && <a className="button secondary" href={childReservations[index]}>View library reservations</a>}
           </li>)}</ul> :
           <p className="hint">{after ? 'No additional students are linked on this page.' : 'No students are linked to your account in this school.'}</p>}
