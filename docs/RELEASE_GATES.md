@@ -729,3 +729,36 @@ This is retrospective synthetic continuity after the recorded promotion.
 It does not prove source-class active enrollment, normal chronological
 completion of Scenario B, PDF delivery, provider checkout or document
 verification. No notification was sent.
+
+## Exact private report availability
+
+The optional availability API is off by default. At the first eligible
+release of a newly created immutable report revision it can capture only
+the exact active learner and guardians visible in one database snapshot.
+A late link is not retroactively added. If more than sixteen verified
+guardians are active, the report still releases but no notice is captured
+for anyone. Pre-installation revisions, including drafts, do not signal.
+
+Own and already selected linked-child reads return only year, term, and
+version for at most twenty current signals. Each requires the same
+current membership and exact unrevoked link, current released pointer,
+same settings revision and still-deliverable report sources. Saving the
+feature setting creates a new revision and hides earlier notices, even
+if saved as enabled again. Unpublishing or revoking access hides the
+signal. Releasing the same version cannot restore it.
+
+The isolated suite exercised first-release races, an old-timestamp link
+still uncommitted during release, the scheduler, recipient overflow,
+exact scope, off/on, legacy and source withdrawal. It also reran the
+existing report-card source checks and native PDF regression. No data
+from the report is returned by the availability endpoint, and it
+does not send notifications, alter existing family or PDF access, or
+track reads.
+
+The canonical V106 API suite passed 182 tests with no failures or skips
+after 90 PostgreSQL 17.12 migrations. The independent signed test used
+six verified synthetic Keycloak identities and two fresh report versions.
+The owner confirmed two first-release records, five exact audience
+bindings and fifteen expected workflow actions, with an unchanged
+archived report and no outbound changes. See the [signed test](../apps/web/qa-report-card-availability-live/exact-linked-release.test.mjs)
+and [owner audit](../infra/postgres/live-report-card-availability.sql).

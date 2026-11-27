@@ -116,12 +116,25 @@ class ReportCardReleaseService {
         where card.school_id=:school and card.year_id=:year and card.term_id=:term and card.student_id=:student
             and review.released_version=:version
         """;
+    static final String FAMILY_LIST_DELIVERY="""
+                and (:attendance or not jsonb_path_exists(revision.snapshot,'$.sections[*] ? (@.kind == "ATTENDANCE_SUMMARY")'))
+                and (:exams or not jsonb_path_exists(revision.snapshot,'$.sections[*] ? (@.kind == "EXAM_RESULTS")'))
+                and not exists (
+                    select 1 from jsonb_to_recordset(revision.snapshot->'exams') as selected("examId" uuid,"markVersion" bigint)
+                    where not exists (
+                        select 1 from exam_mark_delivery delivery
+                        join exam_session e on e.school_id=delivery.school_id and e.id=delivery.exam_id and e.state='PUBLISHED'
+                        where delivery.school_id=card.school_id and delivery.student_id=card.student_id
+                            and delivery.exam_id=selected."examId" and delivery.mark_version=selected."markVersion"
+                            and delivery.withdrawn_at is null))
+            """;
     private final JdbcClient db;
     private final SchoolService schools;
     private final ReportCardDraftService drafts;
+    private final ReportCardAvailabilityService availability;
 
-    ReportCardReleaseService(JdbcClient db,SchoolService schools,ReportCardDraftService drafts) {
-        this.db=db; this.schools=schools; this.drafts=drafts;
+    ReportCardReleaseService(JdbcClient db,SchoolService schools,ReportCardDraftService drafts,ReportCardAvailabilityService availability) {
+        this.db=db; this.schools=schools; this.drafts=drafts; this.availability=availability;
     }
 
     @Transactional
@@ -141,6 +154,7 @@ class ReportCardReleaseService {
         if(previous.reviewRevision()!=input.expectedReviewRevision()) throw conflict();
         var snapshot=drafts.version(school,card,null);
         String update;
+        Long signalVersion=null;
         switch(input.action()) {
             case "APPROVE" -> {
                 if(card.revision()!=input.version()||input.version().equals(previous.approvedVersion())) throw conflict();
@@ -151,11 +165,13 @@ class ReportCardReleaseService {
                 if(card.revision()!=input.version()||!input.version().equals(previous.approvedVersion())
                     ||input.version().equals(previous.releasedVersion())) throw conflict();
                 if(!sourcesCurrent(school,card.id(),student,snapshot,true)) throw conflict();
-                update="released_version=:version";
+                signalVersion=availability.captureFirstRelease(school,card.id(),student,input.version());
+                schools.require(actor,school,permission);
+                update="released_version=:version,signal_version=:signal";
             }
             case "WITHDRAW" -> {
                 if(!input.version().equals(previous.releasedVersion())) throw conflict();
-                update="released_version=null";
+                update="released_version=null,signal_version=null";
             }
             default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
@@ -165,6 +181,7 @@ class ReportCardReleaseService {
         var change=key("update school_report_card_review set "+update+
             ",review_revision=review_revision+1 where school_id=:school and card_id=:card",school,card.id());
         if(!input.action().equals("WITHDRAW")) change.param("version",input.version());
+        if(input.action().equals("RELEASE")) change.param("signal",signalVersion,java.sql.Types.BIGINT);
         change.update();
         db.sql("""
             insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
@@ -205,18 +222,8 @@ class ReportCardReleaseService {
             """+relation+"""
              link where link.school_id=card.school_id and link.student_id=card.student_id
                     and link.subject=:actor and link.revoked_at is null)
-                and (:attendance or not jsonb_path_exists(revision.snapshot,'$.sections[*] ? (@.kind == "ATTENDANCE_SUMMARY")'))
-                and (:exams or not jsonb_path_exists(revision.snapshot,'$.sections[*] ? (@.kind == "EXAM_RESULTS")'))
-                and not exists (
-                    select 1 from jsonb_to_recordset(revision.snapshot->'exams') as selected("examId" uuid,"markVersion" bigint)
-                    where not exists (
-                        select 1 from exam_mark_delivery delivery
-                        join exam_session e on e.school_id=delivery.school_id and e.id=delivery.exam_id and e.state='PUBLISHED'
-                        where delivery.school_id=card.school_id and delivery.student_id=card.student_id
-                            and delivery.exam_id=selected."examId" and delivery.mark_version=selected."markVersion"
-                            and delivery.withdrawn_at is null))
             """;
-        var query=db.sql(sql+(after==null?"":" and card.id>:after")+" order by card.id limit :limit")
+        var query=db.sql(sql+FAMILY_LIST_DELIVERY+(after==null?"":" and card.id>:after")+" order by card.id limit :limit")
             .param("school",school).param("student",student).param("actor",actor).param("attendance",attendance)
             .param("exams",exams).param("limit",limit);
         if(after!=null) query.param("after",after);

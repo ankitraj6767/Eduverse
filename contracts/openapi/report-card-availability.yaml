@@ -1,0 +1,59 @@
+openapi: 3.0.3
+info:
+  title: Eduverse private in-app report card availability
+  version: 1.0.0
+  description: >-
+    Fixed opt-in in-app availability signal for a learner or an already selected exact linked child.
+    This is not a general inbox, a send action, unread state, external delivery or historical report archive.
+    No email, SMS, push, outbound action, provider, report text, names, grades, timestamps, or recipient lists.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/my-report-card-availability:
+    parameters: [{$ref: '#/components/parameters/School'}]
+    get:
+      operationId: readOwnReportCardAvailability
+      description: Exact current verified learner account only. Original active link was also present at release.
+      responses:
+        '200': {$ref: '#/components/responses/Available'}
+        '401': {$ref: '#/components/responses/Auth'}
+        '404': {$ref: '#/components/responses/Missing'}
+  /api/v1/schools/{school}/my-report-card-availability/children/{child}:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Child'}]
+    get:
+      operationId: readExactLinkedChildReportCardAvailability
+      description: >-
+        Exact current linked child only, with the same active verified guardian linkage that existed at release.
+        Never obtains child IDs, names, or other membership information from the signal itself.
+      responses:
+        '200': {$ref: '#/components/responses/Available'}
+        '401': {$ref: '#/components/responses/Auth'}
+        '404': {$ref: '#/components/responses/Missing'}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    School: {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    Child: {in: path, name: child, required: true, schema: {type: string, format: uuid}}
+  responses:
+    Available:
+      description: >-
+        Up to 20 most recent still-deliverable exact report references captured during the current opt-in
+        revision, or an empty array. No backfill, rediscovery after toggling off and on, or second signal
+        after withdrawal and re-release of the same version. Read the existing exact report route to open
+        it; that route independently verifies current eligibility and release.
+      headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+      content:
+        application/json:
+          schema:
+            type: array
+            maxItems: 20
+            items:
+              type: object
+              additionalProperties: false
+              required: [yearId, termId, version]
+              properties:
+                yearId: {type: string, format: uuid}
+                termId: {type: string, format: uuid}
+                version: {type: integer, format: int64, minimum: 1, maximum: 9007199254740991}
+    Auth: {description: Bearer authentication required.}
+    Missing: {description: No current verified learner or exact linked-child scope.}
