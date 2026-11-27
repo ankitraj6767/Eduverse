@@ -1,0 +1,397 @@
+openapi: 3.0.3
+info:
+  title: Eduverse private exact curriculum objectives
+  version: 1.0.0
+  description: Default-off staff-only dated-catalog-independent curriculum planning. An exact configured year, term,
+    class and subject does not prove subject delivery, allocation, attendance or progress. No learner or guardian
+    access, integration, roster or history index. Use neutral objective statements; never put names or personal
+    details in objective text. Text is private; validation constrains format but does not establish that text contains
+    no personal data.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/curriculum-objectives/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readCurriculumObjectiveCapabilities
+      description: Flags only. All operations also require current academics.read and an active school/module.
+      responses:
+        '200':
+          description: Exact authorized no-store projection or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capabilities'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  ? /api/v1/schools/{school}/academic-years/{year}/terms/{term}/classes/{classId}/subjects/{subject}/curriculum-objectives/context
+  : parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/term'
+    - $ref: '#/components/parameters/classId'
+    - $ref: '#/components/parameters/subject'
+    get:
+      operationId: readExactCurriculumObjectiveContext
+      description: Metadata only for one existing exact configured same-year tuple; no allocation inference. Any
+        effective objective grant.
+      responses:
+        '200':
+          description: Exact authorized no-store projection or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Context'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  ? /api/v1/schools/{school}/academic-years/{year}/terms/{term}/classes/{classId}/subjects/{subject}/curriculum-objectives/draft
+  : parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/term'
+    - $ref: '#/components/parameters/classId'
+    - $ref: '#/components/parameters/subject'
+    get:
+      operationId: reviewExactCurriculumObjectiveDraft
+      description: Current draft or publish staff only. Snapshot and current pointer CAS. canPublish excludes the
+        draft author, and canWithdraw always refers to the currently published pointer.
+      responses:
+        '200':
+          description: Exact authorized no-store projection or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DraftView'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: draftExactCurriculumObjectives
+      description: Draft grant only. Revision zero creates the first immutable snapshot; matching later revision
+        appends a new immutable snapshot with explicit item order. Published data stays unchanged.
+      responses:
+        '200':
+          description: Exact authorized no-store projection or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '409':
+          $ref: '#/components/responses/Conflict'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DraftInput'
+  ? /api/v1/schools/{school}/academic-years/{year}/terms/{term}/classes/{classId}/subjects/{subject}/curriculum-objectives/published
+  : parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/term'
+    - $ref: '#/components/parameters/classId'
+    - $ref: '#/components/parameters/subject'
+    get:
+      operationId: readExactPublishedCurriculumObjectives
+      description: Independent read grant. Current exact authorized published snapshot only; draft, superseded or
+        withdrawn contents are not discoverable via this route.
+      responses:
+        '200':
+          description: Exact authorized no-store projection or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Published'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  ? /api/v1/schools/{school}/academic-years/{year}/terms/{term}/classes/{classId}/subjects/{subject}/curriculum-objectives/publish
+  : parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/term'
+    - $ref: '#/components/parameters/classId'
+    - $ref: '#/components/parameters/subject'
+    post:
+      operationId: publishReviewedCurriculumObjectives
+      description: Publish grant and different authenticated actor than snapshot author. Compare exact current draft
+        snapshot ID and pointer revision; private published pointer only.
+      responses:
+        '200':
+          description: Exact authorized no-store projection or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '409':
+          $ref: '#/components/responses/Conflict'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VisibilityInput'
+  ? /api/v1/schools/{school}/academic-years/{year}/terms/{term}/classes/{classId}/subjects/{subject}/curriculum-objectives/withdraw
+  : parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/term'
+    - $ref: '#/components/parameters/classId'
+    - $ref: '#/components/parameters/subject'
+    post:
+      operationId: withdrawReviewedCurriculumObjectives
+      description: Publish grant. Compare exact current published snapshot ID and pointer revision; clear the published
+        pointer without changing draft or snapshots.
+      responses:
+        '200':
+          description: Exact authorized no-store projection or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '409':
+          $ref: '#/components/responses/Conflict'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VisibilityInput'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    school:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    year:
+      name: year
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    term:
+      name: term
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    classId:
+      name: classId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    subject:
+      name: subject
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  headers:
+    NoStore:
+      schema:
+        type: string
+        enum:
+        - no-store
+  responses:
+    Denied:
+      description: Current active school, module and explicit academic/objective grant required.
+    NotFound:
+      description: An exact configured parent, current draft, or current published snapshot does not exist.
+    Invalid:
+      description: Malformed request, invalid text/array/cardinality or duplicate normalized objective.
+    Conflict:
+      description: Exact pointer revision/snapshot changed, caller authored the requested snapshot, or there is
+        no state change. No write.
+  schemas:
+    Capabilities:
+      type: object
+      additionalProperties: false
+      required:
+      - canRead
+      - canDraft
+      - canPublish
+      properties:
+        canRead:
+          type: boolean
+        canDraft:
+          type: boolean
+        canPublish:
+          type: boolean
+    Context:
+      type: object
+      additionalProperties: false
+      required:
+      - academicYearLabel
+      - termLabel
+      - classLabel
+      - section
+      - subjectCode
+      - subjectLabel
+      properties:
+        academicYearLabel:
+          type: string
+        termLabel:
+          type: string
+        classLabel:
+          type: string
+        section:
+          type: string
+        subjectCode:
+          type: string
+        subjectLabel:
+          type: string
+    ObjectiveList:
+      type: array
+      minItems: 1
+      maxItems: 12
+      uniqueItems: true
+      items:
+        type: string
+        minLength: 1
+        maxLength: 240
+        description: Neutral single-line Unicode plain text. NFC normalized and trimmed. No markdown/HTML rendering,
+          markup tags, control/format characters, or actionable links.
+    DraftInput:
+      type: object
+      additionalProperties: false
+      required:
+      - expectedRevision
+      - objectives
+      properties:
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740990
+        objectives:
+          $ref: '#/components/schemas/ObjectiveList'
+    VisibilityInput:
+      type: object
+      additionalProperties: false
+      required:
+      - expectedRevision
+      - snapshotId
+      properties:
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+        snapshotId:
+          type: string
+          format: uuid
+    Receipt:
+      type: object
+      additionalProperties: false
+      required:
+      - snapshotId
+      - revision
+      properties:
+        snapshotId:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+    DraftView:
+      type: object
+      additionalProperties: false
+      required:
+      - snapshotId
+      - revision
+      - objectives
+      - publishedId
+      - canPublish
+      - canWithdraw
+      properties:
+        snapshotId:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+        objectives:
+          $ref: '#/components/schemas/ObjectiveList'
+        publishedId:
+          type: string
+          format: uuid
+          nullable: true
+        canPublish:
+          type: boolean
+        canWithdraw:
+          type: boolean
+    Published:
+      type: object
+      additionalProperties: false
+      required:
+      - snapshotId
+      - objectives
+      properties:
+        snapshotId:
+          type: string
+          format: uuid
+        objectives:
+          $ref: '#/components/schemas/ObjectiveList'
