@@ -1,0 +1,150 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private Academic Programs page drafts
+  version: 0.1.0
+  description: >-
+    One fixed, school-owned private page using the existing default-off website
+    module and independent website.pages.draft. It does not modify the
+    homepage, branding, admission forms, private Academics records, navigation
+    or public routes. No publication, release, links, uploads, custom page
+    identifiers, draft history browsing or anonymous read.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/website/pages/academic-programs/draft:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readExactAcademicProgramsDraft
+      description: >-
+        Active school, active membership, enabled website and exact current
+        website.pages.draft are required. Public branding is not required.
+        Retrieves only the latest private draft or explicit revision-zero empty state.
+      responses:
+        '200':
+          description: Current exact draft, no author, identifiers or history.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DraftView'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+    put:
+      operationId: appendExactAcademicProgramsDraft
+      description: >-
+        Appends one immutable snapshot at the exact current revision plus one.
+        First append requires revision 0. Authorization and module state are
+        checked again after waiting. Every successful save appends one draft,
+        even if its content happens to match. No other state changes except a
+        minimal audit event. UTF-8 JSON at most 24 KiB; reject duplicate fields.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DraftInput'}
+      responses:
+        '200':
+          description: New revision only.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DraftReceipt'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '409': {description: Stale revision; no snapshot or audit appended.}
+        '413': {description: Body exceeds the 24 KiB limit.}
+        '415': {description: JSON content type required.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  headers:
+    NoStore: {schema: {type: string, const: no-store}}
+  responses:
+    Invalid: {description: Invalid path or strict JSON document.}
+    Unauthenticated: {description: Authentication required.}
+    Denied: {description: School, membership, website module or exact grant is unavailable.}
+  schemas:
+    Revision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
+    Heading:
+      type: string
+      minLength: 1
+      maxLength: 100
+      description: >-
+        Bounded neutral plain text after trim and NFC normalization. Markup,
+        control/contact markers, double slash and recognized URL/domain-shaped
+        patterns are rejected, including common Unicode dot separators. This
+        conservative check is not complete URL or identity detection and may
+        reject ambiguous unspaced punctuation. There are no URL fields; any
+        future renderer must escape text and never auto-link it. Canonical
+        B.Tech, M.Tech, B.Sc, M.Sc, B.Com, M.Com, B.Ed, M.Ed and Ph.D are
+        allowed only as standalone degree words with an optional trailing full stop.
+    Blocks:
+      type: array
+      minItems: 1
+      maxItems: 3
+      description: >-
+        Author-selected order. Exactly one PROGRAMS block; optional OVERVIEW and
+        LEARNING_APPROACH at most one each. Do not enter personal or contact information.
+      items:
+        oneOf:
+          - {$ref: '#/components/schemas/TextBlock'}
+          - {$ref: '#/components/schemas/ProgramsBlock'}
+    TextBlock:
+      type: object
+      required: [kind, heading, body]
+      additionalProperties: false
+      properties:
+        kind: {type: string, enum: [OVERVIEW, LEARNING_APPROACH]}
+        heading: {$ref: '#/components/schemas/Heading'}
+        body: {type: string, minLength: 1, maxLength: 480, description: Same neutral plain-text policy as heading.}
+    ProgramsBlock:
+      type: object
+      required: [kind, heading, items]
+      additionalProperties: false
+      properties:
+        kind: {type: string, const: PROGRAMS}
+        heading: {$ref: '#/components/schemas/Heading'}
+        items:
+          type: array
+          minItems: 1
+          maxItems: 6
+          description: Ordered; normalized titles must not repeat under case normalization.
+          items:
+            type: object
+            required: [title, summary]
+            additionalProperties: false
+            properties:
+              title: {$ref: '#/components/schemas/Heading'}
+              summary: {type: string, minLength: 1, maxLength: 250, description: Same neutral plain-text policy as heading.}
+    Draft:
+      type: object
+      required: [title, blocks]
+      additionalProperties: false
+      properties:
+        title: {$ref: '#/components/schemas/Heading'}
+        blocks: {$ref: '#/components/schemas/Blocks'}
+    DraftInput:
+      type: object
+      required: [expectedRevision, title, blocks]
+      additionalProperties: false
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740990}
+        title: {$ref: '#/components/schemas/Heading'}
+        blocks: {$ref: '#/components/schemas/Blocks'}
+    DraftView:
+      type: object
+      required: [revision, draft]
+      additionalProperties: false
+      properties:
+        revision: {$ref: '#/components/schemas/Revision'}
+        draft:
+          oneOf:
+            - {$ref: '#/components/schemas/Draft'}
+            - {type: 'null'}
+    DraftReceipt:
+      type: object
+      required: [revision]
+      additionalProperties: false
+      properties:
+        revision: {type: integer, format: int64, minimum: 1, maximum: 9007199254740991}

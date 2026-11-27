@@ -126,3 +126,18 @@ This slice is not wired to a screen, live storage, trusted device/session
 proof, networking or the backend. The tests do not establish real reboot
 recovery, production sign-in, the full Flutter suite for this change, or
 complete Scenario E.
+
+## Private academic programs drafts (V116)
+
+The final backend passed five targeted tests without skips on native
+PostgreSQL 17.12 after 94 migrations. The tested API archive SHA-256 was
+`f8e3648de9d7044c341ef97945a6e9a2aa36cc44816ea8c295cbdf3ecb71c672`.
+
+Drafts require an opted-in website and a dedicated permission that the
+migration does not grant automatically. The API stores bounded, ordered
+plain-text blocks and rejects recognized URL patterns; this is not
+universal URL or identity detection. Any future renderer must escape
+text and must not turn it into links. The targeted tests preserved the
+V75 homepage, existing brand and admission forms. No editor, publication
+URL, public website/menu change, or deployment is included. Full backend
+regression and separate signed acceptance are pending for this change.
