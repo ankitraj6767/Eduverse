@@ -1,0 +1,6 @@
+.reservations { overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+.reservations fieldset { min-inline-size: 0; }
+.rows { list-style: none; padding-inline-start: 0; display: grid; gap: .75rem; }
+.row { border: 1px solid var(--line, #d1d5db); border-radius: .5rem; padding: .8rem; }
+.row dl { margin-block: .5rem; }

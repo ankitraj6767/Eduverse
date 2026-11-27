@@ -39,6 +39,8 @@ import { staffLeaveAdminCapabilities } from '../../../lib/staff-leave-admin-api'
 import { LEAVE_ADMIN_GRANTS, leaveAdminGrants } from '../../../lib/staff-leave-admin-contracts';
 import { schoolStockAlertCapability } from '../../../lib/stock-alert-api';
 import { STOCK_ALERT_GRANTS, stockAlertGrants } from '../../../lib/stock-alert-contracts';
+import { staffLibraryReservationCapability } from '../../../lib/staff-library-reservation-api';
+import { RESERVATIONS_STAFF_GRANTS, reservationStaffGrants } from '../../../lib/staff-library-reservation-contracts';
 import { ownStudent } from '../../../lib/student-homework-api';
 import { assignedClasses } from '../../../lib/assigned-class-api';
 import { linkedChildren } from '../../../lib/guardian-api';
@@ -123,6 +125,9 @@ export default async function Directory({ params, searchParams }: {
   const hasStockAlerts = STOCK_ALERT_GRANTS.some((grant) => school.permissions.includes(grant)) &&
     await schoolStockAlertCapability(token, school.id).then((caps) =>
       Object.values(stockAlertGrants(school.permissions, caps)).some(Boolean)).catch(() => false);
+  const hasStaffLibraryReservations = RESERVATIONS_STAFF_GRANTS.some((grant) => school.permissions.includes(grant)) &&
+    await staffLibraryReservationCapability(token, school.id).then((caps) =>
+      Object.values(reservationStaffGrants(school.permissions, caps)).some(Boolean)).catch(() => false);
   const hasHomework = [HOMEWORK_READ, HOMEWORK_MANAGE].some((key) => school.permissions.includes(key));
   const hasMarks = [EXAMS_MANAGE, ...MARK_GRANTS].some((key) => school.permissions.includes(key));
   const hasStaffExams = [EXAMS_READ, EXAMS_MANAGE].some((key) => school.permissions.includes(key));
@@ -167,6 +172,7 @@ export default async function Directory({ params, searchParams }: {
         {hasOwnStudent && <Link className="button secondary" href={base + '/student'}>Student workspace <span aria-hidden="true">→</span></Link>}
         {hasMarks && <Link className="button secondary" href={base + '/exam-marks'}>Exam marks <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(EXAMS_MANAGE) && <Link className="button secondary" href={base + '/grading-scales'}>Exam grading scales <span aria-hidden="true">→</span></Link>}
+        {hasStaffLibraryReservations && <a className="button secondary" href={base + '/library-reservations'}>Staff library reservations <span aria-hidden="true">→</span></a>}
         {hasCirculation && <Link className="button secondary" href={base + '/library-circulation'} prefetch={false}>Library circulation <span aria-hidden="true">→</span></Link>}
         {hasStaffLibrary && hasLibraryCatalog && <Link className="button secondary" href={base + '/library'} prefetch={false}>Staff library <span aria-hidden="true">→</span></Link>}
         {hasCalendarEvents && <Link className="button secondary" href={base + '/calendar-events'} prefetch={false}>School calendar events <span aria-hidden="true">→</span></Link>}

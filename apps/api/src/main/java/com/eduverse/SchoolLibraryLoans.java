@@ -153,12 +153,13 @@ class SchoolLibraryLoanService {
     @Transactional
     LibraryLoanResult issue(String actor,UUID school,UUID book,UUID copy,IssueLibraryLoan input) {
         staffAccess(actor,school,true);
-        String bookState=db.sql("select state from library_book where school_id=:school and id=:book for share")
-            .param("school",school).param("book",book).query(String.class).optional().orElseThrow(SchoolLibraryLoanService::notFound);
+        boolean reservations=SchoolLibraryReservationService.lockEnabled(db,school);
+        String bookState=SchoolLibraryReservationService.bookLock(db,school,book,reservations);
         String copyStatus=lockCopy(school,book,copy);
         schools.require(actor,school,MANAGE);
         db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as library_issue")
             .param("key","eduverse:library-issue:"+school+":"+input.operationId()).query(Integer.class).single();
+        if(reservations)schools.require(actor,school,MANAGE);
         var prior=db.sql("""
             select id,book_id,copy_id,student_id,due_on from library_loan where school_id=:school and operation_id=:operation
             """).param("school",school).param("operation",input.operationId()).query(ExistingLoanOperation.class).optional();
@@ -169,12 +170,14 @@ class SchoolLibraryLoanService {
             return new LibraryLoanResult(staffLoan(school,old.id()),false);
         }
         if(!bookState.equals("PUBLISHED")||!copyStatus.equals("ACTIVE")) throw conflict();
-        LocalDate date=today(school);
+        var reservationTime=reservations?SchoolLibraryReservationService.time(db,school):null;
+        LocalDate date=reservations?reservationTime.schoolToday():today(school);
         if(input.dueOn().isBefore(date)||input.dueOn().isAfter(date.plusDays(365)))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         boolean eligible=db.sql("select exists(select 1 from student s where s.school_id=:school and s.id=:student and "+ELIGIBLE+")")
             .param("school",school).param("student",input.studentId()).param("today",date).query(Boolean.class).single();
         if(!eligible) throw notFound();
+        UUID reservation=reservations?SchoolLibraryReservationService.chooseForNewLoan(db,school,book,input.studentId(),reservationTime):null;
         UUID loan=UUID.randomUUID();
         int created=db.sql("""
             insert into library_loan(school_id,id,book_id,copy_id,student_id,operation_id,issued_on,due_on)
@@ -182,6 +185,7 @@ class SchoolLibraryLoanService {
             """).param("school",school).param("id",loan).param("book",book).param("copy",copy).param("student",input.studentId())
             .param("operation",input.operationId()).param("day",date).param("due",input.dueOn()).update();
         if(created!=1) throw conflict();
+        if(reservation!=null)SchoolLibraryReservationService.fulfil(db,school,book,input.studentId(),reservation,loan);
         audit(actor,school,loan,input.studentId(),"library.loan.issued");
         return new LibraryLoanResult(staffLoan(school,loan),true);
     }
@@ -189,7 +193,9 @@ class SchoolLibraryLoanService {
     @Transactional
     StaffLibraryLoan markReturn(String actor,UUID school,UUID loan) {
         staffAccess(actor,school,true);
+        boolean reservations=SchoolLibraryReservationService.lockEnabled(db,school);
         var initial=staffLoan(school,loan);
+        if(reservations)SchoolLibraryReservationService.bookLock(db,school,initial.bookId(),true);
         lockCopy(school,initial.bookId(),initial.copyId());
         schools.require(actor,school,MANAGE);
         int changed=db.sql("""

@@ -3,6 +3,8 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView } from '../../../../../lib/academic-view';
 import { schoolIdSchema } from '../../../../../lib/contracts';
+import { staffLibraryReservationCapability } from '../../../../../lib/staff-library-reservation-api';
+import { RESERVATIONS_STAFF_GRANTS, reservationStaffGrants, staffReservationPath } from '../../../../../lib/staff-library-reservation-contracts';
 import { staffLibraryBookById, staffLibraryCopies } from '../../../../../lib/staff-library-api';
 import { LIBRARY_BATCH, copyLibraryQuery } from '../../../../../lib/staff-library-contracts';
 import { HomeworkFrame } from '../../homework/frame';
@@ -22,6 +24,10 @@ export default async function StaffLibraryBookPage({params, searchParams}: {
   if (!id.success || !view.success) notFound();
   const {token, school, canManage, base} = await libraryAccess(route.schoolId);
   const book = await academicView(staffLibraryBookById(token, school.id, id.data));
+  const staffReservationsUrl = book.state === 'PUBLISHED' && RESERVATIONS_STAFF_GRANTS.some((grant) => school.permissions.includes(grant))
+    ? await staffLibraryReservationCapability(token, school.id).then((caps) =>
+      Object.values(reservationStaffGrants(school.permissions, caps)).some(Boolean) ? staffReservationPath(school.id, book.id) : null).catch(() => null)
+    : null;
   const records = await academicView(staffLibraryCopies(token, school.id, book.id, view.data.after));
   const copies = records.slice(0, LIBRARY_BATCH);
   const last = copies.at(-1);
@@ -34,6 +40,7 @@ export default async function StaffLibraryBookPage({params, searchParams}: {
       <section className={'panel ' + styles.panel} aria-labelledby="book-details">
         <h2 id="book-details">Book record</h2>
         <LibraryBookMetadata book={book} />
+        {staffReservationsUrl && <p><a className="button secondary" href={staffReservationsUrl}>Open exact book reservations</a></p>}
         {canManage && book.state !== 'ARCHIVED' && <LibraryBookStateForm school={school.id} book={book} url={url}/>}
         {book.state === 'ARCHIVED' && <p className="hint">This book cannot be republished or receive new copies. Existing accession records remain in the staff inventory.</p>}
       </section>

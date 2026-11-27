@@ -5,12 +5,14 @@ class _MemberLibraryView extends StatefulWidget {
     required this.school,
     required this.runtime,
     required this.openLoans,
+    required this.openReservations,
     super.key,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final void Function(LibraryCatalogAccess, {required bool guardian}) openLoans;
+  final ValueChanged<LibraryCatalogAccess> openReservations;
 
   @override
   State<_MemberLibraryView> createState() => _MemberLibraryViewState();
@@ -112,6 +114,10 @@ class _MemberLibraryViewState extends State<_MemberLibraryView> {
                       onPressed: () =>
                           widget.openLoans(available, guardian: true),
                       child: const Text('Linked library loans'),
+                    ),
+                    OutlinedButton(
+                      onPressed: () => widget.openReservations(available),
+                      child: const Text('Library reservations'),
                     ),
                   ],
                 ),

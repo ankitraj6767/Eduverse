@@ -4,6 +4,10 @@ import { notFound, redirect } from 'next/navigation';
 import { ApiError, memberships } from '../../../../lib/api';
 import { sessionToken } from '../../../../lib/auth';
 import { schoolIdSchema } from '../../../../lib/contracts';
+import { key } from '../../../../lib/auth';
+import { getMemberLibraryReservationCapability } from '../../../../lib/member-library-reservation-api';
+import { libraryReservationUrl } from '../../../../lib/member-library-reservation-contracts';
+import { sealLibraryReservation } from '../../../../lib/member-library-reservation-ticket';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import { EduverseMark } from '../../../mark';
@@ -29,6 +33,10 @@ export default async function ChildrenPage({ params, searchParams }: {
       throw error;
     }
   })();
+  const reservationCapability = children.length ? await getMemberLibraryReservationCapability(token, school.id).catch(() => null) : null;
+  const childReservations = reservationCapability?.canReadLinkedChildren ? await Promise.all(children.slice(0, CHILD_PAGE_SIZE).map(async ({ studentId }) =>
+    libraryReservationUrl(school.id, await sealLibraryReservation(key(), token, school.id,
+      { kind: 'child', child: studentId, childAfter: after })))) : [];
   const base = '/workspace/' + school.id + '/my-children';
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
@@ -39,8 +47,10 @@ export default async function ChildrenPage({ params, searchParams }: {
       <p className="eyebrow">{school.displayName}</p><h1>My children</h1>
       <section className="panel" aria-labelledby="children-heading">
         <h2 id="children-heading">Linked students</h2>
-        {children.length ? <ul className="academic-list">{children.slice(0, CHILD_PAGE_SIZE).map((child) =>
-          <li key={child.studentId}><strong>{child.displayName}</strong></li>)}</ul> :
+        {children.length ? <ul className="academic-list">{children.slice(0, CHILD_PAGE_SIZE).map((child,index) =>
+          <li key={child.studentId}><strong>{child.displayName}</strong>
+            {childReservations[index] && <a className="button secondary" href={childReservations[index]}>View library reservations</a>}
+          </li>)}</ul> :
           <p className="hint">{after ? 'No additional students are linked on this page.' : 'No students are linked to your account in this school.'}</p>}
         {(after || children.length > CHILD_PAGE_SIZE) && <nav className="workspace-tools academic-pages" aria-label="Linked student pages">
           {after && <Link className="button secondary" href={base}>First page</Link>}

@@ -31,6 +31,7 @@ part 'member_learning_progress_view.dart';
 part 'member_learning_quizzes_view.dart';
 part 'member_learning_view.dart';
 part 'member_library_loans_view.dart';
+part 'member_library_reservations_view.dart';
 part 'member_library_view.dart';
 part 'member_transport_view.dart';
 part 'member_transport_trips_view.dart';
@@ -175,6 +176,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _familyAttendance = GlobalKey<_FamilyAttendanceViewState>();
   ({LibraryCatalogAccess access, bool guardian})? _libraryLoans;
   LibraryLoanChild? _libraryLoanChild;
+  LibraryCatalogAccess? _libraryReservationsAccess;
+  final _libraryReservations = GlobalKey<_MemberLibraryReservationsViewState>();
   ({LearningAccess access, bool guardian})? _learningAudience;
   LearningChild? _learningChild;
   PublishedLearningCourse? _learningCourse;
@@ -308,6 +311,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _learningChild = null;
       } else if (_learningAudience != null) {
         _learningAudience = null;
+      } else if (_libraryReservationsAccess != null) {
+        if (_libraryReservations.currentState?._back() ?? false) return;
+        _libraryReservationsAccess = null;
       } else if (_libraryLoanChild != null) {
         _libraryLoanChild = null;
       } else if (_libraryLoans != null) {
@@ -768,6 +774,15 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   }
 
   Widget _libraryPage(SchoolMembership school) {
+    final reservations = _libraryReservationsAccess;
+    if (reservations != null) {
+      return _MemberLibraryReservationsView(
+        key: _libraryReservations,
+        school: school,
+        runtime: widget.runtime,
+        access: reservations,
+      );
+    }
     final loans = _libraryLoans;
     final child = _libraryLoanChild;
     if (loans == null) {
@@ -775,6 +790,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         key: _memberLibrary,
         school: school,
         runtime: widget.runtime,
+        openReservations: (access) =>
+            setState(() => _libraryReservationsAccess = access),
         openLoans: (access, {required guardian}) => setState(
           () => _libraryLoans = (access: access, guardian: guardian),
         ),

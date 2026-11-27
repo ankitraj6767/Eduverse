@@ -1,0 +1,483 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private library reservations
+  version: 0.1.0
+  description: Default-off library_reservations opt-in requires library. A finite binding FIFO protects available
+    copies while new loans are issued; old loans and the existing loan and catalogue wire schemas do not change.
+    No fees, external notices, or copy assignments. Member projections show no actor, unrelated learner, or operation
+    identifiers. Staff queue includes only the exact borrower UUID needed to coordinate lending.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/my-library/reservations/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readMemberLibraryReservationCapability
+      summary: Read dedicated verified learner and guardian access flags
+      description: Both flags are false if either module is disabled. enabled independently requires a current verified
+        learner account; canReadLinkedChildren independently requires a current verified guardian relationship and
+        active same-school membership. This endpoint discloses no child identifiers, names, catalogue or reservation
+        contents.
+      responses:
+        '200':
+          description: Exact private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberCapability'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /api/v1/schools/{school}/library/reservation-capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readStaffLibraryReservationCapability
+      summary: Read independent staff queue grants
+      responses:
+        '200':
+          description: Exact private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffCapability'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /api/v1/schools/{school}/my-library/reservations:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readOwnLibraryReservations
+      summary: Read own reservation page for the current verified learner link
+      description: Position is null when not a live queue entry. READY reflects current physically free copies and
+        eligible FIFO, not a permanent claim to a specific copy. Expiry ends access at the start of expiresOn in
+        the school timezone captured at reservation.
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/afterId'
+      responses:
+        '200':
+          description: Exact private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberReservationList'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/my-library/reservations/children/{child}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/child'
+    get:
+      operationId: readLinkedChildLibraryReservations
+      summary: Read exact linked child history only after current relationship verification
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/afterId'
+      responses:
+        '200':
+          description: Exact private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberReservationList'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/my-library/books/{book}/reservations:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/book'
+    post:
+      operationId: reserveExactPublishedLibraryBook
+      summary: Reserve one exact physical catalogue edition for the verified learner
+      description: Same operation UUID for the same exact book, authenticated actor and current original learner
+        link returns its original receipt (not a new hold). A duplicate live reservation, existing active same-book
+        loan, zero active copies or expired academic placement conflicts. Expiry is the start of school-local date
+        today plus seven calendar days.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReserveRequest'
+      responses:
+        '201':
+          description: Exact private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationReceipt'
+        '200':
+          description: Exact private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationReceipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/my-library/books/{book}/reservations/{reservation}/cancellation:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/book'
+    - $ref: '#/components/parameters/reservation'
+    put:
+      operationId: cancelOwnExactLibraryReservation
+      summary: Cancel an exact current-link reservation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelRequest'
+      responses:
+        '200':
+          description: Exact private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationReceipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/library/books/{book}/reservations:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/book'
+    get:
+      operationId: readExactLibraryReservationQueue
+      summary: Read only eligible live FIFO rows for one exact book
+      description: Requires library_reservations.staff.read. Old, cancelled, issued, revoked or ineligible requests
+        do not occupy a position. Confirmed active catalogue copies minus open loans establish READY capacity.
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/afterRank'
+      responses:
+        '200':
+          description: Exact private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueueReservationList'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/library/books/{book}/reservations/{reservation}/cancellation:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/book'
+    - $ref: '#/components/parameters/reservation'
+    put:
+      operationId: cancelExactLibraryReservationAsStaff
+      summary: Cancel one exact current reservation with independent staff authority
+      description: Requires library_reservations.staff.manage but does not grant reading borrowing or queue data.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelRequest'
+      responses:
+        '200':
+          description: Exact private result or minimal receipt
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationReceipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    school:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    child:
+      name: child
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    book:
+      name: book
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    reservation:
+      name: reservation
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 30
+    afterId:
+      name: after
+      in: query
+      description: Exclusive reservation UUID returned by a prior page in this exact view
+      schema:
+        type: string
+        format: uuid
+    afterRank:
+      name: after
+      in: query
+      description: Exclusive stable queue cursor, not the mutable position
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 9007199254740991
+        default: 0
+  headers:
+    NoStore:
+      schema:
+        type: string
+        const: no-store
+  responses:
+    Error400:
+      description: Malformed or unexpected body, identifier or pagination values.
+    Error401:
+      description: Missing or invalid authentication.
+    Error403:
+      description: Either library module is off or the exact permission is absent.
+    Error404:
+      description: Exact book, reservation, or verified learner relationship absent in the authorized scope.
+    Error409:
+      description: Existing active loan or reservation, no physical copies, stale/expired state, ineligible learner,
+        or mismatched replay.
+  schemas:
+    MemberCapability:
+      type: object
+      required:
+      - enabled
+      - canReadLinkedChildren
+      properties:
+        enabled:
+          type: boolean
+        canReadLinkedChildren:
+          type: boolean
+      additionalProperties: false
+    StaffCapability:
+      type: object
+      required:
+      - canRead
+      - canManage
+      properties:
+        canRead:
+          type: boolean
+        canManage:
+          type: boolean
+      additionalProperties: false
+    ReservationReceipt:
+      type: object
+      required:
+      - id
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 1
+      additionalProperties: false
+    ReserveRequest:
+      type: object
+      required:
+      - operationId
+      properties:
+        operationId:
+          type: string
+          format: uuid
+      additionalProperties: false
+    CancelRequest:
+      type: object
+      required:
+      - expectedRevision
+      properties:
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+      additionalProperties: false
+    MemberReservation:
+      type: object
+      required:
+      - id
+      - bookId
+      - title
+      - state
+      - position
+      - expiresOn
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        bookId:
+          type: string
+          format: uuid
+        title:
+          type: string
+          maxLength: 180
+        state:
+          type: string
+          enum:
+          - WAITING
+          - READY
+          - CANCELLED
+          - FULFILLED
+          - EXPIRED
+        position:
+          type:
+          - integer
+          - 'null'
+          minimum: 1
+        expiresOn:
+          type: string
+          format: date
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 1
+      additionalProperties: false
+    QueueReservation:
+      type: object
+      required:
+      - id
+      - studentId
+      - cursor
+      - position
+      - state
+      - expiresOn
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        studentId:
+          type: string
+          format: uuid
+        cursor:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        position:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        state:
+          type: string
+          enum:
+          - WAITING
+          - READY
+        expiresOn:
+          type: string
+          format: date
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 0
+      additionalProperties: false
+    MemberReservationList:
+      type: array
+      maxItems: 100
+      items:
+        $ref: '#/components/schemas/MemberReservation'
+    QueueReservationList:
+      type: array
+      maxItems: 100
+      items:
+        $ref: '#/components/schemas/QueueReservation'

@@ -32,6 +32,7 @@ part 'member_learning_progress.dart';
 part 'member_learning_quizzes.dart';
 part 'member_library.dart';
 part 'member_library_loans.dart';
+part 'member_library_reservations.dart';
 part 'member_transport.dart';
 part 'member_transport_trips.dart';
 part 'personal_exam_results.dart';

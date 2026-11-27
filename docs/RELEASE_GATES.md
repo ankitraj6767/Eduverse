@@ -160,3 +160,14 @@ serialization, actor-bound replay, and precise cancellation. Schedule records
 did not expose staff identities. The local setup is in
 [the synthetic facilities fixture](../infra/postgres/live-facilities.sql).
 It does not verify a hosted school or a mobile device.
+
+## Private library reservation checkout
+
+The optional V67 signed reservation race passed in 593 ms against five genuine
+synthetic Keycloak actors and fresh PostgreSQL 17.12. Two eligible borrowers
+competed for one copy: only the reservation holder could check it out. Exact
+replay kept one loan, one fulfilment and one issue audit; the separate ordinary
+checkout and return worked unchanged. A migration-owner fixture check found no
+losing-attempt or duplicate audit rows. See
+[the synthetic race fixture](../infra/postgres/live-library-reservations.sql)
+for the local command. This is not a production or Docker CI gate.

@@ -188,7 +188,9 @@ class SchoolLibraryService {
     @Transactional
     LibraryCopy addCopy(String actor,UUID school,UUID book,AddLibraryCopy input) {
         access(actor,school,true);
-        if(book(school,book,true).state().equals("ARCHIVED")) throw conflict();
+        boolean reservations=SchoolLibraryReservationService.lockEnabled(db,school);
+        var state=reservations?SchoolLibraryReservationService.bookLock(db,school,book,true):book(school,book,true).state();
+        if(state.equals("ARCHIVED")) throw conflict();
         String code=input.accessionCode().strip().toUpperCase(Locale.ROOT);
         if(!code.matches("^[A-Z0-9][A-Z0-9.-]{0,39}$")) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         UUID copy=UUID.randomUUID();
@@ -204,6 +206,7 @@ class SchoolLibraryService {
     @Transactional
     LibraryCopy retire(String actor,UUID school,UUID book,UUID copy,RetireLibraryCopy input) {
         access(actor,school,true);
+        if(SchoolLibraryReservationService.lockEnabled(db,school))SchoolLibraryReservationService.bookLock(db,school,book,true);
         key("select status from library_copy where school_id=:school and book_id=:book and id=:copy for update",school,book)
             .param("copy",copy).query(String.class).optional().orElseThrow(SchoolLibraryService::notFound);
         if(db.sql("""

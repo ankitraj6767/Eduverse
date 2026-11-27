@@ -82,7 +82,9 @@ export async function issueLibraryLoan(rawSchool:string, rawTicket:unknown, conf
     } catch(error) {
       if (error instanceof ApiError && [400,404,409].includes(error.status)) return {kind:'rejected' as const, message:
         error.status === 400 ? 'The school-local due date is no longer valid. Start a new review.' :
-        'The copy or borrower is no longer eligible, or the copy now has a loan. Check the loan list before reviewing again.'};
+        error.status === 409
+          ? 'The copy or borrower is no longer eligible, the copy now has a loan, or available copies may be reserved. Check the loan list before reviewing again.'
+          : 'The copy or borrower is no longer eligible, or the copy now has a loan. Check the loan list before reviewing again.'};
       return notConfirmed;
     }
   } catch { return notConfirmed; }
