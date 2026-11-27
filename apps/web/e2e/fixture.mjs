@@ -32,6 +32,7 @@ import { createHomepageCmsFixture } from './homepage-cms-fixture.mjs';
 import { createChecklistAdminFixture } from './operational-checklist-admin-fixture.mjs';
 import { createCurriculumObjectiveFixture } from './curriculum-objective-fixture.mjs';
 import { createInvoiceIntegrityFixture } from './invoice-integrity-fixture.mjs';
+import { createStaffTerminologyFixture } from './staff-terminology-fixture.mjs';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 const publicSchoolHomepageFixture = createPublicSchoolHomepageFixture();
@@ -230,6 +231,7 @@ const homepageCmsFixture=createHomepageCmsFixture();
 const checklistAdminFixture=createChecklistAdminFixture();
 const curriculumObjectiveFixture=createCurriculumObjectiveFixture();
 const invoiceIntegrityFixture=createInvoiceIntegrityFixture();
+const staffTerminologyFixture=createStaffTerminologyFixture();
 let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
 const instructorSchool = '8554818c-eb0d-41af-8c34-e89ed704ac82';
@@ -932,6 +934,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/operational-checklist-admin') return checklistAdminFixture.health(json);
   if (path.pathname === '/health/curriculum-objective') return curriculumObjectiveFixture.health(json);
   if (path.pathname === '/health/invoice-integrity') return invoiceIntegrityFixture.health(json);
+  if (path.pathname === '/health/staff-terminology') return staffTerminologyFixture.health(json);
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
@@ -2437,7 +2440,9 @@ const requestHandler = async (request, response) => {
   if (await checklistAdminFixture.api(path,request,response,read,json)) return;
   if (await curriculumObjectiveFixture.api(path,request,response,read,json)) return;
   if (await invoiceIntegrityFixture.api(path,request,response,read,json)) return;
+  if (await staffTerminologyFixture.api(path,request,response,read,json)) return;
   if (path.pathname === '/api/v1/me/schools') return json(200, [
+    ...staffTerminologyFixture.memberSchools,
     ...placementProvenanceFixture.memberSchools,
     ...invoiceIntegrityFixture.memberSchools,
     ...classAgendaFixture.memberSchools,

@@ -458,3 +458,17 @@ verified the previously stored timestamp stayed identical. The current
 school date and zone are not evidence of historical enrollment or the
 original local offset. See [transition gates](ENROLLMENT_TRANSITION_GATES.md)
 for the remaining policy and acceptance work before a real withdrawal.
+
+## Private staff academic terminology
+
+The V87 signed terminology check passed in 1,941 ms with five genuine
+synthetic Keycloak accounts and fresh PostgreSQL 17.12 after 83 migrations.
+Read, configure and branding grants remained distinct. One writer won each
+exact revision race; no-op and stale confirmations did not add audit rows.
+Changing the stored school locale from English to Hindi and back used the
+built-in labels while preserving the saved choices, then restored the
+selected labels. Owner-only SQL confirmed one revision-two profile, eight
+expected setting/branding/terminology audits, and unchanged class, student,
+placement and role records. No terminology appeared in public branding. See
+[the synthetic fixture](../infra/postgres/live-staff-terminology.sql).
+This is a bounded private display choice, not a localization bundle.

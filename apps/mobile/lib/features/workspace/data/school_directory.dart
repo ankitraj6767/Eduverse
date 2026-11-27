@@ -14,6 +14,7 @@ part 'assigned_classes.dart';
 part 'assigned_timetable.dart';
 part 'assigned_lesson_plan.dart';
 part 'staff_class_agenda.dart';
+part 'staff_terminology.dart';
 part 'attendance_batch.dart';
 part 'reviewed_attendance.dart';
 part 'attendance_corrections.dart';
@@ -149,6 +150,10 @@ class SchoolMembership {
   bool get _hasStaffExams =>
       permissions.contains('exams.read') ||
       permissions.contains('exams.manage');
+  bool get canReadStaffTerminology =>
+      canReadAcademics &&
+      (permissions.contains('staff_terminology.read') ||
+          permissions.contains('staff_terminology.configure'));
   bool get canReadStaffClassAgenda =>
       canReadAcademics && (_hasStaffCalendar || _hasStaffExams);
   bool get canReadAssignedLessonPlans =>

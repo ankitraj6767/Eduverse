@@ -11,6 +11,7 @@ class _ClassTools extends StatelessWidget {
     required this.open,
     this.openTimetable,
     this.openAgenda,
+    this.sectionLabel = 'Section',
     this.attendanceDeniedMessage = 'Access not assigned to your account.',
   });
   final String title;
@@ -21,12 +22,13 @@ class _ClassTools extends StatelessWidget {
   final ValueChanged<_ClassTool> open;
   final VoidCallback? openTimetable;
   final VoidCallback? openAgenda;
+  final String sectionLabel;
 
   @override
   Widget build(BuildContext context) => _List(
     count: 3 + (openTimetable == null ? 0 : 1) + (openAgenda == null ? 0 : 1),
     item: (_, i) => switch (i) {
-      0 => _Heading(title, 'Section: $section'),
+      0 => _Heading(title, '$sectionLabel: $section'),
       1 => _option(
         Icons.people_outline,
         'Class roster',

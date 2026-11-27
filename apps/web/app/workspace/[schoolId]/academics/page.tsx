@@ -10,6 +10,8 @@ import { canReadPlacementProvenance, placementProvenancePath } from '../../../..
 import { sealPlacementProvenance } from '../../../../lib/placement-provenance-ticket';
 import { ACADEMICS_MANAGE, ACADEMICS_READ, cursorSchema, schoolIdSchema } from '../../../../lib/contracts';
 import { EduverseMark } from '../../../mark';
+import { academicTerminologyLabels } from '../../../../lib/staff-terminology-api';
+import { DEFAULT_STAFF_TERMINOLOGY } from '../../../../lib/staff-terminology-contracts';
 import { AcademicForm } from './form';
 
 export const metadata: Metadata = { title: 'Academic setup', robots: { index: false, follow: false } };
@@ -79,6 +81,7 @@ export default async function AcademicSetup({ params, searchParams }: {
   const selectedAgendaLink = canRead && visibleYear && selectedClass
     ? await exactAgendaLink(visibleYear,selectedClass.id) : null;
 
+  const display = canRead ? await academicTerminologyLabels(token, school.id, school.permissions) : DEFAULT_STAFF_TERMINOLOGY;
   const base = '/workspace/' + school.id + '/academics';
   const url = (values: Record<string, string>) => base + '?' + new URLSearchParams(values);
   const yearQuery = year ? { year: year.id } : null;
@@ -94,7 +97,7 @@ export default async function AcademicSetup({ params, searchParams }: {
         {selectedClass && year && <><span aria-hidden="true">/</span><Link href={url({ year: year.id })}>{year.label}</Link></>}
       </nav>
       <p className="eyebrow">{year ? year.label : school.displayName}</p>
-      <h1>{selectedClass ? selectedClass.label + ' · ' + selectedClass.section : year ? 'Classes' : 'Academic setup'}</h1>
+      <h1>{selectedClass ? selectedClass.label + ' · ' + selectedClass.section : year ? display.classPlural : 'Academic setup'}</h1>
       {classQuery && (selectedAgendaLink || canAccessAttendance(school.permissions)) && <nav className="workspace-tools" aria-label="Class tools">
         {canAccessAttendance(school.permissions) && <Link className="button secondary" href={'/workspace/' + school.id + '/attendance?' + new URLSearchParams(classQuery)}>Class attendance <span aria-hidden="true">→</span></Link>}
         {selectedAgendaLink && <a className="button secondary" href={selectedAgendaLink}>Class agenda <span aria-hidden="true">→</span></a>}
@@ -105,7 +108,7 @@ export default async function AcademicSetup({ params, searchParams }: {
           {!canRead ? <p className="hint">Your account can add years but does not have permission to view the academic records.</p> :
             years.length ? <ul className="academic-list">{years.map((row) => <li key={row.id}>
               <div><strong>{row.label}</strong><p className="hint">{academicDate(row.startsOn)} to {academicDate(row.endsOn)}</p></div>
-              <Link className="button secondary" aria-label={'View classes for ' + row.label} href={url({ year: row.id })}>View classes</Link>
+              <Link className="button secondary" aria-label={'View ' + display.classPlural.toLowerCase() + ' for ' + row.label} href={url({ year: row.id })}>View {display.classPlural.toLowerCase()}</Link>
             </li>)}</ul> : <p className="hint">No academic years have been added yet.</p>}
           {years.length === 200 && <p className="hint">Showing the most recent 200 years.</p>}
         </section>
@@ -117,22 +120,22 @@ export default async function AcademicSetup({ params, searchParams }: {
       </div>}
       {year && yearQuery && !selectedClass && <div className="academic-layout">
         <section className="panel" aria-labelledby="classes-heading">
-          <h2 id="classes-heading">Class and section list</h2>
+          <h2 id="classes-heading">{display.classSingular} and {display.sectionSingular.toLowerCase()} list</h2>
           {classList.length ? <ul className="academic-list">{classList.map((row) => <li key={row.id}>
-            <div><strong>{row.label}</strong><p className="hint">Section {row.section}</p></div>
+            <div><strong>{row.label}</strong><p className="hint">{display.sectionSingular} {row.section}</p></div>
             <div className="workspace-tools">
               {canSeeStudents && <Link className="button secondary" aria-label={'View roster for ' + row.label + ' section ' + row.section}
                 href={url({ ...yearQuery, class: row.id })}>View roster</Link>}
               {classAgendaLinks.has(row.id) && <a className="button secondary" href={classAgendaLinks.get(row.id)}
                 aria-label={'Class agenda for ' + row.label + ' section ' + row.section}>Class agenda</a>}
             </div>
-          </li>)}</ul> : <p className="hint">No classes have been added for this year yet.</p>}
+          </li>)}</ul> : <p className="hint">No {display.classPlural.toLowerCase()} have been added for this year yet.</p>}
           {!canSeeStudents && <p className="hint">Viewing rosters requires access to student records.</p>}
-          {classList.length === 400 && <p className="hint">Showing the first 400 classes.</p>}
+          {classList.length === 400 && <p className="hint">Showing the first 400 {display.classPlural.toLowerCase()}.</p>}
         </section>
         {canManage && <AcademicForm key={year.id} schoolId={school.id} change={{ kind: 'class', yearId: year.id }}>
-          <div><label htmlFor="class-name">Class name</label><input id="class-name" name="label" placeholder="Grade 5" required maxLength={100} /></div>
-          <div><label htmlFor="class-section">Section</label><input id="class-section" name="section" placeholder="A" required maxLength={80} /></div>
+          <div><label htmlFor="class-name">{display.classSingular} name</label><input id="class-name" name="label" placeholder="Grade 5" required maxLength={100} /></div>
+          <div><label htmlFor="class-section">{display.sectionSingular}</label><input id="class-section" name="section" placeholder="A" required maxLength={80} /></div>
         </AcademicForm>}
       </div>}
       {year && selectedClass && classQuery && <div className="academic-layout">

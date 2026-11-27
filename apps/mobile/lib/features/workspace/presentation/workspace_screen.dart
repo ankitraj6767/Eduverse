@@ -13,6 +13,7 @@ part 'assigned_classes_view.dart';
 part 'assigned_timetable_view.dart';
 part 'assigned_lesson_plan_view.dart';
 part 'staff_class_agenda_view.dart';
+part 'staff_terminology_view.dart';
 part 'attendance_batch_view.dart';
 part 'reviewed_attendance_entry.dart';
 part 'attendance_corrections_view.dart';
@@ -1240,52 +1241,73 @@ class _SchoolPickerState extends State<_SchoolPicker> {
             cancel: cancel,
           ),
         ),
-        null => _ClassTools(
-          title: course.label,
-          section: course.section,
-          rosterAvailable: school.canReadRosters,
-          attendanceAvailable: school.canReadClassAttendance,
-          open: _selectClassTool,
-          openAgenda: school.canReadStaffClassAgenda
-              ? () => setState(() {
-                  _classAgenda = runtime.directory.staffClassAgendaAccess(
-                    school,
-                    year,
-                    course,
-                  );
-                })
-              : null,
+        null => _AcademicTerminologyView(
+          key: ValueKey((
+            'academic-terms-tools',
+            school.id,
+            year.id,
+            course.id,
+          )),
+          school: school,
+          runtime: runtime,
+          content: (labels) => _ClassTools(
+            title: course.label,
+            section: course.section,
+            sectionLabel: labels.sectionSingular,
+            rosterAvailable: school.canReadRosters,
+            attendanceAvailable: school.canReadClassAttendance,
+            open: _selectClassTool,
+            openAgenda: school.canReadStaffClassAgenda
+                ? () => setState(() {
+                    _classAgenda = runtime.directory.staffClassAgendaAccess(
+                      school,
+                      year,
+                      course,
+                    );
+                  })
+                : null,
+          ),
         ),
       };
     }
     if (year != null) {
       final canOpenTools =
           school.canReadRosters || school.canReadStaffClassAgenda;
-      return _AcademicBrowse<AcademicClass>(
-        key: ValueKey(('classes', school.id, year.id)),
-        title: year.label,
-        subtitle: 'Classes and sections',
-        empty: 'No classes or sections are listed for this academic year.',
-        load: (cancel) =>
-            runtime.directory.academicClasses(school, year, cancel: cancel),
-        signOut: runtime.session.signOut,
-        row: (_, course) => Card(
-          child: ListTile(
-            leading: const Icon(Icons.class_outlined),
-            title: Text(course.label),
-            subtitle: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Section: ${course.section}'),
-                Text(
-                  canOpenTools
-                      ? 'Open class tools'
-                      : 'Class roster access not assigned.',
-                ),
-              ],
+      return _AcademicTerminologyView(
+        key: ValueKey(('academic-terms-classes', school.id, year.id)),
+        school: school,
+        runtime: runtime,
+        content: (labels) => _AcademicBrowse<AcademicClass>(
+          key: ValueKey(('classes', school.id, year.id)),
+          title: year.label,
+          subtitle:
+              '${labels.classPlural} and ${labels.sectionPlural.toLowerCase()}',
+          empty:
+              'No ${labels.classPlural.toLowerCase()} or '
+              '${labels.sectionPlural.toLowerCase()} are listed for this academic year.',
+          load: (cancel) =>
+              runtime.directory.academicClasses(school, year, cancel: cancel),
+          signOut: runtime.session.signOut,
+          row: (_, course) => Card(
+            child: ListTile(
+              leading: const Icon(Icons.class_outlined),
+              title: Text(course.label),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('${labels.sectionSingular}: ${course.section}'),
+                  Text(
+                    canOpenTools
+                        ? 'Open ${labels.classSingular.toLowerCase()} tools'
+                        : 'Class roster access not assigned.',
+                  ),
+                ],
+              ),
+              trailing: canOpenTools ? const Icon(Icons.chevron_right) : null,
+              onTap: canOpenTools
+                  ? () => setState(() => _course = course)
+                  : null,
             ),
-            trailing: canOpenTools ? const Icon(Icons.chevron_right) : null,
-            onTap: canOpenTools ? () => setState(() => _course = course) : null,
           ),
         ),
       );

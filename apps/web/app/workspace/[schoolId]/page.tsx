@@ -74,6 +74,8 @@ import { getOperationalChecklistCapabilities } from '../../../lib/operational-ch
 import { CHECKLIST_GRANTS, operationalChecklistGrants } from '../../../lib/operational-checklist-capability-contracts';
 import { getObjectiveCapability } from '../../../lib/curriculum-objective-api';
 import { hasObjectiveAccess, objectiveGrants } from '../../../lib/curriculum-objective-contracts';
+import { getStaffTerminology } from '../../../lib/staff-terminology-api';
+import { canUseStaffTerminology, staffTerminologyPath } from '../../../lib/staff-terminology-contracts';
 import { CALENDAR_MANAGE, CALENDAR_READ } from '../../../lib/calendar-event-contracts';
 import { REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT } from '../../../lib/report-template-contracts';
 import { REPORT_CARD_DRAFT } from '../../../lib/report-card-draft-contracts';
@@ -189,6 +191,8 @@ export default async function Directory({ params, searchParams }: {
   const hasPrivateObjectives = hasObjectiveAccess(school.permissions) &&
     await getObjectiveCapability(token, school.id).then(caps =>
       Object.values(objectiveGrants(school.permissions, caps)).some(Boolean)).catch(() => false);
+  const hasStaffTerminology = canUseStaffTerminology(school.permissions) &&
+    await getStaffTerminology(token, school.id).then(() => true).catch(() => false);
   const hasCalendarEvents = [CALENDAR_READ, CALENDAR_MANAGE].some((key) => school.permissions.includes(key));
   const hasReportTemplates = [REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT].some((key) => school.permissions.includes(key));
   const hasReportDrafts = school.permissions.includes(REPORT_CARD_DRAFT);
@@ -272,6 +276,7 @@ export default async function Directory({ params, searchParams }: {
         {(hasAssignedClasses || school.permissions.includes(ACADEMICS_READ)) && <Link className="button secondary" href={base + '/timetable'}>Timetable <span aria-hidden="true">→</span></Link>}
         {[ACADEMICS_READ, ACADEMICS_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/academics'}>Academic setup <span aria-hidden="true">→</span></Link>}
         {hasHomepageCms && <a className="button secondary" href={homepageCmsPath(school.id)}>School homepage content <span aria-hidden="true">→</span></a>}
+        {hasStaffTerminology && <a className="button secondary" href={staffTerminologyPath(school.id)}>Staff academic terminology <span aria-hidden="true">→</span></a>}
         {school.permissions.includes(BRAND_PERMISSION) && <Link className="button secondary" href={base + '/branding'}>Branding settings <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes('schools.modules.manage') && <Link className="button secondary" href={base + '/modules'}>School modules <span aria-hidden="true">→</span></Link>}
         {['admissions.read', 'admissions.configure'].some((capability) => school.permissions.includes(capability)) &&
