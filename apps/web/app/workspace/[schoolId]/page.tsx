@@ -27,7 +27,7 @@ import { LIBRARY_LOANS_MANAGE, LIBRARY_LOANS_READ } from '../../../lib/library-c
 import { schoolLearningCapability } from '../../../lib/learning-staff-api';
 import { LEARNING_MANAGE, LEARNING_READ } from '../../../lib/learning-staff-contracts';
 import { staffTransportCapability } from '../../../lib/transport-staff-api';
-import { TRANSPORT_ROUTE_READ_GRANTS } from '../../../lib/transport-staff-contracts';
+import { staffTransportMode, transportStaffReadPath } from '../../../lib/transport-staff-contracts';
 import { staffAnnouncementCapability } from '../../../lib/staff-announcement-api';
 import { ANNOUNCEMENTS_MANAGE, ANNOUNCEMENTS_READ } from '../../../lib/staff-announcement-contracts';
 import { staffTripCapability } from '../../../lib/transport-trip-api';
@@ -142,8 +142,10 @@ export default async function Directory({ params, searchParams }: {
   const hasExamCalendar = (hasChildren || hasOwnStudent) && await personalExamsAvailable(token, school.id);
   const hasStaffLearning = [LEARNING_READ, LEARNING_MANAGE].some((grant) => school.permissions.includes(grant)) &&
     await schoolLearningCapability(token, school.id).then((caps) => caps.canRead).catch(() => false);
-  const hasTransportStaff = TRANSPORT_ROUTE_READ_GRANTS.some((grant) => school.permissions.includes(grant)) &&
-    await staffTransportCapability(token, school.id).then((value) => value.canRead).catch(() => false);
+  const transportMode = staffTransportMode(school.permissions);
+  const transportScope = transportMode === 'assigned' ? 'assigned' : 'ordinary';
+  const hasTransportStaff = transportMode !== null &&
+    await staffTransportCapability(token, school.id, transportScope).then((value) => value.canRead).catch(() => false);
   const hasStaffAnnouncements = [ANNOUNCEMENTS_READ, ANNOUNCEMENTS_MANAGE].some((grant) => school.permissions.includes(grant)) &&
     await staffAnnouncementCapability(token, school.id).then((caps) => caps.canRead).catch(() => false);
   const hasTransportTrips = TRANSPORT_TRIP_GRANTS.some((grant) => school.permissions.includes(grant)) &&
@@ -281,7 +283,7 @@ export default async function Directory({ params, searchParams }: {
         {hasStaffLeaveAdmin && <a className="button secondary" href={base + '/staff-leave'}>Staff leave administration <span aria-hidden="true">→</span></a>}
         {hasStockAlerts && <a className="button secondary" href={base + '/stock-alerts'}>Internal low-stock alerts <span aria-hidden="true">→</span></a>}
         {hasStaffMaintenance && <a className="button secondary" href={base + '/facility-maintenance'}>Staff facility maintenance <span aria-hidden="true">→</span></a>}
-        {hasTransportStaff && <a className="button secondary" href={base + '/transport-routes'}>Staff transport routes <span aria-hidden="true">→</span></a>}
+        {hasTransportStaff && <a className="button secondary" href={transportStaffReadPath(school.id, transportScope)}>Staff transport routes <span aria-hidden="true">→</span></a>}
         {hasStaffExams && <Link className="button secondary" href={base + '/exams'}>School exam calendar <span aria-hidden="true">→</span></Link>}
         {hasReportTemplates && <Link className="button secondary" href={base + '/report-card-templates'} prefetch={false}>Report card templates <span aria-hidden="true">→</span></Link>}
         {hasReportCards && <Link className="button secondary" href={base + '/report-cards'} prefetch={false}>

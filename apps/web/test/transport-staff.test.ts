@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createTransportRouteInput,nextTransportState,renameTransportInput,saveTransportInput,transportCapability,
-  staffTransportMode,TRANSPORT_ROUTE_ASSIGNED,TRANSPORT_ROUTE_MANAGE,TRANSPORT_ROUTE_READ,transportDetail,transportPublicationInput,transportQuery} from '../lib/transport-staff-contracts.ts';
+  staffTransportMode,transportStaffReadPath,transportReadSearch,transportDetailQuery,transportCapabilityMatchesScope,transportRoutesMatchScope,TRANSPORT_ROUTE_ASSIGNED,TRANSPORT_ROUTE_MANAGE,TRANSPORT_ROUTE_READ,transportDetail,transportPublicationInput,transportQuery} from '../lib/transport-staff-contracts.ts';
 const id='836fe27e-a88d-4222-9ecf-fa8e8f5a450d', stopId='67535cbf-1883-4b7d-b298-0a4a7286624b';
 const route={id,code:'BUS_A',label:'Fictional Route',state:'DRAFT' as const,revision:2};
 const stop={id:stopId,position:1,label:'Fictional Library',pickup:'07:20',dropOff:null};
@@ -38,4 +38,34 @@ test('scoped route supervisor does not inherit school-wide read, assignment mana
   assert.equal(staffTransportMode([TRANSPORT_ROUTE_ASSIGNED,TRANSPORT_ROUTE_READ]),'read');
   assert.equal(staffTransportMode([TRANSPORT_ROUTE_ASSIGNED,TRANSPORT_ROUTE_MANAGE]),'manage');
   assert.equal(staffTransportMode(['transport.assignments.manage','transport.supervisors.manage','students.read']),null);
+});
+
+test('assigned-only navigation can narrow verified grants but cannot force broad access or use ambiguous marker',()=>{
+  assert.equal(staffTransportMode([TRANSPORT_ROUTE_MANAGE,TRANSPORT_ROUTE_ASSIGNED],true),'assigned');
+  assert.equal(staffTransportMode([TRANSPORT_ROUTE_READ],true),null);
+  assert.equal(staffTransportMode([TRANSPORT_ROUTE_MANAGE],true),null);
+  assert(transportQuery.safeParse({after:id,assignedOnly:'true'}).success);
+  for(const assignedOnly of ['false','TRUE','',false,['true','true']]) {
+    assert.equal(transportQuery.safeParse({assignedOnly}).success,false);
+    assert.equal(transportDetailQuery.safeParse({assignedOnly}).success,false);
+  }
+  assert.equal(transportStaffReadPath(id,'assigned',id),'/workspace/'+id+'/transport-routes/'+id+'?assignedOnly=true');
+  assert.equal(transportStaffReadPath(id,'assigned',undefined,id),'/workspace/'+id+'/transport-routes?after='+id+'&assignedOnly=true');
+  assert.equal(transportStaffReadPath(id,'ordinary',id),'/workspace/'+id+'/transport-routes/'+id);
+  assert.equal(transportReadSearch('assigned',{assignedOnly:'false',limit:'25'}),'?limit=25&assignedOnly=true');
+  assert.equal(transportReadSearch('ordinary',{assignedOnly:'true',limit:'25'}),'?limit=25');
+});
+
+test('assigned transport refuses manage-looking capability and any nonpublished row; ordinary mode unchanged',()=>{
+  const cap={canRead:true,canManage:false,timezone:'Asia/Kolkata'};
+  assert(transportCapabilityMatchesScope(cap,'assigned'));
+  assert.equal(transportCapabilityMatchesScope({...cap,canManage:true},'assigned'),false);
+  assert.equal(transportCapabilityMatchesScope({...cap,canRead:false},'assigned'),false);
+  assert(transportCapabilityMatchesScope({...cap,canManage:true},'ordinary'));
+  const published={...route,state:'PUBLISHED' as const};
+  assert(transportRoutesMatchScope([published],'assigned'));
+  assert(transportRoutesMatchScope([],'assigned'));
+  assert.equal(transportRoutesMatchScope([published,route],'assigned'),false);
+  assert.equal(transportRoutesMatchScope([{...route,state:'ARCHIVED'}],'assigned'),false);
+  assert(transportRoutesMatchScope([published,route],'ordinary'));
 });

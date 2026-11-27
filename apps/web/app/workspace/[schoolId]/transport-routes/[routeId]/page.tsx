@@ -2,7 +2,7 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
 import {staffTransportDetail} from '../../../../../lib/transport-staff-api';
-import {nextTransportState,transportId,TRANSPORT_STOP_LIMIT} from '../../../../../lib/transport-staff-contracts';
+import {nextTransportState,transportDetailQuery,transportId,TRANSPORT_STOP_LIMIT} from '../../../../../lib/transport-staff-contracts';
 import {HomeworkFrame} from '../../homework/frame';
 import styles from '../../homework/homework.module.css';
 import {transportStaffAccess} from '../access';
@@ -10,12 +10,15 @@ import {DraftRouteEditor,RoutePublicationForm} from '../forms';
 
 export const metadata:Metadata={title:'Exact transport route',robots:{index:false,follow:false}};
 export const dynamic='force-dynamic';
-export default async function TransportRouteDetail({params}:{params:Promise<{schoolId:string;routeId:string}>}){
+export default async function TransportRouteDetail({params,searchParams}:{
+  params:Promise<{schoolId:string;routeId:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>;
+}){
   const routeParams=await params;
   const id=transportId.safeParse(routeParams.routeId);
-  if(!id.success)notFound();
-  const {school,token,canManage,scopedOnly,timezone,base}=await transportStaffAccess(routeParams.schoolId);
-  const detail=await academicView(staffTransportDetail(token,school.id,id.data));
+  const query=transportDetailQuery.safeParse(await searchParams);
+  if(!id.success||!query.success)notFound();
+  const {school,token,canManage,scope,timezone,base}=await transportStaffAccess(routeParams.schoolId,false,query.data.assignedOnly==='true');
+  const detail=await academicView(staffTransportDetail(token,school.id,id.data,scope));
   if(!canManage&&detail.route.state!=='PUBLISHED')notFound();
   const {route,stops}=detail;
   const mayEdit=canManage&&route.state==='DRAFT';
@@ -25,7 +28,7 @@ export default async function TransportRouteDetail({params}:{params:Promise<{sch
     <a href={base} className="text-link">Back to transport routes</a>
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="route-details">
       <h2 id="route-details">Exact route plan</h2>
-      {scopedOnly&&<p className="hint">Read-only access to this assigned route. This does not include learner transport assignments.</p>}
+      {scope==='assigned'&&<p className="hint">Read-only access to this assigned route. This does not include learner transport assignments.</p>}
       <p><strong>Route code:</strong> {route.code}</p>
       <p><strong>Status:</strong> {route.state==='DRAFT'?'Private draft':route.state==='PUBLISHED'?'Published · stops frozen':'Archived permanently'}</p>
       <p><strong>School-local time:</strong> {timezone}</p>

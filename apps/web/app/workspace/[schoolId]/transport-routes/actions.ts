@@ -44,7 +44,7 @@ export async function renameRoute(rawSchool:string,rawRoute:string,form:FormData
   if(!id.success||!input.success)return {kind:'error',message:'Enter a route label of up to 120 characters.'};
   const {token,school}=await transportStaffAccess(rawSchool,true);
   try {
-    const {route}=await staffTransportDetail(token,school.id,id.data);
+    const {route}=await staffTransportDetail(token,school.id,id.data,'ordinary');
     if(route.state!=='DRAFT'||route.revision!==input.data.expectedRevision)return stale;
     if(route.label===input.data.label)return {kind:'error',message:'There are no changes to save.'};
     await renameTransportDraft(token,school.id,route.id,route.code,input.data);
@@ -60,7 +60,7 @@ export async function updateRouteStop(rawSchool:string,rawRoute:string,rawStop:s
   if(!id.success||!stop.success||!input.success)return {kind:'error',message:'Enter a stop label and at least one valid school-local pickup or drop-off time.'};
   const {token,school}=await transportStaffAccess(rawSchool,true);
   try {
-    const {route,stops}=await staffTransportDetail(token,school.id,id.data);
+    const {route,stops}=await staffTransportDetail(token,school.id,id.data,'ordinary');
     if(route.state!=='DRAFT'||route.revision!==input.data.expectedRevision)return stale;
     const selected=stop.data?stops.find(({id})=>id===stop.data):undefined;
     if(stop.data&&!selected)return denied;
@@ -79,7 +79,7 @@ export async function publishTransportRoute(rawSchool:string,rawRoute:string,for
   if(!id.success||!input.success)return denied;
   const {token,school}=await transportStaffAccess(rawSchool,true);
   try {
-    const detail=await staffTransportDetail(token,school.id,id.data);
+    const detail=await staffTransportDetail(token,school.id,id.data,'ordinary');
     if(detail.route.revision!==input.data.expectedRevision||nextTransportState(detail)!==input.data.state)return stale;
     await changeTransportPublication(token,school.id,id.data,input.data);
     refresh(school.id,id.data);

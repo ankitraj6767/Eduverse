@@ -1,23 +1,28 @@
 import 'server-only';
 import {z} from 'zod';
-import {response} from './api';
-import {TRANSPORT_PAGE,transportCapability,transportDetail,transportId,transportRoute,transportStop,
+import {ApiError,response} from './api';
+import {TRANSPORT_PAGE,transportCapability,transportDetail,transportId,transportReadSearch,
+  transportRoute,transportRoutesMatchScope,transportStop,transportCapabilityMatchesScope,type TransportReadScope,
   type createTransportRouteInput,type renameTransportInput,type saveTransportInput,type transportPublicationInput} from './transport-staff-contracts';
 
 const base=(school:string)=>'/api/v1/schools/'+transportId.parse(school)+'/transport';
 const routes=(school:string)=>base(school)+'/routes';
 const item=(school:string,route:string)=>routes(school)+'/'+transportId.parse(route);
-export async function staffTransportCapability(token:string,school:string) {
-  return transportCapability.parse(await (await response(base(school)+'/route-capabilities',token)).json());
+export async function staffTransportCapability(token:string,school:string,scope:TransportReadScope) {
+  const value=transportCapability.parse(await (await response(base(school)+'/route-capabilities'+transportReadSearch(scope),token)).json());
+  if(scope==='assigned'&&!transportCapabilityMatchesScope(value,scope))throw new ApiError(404);
+  return value;
 }
-export async function staffTransportRoutes(token:string,school:string,after?:string) {
-  const query=new URLSearchParams({limit:String(TRANSPORT_PAGE+1),...(after?{after:transportId.parse(after)}:{})});
-  const rows=z.array(transportRoute).max(TRANSPORT_PAGE+1).parse(await (await response(routes(school)+'?'+query,token)).json());
+export async function staffTransportRoutes(token:string,school:string,scope:TransportReadScope,after?:string) {
+  const query=transportReadSearch(scope,{limit:String(TRANSPORT_PAGE+1),...(after?{after:transportId.parse(after)}:{})});
+  const rows=z.array(transportRoute).max(TRANSPORT_PAGE+1).parse(await (await response(routes(school)+query,token)).json());
+  if(!transportRoutesMatchScope(rows,scope))throw new ApiError(404);
   if(rows.some((row,i)=>row.id<=(i?rows[i-1].id:after??'')))throw new Error('Unexpected route order');
   return rows;
 }
-export async function staffTransportDetail(token:string,school:string,route:string) {
-  const value=transportDetail.parse(await (await response(item(school,route),token)).json());
+export async function staffTransportDetail(token:string,school:string,route:string,scope:TransportReadScope) {
+  const value=transportDetail.parse(await (await response(item(school,route)+transportReadSearch(scope),token)).json());
+  if(!transportRoutesMatchScope([value.route],scope))throw new ApiError(404);
   if(value.route.id!==route)throw new Error('Unexpected transport route');
   return value;
 }
