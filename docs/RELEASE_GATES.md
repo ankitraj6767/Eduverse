@@ -867,3 +867,15 @@ accept a regression. Account or workspace changes and app lock clear
 the private view. The isolated mobile suite passed 606 tests. This
 does not establish production sign-in, physical-device behavior, campus
 access, or campus assignments.
+
+## Exact assigned campus catalogue grants
+
+V114 requires both default-off modules to be enabled. It permits
+only exact known catalogue grants and an exact assigned read, with
+separate permissions and no broad-read fallback. Issuance checks
+manager and target in one database snapshot and rejects old reviewed
+intent when target membership activity changes, including if the
+previous issue never committed. Revocation is terminal. This does
+not add a UI, campus context switching, or access to other records.
+The native PostgreSQL 17.12 suite passed 202 API and PDF tests after
+92 migrations. Signed end-to-end acceptance for V114 is still pending.

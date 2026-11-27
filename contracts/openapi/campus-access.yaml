@@ -1,0 +1,176 @@
+openapi: 3.1.0
+info:
+  title: Eduverse exact assigned campus catalogue access
+  version: 0.1.0
+  description: >-
+    Catalogue-only pilot, requiring two independent school opt-ins: campuses
+    and campus_access. This neither switches school/campus context nor changes
+    authorization or records for any other domain. No membership search,
+    campus enumeration, addresses, grants listing, or read of subject identifiers.
+    Permission/module suspension hides access until current authority returns;
+    membership activation or deactivation rotates its generation and requires
+    a new intentionally reviewed grant, never automatic restoration.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/my-campus-access/{campus}:
+    parameters:
+      - {$ref: '#/components/parameters/School'}
+      - {$ref: '#/components/parameters/Campus'}
+    get:
+      operationId: readExactAssignedCampus
+      description: >-
+        Requires campus_access.assigned.read and a live grant for the current
+        membership generation and an exact ACTIVE campus. Never uses broad
+        catalogue access, even if held simultaneously.
+      responses:
+        '200':
+          description: Exact assigned catalogue label only.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, code, label]
+                properties:
+                  id: {$ref: '#/components/schemas/Uuid'}
+                  code: {type: string, pattern: '^[A-Z0-9][A-Z0-9_-]{0,31}$'}
+                  label: {type: string, minLength: 1, maxLength: 100}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Absent'}
+  /api/v1/schools/{school}/campuses/{campus}/access-grant-review:
+    parameters:
+      - {$ref: '#/components/parameters/School'}
+      - {$ref: '#/components/parameters/Campus'}
+    post:
+      operationId: reviewExactCampusCatalogueGrant
+      description: >-
+        Read-only exact review for a known same-school member and ACTIVE campus,
+        authorized under campus_access.grants.manage. No self-review for a
+        grant, lookup, writes, audit or identifiers echoed. The response is a
+        freshness fingerprint, not a signature, authorization factor,
+        non-forgeable token, or temporal-expiry claim. An authorized manager
+        can always make a fresh review for a currently eligible member.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [subject, operationId]
+              properties:
+                subject: {type: string, minLength: 1, maxLength: 255}
+                operationId: {$ref: '#/components/schemas/Uuid'}
+      responses:
+        '200':
+          description: Freshness fingerprint alone for this exact reviewed request.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [reviewFingerprint]
+                properties:
+                  reviewFingerprint: {$ref: '#/components/schemas/ReviewFingerprint'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Absent'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/schools/{school}/campuses/{campus}/access-grants:
+    parameters:
+      - {$ref: '#/components/parameters/School'}
+      - {$ref: '#/components/parameters/Campus'}
+    post:
+      operationId: issueExactCampusCatalogueGrant
+      description: >-
+        Requires campus_access.grants.manage. No self-grant. The caller supplies
+        a known current same-school member with an effective assigned-read grant
+        and the exact fingerprint reviewed for that target, campus, school and
+        operation UUID. The UUID is scoped to the exact (school,campus) pair and
+        becomes the grant UUID. Neither a stale fingerprint nor a previous
+        generation's committed grant can be used to obtain access in a new
+        generation; this also denies an unchanged retry of an uncommitted
+        prior attempt. An identical currently eligible same-generation replay
+        preserves the stored receipt (including a revoked result), without a
+        write/audit. A new grant is deliberately reviewed using a fresh
+        operation UUID. No grants can be issued for retired campuses.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [subject, operationId, reviewFingerprint]
+              properties:
+                subject: {type: string, minLength: 1, maxLength: 255}
+                operationId: {$ref: '#/components/schemas/Uuid'}
+                reviewFingerprint: {$ref: '#/components/schemas/ReviewFingerprint'}
+      responses:
+        '200': {$ref: '#/components/responses/Receipt'}
+        '201': {$ref: '#/components/responses/Receipt'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Absent'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/schools/{school}/campuses/{campus}/access-grants/{grant}/revocation:
+    parameters:
+      - {$ref: '#/components/parameters/School'}
+      - {$ref: '#/components/parameters/Campus'}
+      - {in: path, name: grant, required: true, schema: {$ref: '#/components/schemas/Uuid'}}
+    put:
+      operationId: revokeExactCampusCatalogueGrant
+      description: >-
+        Requires campus_access.grants.manage. Revokes an exact known grant even
+        if the campus is retired or the target is now ineligible; retries
+        return the same terminal receipt without a second write or audit.
+      responses:
+        '200': {$ref: '#/components/responses/Receipt'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Absent'}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    School: {in: path, name: school, required: true, schema: {$ref: '#/components/schemas/Uuid'}}
+    Campus: {in: path, name: campus, required: true, schema: {$ref: '#/components/schemas/Uuid'}}
+  headers:
+    NoStore: {schema: {type: string, const: no-store}}
+  schemas:
+    Uuid:
+      type: string
+      format: uuid
+      description: Canonical lower-case, hyphenated non-zero UUID.
+    ReviewFingerprint:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+      description: Lowercase exact-scope freshness fingerprint. It has no independent authority or TTL.
+    GrantReceipt:
+      type: object
+      additionalProperties: false
+      required: [id, revoked]
+      properties:
+        id: {$ref: '#/components/schemas/Uuid'}
+        revoked:
+          type: boolean
+          description: Explicit recorded revocation flag, not a statement of current effective authority.
+  responses:
+    Receipt:
+      description: Exact private revocation receipt, never includes a subject, timestamps or catalogue data.
+      headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/GrantReceipt'}
+    Invalid: {description: Invalid exact request; JSON fields must occur once with exact types.}
+    Unauthenticated: {description: Authentication required.}
+    Denied: {description: Current independent authority missing, feature disabled or self-grant.}
+    Absent: {description: Exact campus, eligible member or grant not visible in this school.}
+    Conflict: {description: Campus retired, operation reused with different intent or membership generation, review stale or mismatched, or a live grant already exists.}
