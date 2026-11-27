@@ -4,6 +4,7 @@ import { createFacilitiesFixture } from './facility-fixture.mjs';
 import { createMemberLibraryReservationsFixture } from './member-library-reservations-fixture.mjs';
 import { createMyFacilityMaintenanceFixture } from './my-facility-maintenance-fixture.mjs';
 import { createMemberEventRegistrationFixture } from './member-event-registration-fixture.mjs';
+import { createMyStaffSurveyFixture } from './my-staff-survey-fixture.mjs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createHostelAttendanceFixture } from './hostel-attendance-fixture.mjs';
@@ -11,6 +12,7 @@ import { createStockAlertsFixture } from './stock-alerts-fixture.mjs';
 import { createStaffLibraryReservationsFixture } from './staff-library-reservations-fixture.mjs';
 import { createStaffMaintenanceFixture } from './staff-maintenance-fixture.mjs';
 import { createStaffEventCapacityFixture } from './staff-event-capacity-fixture.mjs';
+import { createStaffSurveyAdminFixture } from './staff-survey-admin-fixture.mjs';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 const port = 8024;
@@ -192,6 +194,7 @@ const stockAlertsFixture=createStockAlertsFixture();
 const staffLibraryReservationsFixture=createStaffLibraryReservationsFixture();
 const staffMaintenanceFixture=createStaffMaintenanceFixture();
 const staffEventCapacityFixture=createStaffEventCapacityFixture();
+const staffSurveyAdminFixture=createStaffSurveyAdminFixture();
 let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
 const instructorSchool = '8554818c-eb0d-41af-8c34-e89ed704ac82';
@@ -755,6 +758,7 @@ const memberEventRegistrationFixture = createMemberEventRegistrationFixture({
   school, studentToken: () => studentToken, familyToken: () => familyAccessToken, child: fixtureStudentId,
   studentActive: () => studentFixtureAccountActive, guardianActive: () => familyReportLinked,
 });
+const myStaffSurveyFixture = createMyStaffSurveyFixture({school, accessToken: () => accessToken});
 let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
@@ -876,6 +880,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/staff-library-reservations') return staffLibraryReservationsFixture.health(json);
   if (path.pathname === '/health/staff-facility-maintenance') return staffMaintenanceFixture.health(json);
   if (path.pathname === '/health/staff-event-capacity') return staffEventCapacityFixture.health(json);
+  if (path.pathname === '/health/staff-survey-admin') return staffSurveyAdminFixture.health(json);
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
@@ -1585,6 +1590,8 @@ const requestHandler = async (request, response) => {
   if (await myFacilityMaintenanceFixture.api(path, request, read, json)) return;
   if (path.pathname === memberEventRegistrationFixture.tracePath) return memberEventRegistrationFixture.health(request, read, json);
   if (await memberEventRegistrationFixture.api(path, request, read, json)) return;
+  if (path.pathname === myStaffSurveyFixture.tracePath) return myStaffSurveyFixture.health(request, read, json);
+  if (await myStaffSurveyFixture.api(path, request, read, json)) return;
   if (path.pathname === '/health/my-calendar') return json(200, personalCalendarCalls);
   if (path.pathname === '/health/calendar-events') return json(200, { states: calendarChanges, creates: calendarCreates,
     broadInstructorCalls: instructorCalls.filter((path) => /\/academic-years(?:\/[0-9a-f-]+\/classes)?$/.test(path)) });
@@ -2355,7 +2362,9 @@ const requestHandler = async (request, response) => {
   if (await staffLibraryReservationsFixture.api(path,request,response,read,json)) return;
   if (await staffMaintenanceFixture.api(path,request,response,read,json)) return;
   if (await staffEventCapacityFixture.api(path,request,response,read,json)) return;
+  if (await staffSurveyAdminFixture.api(path,request,response,read,json)) return;
   if (path.pathname === '/api/v1/me/schools') return json(200, [
+    ...staffSurveyAdminFixture.memberSchools,
     ...staffEventCapacityFixture.memberSchools,
     ...staffMaintenanceFixture.memberSchools,
     ...staffLibraryReservationsFixture.memberSchools,
@@ -2389,7 +2398,7 @@ const requestHandler = async (request, response) => {
         ...(id!==fixtureHostelReader?['hostel.inventory.manage']:[]),...hostelAttendanceFixture.extraPermissions(id)],
     })),
 
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [reportTemplateConfigure, calendarRead, calendarManage, draftPermission, reportApproverPermission, reportPublishPermission, 'fees.manage','fees.read','fees.issue','fees.payments.record','fees.payments.reverse','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', correctionsRequest, correctionsDecide, homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [...myStaffSurveyFixture.grants(), reportTemplateConfigure, calendarRead, calendarManage, draftPermission, reportApproverPermission, reportPublishPermission, 'fees.manage','fees.read','fees.issue','fees.payments.record','fees.payments.reverse','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', correctionsRequest, correctionsDecide, homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
     { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
     { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },

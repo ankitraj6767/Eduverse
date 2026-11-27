@@ -1,0 +1,22 @@
+import 'server-only';
+import { z } from 'zod';
+import { response } from './api';
+import { MY_STAFF_SURVEY_PAGE,mySurveyBallot,mySurveyInvitation,mySurveyReceipt,orderedMySurveys,type MySurveyReview } from './my-staff-survey-contracts';
+const root=(school:string)=>'/api/v1/schools/'+z.uuid().parse(school)+'/my-staff-surveys';
+const exact=(school:string,survey:string)=>root(school)+'/'+z.uuid().parse(survey);
+export async function getMySurveyInvitations(token:string,school:string,after?:string){
+  const search=new URLSearchParams({limit:String(MY_STAFF_SURVEY_PAGE+1),...(after?{after:z.uuid().parse(after)}:{})});
+  const list=z.array(mySurveyInvitation).max(MY_STAFF_SURVEY_PAGE+1).parse(await(await response(root(school)+'?'+search,token)).json());
+  if(!orderedMySurveys(list,after))throw new Error('Unexpected invitation page');
+  return list;
+}
+export async function getMySurveyBallot(token:string,school:string,survey:string){
+  const ballot=mySurveyBallot.parse(await(await response(exact(school,survey),token)).json());
+  if(ballot.id!==survey)throw new Error('Unexpected exact ballot');
+  return ballot;
+}
+export async function submitMySurvey(token:string,school:string,review:MySurveyReview){
+  const res=await response(exact(school,review.survey)+'/responses',token,{operationId:review.operation,picks:review.picks},'POST');
+  if(![200,201].includes(res.status))throw new Error('Unexpected survey receipt');
+  return mySurveyReceipt.parse(await res.json()).submitted;
+}

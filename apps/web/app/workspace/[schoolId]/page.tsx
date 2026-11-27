@@ -54,6 +54,8 @@ import { MARK_GRANTS } from '../../../lib/exam-mark-contracts';
 import { EXAMS_MANAGE, EXAMS_READ } from '../../../lib/exam-contracts';
 import { getEventCapacityCapability } from '../../../lib/event-capacity-api';
 import { EVENT_CAPACITY_GRANTS, eventCapacityGrants } from '../../../lib/event-capacity-contracts';
+import { getStaffSurveyCapabilities } from '../../../lib/staff-survey-capability-api';
+import { STAFF_SURVEY_GRANTS, staffSurveyGrants } from '../../../lib/staff-survey-capability-contracts';
 import { CALENDAR_MANAGE, CALENDAR_READ } from '../../../lib/calendar-event-contracts';
 import { REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT } from '../../../lib/report-template-contracts';
 import { REPORT_CARD_DRAFT } from '../../../lib/report-card-draft-contracts';
@@ -146,6 +148,8 @@ export default async function Directory({ params, searchParams }: {
   const hasEventCapacity = EVENT_CAPACITY_GRANTS.some((grant) => school.permissions.includes(grant)) &&
     await getEventCapacityCapability(token, school.id).then((caps) =>
       Object.values(eventCapacityGrants(school.permissions, caps)).some(Boolean)).catch(() => false);
+  const staffSurveyAccess = STAFF_SURVEY_GRANTS.some((grant) => school.permissions.includes(grant)) ?
+    await getStaffSurveyCapabilities(token, school.id).then((caps) => staffSurveyGrants(school.permissions, caps)).catch(() => undefined) : undefined;
   const hasCalendarEvents = [CALENDAR_READ, CALENDAR_MANAGE].some((key) => school.permissions.includes(key));
   const hasReportTemplates = [REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT].some((key) => school.permissions.includes(key));
   const hasReportDrafts = school.permissions.includes(REPORT_CARD_DRAFT);
@@ -188,6 +192,10 @@ export default async function Directory({ params, searchParams }: {
         {hasCirculation && <Link className="button secondary" href={base + '/library-circulation'} prefetch={false}>Library circulation <span aria-hidden="true">→</span></Link>}
         {hasStaffLibrary && hasLibraryCatalog && <Link className="button secondary" href={base + '/library'} prefetch={false}>Staff library <span aria-hidden="true">→</span></Link>}
         {hasEventCapacity && <a className="button secondary" href={base + '/calendar-event-capacity'}>Event seat capacity <span aria-hidden="true">→</span></a>}
+        {(staffSurveyAccess?.canManage || staffSurveyAccess?.canReadResults) &&
+          <a className="button secondary" href={base + '/staff-surveys'}>Survey administration <span aria-hidden="true">→</span></a>}
+        {staffSurveyAccess?.canRespond &&
+          <a className="button secondary" href={base + '/my-staff-surveys'}>My staff surveys <span aria-hidden="true">→</span></a>}
         {hasCalendarEvents && <Link className="button secondary" href={base + '/calendar-events'} prefetch={false}>School calendar events <span aria-hidden="true">→</span></Link>}
         {hasTransportTrips && <a className="button secondary" href={base + '/transport-trips'}>Transport trips <span aria-hidden="true">→</span></a>}
         {hasHostelInventory && <a className="button secondary" href={base + '/hostel-inventory'}>Hostel inventory <span aria-hidden="true">→</span></a>}

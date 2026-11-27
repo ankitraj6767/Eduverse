@@ -1,0 +1,6 @@
+.surveys { overflow-wrap:anywhere; }
+.surveys fieldset { min-inline-size:0; }
+.actions { display:flex; flex-wrap:wrap; gap:.6rem; align-items:center; }
+.question { margin-block:1rem; }
+.option { display:block; min-block-size:2rem; padding-block:.15rem; }
+.answers li { margin-block:.75rem; }

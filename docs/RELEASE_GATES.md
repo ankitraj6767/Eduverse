@@ -192,3 +192,15 @@ manage-only staff receipt that omitted counts, and an unchanged source
 calendar event. The database fixture verified the expected durable seats and
 audit counts. Use [the synthetic event fixture](../infra/postgres/live-event-registration.sql)
 for the local command. No real registrations or calendar events were used.
+
+## Confidential staff surveys
+
+The V70 signed survey confidentiality check passed in 767 ms using fresh
+PostgreSQL 17.12 and five genuine synthetic Keycloak staff accounts. Separate
+author, respondent and result grants applied, results were unavailable before
+closure, and a sparse closed question was fully suppressed with no total or
+partial counts. The database audit verified one private ballot after replay,
+exact workflow events, and no audit row associated with a respondent.
+See [the synthetic survey fixture](../infra/postgres/live-staff-surveys.sql)
+for the local command. This verifies confidential, not anonymous, handling
+only on the local synthetic stack.
