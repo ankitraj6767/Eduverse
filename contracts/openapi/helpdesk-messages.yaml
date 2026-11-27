@@ -1,0 +1,262 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private Helpdesk follow-up notes
+  version: 0.1.0
+  description: Default-off, in-app continuation of V59 tickets. Active creators and authorized queue
+    readers can review exact history, including after closure. Creator append requires OPEN or IN_PROGRESS.
+    Support append requires both queue.read and queue.manage and the currently assigned subject,
+    on IN_PROGRESS only. POST, including replays, is denied after closure. The server assigns immutable
+    sequence values; notes do not modify the ticket body, state, or revision. No edit, deletion,
+    actor identifiers, files, delivery or notifications.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/my-helpdesk/tickets/{ticket}/messages:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Ticket'
+    get:
+      operationId: listOwnHelpdeskMessages
+      summary: "Read the active creator\u2019s exact ticket history"
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/After'
+      responses:
+        '200':
+          description: Authorized immutable messages in ascending sequence
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/HelpdeskMessage'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: appendOwnHelpdeskMessage
+      summary: "Append a note on the creator\u2019s exact OPEN or IN_PROGRESS ticket"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppendHelpdeskMessage'
+      responses:
+        '201':
+          description: New append
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelpdeskMessage'
+        '200':
+          description: Identical actor, operation, side and normalized text replayed; no new append
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelpdeskMessage'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/helpdesk/queue/{ticket}/messages:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Ticket'
+    get:
+      operationId: listQueueHelpdeskMessages
+      summary: Read exact school ticket history with queue.read
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/After'
+      responses:
+        '200':
+          description: Authorized immutable messages in ascending sequence
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/HelpdeskMessage'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: appendQueueHelpdeskMessage
+      summary: Append to the exact assigned IN_PROGRESS ticket with queue.read and queue.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppendHelpdeskMessage'
+      responses:
+        '201':
+          description: New append
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelpdeskMessage'
+        '200':
+          description: Identical actor, operation, side and normalized text replayed; no new append
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelpdeskMessage'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    School:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Ticket:
+      name: ticket
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 30
+    After:
+      name: after
+      in: query
+      description: Exclusive message sequence cursor. Use the final sequence on this exact ticket.
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 1000
+        default: 0
+  schemas:
+    HelpdeskMessage:
+      type: object
+      required:
+      - id
+      - sequence
+      - authorKind
+      - body
+      - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        sequence:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        authorKind:
+          type: string
+          enum:
+          - MEMBER
+          - SUPPORT
+        body:
+          type: string
+          minLength: 1
+          maxLength: 2400
+          description: Plain text. Normalizes CRLF and outer whitespace; never submit passwords or
+            personal records.
+        createdAt:
+          type: string
+          format: date-time
+      additionalProperties: false
+    AppendHelpdeskMessage:
+      type: object
+      required:
+      - operationId
+      - body
+      properties:
+        operationId:
+          type: string
+          format: uuid
+          description: Required idempotency key scoped to the exact ticket and authenticated author.
+        body:
+          type: string
+          minLength: 1
+          maxLength: 2400
+          description: Plain text. Normalizes CRLF and outer whitespace; never submit passwords or
+            personal records.
+  responses:
+    Invalid:
+      description: Malformed UUID, cursor or note, including empty/control text.
+    Unauthenticated:
+      description: Missing or invalid authentication.
+    Forbidden:
+      description: Module disabled, school/membership inactive, effective role missing, or caller
+        not assigned.
+    NotFound:
+      description: Exact ticket absent or invisible to this caller in this school.
+    Conflict:
+      description: Ticket state disallows append, note limit reached, or operation UUID reused with
+        different text or side.
