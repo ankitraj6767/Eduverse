@@ -1,0 +1,159 @@
+openapi: 3.0.3
+info:
+  title: Eduverse private own operational follow-ups
+  version: 1.0.0
+  description: >-
+    Private one-off, school-local operational follow-ups for the current staff account only. The default-off
+    staff_followups module and independent staff_followups.own grant are required for every route. No typed
+    text, learner/staff identities, attachments, assignment, resources, reminders or external activity.
+    Completion records only the account's chosen state, not evidence that work was performed.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/staff-followups/capabilities:
+    parameters: [{$ref: '#/components/parameters/School'}]
+    get:
+      operationId: getOwnStaffFollowupCapability
+      responses:
+        '200':
+          description: Exact current school's local calendar selection window, no task records.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schoolToday, timezone, latestDueOn]
+                properties:
+                  schoolToday: {$ref: '#/components/schemas/Day'}
+                  timezone: {$ref: '#/components/schemas/Timezone'}
+                  latestDueOn: {$ref: '#/components/schemas/Day'}
+        '403': {$ref: '#/components/responses/Denied'}
+  /api/v1/schools/{school}/staff-followups/mine:
+    parameters: [{$ref: '#/components/parameters/School'}]
+    get:
+      operationId: listOwnStaffFollowups
+      parameters:
+        - {in: query, name: state, schema: {$ref: '#/components/schemas/State'}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 30}}
+        - {in: query, name: afterDueOn, schema: {$ref: '#/components/schemas/Day'}}
+        - {in: query, name: afterId, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: >-
+            Own records in dueOn and id ascending order. To continue, send both afterDueOn and afterId from
+            the last row with the same filter. The list can change when state changes, not a frozen snapshot.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/Followup'}}
+        '400': {description: Invalid filters or unpaired cursor.}
+        '403': {$ref: '#/components/responses/Denied'}
+    post:
+      operationId: createOwnStaffFollowup
+      description: >-
+        New exact selection due today through schoolToday plus 90 calendar dates inclusive. A different school
+        day or timezone after review conflicts. An already accepted same operation with all original fields
+        equal returns the current same-record state under current authority, even after the original day or
+        timezone changed; no write or audit on replay. Different data using the same operation conflicts.
+        Clients should not automatically replay, and must not replace an ambiguous operation ID silently.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, kind, priority, dueOn, expectedSchoolDay, expectedTimezone]
+              properties:
+                operationId: {type: string, format: uuid}
+                kind: {$ref: '#/components/schemas/Kind'}
+                priority: {$ref: '#/components/schemas/Priority'}
+                dueOn: {$ref: '#/components/schemas/Day'}
+                expectedSchoolDay: {$ref: '#/components/schemas/Day'}
+                expectedTimezone: {$ref: '#/components/schemas/Timezone'}
+      responses:
+        '200': {$ref: '#/components/responses/Followup'}
+        '201': {$ref: '#/components/responses/Followup'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '409': {description: Reviewed school date/timezone is stale, due date out of window, or operation data differs.}
+  /api/v1/schools/{school}/staff-followups/mine/{id}:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Id'}]
+    get:
+      operationId: getExactOwnStaffFollowup
+      responses:
+        '200': {$ref: '#/components/responses/Followup'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Missing'}
+  /api/v1/schools/{school}/staff-followups/mine/{id}/state:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Id'}]
+    put:
+      operationId: closeExactOwnStaffFollowup
+      description: Exact reviewed OPEN revision only. Terminal transitions never reopen; overdue OPEN is still closeable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision, state]
+              properties:
+                expectedRevision: {type: integer, minimum: 1, maximum: 2}
+                state: {type: string, enum: [COMPLETED, DISMISSED]}
+      responses:
+        '200':
+          description: Minimal accepted exact terminal state receipt.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, state, revision]
+                properties:
+                  id: {type: string, format: uuid}
+                  state: {type: string, enum: [COMPLETED, DISMISSED]}
+                  revision: {type: integer, enum: [2]}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Missing'}
+        '409': {description: Stale exact revision or already terminal. No change.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    School: {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    Id: {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+  headers:
+    NoStore: {schema: {type: string, enum: [no-store]}}
+  responses:
+    Followup:
+      description: Exact record in the current account and school; original school-local due and timezone remain unchanged.
+      headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Followup'}
+    Invalid: {description: Missing, duplicate, extra, malformed, nested or trailing fields and invalid selection.}
+    Denied: {description: Active school, enabled module and current exact private follow-up grant required.}
+    Missing: {description: Exact own follow-up not found in this school.}
+  schemas:
+    Day: {type: string, format: date, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'}
+    Timezone: {type: string, minLength: 1, maxLength: 64}
+    Kind:
+      type: string
+      enum: [CHECK_SHARED_EQUIPMENT, PREPARE_SHARED_MATERIALS, REVIEW_ROOM_SETUP, REVIEW_SUPPLY_LEVEL, CHECK_RESOURCE_RETURN]
+    Priority: {type: string, enum: [NORMAL, HIGH]}
+    State: {type: string, enum: [OPEN, COMPLETED, DISMISSED]}
+    Followup:
+      type: object
+      additionalProperties: false
+      required: [id, kind, priority, dueOn, timezone, state, revision]
+      properties:
+        id: {type: string, format: uuid}
+        kind: {$ref: '#/components/schemas/Kind'}
+        priority: {$ref: '#/components/schemas/Priority'}
+        dueOn: {$ref: '#/components/schemas/Day'}
+        timezone: {$ref: '#/components/schemas/Timezone'}
+        state: {$ref: '#/components/schemas/State'}
+        revision: {type: integer, enum: [1, 2]}
