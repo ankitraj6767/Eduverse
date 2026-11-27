@@ -566,3 +566,18 @@ published revision. Targeted PostgreSQL tests also verified atomic
 rollback and isolation. See
 [the synthetic fixture](../infra/postgres/live-report-attendance-evidence.sql).
 No external API or review status changed in this capture-only step.
+
+## Explicit attendance comparison for an exact released report
+
+The V94 signed comparison passed in 2,931 ms with five genuine synthetic
+Keycloak accounts and fresh PostgreSQL 17.12 after 88 migrations. A
+deliberate comparison matched the originally captured rows, then differed
+after two existing rows changed while totals stayed the same. Missing
+authorization or disabled attendance gave no row results; the targeted
+database suite also verified that omitted/false requests did not read
+attendance or evidence. Legacy releases stayed not versioned. Family JSON
+and rendered PDF remained unchanged and the comparison generated no
+audit rows or writes. See
+[the signed fixture](../infra/postgres/live-report-attendance-compare.sql).
+These signals do not certify attendance completeness, and do not reissue
+the report.

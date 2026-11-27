@@ -1,5 +1,6 @@
 package com.eduverse;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.util.List;
@@ -31,8 +32,12 @@ class ReportCardReleases {
     @GetMapping("/academic-years/{year}/terms/{term}/students/{student}/report-card/source-review")
     ResponseEntity<ReleasedReportSourceReview> sourceReview(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
             @PathVariable UUID year,@PathVariable UUID term,@PathVariable UUID student,
-            @RequestParam @Min(1) @Max(9007199254740991L) long version) {
-        return response(reports.sourceReview(SchoolDirectory.subject(jwt),school,year,term,student,version));
+            @RequestParam @Min(1) @Max(9007199254740991L) long version,HttpServletRequest request) {
+        var compare=request.getParameterValues("compareAttendance");
+        if(compare!=null&&(compare.length!=1||!List.of("true","false").contains(compare[0])))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return response(reports.sourceReview(SchoolDirectory.subject(jwt),school,year,term,student,version,
+            compare!=null&&compare[0].equals("true")));
     }
 
     @PutMapping("/academic-years/{year}/terms/{term}/students/{student}/report-card/review")
@@ -76,7 +81,7 @@ record ReviewReportCard(@NotBlank @Pattern(regexp="APPROVE|RELEASE|WITHDRAW") St
                         @NotNull @Min(1) @Max(9007199254740991L) Long version) {}
 enum ReportExamSources { NOT_INCLUDED, NO_CAPTURED_REFERENCES, UNAVAILABLE, WITHDRAWN_REFERENCE,
     NEWER_RELEASED_REFERENCE, CAPTURED_REFERENCES_DELIVERABLE }
-enum ReportAttendanceSources { NOT_INCLUDED, NOT_VERSIONED }
+enum ReportAttendanceSources { NOT_INCLUDED, NOT_VERSIONED, UNAVAILABLE, CAPTURED_ROWS_MATCH, CAPTURED_ROWS_DIFFER }
 record ReleasedReportSourceReview(long version,ReportExamSources examSources,ReportAttendanceSources attendanceSources) {}
 record ReleasedReportSourceSections(boolean exams,boolean attendance) {}
 
@@ -99,7 +104,7 @@ class ReportCardReleaseService {
         """;
     private static final String PUBLISHED_EXAM="e.state='PUBLISHED'";
     private static final String EXACT_SOURCE_REVIEW="""
-        select card.school_id,card.year_id,card.term_id,card.class_id,card.student_id,
+        select card.school_id,card.year_id,card.term_id,card.class_id,card.student_id,card.id as card_id,revision.version,
              revision.snapshot->'sections' as sections,revision.snapshot->'exams' as exam_refs
         from school_report_card card
         join school_report_card_review review on review.school_id=card.school_id and review.card_id=card.id
@@ -243,31 +248,72 @@ class ReportCardReleaseService {
     }
 
     @Transactional(readOnly=true)
-    ReleasedReportSourceReview sourceReview(String actor,UUID school,UUID year,UUID term,UUID student,long version) {
+    ReleasedReportSourceReview sourceReview(String actor,UUID school,UUID year,UUID term,UUID student,long version,
+            boolean compareAttendance) {
         schools.scope(school);
         requireSourceReview(actor,school);
         var sections=sourceSections(school,year,term,student,version);
         requireSourceReview(actor,school);
-        ReportExamSources exams=ReportExamSources.NOT_INCLUDED;
-        if(sections.exams()) {
-            // Only exam module settings are needed. Do not lock or read attendance or student content.
-            // No card row or mark locks: one MVCC statement projects pointer + source facts after any module wait.
-            boolean enabled=moduleEnabled(school,"exams");
-            requireSourceReview(actor,school);
-            exams=ReportExamSources.UNAVAILABLE;
-            if(enabled&&canReviewExamSources(actor,school)) {
-                exams=examinePinnedSources(school,year,term,student,version);
-                if(!canReviewExamSources(actor,school)) exams=ReportExamSources.UNAVAILABLE;
-            }
+        ReportAttendanceSources attendance=sections.attendance()?ReportAttendanceSources.NOT_VERSIONED:ReportAttendanceSources.NOT_INCLUDED;
+        boolean attendanceLocked=false;
+        if(compareAttendance&&sections.attendance()&&hasAttendanceEvidence(school,year,term,student,version)) {
+            attendance=ReportAttendanceSources.UNAVAILABLE;
+            if(canReviewAttendance(actor,school)) attendanceLocked=moduleEnabled(school,"attendance");
         }
-        // A withdrawal/replacement or staff revocation while blocked cannot expose the old result.
+        // Acquire settings in legacy attendance -> exam order; no card, mark, or attendance row locks.
+        boolean examsEnabled=sections.exams()&&moduleEnabled(school,"exams");
+        requireSourceReview(actor,school);
+        if(attendanceLocked&&canReviewAttendance(actor,school))
+            attendance=compareAttendanceEvidence(school,year,term,student,version);
+        ReportExamSources exams=sections.exams()?ReportExamSources.UNAVAILABLE:ReportExamSources.NOT_INCLUDED;
+        if(examsEnabled&&canReviewExamSources(actor,school))
+            exams=examinePinnedSources(school,year,term,student,version);
+
+        // Exact pointer and active report and independently required source grants after the waits.
         requireSourceReview(actor,school);
         sourceSections(school,year,term,student,version);
         requireSourceReview(actor,school);
         if(sections.exams()&&exams!=ReportExamSources.UNAVAILABLE&&!canReviewExamSources(actor,school))
             exams=ReportExamSources.UNAVAILABLE;
-        return new ReleasedReportSourceReview(version,exams,
-            sections.attendance()?ReportAttendanceSources.NOT_VERSIONED:ReportAttendanceSources.NOT_INCLUDED);
+        if(attendanceLocked&&!canReviewAttendance(actor,school))
+            attendance=ReportAttendanceSources.UNAVAILABLE;
+        return new ReleasedReportSourceReview(version,exams,attendance);
+    }
+
+    private boolean hasAttendanceEvidence(UUID school,UUID year,UUID term,UUID student,long version) {
+        return sourceKey("""
+            with exact as (
+            """+EXACT_SOURCE_REVIEW+"""
+            ) select exists(select 1 from school_report_attendance_evidence evidence
+                where evidence.school_id=exact.school_id and evidence.card_id=exact.card_id
+                  and evidence.report_version=exact.version) from exact
+            """,school,year,term,student,version).query(Boolean.class).optional()
+            .orElseThrow(ReportCardReleaseService::notFound);
+    }
+
+    private boolean canReviewAttendance(String actor,UUID school) {
+        // current school-wide attendance.read, not an inferred staff-assignment fallback.
+        return schools.hasPermission(actor,school,"attendance.read");
+    }
+
+    private ReportAttendanceSources compareAttendanceEvidence(UUID school,UUID year,UUID term,UUID student,long version) {
+        return sourceKey("""
+            with exact as (
+            """+EXACT_SOURCE_REVIEW+"""
+            ), evidence_basis as materialized (
+                select exact.*,ev.term_start,ev.term_end,ev.salt,ev.digest from exact
+                join school_report_attendance_evidence ev on ev.school_id=exact.school_id
+                    and ev.card_id=exact.card_id and ev.report_version=exact.version
+                where ev.format_version=1 and ev.term_end-ev.term_start between 0 and 365 and octet_length(ev.digest)=32
+            ), attendance_rows as materialized (
+            """+ReportAttendanceEvidenceFormat.ROWS+"""
+            )
+            select basis.digest =
+            """+ReportAttendanceEvidenceFormat.DIGEST+"""
+            from evidence_basis basis
+            """,school,year,term,student,version).query(Boolean.class).optional()
+            .map(same->same?ReportAttendanceSources.CAPTURED_ROWS_MATCH:ReportAttendanceSources.CAPTURED_ROWS_DIFFER)
+            .orElse(ReportAttendanceSources.UNAVAILABLE);
     }
 
     private ReleasedReportSourceSections sourceSections(UUID school,UUID year,UUID term,UUID student,long version) {

@@ -22,7 +22,8 @@ test('current released version, never later draft or family values, drives close
     await page.getByRole('link',{name:'Review sources for released version 2',exact:true}).click();
     await expect(page.getByRole('heading',{name:'Released version 2',exact:true})).toBeVisible();
     await expect(page.getByText('A newer released source exists',{exact:true})).toBeVisible();
-    await expect(page.getByText('Not versioned',{exact:true})).toBeVisible();
+    await expect(page.getByText('Not checked',{exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Compare captured attendance'})).toHaveCount(0);
     await expect(page.getByText('DO NOT REPEAT SYNTHETIC LEARNER')).toHaveCount(0);
     await expect(page.getByText('DO NOT REPEAT DRAFT EXAM')).toHaveCount(0);
     await expect(page.getByText('76 out of 100')).toHaveCount(0);
@@ -34,7 +35,7 @@ test('current released version, never later draft or family values, drives close
     await set(request,{mode:'unavailable'});
     await page.reload();
     await expect(page.getByText('Source review unavailable',{exact:true})).toBeVisible();
-    await expect(page.getByText('Not versioned',{exact:true})).toBeVisible();
+    await expect(page.getByText('Not checked',{exact:true})).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(360);
   }finally{await set(request,{mode:'off',reset:true});}
 });
@@ -62,5 +63,43 @@ test('old released pointer and independent missing grants fail closed, with no a
     await set(request,{mode:'no-release'});
     await page.goto(root);
     await expect(page.getByRole('link',{name:/Review sources for released version/})).toHaveCount(0);
+  }finally{await set(request,{mode:'off',reset:true});}
+});
+
+
+test('attendance checks are deliberate, exact and distinct from passive review',async({page,request})=>{
+  await set(request,{mode:'captured-match',reset:true});await login(page);
+  try{
+    await page.goto(root);
+    await page.getByRole('link',{name:'Review sources for released version 2',exact:true}).click();
+    await expect(page.getByText('Not checked',{exact:true})).toBeVisible();
+    const passive=page.url();
+    expect(await events(request)).toEqual([{resource:'review'},{resource:'sources',version:'2'}]);
+    const button=page.getByRole('button',{name:'Compare captured attendance',exact:true});
+    await button.click();
+    await expect(page.getByText('Captured attendance rows match',{exact:true})).toBeVisible();
+    expect(new URL(page.url()).searchParams.get('compareAttendance')).toBe('true');
+    const exact=page.url();
+    expect((await events(request)).at(-1)).toEqual({resource:'sources',version:'2',compareAttendance:true});
+    for(const [mode,marker] of [['captured-differ','Captured attendance rows differ'],['comparison-unavailable','Attendance comparison unavailable'],['legacy-attendance','Not versioned']]){
+      await page.getByRole('link',{name:'Back to source review without comparing'}).click();
+      await expect(page.getByText('Not checked',{exact:true})).toBeVisible();
+      expect((await events(request)).at(-1)).toEqual({resource:'sources',version:'2'});
+      await set(request,{mode});
+      await button.click();
+      await expect(page.getByText(marker,{exact:true})).toBeVisible();
+    }
+    await set(request,{mode:'attendance-not-included'});
+    await page.goto(passive);
+    await expect(page.getByRole('heading',{name:'Attendance source review'})).toBeVisible();
+    await expect(page.getByText('Not included',{exact:true})).toBeVisible();
+    await expect(button).toHaveCount(0);
+    await set(request,{mode:'newer'});
+    const count=(await events(request)).length;
+    expect((await page.goto(exact))?.status()).toBe(404);
+    expect((await events(request)).length).toBe(count);
+    await set(request,{mode:'captured-match',advance:true});
+    expect((await page.goto(exact))?.status()).toBe(404);
+    expect((await events(request)).at(-1)).toEqual({resource:'sources',version:'2',compareAttendance:true});
   }finally{await set(request,{mode:'off',reset:true});}
 });

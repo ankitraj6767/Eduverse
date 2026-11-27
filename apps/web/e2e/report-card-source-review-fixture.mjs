@@ -12,14 +12,15 @@ export function createReportCardSourceReviewFixture(){
   let mode='off',released=2,events=[];
   const canPublish=()=>mode!=='draft-only';
   const canManageAcademic=()=>mode!=='academic-read-only';
+  const canReadAttendance=()=>['captured-match','captured-differ','comparison-unavailable','legacy-attendance','attendance-not-included'].includes(mode);
   return {
     get memberSchools(){return mode==='off'?[]:[{id:school,slug:'synthetic-released-source-review',displayName:'Synthetic Reporting School',
       permissions:[canPublish()?'reports.cards.publish':'reports.cards.draft',canManageAcademic()?'academics.manage':'academics.read',
-        ...(mode==='unavailable'?[]:['exams.manage','exams.marks.publish'])]}];},
+        ...(mode==='unavailable'?[]:['exams.manage','exams.marks.publish']),...(canReadAttendance()?['attendance.read']:[])]}];},
     async health(request,read,json){
       if(request.method==='POST'){
         const body=JSON.parse(await read(request));
-        if(body.mode&&!['off','newer','withdrawn','unavailable','academic-read-only','draft-only','no-release'].includes(body.mode))return json(400,{});
+        if(body.mode&&!['off','newer','withdrawn','unavailable','academic-read-only','draft-only','no-release','captured-match','captured-differ','comparison-unavailable','legacy-attendance','attendance-not-included'].includes(body.mode))return json(400,{});
         if(body.mode)mode=body.mode;
         if(body.reset){released=2;events=[];}
         if(body.advance)released=3;
@@ -38,12 +39,17 @@ export function createReportCardSourceReviewFixture(){
           current:{id:id(5),templateId:id(6),cardRevision:4,version:4,content}});return true;
       }
       if(suffix!=='/source-review'){json(404,{});return true;}
-      const version=path.searchParams.get('version');
-      events.push({resource:'sources',version});
+      const version=path.searchParams.get('version'), flags=path.searchParams.getAll('compareAttendance');
+      if(flags.length>1||(flags.length===1&&!['true','false'].includes(flags[0]))){json(400,{});return true;}
+      const compareAttendance=flags[0]==='true';
+      events.push({resource:'sources',version,...(compareAttendance?{compareAttendance:true}:{})});
       if(!canPublish()||!canManageAcademic()){json(403,{});return true;}
       if(mode==='no-release'||version!==String(released)){json(404,{});return true;}
       const examSources=mode==='withdrawn'?'WITHDRAWN_REFERENCE':mode==='unavailable'?'UNAVAILABLE':'NEWER_RELEASED_REFERENCE';
-      json(200,{version:released,examSources,attendanceSources:'NOT_VERSIONED'});return true;
+      const attendanceSources=mode==='attendance-not-included'?'NOT_INCLUDED':!compareAttendance?'NOT_VERSIONED':
+        mode==='legacy-attendance'?'NOT_VERSIONED':mode==='captured-match'?'CAPTURED_ROWS_MATCH':
+        mode==='captured-differ'?'CAPTURED_ROWS_DIFFER':'UNAVAILABLE';
+      json(200,{version:released,examSources,attendanceSources});return true;
     },
   };
 }

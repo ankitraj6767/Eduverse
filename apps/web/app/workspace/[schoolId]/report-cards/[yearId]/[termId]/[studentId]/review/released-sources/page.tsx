@@ -3,11 +3,12 @@ import {notFound} from 'next/navigation';
 import {academicView,signedSchool} from '../../../../../../../../../lib/academic-view';
 import {key} from '../../../../../../../../../lib/auth';
 import {getReleasedReportSources} from '../../../../../../../../../lib/report-card-source-review-api';
-import {attendanceSourceMessages,canReviewReleasedReportSources,examSourceMessages,releasedReportReviewPath,releasedReportScope,reportSourceQuery}
+import {canCompareReleasedAttendance,canReviewReleasedReportSources,examSourceMessages,releasedAttendanceMessage,releasedReportReviewPath,releasedReportScope,reportSourceQuery}
   from '../../../../../../../../../lib/report-card-source-review-contracts';
 import {openReportSourceReview} from '../../../../../../../../../lib/report-card-source-review-ticket';
 import {HomeworkFrame} from '../../../../../../homework/frame';
 import {RevalidatePrivatePage} from '../../../../../../my-report-cards/print-controls';
+import {RestorePassiveReview} from './restore-passive-review';
 import styles from './sources.module.css';
 
 export const metadata:Metadata={title:'Released report source review',robots:{index:false,follow:false},referrer:'no-referrer'};
@@ -23,13 +24,17 @@ export default async function ReleasedSourceReviewPage({params,searchParams}:{
   if(!canReviewReleasedReportSources(school.permissions))notFound();
   const selected=await openReportSourceReview(key(),token,scope.data,query.data.review);
   if(!selected)notFound();
-  const sources=await academicView(getReleasedReportSources(token,selected));
-  const exams=examSourceMessages[sources.examSources],attendance=attendanceSourceMessages[sources.attendanceSources];
+  const compareAttendance=query.data.compareAttendance==='true';
+  const canCompare=canCompareReleasedAttendance(school.permissions);
+  if(compareAttendance&&!canCompare)notFound();
+  const sources=await academicView(getReleasedReportSources(token,selected,compareAttendance));
+  const passivePath=releasedReportReviewPath(scope.data,query.data.review);
+  const exams=examSourceMessages[sources.examSources],attendance=releasedAttendanceMessage(sources.attendanceSources,compareAttendance);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Released report source review">
-    <RevalidatePrivatePage/>
+    {compareAttendance?<RestorePassiveReview href={passivePath}/>:<RevalidatePrivatePage/>}
     <p><a className="text-link" href={releasedReportReviewPath(scope.data)}>Back to exact report review</a></p>
     <h2>Released version {sources.version}</h2>
-    <p>This read-only check covers only captured source references for this version. It does not establish report or full-term currentness,
+    <p>This read-only view covers only source information for this exact released version. It does not establish report or full-term currentness,
       change the report, or make a delivery decision.</p>
     <div className={styles.sources}>
       <section className="panel" aria-labelledby="released-exam-sources">
@@ -39,6 +44,11 @@ export default async function ReleasedSourceReviewPage({params,searchParams}:{
       <section className="panel" aria-labelledby="released-attendance-sources">
         <h2 id="released-attendance-sources">Attendance source review</h2>
         <p><strong>{attendance.label}</strong></p><p>{attendance.detail}</p>
+        {compareAttendance?<p><a className="text-link" href={passivePath}>Back to source review without comparing</a></p>:
+          canCompare&&sources.attendanceSources!=='NOT_INCLUDED'&&<form method="get">
+            <input type="hidden" name="review" value={query.data.review}/>
+            <button type="submit" className="button secondary" name="compareAttendance" value="true">Compare captured attendance</button>
+          </form>}
       </section>
     </div>
   </HomeworkFrame>;

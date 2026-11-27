@@ -199,24 +199,22 @@ class ReportCardDraftService {
                 where :exams and m.school_id=:school and m.year_id=:year and e.term_id=:term and m.student_id=:student and m.class_id=:class
                     and e.state='PUBLISHED'
                 order by e.exam_on,e.starts_minute,e.id limit 101
+            ), evidence_basis as (
+                select cast(:school as uuid) school_id,cast(:year as uuid) year_id,cast(:term as uuid) term_id,
+                       cast(:class as uuid) class_id,cast(:student as uuid) student_id,
+                       cast(:start as date) term_start,cast(:end as date) term_end,cast(:salt as uuid) salt
             ), attendance_rows as materialized (
-                select session_date,status,revision from class_attendance
-                where :attendance and school_id=:school and year_id=:year and class_id=:class and student_id=:student
-                    and session_date between :start and :end
+            """+ReportAttendanceEvidenceFormat.ROWS+"""
+                where :attendance
             ), counted as (
                 select status,count(*) as "recordedDays" from attendance_rows group by status order by status
             )
             select jsonb_build_object('exams',coalesce((select jsonb_agg(to_jsonb(released)) from released),'[]'::jsonb),
                 'attendance',coalesce((select jsonb_agg(to_jsonb(counted)) from counted),'[]'::jsonb))::text as content,
-                case when :evidence then sha256(convert_to(
-                    'eduverse.report-card.attendance/v1|' || cast(:school as text) || '|' || cast(:year as text)
-                    || '|' || cast(:term as text) || '|' || cast(:class as text) || '|' || cast(:student as text)
-                    || '|' || to_char(cast(:start as date),'YYYY-MM-DD') || '|' || to_char(cast(:end as date),'YYYY-MM-DD')
-                    || '|' || cast(:salt as text) || chr(10)
-                    || coalesce((select string_agg(to_char(session_date,'YYYY-MM-DD') || ':' || status || ':' || cast(revision as text),
-                                         chr(10) order by session_date) from attendance_rows),''),
-                    'UTF8')) end as evidence_digest,
-                statement_timestamp() as source_captured_at
+                case when :evidence then
+            """+ReportAttendanceEvidenceFormat.DIGEST+"""
+                end as evidence_digest,
+                statement_timestamp() as source_captured_at from evidence_basis basis
             """,school,year,term,student).param("class",scope.classId()).param("start",scope.startsOn()).param("end",scope.endsOn())
             .param("exams",exams).param("attendance",attendance).param("evidence",evidence).param("salt",salt)
             .query(StoredReportInput.class).single();
