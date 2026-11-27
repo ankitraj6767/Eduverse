@@ -1,0 +1,410 @@
+openapi: 3.1.0
+info:
+  title: Eduverse bounded homepage content snapshots
+  version: 0.1.0
+  description: Opt-in website module. Separate website.homepage.draft/publish grants. Only fixed ABOUT, ADMISSIONS and
+    FAQ blocks. No HTML, tracking, embedded URL/contact fields, uploads, galleries, custom domains or outgoing activity.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/public/schools/{slug}/homepage:
+    parameters:
+    - $ref: '#/components/parameters/slug'
+    get:
+      operationId: readExactPublishedSchoolHomepage
+      summary: Read only ordered published blocks for one exact active public school slug
+      description: Returns slug and ordered blocks only, never IDs, revision, authors, drafts, raw contacts, or routing
+        config. Existing active public branding required. A branded school with no active snapshot or add-on disabled
+        receives empty blocks; invalid/excluded branding returns 404. Existing same-slug admissions links are derived
+        by the frontend, not stored.
+      security: []
+      responses:
+        '200':
+          description: Exact no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicHomepage'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/website/homepage/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readSchoolHomepageWorkspaceCapability
+      summary: Discover only whether this staff account may access homepage workspace
+      description: Active school, homepage add-on on and effective draft or publish grant. Does not fetch any versions,
+        blocks or pointers.
+      responses:
+        '200':
+          description: Exact no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capability'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /api/v1/schools/{school}/website/homepage:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readPrivateSchoolHomepageWorkspace
+      summary: Read bounded current draft/published projections and exact review flags
+      description: Either draft or publisher grant. At revision zero no snapshots exist. canPublish checks distinct current
+        author, public branding, a nonempty latest draft and not already-public. canWithdraw checks authorized current
+        published pointer.
+      responses:
+        '200':
+          description: Exact no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/website/homepage/draft:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    put:
+      operationId: saveNewPrivateSchoolHomepageDraft
+      summary: Append a new immutable draft and move only the draft pointer at reviewed revision
+      description: Zero to three typed blocks. Never exposes draft in the public route or changes the published pointer.
+        At most one block of each type.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DraftRequest'
+      responses:
+        '200':
+          description: Exact no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WriteReceipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/website/homepage/publish:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    put:
+      operationId: publishExactSchoolHomepageDraft
+      summary: Publish one exact nonempty latest draft at reviewed pointer revision
+      description: Independent publisher grant, different actor from exact draft author, current active public branding.
+        Publishes immutable content; no field updates or external steps.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublicationRequest'
+      responses:
+        '200':
+          description: Exact no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WriteReceipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/website/homepage/withdraw:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    put:
+      operationId: withdrawExactSchoolHomepagePublication
+      summary: Clear only an exactly reviewed current published pointer
+      description: Publisher grant. Does not delete an immutable snapshot or alter the private draft; returns null snapshotId.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublicationRequest'
+      responses:
+        '200':
+          description: Exact no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WriteReceipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  headers:
+    NoStore:
+      schema:
+        type: string
+        const: no-store
+  parameters:
+    school:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    slug:
+      name: slug
+      in: path
+      required: true
+      schema:
+        type: string
+        maxLength: 63
+        pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+  responses:
+    Error400:
+      description: Invalid exact fields, path, block type, limits or plain-text validation.
+    Error401:
+      description: Missing or invalid authentication on staff route.
+    Error403:
+      description: Homepage add-on off or exact current draft/publication authority absent.
+    Error404:
+      description: No exact active, public school branding or authorized school in scope.
+    Error409:
+      description: Requested revision or exact snapshot no longer current; invalid actor, empty publication or unapproved
+        public branding.
+  schemas:
+    Capability:
+      type: object
+      required:
+      - enabled
+      properties:
+        enabled:
+          type: boolean
+          const: true
+      additionalProperties: false
+    Block:
+      oneOf:
+      - $ref: '#/components/schemas/PlainBlock'
+      - $ref: '#/components/schemas/FaqBlock'
+    PlainBlock:
+      type: object
+      required:
+      - kind
+      - heading
+      - body
+      properties:
+        kind:
+          type: string
+          enum:
+          - ABOUT
+          - ADMISSIONS
+        heading:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: One trimmed plain-text line; no control/format characters, markup, URLs or contact links.
+        body:
+          type: string
+          minLength: 1
+          maxLength: 600
+          description: One trimmed plain-text line; no control/format characters, markup, URLs or contact links.
+      additionalProperties: false
+    FaqEntry:
+      type: object
+      required:
+      - question
+      - answer
+      properties:
+        question:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: One trimmed plain-text line; no control/format characters, markup, URLs or contact links.
+        answer:
+          type: string
+          minLength: 1
+          maxLength: 400
+          description: One trimmed plain-text line; no control/format characters, markup, URLs or contact links.
+      additionalProperties: false
+    FaqBlock:
+      type: object
+      required:
+      - kind
+      - heading
+      - entries
+      properties:
+        kind:
+          type: string
+          const: FAQ
+        heading:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: One trimmed plain-text line; no control/format characters, markup, URLs or contact links.
+        entries:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items:
+            $ref: '#/components/schemas/FaqEntry'
+      additionalProperties: false
+    PublicHomepage:
+      type: object
+      required:
+      - slug
+      - blocks
+      properties:
+        slug:
+          type: string
+          maxLength: 63
+          pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+        blocks:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/Block'
+          description: Display order as supplied; at most one each of ABOUT, ADMISSIONS and FAQ.
+      additionalProperties: false
+    Snapshot:
+      type: object
+      required:
+      - id
+      - blocks
+      properties:
+        id:
+          type: string
+          format: uuid
+        blocks:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/Block'
+          description: Display order as supplied; at most one each of ABOUT, ADMISSIONS and FAQ.
+      additionalProperties: false
+    Workspace:
+      type: object
+      required:
+      - revision
+      - draft
+      - published
+      - canDraft
+      - canPublish
+      - canWithdraw
+      properties:
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        draft:
+          anyOf:
+          - $ref: '#/components/schemas/Snapshot'
+          - type: 'null'
+        published:
+          anyOf:
+          - $ref: '#/components/schemas/Snapshot'
+          - type: 'null'
+        canDraft:
+          type: boolean
+        canPublish:
+          type: boolean
+        canWithdraw:
+          type: boolean
+      additionalProperties: false
+    DraftRequest:
+      type: object
+      required:
+      - blocks
+      - expectedRevision
+      properties:
+        blocks:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/Block'
+          description: Display order as supplied; at most one each of ABOUT, ADMISSIONS and FAQ.
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+      additionalProperties: false
+    PublicationRequest:
+      type: object
+      required:
+      - snapshotId
+      - expectedRevision
+      properties:
+        snapshotId:
+          type: string
+          format: uuid
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+      additionalProperties: false
+    WriteReceipt:
+      type: object
+      required:
+      - revision
+      - snapshotId
+      properties:
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        snapshotId:
+          type:
+          - string
+          - 'null'
+          format: uuid
+      additionalProperties: false
