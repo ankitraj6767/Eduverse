@@ -878,4 +878,8 @@ intent when target membership activity changes, including if the
 previous issue never committed. Revocation is terminal. This does
 not add a UI, campus context switching, or access to other records.
 The native PostgreSQL 17.12 suite passed 202 API and PDF tests after
-92 migrations. Signed end-to-end acceptance for V114 is still pending.
+92 migrations. [Signed V114 acceptance (e8194bf)](TESTING.md#exact-campus-grants-two-phase-signed-acceptance)
+passed both phases with five verified synthetic Keycloak actors on fresh
+native PostgreSQL 17.12. The final owner audit matched the expected grant,
+revocation and membership-epoch invariants without unrelated changes. This
+is not hosted release evidence.

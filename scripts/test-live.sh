@@ -42,28 +42,31 @@ if [[ -n ${DOCKER_HOST:-} && -z ${DOCKER_CONTEXT:-} ]]; then
 else
   docker_host=$(docker context inspect --format '{{.Endpoints.docker.Host}}') || die 'could not inspect Docker context.'
 fi
-[[ $docker_host = unix://* ]] || die 'a local Docker Unix socket is required.'
+[[ $docker_host = unix:///?* && $docker_host != *[[:cntrl:]]* ]] ||
+  die 'a local Docker Unix socket is required.'
+
+# Every mode publishes synthetic Postgres/Keycloak ports on loopback. Engines
+# before v28 can expose those bindings to hosts on the same L2 network. Probe
+# the Docker server selected above, not the client or an ambient context.
+if ! docker_server_version=$(timeout -k 2s 10s env -u DOCKER_CONTEXT -u DOCKER_HOST \
+  docker --host "$docker_host" version --format '{{.Server.Version}}' 2>/dev/null); then
+  die 'could not verify the selected Docker Engine server version.'
+fi
+if ! python3 - "$docker_server_version" <<'PY_STATUS_ENGINE'
+import re, sys
+version = re.fullmatch(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:\+[0-9A-Za-z]+(?:[.\-][0-9A-Za-z]+)*)?", sys.argv[1])
+sys.exit(0 if version and tuple(map(int, version.groups())) >= (28, 0, 0) else 1)
+PY_STATUS_ENGINE
+then
+  die "$mode needs Docker Engine server v28.0.0 or newer (stable)."
+fi
+
 if [[ $signed_local == false ]]; then
   [[ -x $web/node_modules/.bin/next && -x $web/node_modules/.bin/playwright ]] || die 'run npm ci in apps/web first.'
   for file in .env .env.local .env.development .env.development.local; do
     [[ ! -e $web/$file && ! -L $web/$file ]] || die "move apps/web/$file aside; this test must not load local application settings."
   done
 else
-  # Docker Engine before 28 can expose localhost-published container ports to
-  # other hosts on the same L2 network. Inspect the *server* reached by the
-  # same exact local Unix socket the Compose commands will use.
-  if ! docker_server_version=$(timeout -k 2s 10s env -u DOCKER_CONTEXT -u DOCKER_HOST \
-    docker --host "$docker_host" version --format '{{.Server.Version}}' 2>/dev/null); then
-    die 'could not verify the selected Docker Engine server version.'
-  fi
-  if ! python3 - "$docker_server_version" <<'PY_STATUS_ENGINE'
-import re, sys
-version = re.fullmatch(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:\+[0-9A-Za-z]+(?:[.\-][0-9A-Za-z]+)*)?", sys.argv[1])
-sys.exit(0 if version and tuple(map(int, version.groups())) >= (28, 0, 0) else 1)
-PY_STATUS_ENGINE
-  then
-    die "$mode needs Docker Engine server v28.0.0 or newer (stable)."
-  fi
   # Compose's opt-in !override tag must replace, not merge, host bindings.
   compose_version=$(docker compose version --short) || die 'could not read the Docker Compose version.'
   python3 - "$compose_version" <<'PY_STATUS_COMPOSE' || die "$mode needs Docker Compose v2.24.4 or newer (stable)."

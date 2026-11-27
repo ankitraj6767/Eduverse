@@ -9,6 +9,14 @@ The **Live acceptance** GitHub Actions job runs real browser sign-in and API cal
 bash scripts/test-live.sh
 ```
 
+All modes of `scripts/test-live.sh` require stable Docker Engine
+**28.0.0 or later** on an approved local Unix socket. The runner checks the
+selected server before provisioning because earlier Engine versions did not
+reliably restrict published loopback ports to the host. To check just this
+preflight with a fake Docker CLI, run
+`bash scripts/test-live-docker-preflight.sh`. This mock-only test does not
+contact Docker or start services.
+
 Leave ports 3000, 5432, 8080 and 8081 free and set aside any local `apps/web/.env*` runtime configuration (the example file can stay). The runner builds the API, generates fresh credentials, migrates and seeds synthetic data, then shuts down only its uniquely named Compose project. It prints pass/fail counts without uploading credentials, service logs, screenshots or traces. It does not use a live deployment or need any repository secrets. The runner also installs a short-lived synthetic RS256 key only in its disposable Keycloak realm. The API must accept same-key controls while rejecting an invalid signature, a wrong issuer, a wrong audience, and an expired bearer. Two synthetic registrars then check tenant and record isolation; a separate query as the migration owner verifies no protected revision or audit row changed. The JWT matrix is skipped by the manual browser-only setup below.
 
 **Optional library gate:** Run `bash scripts/test-live.sh --library` after the same setup. This runs only the synthetic library journey on a fresh loopback stack: a staff member reviews and issues a physical copy, the student and linked guardian see only their authorized history, and a reviewed return updates both views. The runner then checks PostgreSQL directly for exactly one authorized issue/return pair and no changes to protected loans. With no option, the four standard scenarios and their isolation audit still run; official CI does not opt into the library gate.
