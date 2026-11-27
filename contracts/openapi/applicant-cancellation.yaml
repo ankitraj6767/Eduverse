@@ -1,0 +1,82 @@
+openapi: 3.0.3
+info:
+  title: Eduverse private cancellation of an exact submitted application
+  version: 1.0.0
+  description: >-
+    Authenticated original applicant only, not an anonymous public route. Active school and opt-in
+    applicant_cancellation module required. A verified account can cancel its exact OPEN application
+    only if the application's already-bound immutable workflow allows one direct terminal WITHDRAWN step.
+    This is not withdrawal from an enrolled school placement, refund, identity change, or data deletion.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/public/schools/{slug}/admission-forms/{key}/my-application/cancellation:
+    parameters:
+      - {in: path, name: slug, required: true, schema: {type: string, maxLength: 63, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}}
+      - {in: path, name: key, required: true, schema: {type: string, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}}
+    get:
+      operationId: reviewExactOwnApplicationCancellation
+      description: >-
+        Verify current original subject and verified email, including after the public entry form closes.
+        Exactly the current status, opaque review revision and eligibility, not the workflow graph or any identities.
+      responses:
+        '200':
+          description: Exact private review context.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [outcome, revision, canCancel]
+                properties:
+                  outcome: {type: string, enum: [OPEN, ADMITTED, REJECTED, WITHDRAWN]}
+                  revision: {$ref: '#/components/schemas/Revision'}
+                  canCancel: {type: boolean}
+        '401': {$ref: '#/components/responses/Auth'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Missing'}
+    put:
+      operationId: cancelExactOwnOpenApplication
+      description: >-
+        Deliberate and terminal. A stale, repeated, terminal or otherwise ineligible review conflicts;
+        read the exact status again instead of automatically retrying. No case or attachment data changes
+        except the existing case stage and revision; retained ownership, history and custody are untouched.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision]
+              properties:
+                expectedRevision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740990}
+      responses:
+        '200':
+          description: Cancellation outcome and resulting revision only.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [outcome, revision]
+                properties:
+                  outcome: {type: string, enum: [WITHDRAWN]}
+                  revision: {$ref: '#/components/schemas/Revision'}
+        '400': {description: Missing, malformed, duplicate, extra or trailing cancellation fields.}
+        '401': {$ref: '#/components/responses/Auth'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Missing'}
+        '409': {description: Exact review stale, already terminal/enrolled, or no single permitted terminal workflow step.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  headers:
+    NoStore: {schema: {type: string, enum: [no-store]}}
+  schemas:
+    Revision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
+  responses:
+    Auth: {description: Authenticate as the original applicant.}
+    Denied: {description: Verified email required or this exact application's school has not enabled cancellation.}
+    Missing: {description: No exact active-school application owned by this subject at the requested form.}

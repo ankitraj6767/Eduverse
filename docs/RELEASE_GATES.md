@@ -474,7 +474,7 @@ placement and role records. No terminology appeared in public branding. See
 This is a bounded private display choice, not a localization bundle.
 
 
-## Current V87 canonical signed browser baseline
+## Earlier V87 canonical signed browser baseline
 
 The exact canonical V87 web source and API archive passed all four existing
 Chromium scenarios on fresh Keycloak and PostgreSQL 17.12 after 83 migrations.
@@ -581,3 +581,29 @@ audit rows or writes. See
 [the signed fixture](../infra/postgres/live-report-attendance-compare.sql).
 These signals do not certify attendance completeness, and do not reissue
 the report.
+
+## Exact verified applicant cancellation
+
+The V95 signed cancellation check passed in 790 ms with five genuine
+synthetic Keycloak accounts and fresh PostgreSQL 17.12 after 89 migrations.
+It exercised ordinary verified and deliberately unverified local identities,
+exact application ownership, a closed entry form with retained status,
+and independent applicant cancellation and staff decision races. Each
+race accepted one action. Owner-only SQL verified six intended audits and
+no unrelated changes to form, answer, custody, enrollment, placement or
+fee records. See the
+[synthetic fixture](../infra/postgres/live-applicant-cancellation.sql).
+This stops the application workflow. It does not erase retained records,
+withdraw an enrolled learner, or contact anyone.
+
+ 
+## Current V95 canonical signed browser baseline
+
+The exact V95 web files and API archive passed all four existing Chromium
+scenarios on fresh Keycloak and PostgreSQL 17.12 with 89 validated migrations
+through V95. One worker, no retries or skips: applicant about 5.1 s, signed
+identity and tenant boundaries 0.16 s, school provisioning 3.2 s, and
+registrar 14.9 s. Independent SQL confirmed both protected records stayed
+unchanged and no corresponding audit rows appeared. The isolated services
+were shut down. This local synthetic run is not hosted CI, physical-device
+validation, or a production release.

@@ -2,6 +2,9 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { privateReceipt, publishedForm } from '../../../../../lib/applicant-api';
+import { getApplicantCancellation } from '../../../../../lib/applicant-cancellation-api';
+import { applicantCancellationPath } from '../../../../../lib/applicant-cancellation-contracts';
+import { RevalidatePrivatePage } from '../../../../workspace/[schoolId]/my-report-cards/print-controls';
 import { formRoute } from '../../../../../lib/applicant-contracts';
 import { sessionToken } from '../../../../../lib/auth';
 import { EduverseMark } from '../../../../mark';
@@ -16,6 +19,8 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
   const {slug,formKey}=route.data;
   const token=await sessionToken();
   const [form,receipt]=await Promise.all([publishedForm(slug,formKey),token?privateReceipt(token,slug,formKey):null]);
+  const cancellation=token&&receipt?.outcome==='OPEN'
+    ?await getApplicantCancellation(token,{slug,formKey}).catch(()=>null):null;
   const signIn='/auth/login?'+new URLSearchParams({applySchool:slug,applyForm:formKey});
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
@@ -26,10 +31,12 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
       <p className="eyebrow">Admissions</p>
       <h1>{form?.title ?? (receipt?'Your school application':'School application')}</h1>
       {receipt?<section className="panel" aria-labelledby="submission-status">
+        <RevalidatePrivatePage/>
         <h2 id="submission-status">Application status</h2>
         <p className="lead">{status[receipt.outcome]}</p>
         <dl><dt>Application reference</dt><dd><code>{receipt.reference}</code></dd></dl>
         <p>Keep this reference. You can return here with the same account even after the form closes.</p>
+        {cancellation?.canCancel&&<p><a className="text-link" href={applicantCancellationPath({slug,formKey},true)}>Review application cancellation</a></p>}
         {receipt.outcome==='ADMITTED'&&<p>Approval is not confirmation of enrollment. Contact the school for next steps.</p>}
       </section>:<section className="panel">
         {form?<p className="lead">{form.guidance}</p>:<p className="lead">This form is not currently accepting applications. If you already applied, sign in with the same account to check your status.</p>}

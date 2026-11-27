@@ -1,6 +1,11 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
@@ -9,13 +14,16 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import java.io.IOException;
 import java.time.OffsetDateTime;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -73,6 +81,18 @@ class PublicAdmissionForms {
     ApplicantReceipt track(@AuthenticationPrincipal Jwt jwt,@PathVariable String slug,@PathVariable String key) {
         return forms.track(SchoolDirectory.subject(jwt),slug,key);
     }
+
+    @GetMapping("/public/schools/{slug}/admission-forms/{key}/my-application/cancellation")
+    ResponseEntity<ApplicantCancellationContext> cancellation(@AuthenticationPrincipal Jwt jwt,@PathVariable String slug,
+            @PathVariable String key) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(forms.cancellation(jwt,slug,key));
+    }
+
+    @PutMapping("/public/schools/{slug}/admission-forms/{key}/my-application/cancellation")
+    ResponseEntity<ApplicantCancellationReceipt> cancel(@AuthenticationPrincipal Jwt jwt,@PathVariable String slug,
+            @PathVariable String key,@RequestBody ApplicantCancellationInput input) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(forms.cancel(jwt,slug,key,input.expectedRevision()));
+    }
 }
 
 record AdmissionQuestion(@NotBlank @Pattern(regexp="^[a-z][a-z0-9-]{0,23}$") String key,
@@ -92,9 +112,29 @@ record PublishedFormSummary(String formKey,String title) {}
 record ApplicantAnswer(String label,String selected) {}
 record CaseAnswers(String questions,String answers) {}
 record ApplicantReceipt(String reference,String outcome,OffsetDateTime submittedAt) {}
+record ApplicantCancellationContext(String outcome,long revision,boolean canCancel) {}
+record ApplicantCancellationReceipt(String outcome,long revision) {}
+record ApplicantCancellationCase(UUID caseId,UUID formId,UUID pipelineId,String stageKey,long revision) {}
+
+@JsonDeserialize(using=ApplicantCancellationInput.Decode.class)
+record ApplicantCancellationInput(long expectedRevision) {
+    static final long MAX_EXPECTED=9007199254740990L;
+    static final class Decode extends JsonDeserializer<ApplicantCancellationInput> {
+        @Override public ApplicantCancellationInput deserialize(JsonParser p,DeserializationContext c) throws IOException {
+            if(p.currentToken()!=JsonToken.START_OBJECT||p.nextToken()!=JsonToken.FIELD_NAME||
+                !"expectedRevision".equals(p.currentName())||p.nextToken()!=JsonToken.VALUE_NUMBER_INT)
+                return c.reportInputMismatch(ApplicantCancellationInput.class,"One exact integer expectedRevision required");
+            long revision=p.getLongValue();
+            if(revision<0||revision>MAX_EXPECTED||p.nextToken()!=JsonToken.END_OBJECT||p.nextToken()!=null)
+                return c.reportInputMismatch(ApplicantCancellationInput.class,"Invalid exact cancellation revision");
+            return new ApplicantCancellationInput(revision);
+        }
+    }
+}
 
 @Service
 class PublicAdmissionFormService {
+    private static final String CANCELLATION="applicant_cancellation";
     private static final String SELECT="""
         select id,pipeline_id,form_key,title,guidance,questions::text as questions,enabled,revision
         from public_admission_form where school_id=:school
@@ -185,10 +225,7 @@ class PublicAdmissionFormService {
 
     @Transactional
     ApplicantReceipt apply(Jwt jwt,String slug,String key,PublicApplication input) {
-        String subject=SchoolDirectory.subject(jwt);
-        Object email=jwt.getClaim("email");
-        if (!Boolean.TRUE.equals(jwt.getClaim("email_verified")) || !(email instanceof String address) || address.isBlank())
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        String subject=verifiedApplicant(jwt);
         UUID school=resolveSchool(slug,true,true);
         var form=byKey(school,key,true,true);
         db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as applicant_lock")
@@ -223,6 +260,112 @@ class PublicAdmissionFormService {
         var form=byKey(school,key,false,false);
         return receipt(school,form.id(),subject).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
+
+    @Transactional
+    ApplicantCancellationContext cancellation(Jwt jwt,String slug,String key) {
+        String subject=verifiedApplicant(jwt);
+        UUID school=cancellationScope(slug,key);
+        var current=ownedCancellationCase(school,key,subject,false);
+        requireCancellationEnabled(school);
+        var outcome = cancellationOutcome(school,current);
+        return new ApplicantCancellationContext(outcome,current.revision(),withdrawalTarget(school,current,outcome)!=null);
+    }
+
+    @Transactional
+    ApplicantCancellationReceipt cancel(Jwt jwt,String slug,String key,long expected) {
+        String subject=verifiedApplicant(jwt);
+        UUID school=cancellationScope(slug,key);
+        // Module -> exact case, the same row on which staff transition and enrollment serialize.
+        var current=ownedCancellationCase(school,key,subject,true);
+        requireCancellationEnabled(school);
+        if(current.revision()!=expected) throw cancellationConflict();
+        String target=withdrawalTarget(school,current,cancellationOutcome(school,current));
+        if(target==null) throw cancellationConflict();
+
+        int updated=db.sql("""
+            update admission_case a set stage_key=:target,revision=revision+1
+            where a.school_id=:school and a.id=:case and a.pipeline_id=:pipeline and a.stage_key=:prior and a.revision=:expected
+                and exists(select 1 from public_admission_submission app where app.school_id=a.school_id and app.case_id=a.id
+                    and app.form_id=:form and app.applicant_subject=:subject)
+                and not exists(select 1 from admission_enrollment seen where seen.school_id=a.school_id and seen.case_id=a.id)
+            """).param("school",school).param("case",current.caseId()).param("pipeline",current.pipelineId())
+            .param("prior",current.stageKey()).param("target",target).param("expected",expected)
+            .param("form",current.formId()).param("subject",subject).update();
+        if(updated!=1) throw cancellationConflict();
+
+        db.sql("""
+            insert into admission_case_history(school_id,case_id,revision,actor_subject,previous_stage,next_stage)
+            values(:school,:case,:revision,:actor,:prior,:target)
+            """).param("school",school).param("case",current.caseId()).param("revision",expected+1)
+            .param("actor",subject).param("prior",current.stageKey()).param("target",target).update();
+        audit(subject,school,current.caseId(),"admissions.application.cancelled");
+        return new ApplicantCancellationReceipt("WITHDRAWN",expected+1);
+    }
+
+    private UUID cancellationScope(String slug,String key) {
+        if(key.length()>48||!key.matches("[a-z0-9]+(-[a-z0-9]+)*")) throw cancellationNotFound();
+        // An entry form being closed or hidden does not remove the original applicant's private receipt.
+        UUID school=resolveSchool(slug,false,true);
+        SchoolModuleService.lock(db,school,CANCELLATION,true);
+        return school;
+    }
+
+    private ApplicantCancellationCase ownedCancellationCase(UUID school,String key,String subject,boolean write) {
+        return db.sql("""
+            select a.id as case_id,f.id as form_id,a.pipeline_id,a.stage_key,a.revision
+            from public_admission_form f
+            join public_admission_submission app on app.school_id=f.school_id and app.form_id=f.id
+            join admission_case a on a.school_id=app.school_id and a.id=app.case_id and a.pipeline_id=f.pipeline_id
+            where f.school_id=:school and f.form_key=:key and app.applicant_subject=:subject
+            """+(write?" for update of a":" for share of a"))
+            .param("school",school).param("key",key).param("subject",subject).query(ApplicantCancellationCase.class)
+            .optional().orElseThrow(PublicAdmissionFormService::cancellationNotFound);
+    }
+
+    private void requireCancellationEnabled(UUID school) {
+        if(!db.sql("""
+            select coalesce(setting.enabled,catalog.default_enabled) from school_module_catalog catalog
+            left join school_module_setting setting on setting.school_id=:school and setting.module_key=catalog.module_key
+            where catalog.module_key=:module
+            """).param("school",school).param("module",CANCELLATION).query(Boolean.class).single())
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    }
+
+    private String cancellationOutcome(UUID school,ApplicantCancellationCase candidate) {
+        // No stage join in the locking SELECT; a staff move while waiting changes the case's
+        // stage, not its original form ownership. Resolve the freshly locked stage afterwards.
+        return db.sql("""
+            select outcome from admission_stage where school_id=:school and pipeline_id=:pipeline and stage_key=:stage
+            """).param("school",school).param("pipeline",candidate.pipelineId()).param("stage",candidate.stageKey())
+            .query(String.class).single();
+    }
+
+    private String withdrawalTarget(UUID school,ApplicantCancellationCase candidate,String outcome) {
+        if(!outcome.equals("OPEN")||candidate.revision()>ApplicantCancellationInput.MAX_EXPECTED) return null;
+        var edges=db.sql("""
+            select target.stage_key from admission_transition edge
+            join admission_stage target on target.school_id=edge.school_id and target.pipeline_id=edge.pipeline_id
+                and target.stage_key=edge.to_stage and target.outcome='WITHDRAWN'
+            where edge.school_id=:school and edge.pipeline_id=:pipeline and edge.from_stage=:prior
+              and not exists(select 1 from admission_transition exits where exits.school_id=target.school_id
+                  and exits.pipeline_id=target.pipeline_id and exits.from_stage=target.stage_key)
+              and not exists(select 1 from admission_enrollment e where e.school_id=edge.school_id and e.case_id=:case)
+            order by target.stage_key limit 2
+            """).param("school",school).param("pipeline",candidate.pipelineId()).param("prior",candidate.stageKey())
+            .param("case",candidate.caseId()).query(String.class).list();
+        return edges.size()==1?edges.getFirst():null;
+    }
+
+    private static String verifiedApplicant(Jwt jwt) {
+        String subject=SchoolDirectory.subject(jwt);
+        Object email=jwt.getClaim("email");
+        if(!Boolean.TRUE.equals(jwt.getClaim("email_verified"))||!(email instanceof String address)||address.isBlank())
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        return subject;
+    }
+
+    private static ResponseStatusException cancellationNotFound() {return new ResponseStatusException(HttpStatus.NOT_FOUND);}
+    private static ResponseStatusException cancellationConflict() {return new ResponseStatusException(HttpStatus.CONFLICT);}
 
     private UUID resolveSchool(String slug,boolean displayed,boolean lock) {
         if (slug.length()>63 || !slug.matches("[a-z0-9]+(-[a-z0-9]+)*")) throw new ResponseStatusException(HttpStatus.NOT_FOUND);

@@ -1,0 +1,82 @@
+import {expect as standardExpect,test,type APIRequestContext,type Page} from '@playwright/test';
+const expect=standardExpect.configure({timeout:20_000});
+test.describe.configure({timeout:120_000,mode:'serial'});
+const status='/schools/synthetic-cancellation/apply/synthetic-cycle',cancel=status+'/cancel';
+const fixture='http://127.0.0.1:8024/health/applicant-cancellation';
+const set=(request:APIRequestContext,data:object)=>request.post(fixture,{data});
+const get=async(request:APIRequestContext)=>(await(await request.get(fixture)).json());
+async function signIn(page:Page,other=false){
+  if(other)await page.context().addCookies([{name:'fixture-student',value:'enabled',url:'http://127.0.0.1:8024'}]);
+  await page.goto(status);
+  await page.getByRole('button',{name:'Sign in to check application status',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(status+'$'));
+  await expect(page.getByRole('button',{name:'Sign out',exact:true})).toBeVisible();
+}
+async function openReview(page:Page){
+  await page.getByRole('link',{name:'Review application cancellation',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Review application cancellation',exact:true})).toBeVisible();
+}
+const confirmation=(page:Page)=>page.getByRole('button',{name:'Confirm application cancellation',exact:true});
+const mutations=async(request:APIRequestContext)=>(await get(request)).events.filter((event:{method:string})=>event.method==='PUT');
+
+test('anonymous and other authenticated account cannot enter exact cancellation review',async({page,request})=>{
+  await set(request,{mode:'closed',reset:true});
+  try{
+    expect((await page.goto(cancel))?.status()).toBe(404);
+    expect((await get(request)).events).toEqual([]);
+    await signIn(page,true);
+    await expect(page.getByText('This form is not currently accepting applications.',{exact:false})).toBeVisible();
+    await expect(page.getByRole('link',{name:'Review application cancellation'})).toHaveCount(0);
+    expect((await page.goto(cancel))?.status()).toBe(404);
+    expect(await mutations(request)).toEqual([]);
+  }finally{await set(request,{mode:'off',reset:true});}
+});
+
+test('verified original receipt survives closed application entry and explicit cancellation',async({page,request})=>{
+  await set(request,{mode:'closed',reset:true});
+  try{
+    await signIn(page);
+    await expect(page.getByText('Under review',{exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Submit application',exact:true})).toHaveCount(0);
+    await openReview(page);
+    await expect(page.getByText('It does not withdraw a learner or change enrollment.',{exact:false})).toBeVisible();
+    await expect(page.getByText('APP-ABCDEF0123456789ABCDEF0123456789')).toHaveCount(0);
+    expect(await mutations(request)).toEqual([]);
+    await page.getByRole('checkbox',{name:'I want to cancel only this application.',exact:true}).check();
+    await confirmation(page).click();
+    await expect(page.getByText('Application cancelled. The retained receipt is available from application status.',{exact:true})).toBeVisible();
+    expect(await mutations(request)).toEqual([{resource:'cancellation',method:'PUT',original:true,input:{expectedRevision:2}}]);
+    await page.getByRole('link',{name:'Return to application status'}).click();
+    await expect(page.getByText('Withdrawn',{exact:true})).toBeVisible();
+    await expect(page.getByText('APP-ABCDEF0123456789ABCDEF0123456789')).toBeVisible();
+    await expect(page.getByRole('link',{name:'Review application cancellation'})).toHaveCount(0);
+  }finally{await set(request,{mode:'off',reset:true});}
+});
+
+test('default off keeps receipt; stale and unknown writes require exact status refresh, not replay',async({page,request})=>{
+  await set(request,{mode:'disabled',reset:true});
+  try{
+    await signIn(page);
+    await expect(page.getByText('Under review',{exact:true})).toBeVisible();
+    await expect(page.getByRole('link',{name:'Review application cancellation'})).toHaveCount(0);
+    await set(request,{mode:'closed'});
+    await page.reload();
+    await openReview(page);
+    await set(request,{advance:true});
+    await page.getByRole('checkbox',{name:'I want to cancel only this application.',exact:true}).check();
+    await confirmation(page).click();
+    await expect(page.getByRole('main').getByRole('alert')).toContainText('Cancellation was not confirmed');
+    expect(await mutations(request)).toEqual([]);
+    await expect(confirmation(page)).toHaveCount(0);
+    await page.getByRole('link',{name:'Return to application status'}).click();
+    await openReview(page);
+    await set(request,{mode:'unknown'});
+    await page.getByRole('checkbox',{name:'I want to cancel only this application.',exact:true}).check();
+    await confirmation(page).click();
+    await expect(page.getByRole('main').getByRole('alert')).toContainText('Could not confirm cancellation');
+    await expect(confirmation(page)).toHaveCount(0);
+    expect((await mutations(request)).length).toBe(1);
+    await page.getByRole('link',{name:'Return to application status'}).click();
+    await expect(page.getByText('Withdrawn',{exact:true})).toBeVisible();
+  }finally{await set(request,{mode:'off',reset:true});}
+});
