@@ -1261,12 +1261,18 @@ class SchoolDirectoryTest {
         mvc.perform(put(callbacks+"/object").with(scanner).contentType(MediaType.APPLICATION_JSON).content(stored))
             .andExpect(status().isForbidden());
         mvc.perform(post(callbacks+"/scan-results").with(scanner).contentType(MediaType.APPLICATION_JSON).content(good))
-            .andExpect(status().isNoContent());
+            .andExpect(status().isConflict());
         mvc.perform(post(callbacks+"/scan-results").with(scanner).contentType(MediaType.APPLICATION_JSON).content(good))
-            .andExpect(status().isNoContent());
+            .andExpect(status().isConflict());
         mvc.perform(get(root+"/documents").with(staff)).andExpect(status().isOk())
             .andExpect(jsonPath("$[0].state").value("PENDING"));
         mvc.perform(put(callbacks+"/object").with(ingest).contentType(MediaType.APPLICATION_JSON).content(stored))
+            .andExpect(status().isNoContent());
+        mvc.perform(get(root+"/documents").with(staff)).andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].state").value("SCANNING"));
+        mvc.perform(post(callbacks+"/scan-results").with(scanner).contentType(MediaType.APPLICATION_JSON).content(good))
+            .andExpect(status().isNoContent());
+        mvc.perform(post(callbacks+"/scan-results").with(scanner).contentType(MediaType.APPLICATION_JSON).content(good))
             .andExpect(status().isNoContent());
         mvc.perform(get(root+"/documents").with(staff)).andExpect(status().isOk())
             .andExpect(jsonPath("$[0].state").value("CLEAN"))

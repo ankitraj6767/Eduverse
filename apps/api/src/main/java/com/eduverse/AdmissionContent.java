@@ -77,7 +77,7 @@ class AdmissionContent {
         if(!slots.tryAcquire()) throw unavailable();
         try {
             var item=contents.staffRead(actor,school,caseId,doc);
-            contents.staffStillClean(actor,school,caseId,doc,item.version());
+            contents.staffStillClean(actor,school,caseId,doc,item.version(),item.sha256(),item.sizeBytes());
             return bytes(item);
         } finally { slots.release(); }
     }
@@ -117,9 +117,9 @@ record AdmissionLocalContentEnabled(boolean enabled) {}
 record AdmissionContentAvailability(String state,boolean canUpload,boolean canDownload) {}
 record BasicDocumentReceipt(UUID id,String state) {}
 record AdmissionBlobRow(UUID caseId,String objectVersion,String sha256,long sizeBytes,String mediaType,byte[] nonce,byte[] ciphertext) {}
-record AdmissionDownloaded(String version,String mediaType,byte[] bytes) {}
+record AdmissionDownloaded(String version,String sha256,long sizeBytes,String mediaType,byte[] bytes) {}
 record AdmissionScanQueueItem(UUID id,String objectKey,String objectVersion,String sha256,long sizeBytes,String mediaType) {}
-record AdmissionUploadState(String state,String objectVersion) {}
+record AdmissionUploadState(String state,String objectVersion,String sha256,Long sizeBytes) {}
 
 @Service
 @ConditionalOnProperty(name="eduverse.admissions-test-blob-store",havingValue="true")
@@ -196,10 +196,14 @@ class AdmissionContentService {
     }
 
     @Transactional
-    void staffStillClean(String actor,UUID school,UUID caseId,UUID doc,String version) {
+    void staffStillClean(String actor,UUID school,UUID caseId,UUID doc,String version,String digest,long size) {
         docs.authorizeStaff(actor,school,caseId);
-        var state=state(school,caseId,doc,false);
-        if(!state.state().equals("CLEAN")||!version.equals(state.objectVersion())) throw notFound();
+        // Order the final decision and audit against the document-only write
+        // lock used by scan callbacks. No lock is kept during HTTP transfer.
+        var state=state(school,caseId,doc," for share");
+        docs.authorizeStaff(actor,school,caseId);
+        if(!state.state().equals("CLEAN")||!version.equals(state.objectVersion())||
+            !digest.equals(state.sha256())||state.sizeBytes()==null||state.sizeBytes()!=size) throw notFound();
         audit(actor,school,doc,"admissions.document.clean-download-requested");
     }
 
@@ -231,7 +235,7 @@ class AdmissionContentService {
             row.sizeBytes(),row.mediaType(),row.nonce(),row.ciphertext());
         if(plaintext.length!=row.sizeBytes()||!row.sha256().equals(sha256(plaintext))||!signature(row.mediaType(),plaintext))
             throw AdmissionContent.unavailable();
-        return new AdmissionDownloaded(row.objectVersion(),row.mediaType(),plaintext);
+        return new AdmissionDownloaded(row.objectVersion(),row.sha256(),row.sizeBytes(),row.mediaType(),plaintext);
     }
 
     private static String blobSql() {
@@ -244,8 +248,11 @@ class AdmissionContentService {
     }
 
     private AdmissionUploadState state(UUID school,UUID caseId,UUID doc,boolean lock) {
-        return query("select state,object_version from admission_document where school_id=:school and id=:doc and case_id=:case"+
-            (lock?" for update":""),school,doc).param("case",caseId).query(AdmissionUploadState.class).optional()
+        return state(school,caseId,doc,lock?" for update":"");
+    }
+    private AdmissionUploadState state(UUID school,UUID caseId,UUID doc,String lock) {
+        return query("select state,object_version,sha256,size_bytes from admission_document where school_id=:school and id=:doc and case_id=:case"+
+            lock,school,doc).param("case",caseId).query(AdmissionUploadState.class).optional()
             .orElseThrow(AdmissionContentService::notFound);
     }
 

@@ -127,15 +127,16 @@ class AdmissionDocumentService {
             """).param("school",school).param("doc",doc).param("version",object.objectVersion())
             .param("digest",object.sha256()).param("size",object.sizeBytes()).update();
         audit(actor,school,doc,"admissions.document.version-bound");
-        recompute(actor,school,doc,object.objectVersion(),object.sha256());
+        // Binding never consumes a pre-existing verdict: the scanner must
+        // submit (or deliberately retry) against the exact bound object.
     }
 
     @Transactional
     void result(Jwt jwt,UUID school,UUID doc,ScanResult event) {
         String actor=machine(jwt,scanners,"eduverse-document-scanner");
         var row=locked(school,doc);
-        if(!row.objectKey().equals(event.objectKey())) throw new ResponseStatusException(HttpStatus.CONFLICT);
-        if(row.objectVersion()!=null && (!row.objectVersion().equals(event.objectVersion()) || !row.sha256().equals(event.sha256())))
+        if(row.objectVersion()==null||!row.objectKey().equals(event.objectKey())
+          ||!row.objectVersion().equals(event.objectVersion())||!row.sha256().equals(event.sha256()))
             throw new ResponseStatusException(HttpStatus.CONFLICT);
         int fresh=db.sql("""
             insert into admission_document_verdict(school_id,document_id,event_id,object_version,sha256,verdict)
@@ -149,9 +150,11 @@ class AdmissionDocumentService {
                 """).param("school",school).param("doc",doc).param("event",event.eventId()).query(StoredVerdict.class).single();
             if(!stored.equals(new StoredVerdict(event.objectVersion(),event.sha256(),event.verdict())))
                 throw new ResponseStatusException(HttpStatus.CONFLICT);
-            return;
+            // An exact ordered retry of a legacy early verdict is accepted only
+            // now that a machine has actually proved the version/digest again.
+            if(!row.state().equals("SCANNING"))return;
         }
-        if(row.objectVersion()!=null) recompute(actor,school,doc,row.objectVersion(),row.sha256());
+        recompute(actor,school,doc,row.objectVersion(),row.sha256());
     }
 
     private void recompute(String actor,UUID school,UUID doc,String version,String digest) {

@@ -1193,7 +1193,7 @@ paths:
       - {in: path, name: doc, required: true, schema: {type: string, format: uuid}}
     post:
       operationId: storeAdmissionDocumentVerdict
-      description: Allowlisted scanner identity only. Handles duplicate and early events; unsafe verdicts fail closed.
+      description: Allowlisted scanner identity only. Wait for exact immutable object binding and then submit or retry the same verdict. Unbound callbacks are rejected without storing any verdict. Identical ordered retries are accepted; unsafe verdicts fail closed.
       security: [{bearerAuth: []}]
       requestBody:
         required: true
@@ -1213,7 +1213,7 @@ paths:
         '401': {description: Authentication required}
         '403': {description: Trusted scanner identity required}
         '404': {description: Document not found}
-        '409': {description: Object identity or conflicting event payload rejected}
+        '409': {description: Object not yet bound, exact object identity mismatch, or conflicting event payload rejected}
   /api/v1/schools/{school}/admission-forms:
     parameters:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
@@ -2845,7 +2845,7 @@ paths:
         '503': {description: Local development storage temporarily unavailable}
     get:
       operationId: downloadCleanSyntheticAdmissionDocument
-      description: Synthetic-only authenticated attachment, rechecked against current CLEAN state and exact version before delivery.
+      description: Synthetic-only authenticated attachment. Final authorization and audit recheck the exact CLEAN version, digest and size under a shared document lock; that lock is released before HTTP transfer. Bytes already transferred cannot be revoked.
       security: [{bearerAuth: []}]
       responses:
         '200':

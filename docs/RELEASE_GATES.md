@@ -292,3 +292,19 @@ altering either school's independent admissions forms. The database audit
 verified three immutable snapshots and six exact authorized workflow events.
 [The synthetic fixture](../infra/postgres/live-school-homepage.sql) gives the
 local command. No external site, domain or real school content was published.
+
+## Ordered admissions document custody
+
+The V76 signed synthetic custody test passed in 656 ms with genuine Keycloak
+scanner and ingestion roles on PostgreSQL 17.12 after 75 migrations. A
+pre-bind scan callback returned 409 without a verdict or audit; exact retry
+was accepted only after the immutable binding. A separate inert 70-byte PNG
+matched its exact content binding, was delivered only while clean, and was
+denied after quarantine. The fixture independently verified three verdicts,
+eight authorized audit events, and one bounded encrypted blob. An isolated
+concurrent database test also verified final authorization and quarantine
+ordering before a new download is accepted. It cannot revoke bytes already
+transferred.
+[The synthetic fixture](../infra/postgres/live-admission-custody.sql) documents
+the local command. Real storage, antimalware, retention, consent, streaming
+limits and production access remain separate gates.
