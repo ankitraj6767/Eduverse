@@ -181,3 +181,14 @@ minimal write receipts and idempotent replay. An existing booking was unchanged
 through the maintenance lifecycle. The local command is in
 [the synthetic maintenance fixture](../infra/postgres/live-facility-maintenance.sql).
 No real requests, users or rooms were used.
+
+## Private event registration last seat
+
+The V69 signed last-seat check passed in 772 ms on fresh PostgreSQL 17.12 with
+five genuine synthetic Keycloak actors and all 69 migrations. Two eligible
+learners requested one seat concurrently; exactly one was accepted. The test
+also verified scoped exact retry, cancellation, guardian revocation, a
+manage-only staff receipt that omitted counts, and an unchanged source
+calendar event. The database fixture verified the expected durable seats and
+audit counts. Use [the synthetic event fixture](../infra/postgres/live-event-registration.sql)
+for the local command. No real registrations or calendar events were used.

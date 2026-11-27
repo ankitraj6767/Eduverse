@@ -1,0 +1,3 @@
+.registration { overflow-wrap:anywhere; }
+.registration fieldset { min-inline-size:0; }
+.actions { display:flex; flex-wrap:wrap; align-items:center; gap:.6rem; }

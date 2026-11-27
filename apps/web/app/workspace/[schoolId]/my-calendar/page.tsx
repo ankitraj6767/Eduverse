@@ -3,6 +3,10 @@ import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
 import { myCalendarEvents } from '../../../../lib/my-calendar-api';
 import { chooseCalendarRange, MY_CALENDAR_PAGE, personalCalendarUrl } from '../../../../lib/my-calendar-contracts';
+import { key } from '../../../../lib/auth';
+import { getMemberEventCaps } from '../../../../lib/member-event-registration-api';
+import { mayOfferEventRegistration, memberEventUrl } from '../../../../lib/member-event-registration-contracts';
+import { sealMemberEvent } from '../../../../lib/member-event-registration-ticket';
 import { HomeworkFrame } from '../homework/frame';
 import styles from './calendar.module.css';
 
@@ -19,6 +23,12 @@ export default async function MyCalendarPage({ params, searchParams }: {
     throw error;
   })) : [];
   const rows = result?.slice(0, MY_CALENDAR_PAGE) ?? [];
+  const registrationCaps = range && rows.some(({kind}) => kind === 'EVENT')
+    ? await getMemberEventCaps(token, school.id).catch(() => null) : null;
+  const registrationEntries = new Map(range && registrationCaps ? await Promise.all(rows
+    .filter((row) => mayOfferEventRegistration(row, registrationCaps))
+    .map(async(row) => [row.id, memberEventUrl(school.id, await sealMemberEvent(key(), token, school.id,
+      {kind:'event',event:row.id,range}))] as const)) : []);
   const last = rows.at(-1);
   const root = personalCalendarUrl(school.id);
   const unpaged = range ? { from: range.from, to: range.to } : null;
@@ -48,6 +58,8 @@ export default async function MyCalendarPage({ params, searchParams }: {
             <p><time dateTime={row.startsOn}>{row.startsOn}</time>{row.endsOn !== row.startsOn &&
               <> through <time dateTime={row.endsOn}>{row.endsOn}</time></>}</p>
             <p className="hint">{row.classLabel ? row.classLabel + ' · Section ' + row.section : 'School-wide'}</p>
+            {registrationEntries.has(row.id) && <a className="button secondary" href={registrationEntries.get(row.id)}
+              aria-label={'View registration for ' + row.title}>View registration</a>}
             {row.kind === 'CLOSURE' && <p className="hint">Attendance marking is closed for these dates in the indicated scope.</p>}
           </li>)}</ul> : <p>No published calendar dates are available on this page.</p>}
       {result !== null && (older || newer) && <nav className="pagination" aria-label="Calendar pages">

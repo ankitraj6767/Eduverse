@@ -3,12 +3,14 @@ import { createAssetRegisterFixture } from './asset-register-fixture.mjs';
 import { createFacilitiesFixture } from './facility-fixture.mjs';
 import { createMemberLibraryReservationsFixture } from './member-library-reservations-fixture.mjs';
 import { createMyFacilityMaintenanceFixture } from './my-facility-maintenance-fixture.mjs';
+import { createMemberEventRegistrationFixture } from './member-event-registration-fixture.mjs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createHostelAttendanceFixture } from './hostel-attendance-fixture.mjs';
 import { createStockAlertsFixture } from './stock-alerts-fixture.mjs';
 import { createStaffLibraryReservationsFixture } from './staff-library-reservations-fixture.mjs';
 import { createStaffMaintenanceFixture } from './staff-maintenance-fixture.mjs';
+import { createStaffEventCapacityFixture } from './staff-event-capacity-fixture.mjs';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 const port = 8024;
@@ -189,6 +191,7 @@ const hostelAttendanceFixture=createHostelAttendanceFixture({
 const stockAlertsFixture=createStockAlertsFixture();
 const staffLibraryReservationsFixture=createStaffLibraryReservationsFixture();
 const staffMaintenanceFixture=createStaffMaintenanceFixture();
+const staffEventCapacityFixture=createStaffEventCapacityFixture();
 let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
 const instructorSchool = '8554818c-eb0d-41af-8c34-e89ed704ac82';
@@ -748,6 +751,10 @@ const memberLibraryReservationsFixture = createMemberLibraryReservationsFixture(
   library: () => memberLibraryEnabled === true, activeLearner: () => studentFixtureAccountActive, link: () => familyReportLinked,
 });
 const myFacilityMaintenanceFixture = createMyFacilityMaintenanceFixture({school, accessToken: () => accessToken});
+const memberEventRegistrationFixture = createMemberEventRegistrationFixture({
+  school, studentToken: () => studentToken, familyToken: () => familyAccessToken, child: fixtureStudentId,
+  studentActive: () => studentFixtureAccountActive, guardianActive: () => familyReportLinked,
+});
 let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
@@ -868,6 +875,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/stock-alerts') return stockAlertsFixture.health(json);
   if (path.pathname === '/health/staff-library-reservations') return staffLibraryReservationsFixture.health(json);
   if (path.pathname === '/health/staff-facility-maintenance') return staffMaintenanceFixture.health(json);
+  if (path.pathname === '/health/staff-event-capacity') return staffEventCapacityFixture.health(json);
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
@@ -1575,6 +1583,8 @@ const requestHandler = async (request, response) => {
   if (await facilitiesFixture.api(path, request, read, json)) return;
   if (path.pathname === myFacilityMaintenanceFixture.tracePath) return myFacilityMaintenanceFixture.health(request, read, json);
   if (await myFacilityMaintenanceFixture.api(path, request, read, json)) return;
+  if (path.pathname === memberEventRegistrationFixture.tracePath) return memberEventRegistrationFixture.health(request, read, json);
+  if (await memberEventRegistrationFixture.api(path, request, read, json)) return;
   if (path.pathname === '/health/my-calendar') return json(200, personalCalendarCalls);
   if (path.pathname === '/health/calendar-events') return json(200, { states: calendarChanges, creates: calendarCreates,
     broadInstructorCalls: instructorCalls.filter((path) => /\/academic-years(?:\/[0-9a-f-]+\/classes)?$/.test(path)) });
@@ -2344,7 +2354,9 @@ const requestHandler = async (request, response) => {
   if (await stockAlertsFixture.api(path,request,response,read,json)) return;
   if (await staffLibraryReservationsFixture.api(path,request,response,read,json)) return;
   if (await staffMaintenanceFixture.api(path,request,response,read,json)) return;
+  if (await staffEventCapacityFixture.api(path,request,response,read,json)) return;
   if (path.pathname === '/api/v1/me/schools') return json(200, [
+    ...staffEventCapacityFixture.memberSchools,
     ...staffMaintenanceFixture.memberSchools,
     ...staffLibraryReservationsFixture.memberSchools,
     ...stockAlertsFixture.memberSchools,

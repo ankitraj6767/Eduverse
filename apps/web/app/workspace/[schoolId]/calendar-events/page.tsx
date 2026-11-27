@@ -2,6 +2,8 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { getEventCapacityCapability } from '../../../../lib/event-capacity-api';
+import { EVENT_CAPACITY_GRANTS, eventCapacityGrants, eventCapacityPath } from '../../../../lib/event-capacity-contracts';
 import { calendarEvents } from '../../../../lib/calendar-event-api';
 import { CALENDAR_EVENT_PAGE, CALENDAR_MANAGE, CALENDAR_READ, calendarAudience, calendarDay, calendarEventUrl, calendarWindowSchema, defaultCalendarWindow } from '../../../../lib/calendar-event-contracts';
 import { HomeworkFrame } from '../homework/frame';
@@ -25,6 +27,10 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
   const parsed = calendarWindowSchema.safeParse(candidate);
   const view = parsed.success ? parsed.data : initial;
   const rows = parsed.success ? await academicView(calendarEvents(token, school.id, view)) : [];
+  const hasEventCapacity = rows.some((event) => event.state === 'PUBLISHED' && event.kind === 'EVENT') &&
+    EVENT_CAPACITY_GRANTS.some((grant) => school.permissions.includes(grant)) &&
+    await getEventCapacityCapability(token, school.id).then((caps) =>
+      Object.values(eventCapacityGrants(school.permissions, caps)).some(Boolean)).catch(() => false);
   const visible = rows.slice(0, CALENDAR_EVENT_PAGE);
   const last = visible.at(-1);
   const base = calendarEventUrl(school.id);
@@ -50,6 +56,8 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
         {event.yearLabel && <p className="hint">Academic year: {event.yearLabel}</p>}
         <p><time dateTime={event.startsOn}>{event.startsOn}</time>
           {event.startsOn !== event.endsOn && <> to <time dateTime={event.endsOn}>{event.endsOn}</time></>}</p>
+        {hasEventCapacity && event.state === 'PUBLISHED' && event.kind === 'EVENT' &&
+          <p><a className="button secondary" href={eventCapacityPath(school.id, event.id)}>Seat capacity for {event.title}</a></p>}
         {canManage && <CalendarStateForm schoolId={school.id} event={event} view={view} />}
       </li>)}</ul> : <p className="hint">No calendar records overlap these dates.</p>}
       {(view.after || (last && rows.length > CALENDAR_EVENT_PAGE)) && <nav className="pagination" aria-label="Calendar event pages">
