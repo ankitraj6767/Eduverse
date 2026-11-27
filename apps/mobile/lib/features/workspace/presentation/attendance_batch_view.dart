@@ -55,6 +55,7 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
   bool _saving = false;
   PendingReviewedAttendance? _pendingProof;
   String? _receiptMessage;
+  bool _receiptRequiresSignIn = false;
 
   @override
   void initState() {
@@ -214,10 +215,19 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       });
     } catch (error) {
       if (!_current(request, account, epoch)) return;
+      if (error is DirectoryFailure &&
+          error.kind == DirectoryFailureKind.signInRequired) {
+        setState(() {
+          _request = null;
+          _saving = false;
+          _pendingProof = null;
+          _receiptRequiresSignIn = true;
+        });
+        return;
+      }
       final lostScope =
           error is DirectoryFailure &&
           (error.kind == DirectoryFailureKind.forbidden ||
-              error.kind == DirectoryFailureKind.signInRequired ||
               error.kind == DirectoryFailureKind.invalidDate);
       if (lostScope) {
         _pendingProof = null;
@@ -269,6 +279,17 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
   @override
   Widget build(BuildContext context) {
     if (_saving) return const _Busy();
+    if (_receiptRequiresSignIn) {
+      return Semantics(
+        liveRegion: true,
+        child: _Notice(
+          'Attendance save could not be confirmed',
+          'The batch may have reached the school. Your session is no longer accepted. '
+              'Sign out and sign back in before checking official attendance.',
+          actions: [('Sign out', widget.session.signOut)],
+        ),
+      );
+    }
     if (_pendingProof != null) return _pendingReceiptNotice();
     if (_saveError case final issue?) return _failure(issue);
     if (_loadError case final error?) {

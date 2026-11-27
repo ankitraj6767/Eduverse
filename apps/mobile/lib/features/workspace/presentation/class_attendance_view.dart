@@ -133,7 +133,10 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
 
   bool _closeBatch() {
     if (!_showBatch) return false;
-    if (_batchForm.currentState?._backFromPreview() ?? false) return true;
+    final form = _batchForm.currentState;
+    // Leaving the batch would fetch official marks with a rejected session.
+    if (form?._receiptRequiresSignIn ?? false) return true;
+    if (form?._backFromPreview() ?? false) return true;
     _leaveBatch();
     return true;
   }

@@ -530,6 +530,63 @@ void main() {
   );
 
   testWidgets(
+    'receipt 401 preserves uncertainty and only offers explicit sign-out',
+    (tester) async {
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _reviewed && r.method == 'PUT') return (503, null);
+        if (r.path == _verify && r.method == 'POST') return (401, null);
+        return _standard(r);
+      });
+      await openOfficial(tester, adapter);
+      await markReviewed(tester);
+      expect(
+        adapter.requests.where((r) => r.method != 'GET').map((r) => r.path),
+        [_reviewed],
+      );
+      await tap(tester, find.text('Check whether saved'));
+
+      final rejected = adapter.requests.last;
+      expect((rejected.method, rejected.path), ('POST', _verify));
+      final requests = adapter.requests.toList();
+      expect(session.phase, SessionPhase.signedIn);
+      expect(
+        find.text('Attendance save could not be confirmed'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining(
+          'The batch may have reached the school. Your session is no longer accepted.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Check whether saved'), findsNothing);
+      expect(find.text('Return to official attendance'), findsNothing);
+      expect(find.textContaining('Confirm and save'), findsNothing);
+      expect(find.text('Synthetic student 001'), findsNothing);
+      expect(find.byType(ChoiceChip), findsNothing);
+
+      // The workspace AppBar Back normally refreshes official marks.
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Attendance save could not be confirmed'),
+        findsOneWidget,
+      );
+      expect(adapter.requests, requests);
+
+      await tap(tester, find.text('Sign out'));
+      expect(session.phase, SessionPhase.signedOut);
+      expect(find.text('Sign in to your workspace'), findsOneWidget);
+      expect(find.text('Attendance save could not be confirmed'), findsNothing);
+      expect(adapter.requests, requests);
+      expect(
+        adapter.requests.where((r) => r.method != 'GET').map((r) => r.path),
+        [_reviewed, _verify],
+      );
+    },
+  );
+
+  testWidgets(
     'receipt valid but current rows unavailable; same school role denial then clears receipt',
     (tester) async {
       var committed = false;
