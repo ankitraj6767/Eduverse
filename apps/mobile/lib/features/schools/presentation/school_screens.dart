@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../../design_system/edu_theme.dart';
 import '../data/school_providers.dart';
 import '../domain/school_brand.dart';
+import 'public_school_information.dart';
 
 class FindSchoolScreen extends StatefulWidget {
   const FindSchoolScreen({super.key});
@@ -271,6 +272,11 @@ class _BrandedSchool extends StatelessWidget {
                     icon: const Icon(Icons.swap_horiz_rounded),
                     label: const Text('Find another school'),
                   ),
+                ),
+                const SizedBox(height: EduSpace.s),
+                PublicSchoolInformation(
+                  key: ValueKey(brand.slug),
+                  slug: brand.slug,
                 ),
               ],
             );
