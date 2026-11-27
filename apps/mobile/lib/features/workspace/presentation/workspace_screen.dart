@@ -71,6 +71,7 @@ part 'staff_leave_view.dart';
 part 'student_homework_feedback_view.dart';
 part 'student_homework_view.dart';
 part 'student_placements_view.dart';
+part 'placement_transition_context_view.dart';
 part 'student_graduation_view.dart';
 part 'placement_provenance_view.dart';
 part 'workspace_pager.dart';
@@ -205,6 +206,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   FamilyAccess? _familyExams;
   StudentPlacementLink? _studentPlacement;
   StudentPlacement? _placementProvenance;
+  StudentPlacement? _placementTransitionContext;
   bool _showStudentGraduation = false;
   FamilyAccess? _familyFees;
   FamilyAccess? _familyHomework;
@@ -426,6 +428,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _familyFees = null;
       } else if (_familyHomework != null) {
         _familyHomework = null;
+      } else if (_placementTransitionContext != null) {
+        _placementTransitionContext = null;
       } else if (_placementProvenance != null) {
         _placementProvenance = null;
       } else if (_showStudentGraduation) {
@@ -1171,6 +1175,16 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   Widget _studentPage(SchoolMembership school) {
     final placement = _studentPlacement;
     if (placement != null) {
+      final transition = _placementTransitionContext;
+      if (transition != null && school.canReadPlacementTransitionContext) {
+        return _PlacementTransitionContextView(
+          key: ObjectKey(transition),
+          school: school,
+          student: placement,
+          placement: transition,
+          runtime: widget.runtime,
+        );
+      }
       final provenance = _placementProvenance;
       if (provenance != null && school.canReadPlacementProvenance) {
         return _PlacementProvenanceView(
@@ -1194,6 +1208,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         school: school,
         student: placement,
         runtime: widget.runtime,
+        openTransitionContext: school.canReadPlacementTransitionContext
+            ? (record) => setState(() => _placementTransitionContext = record)
+            : null,
         openProvenance: school.canReadPlacementProvenance
             ? (record) => setState(() => _placementProvenance = record)
             : null,

@@ -7,6 +7,7 @@ class _StudentPlacementsView extends StatelessWidget {
     required this.runtime,
     this.openGraduation,
     this.openProvenance,
+    this.openTransitionContext,
     super.key,
   });
 
@@ -15,6 +16,7 @@ class _StudentPlacementsView extends StatelessWidget {
   final WorkspaceRuntime runtime;
   final VoidCallback? openGraduation;
   final ValueChanged<StudentPlacement>? openProvenance;
+  final ValueChanged<StudentPlacement>? openTransitionContext;
 
   @override
   Widget build(
@@ -86,6 +88,11 @@ class _StudentPlacementsView extends StatelessWidget {
                   OutlinedButton(
                     onPressed: () => open(placement),
                     child: const Text('View recorded placement details'),
+                  ),
+                if (openTransitionContext case final open?)
+                  OutlinedButton(
+                    onPressed: () => open(placement),
+                    child: const Text('View placement transition context'),
                   ),
               ],
             ),

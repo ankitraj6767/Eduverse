@@ -72,6 +72,7 @@ part 'staff_followups.dart';
 part 'student_homework.dart';
 part 'student_homework_feedback.dart';
 part 'student_placements.dart';
+part 'placement_transition_context.dart';
 part 'student_graduation.dart';
 part 'placement_provenance.dart';
 
@@ -189,6 +190,10 @@ class SchoolMembership {
       canReadPlacements &&
       permissions.contains('academics.manage') &&
       permissions.contains('placement_provenance.read');
+  bool get canReadPlacementTransitionContext =>
+      canReadPlacements &&
+      permissions.contains('academics.manage') &&
+      permissions.contains('placement_lifecycle.preview');
   bool get canReadKnownStudentGraduation =>
       canReadPlacements && permissions.contains('graduation.read');
   bool get canReadClassAttendance =>
@@ -417,10 +422,14 @@ class SchoolDirectory {
   final WorkspaceSession _session;
   static const pageSize = 50;
 
-  Future<List<SchoolMembership>> memberships({CancelToken? cancel}) async {
+  Future<List<SchoolMembership>> memberships({
+    CancelToken? cancel,
+    bool retryUnauthorized = true,
+  }) async {
     final result = await _get(
       '/api/v1/me/schools',
       cancel: cancel,
+      retryUnauthorized: retryUnauthorized,
       parse: SchoolMembership.fromJson,
     );
     if (result.map((school) => school.id).toSet().length != result.length) {
@@ -529,12 +538,14 @@ class SchoolDirectory {
     Map<String, Object>? query,
     CancelToken? cancel,
     DirectoryFailure? badRequest,
+    bool retryUnauthorized = true,
     required T Function(Map<String, Object?>) parse,
   }) => _read(
     path,
     query: query,
     cancel: cancel,
     badRequest: badRequest,
+    retryUnauthorized: retryUnauthorized,
     parse: (data) {
       if (data is! List) throw _invalid;
       return List<T>.unmodifiable(
