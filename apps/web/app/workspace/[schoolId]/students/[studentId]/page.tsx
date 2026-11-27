@@ -5,6 +5,8 @@ import { ApiError, memberships } from '../../../../../lib/api';
 import { sessionToken } from '../../../../../lib/auth';
 import { cursorSchema, schoolIdSchema } from '../../../../../lib/contracts';
 import { GUARDIAN_MANAGE } from '../../../../../lib/guardian-contracts';
+import { getGraduationCapabilities } from '../../../../../lib/graduation-api';
+import { GRADUATION_GRANTS, graduationGrants, graduationPath } from '../../../../../lib/graduation-contracts';
 import { STUDENT_ACCOUNT_MANAGE } from '../../../../../lib/student-account-contracts';
 import { staffAssignmentCapability } from '../../../../../lib/transport-assignment-api';
 import { staffAssignmentPath, TRANSPORT_ASSIGNMENT_MANAGE } from '../../../../../lib/transport-assignment-contracts';
@@ -56,6 +58,9 @@ export default async function StudentProfile({ params, searchParams }: {
   const canOpenRecognition = RECOGNITION_GRANTS.some((grant) => school.permissions.includes(grant)) &&
     await getStaffRecognitionCapability(token, school.id).then((caps) =>
       Object.values(recognitionGrants(school.permissions, caps)).some(Boolean)).catch(() => false);
+  const canOpenGraduation = GRADUATION_GRANTS.some((grant) => school.permissions.includes(grant)) &&
+    await getGraduationCapabilities(token,school.id).then((cap) =>
+      Object.values(graduationGrants(school.permissions,cap)).some(Boolean)).catch(() => false);
   const directoryPath = '/workspace/' + school.id + (from.data ? '?' + new URLSearchParams({ after: from.data }) : '');
 
   return <div className="page-shell">
@@ -66,11 +71,12 @@ export default async function StudentProfile({ params, searchParams }: {
         <span aria-hidden="true">/</span><Link href={directoryPath}>Student directory</Link>
       </nav>
       <p className="eyebrow">{school.displayName} · Student record</p><h1>{record.displayName}</h1>
-      {(canOpenRecognition || canOpenCertificates || canAllocateHostel || canAssignTransport || [GUARDIAN_MANAGE, STUDENT_ACCOUNT_MANAGE].some((key) => school.permissions.includes(key))) && <nav className="workspace-tools" aria-label="Student record tools">
+      {(canOpenGraduation || canOpenRecognition || canOpenCertificates || canAllocateHostel || canAssignTransport || [GUARDIAN_MANAGE, STUDENT_ACCOUNT_MANAGE].some((key) => school.permissions.includes(key))) && <nav className="workspace-tools" aria-label="Student record tools">
         {school.permissions.includes(GUARDIAN_MANAGE) && <Link className="button secondary" href={'/workspace/' + school.id + '/students/' + record.id + '/guardians'}>Guardian access <span aria-hidden="true">→</span></Link>}
         {canAssignTransport && <a className="button secondary" href={staffAssignmentPath(school.id, record.id)}>Transport assignment <span aria-hidden="true">→</span></a>}
         {canAllocateHostel && <a className="button secondary" href={staffHostelAllocationPath(school.id, record.id)}>Hostel allocation <span aria-hidden="true">→</span></a>}
         {canOpenRecognition && <a className="button secondary" href={staffRecognitionPath({schoolId:school.id,studentId:record.id})}>Private recognition <span aria-hidden="true">→</span></a>}
+        {canOpenGraduation && <a className="button secondary" href={graduationPath({schoolId:school.id,studentId:record.id})}>Graduation record <span aria-hidden="true">→</span></a>}
         {canOpenCertificates && <a className="button secondary" href={certificatePath(certificateScope)}>Bonafide certificates <span aria-hidden="true">→</span></a>}
         {school.permissions.includes(STUDENT_ACCOUNT_MANAGE) && <Link className="button secondary" href={'/workspace/' + school.id + '/students/' + record.id + '/account'}>Student account access <span aria-hidden="true">→</span></Link>}
       </nav>}

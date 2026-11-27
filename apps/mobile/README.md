@@ -759,3 +759,16 @@ authorized current-day entry can unlock one explicit same-operation
 confirmation; an already visible entry is shown without attributing it
 to an unverified operation. No tracking, location, payroll, supervisor
 access, leave data, reminders or background activity is offered.
+
+### Exact private graduation record
+
+V81 staff with `graduation.read` may explicitly open **View graduation
+record** from an already selected learner's school **Placement history**.
+The existing selection also requires `students.read` and `academics.read`.
+The app rechecks current school membership and the dedicated read
+capability before and after the exact current record request. Only
+private draft or released dated records are shown, with captured school
+year/class labels and no learner name, number, raw ID or credential.
+Nothing changes enrollment, placement or attendance. No roster, family
+entry point, other-record lookup, cancellation, draft/release action,
+export, local cache or offline access is added.

@@ -5,12 +5,14 @@ class _StudentPlacementsView extends StatelessWidget {
     required this.school,
     required this.student,
     required this.runtime,
+    this.openGraduation,
     super.key,
   });
 
   final SchoolMembership school;
   final StudentPlacementLink student;
   final WorkspaceRuntime runtime;
+  final VoidCallback? openGraduation;
 
   @override
   Widget build(
@@ -38,6 +40,14 @@ class _StudentPlacementsView extends StatelessWidget {
                 first: first,
                 label: 'Refresh placement history',
               ),
+              if (openGraduation case final open?)
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: OutlinedButton(
+                    onPressed: open,
+                    child: const Text('View graduation record'),
+                  ),
+                ),
               const Text(
                 'School academic years, newest first. Up to 100 recorded placements.',
               ),

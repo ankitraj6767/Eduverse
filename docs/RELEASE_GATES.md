@@ -372,3 +372,17 @@ events, with both older peer rows unchanged. Pausing the module hid data and
 re-enabling it exposed the same unchanged record. See
 [the synthetic fixture](../infra/postgres/live-staff-time.sql). This does
 not verify production identity, payroll, absence rules or location tracking.
+
+## Private reviewed graduation record
+
+The V81 isolated signed test passed in 1,140 ms with five genuine synthetic
+Keycloak accounts and fresh PostgreSQL 17.12 after 79 migrations. A different
+authorized staff member released the exact revision. Replayed stale day,
+same-day alternate zone, cross-school, same-author and insufficient-grant
+requests could not change a record. Each reviewed race accepted one mutation.
+A prior exact outgoing promotion blocked release. A later separately
+authorized promotion did not rewrite the historical placement, attendance or
+released record. Owner-only SQL verified two records, three minimal
+graduation audits and two manual promotions. See the
+[synthetic fixture](../infra/postgres/live-graduation.sql). A dated record
+does not change enrollment, and no diploma or alumni directory is created.

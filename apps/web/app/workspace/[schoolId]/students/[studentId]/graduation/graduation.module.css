@@ -1,0 +1,20 @@
+.confirm, .buttons {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .7rem;
+}
+.confirm { border: 0; margin: 0; padding: 0; min-width: 0; }
+.confirm label { flex-basis: 100%; }
+.details {
+  display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,12rem),1fr));
+  gap: .55rem; margin: 1rem 0;
+}
+.details div { border: 1px solid var(--line); border-radius: .6rem; padding: .75rem; overflow-wrap: anywhere; }
+.details dt { font-weight: 700; }
+.details dd { margin: .35rem 0 0; }
+.placements { list-style: none; margin: .8rem 0; padding: 0; }
+.placements li {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: .6rem; border-top: 1px solid var(--line); padding: .7rem 0; overflow-wrap: anywhere;
+}
+@media(max-width:440px) {
+  .confirm > *, .buttons > *, .placements .button { width: 100%; }
+}

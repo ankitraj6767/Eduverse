@@ -60,6 +60,7 @@ part 'staff_time.dart';
 part 'student_homework.dart';
 part 'student_homework_feedback.dart';
 part 'student_placements.dart';
+part 'student_graduation.dart';
 
 enum DirectoryFailureKind {
   signInRequired,
@@ -145,6 +146,8 @@ class SchoolMembership {
       permissions.contains('academic_rollover.preview') &&
       permissions.contains('academics.manage');
   bool get canReadPlacements => canReadAcademics && canReadStudents;
+  bool get canReadKnownStudentGraduation =>
+      canReadPlacements && permissions.contains('graduation.read');
   bool get canReadClassAttendance =>
       canReadRosters && permissions.contains('attendance.read');
 
@@ -503,6 +506,7 @@ class SchoolDirectory {
     DirectoryFailure? badRequest,
     Exception? unprocessable,
     T Function()? onNotFound,
+    bool retryUnauthorized = true,
     bool rawJson = false,
     required T Function(Object?) parse,
   }) async {
@@ -547,7 +551,7 @@ class SchoolDirectory {
       } on DioException catch (error) {
         if (!_session.isCurrent(lease)) throw _signedOut;
         final status = error.response?.statusCode;
-        if (status == 401 && attempt == 0) {
+        if (status == 401 && attempt == 0 && retryUnauthorized) {
           rejected = lease;
           continue;
         }

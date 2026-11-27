@@ -62,6 +62,7 @@ part 'staff_leave_view.dart';
 part 'student_homework_feedback_view.dart';
 part 'student_homework_view.dart';
 part 'student_placements_view.dart';
+part 'student_graduation_view.dart';
 part 'workspace_pager.dart';
 
 enum _WorkspaceArea {
@@ -182,6 +183,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   GuardianExamChildSelection? _guardianExamChild;
   FamilyAccess? _familyExams;
   StudentPlacementLink? _studentPlacement;
+  bool _showStudentGraduation = false;
   FamilyAccess? _familyFees;
   FamilyAccess? _familyHomework;
   FamilyInvoiceLink? _familyInvoice;
@@ -382,6 +384,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _familyFees = null;
       } else if (_familyHomework != null) {
         _familyHomework = null;
+      } else if (_showStudentGraduation) {
+        _showStudentGraduation = false;
       } else if (_studentPlacement != null) {
         _studentPlacement = null;
       } else if (_admission != null) {
@@ -1070,11 +1074,22 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   Widget _studentPage(SchoolMembership school) {
     final placement = _studentPlacement;
     if (placement != null) {
+      if (_showStudentGraduation && school.canReadKnownStudentGraduation) {
+        return _KnownStudentGraduationView(
+          key: ObjectKey(placement),
+          school: school,
+          student: placement,
+          runtime: widget.runtime,
+        );
+      }
       return _StudentPlacementsView(
         key: ObjectKey(placement),
         school: school,
         student: placement,
         runtime: widget.runtime,
+        openGraduation: school.canReadKnownStudentGraduation
+            ? () => setState(() => _showStudentGraduation = true)
+            : null,
       );
     }
     return _PagedStudents(
