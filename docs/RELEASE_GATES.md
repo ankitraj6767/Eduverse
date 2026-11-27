@@ -241,3 +241,17 @@ disablement, and disappearance after withdrawal. The independent fixture
 audit verified the exact stored instants and four workflow events. See
 [the synthetic canteen fixture](../infra/postgres/live-canteen.sql).
 It did not publish a real menu or verify allergy or dietary information.
+
+## Signed academic continuity
+
+The V72 native signed academic continuity test passed in 1.103 seconds against
+fresh PostgreSQL 17.12 with all 72 migrations and five genuine synthetic
+Keycloak actors. It starts with placement, then records and corrects attendance,
+reviews two exam and report revisions, and promotes the learner once despite
+exact replay. Earlier reports remain unchanged after later corrections and
+promotion. Revoking the Cedar guardian link removes Cedar access but preserves
+independent Willow access and its protected records. The separate database audit
+verified the exact action counts, two immutable report snapshots, and one
+promotion. See [the synthetic fixture](../infra/postgres/live-academic-continuity.sql).
+This is a local academic lifecycle proof, not a bulk rollover, Docker runner,
+native-device or production release gate.

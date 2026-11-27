@@ -1,0 +1,726 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private date-specific teacher substitutions
+  version: 0.1.0
+  description: Opt-in timetable_substitutions with independent read, draft, publish and cover grants. Does not modify
+    any base period or expose substitutions to family members. No automatic selection, leave reasons, new academic grants,
+    announcements or external messages.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/timetable-substitutions/capabilities:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readSchoolTeacherSubstitutionCapabilities
+      summary: Read independent substitution roles and current school date/timezone
+      responses:
+        '200':
+          description: Private no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capabilities'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /api/v1/schools/{school}/my-timetable-substitutions/profile:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: readOwnTeacherCoverageProfile
+      summary: Read only the current staff account coverage consent
+      responses:
+        '200':
+          description: Private no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+    put:
+      operationId: setOwnTeacherCoverageProfile
+      summary: Enable or disable this eligible staff account’s coverage profile
+      description: Independent cover grant required. Uses the trusted JWT display label where suitable or a neutral opaque
+        fallback; never reveals account subject. Existing confirmed cover is not silently cancelled by opting out.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProfileUpdate'
+      responses:
+        '200':
+          description: Private no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/terms/{term}/timetable/{period}/substitutions/{date}/context:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/cls'
+    - $ref: '#/components/parameters/term'
+    - $ref: '#/components/parameters/period'
+    - $ref: '#/components/parameters/date'
+    get:
+      operationId: readExactTeacherSubstitutionOccurrenceContext
+      summary: Review a single exact dated manual period
+      description: Requires read or draft. Returns the original local wall times, current school timezone, subject and
+        class labels, and whether this actor can currently draft on the occurrence. No original teacher, candidate identities
+        or record history.
+      responses:
+        '200':
+          description: Private no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OccurrenceContext'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  ? /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/terms/{term}/timetable/{period}/substitutions/{date}/{substitution}
+  : parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/cls'
+    - $ref: '#/components/parameters/term'
+    - $ref: '#/components/parameters/period'
+    - $ref: '#/components/parameters/date'
+    - $ref: '#/components/parameters/substitution'
+    get:
+      operationId: readExactTeacherSubstitutionRecord
+      summary: Read one exact substitution with the same private staff projection as the dated list
+      description: Requires read. Contains no original teacher or author identity.
+      responses:
+        '200':
+          description: Private no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoverRecord'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  ? /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/terms/{term}/timetable/{period}/substitutions/{date}/{substitution}/actions
+  : parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/cls'
+    - $ref: '#/components/parameters/term'
+    - $ref: '#/components/parameters/period'
+    - $ref: '#/components/parameters/date'
+    - $ref: '#/components/parameters/substitution'
+    get:
+      operationId: readExactTeacherSubstitutionActions
+      summary: Read only currently permitted actions on one exact record
+      description: Requires read plus draft and/or publish. Rechecks the exact staff authority, actor separation, date,
+        school closure, timezone, current candidate availability and schedule overlap before offering assign. No record
+        or candidate contents are returned. Writes revalidate independently.
+      responses:
+        '200':
+          description: Private no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AllowedActions'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  ? /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/terms/{term}/timetable/{period}/substitutions/{date}/candidates
+  : parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/cls'
+    - $ref: '#/components/parameters/term'
+    - $ref: '#/components/parameters/period'
+    - $ref: '#/components/parameters/date'
+    get:
+      operationId: readExactOccurrenceTeacherCandidates
+      summary: List only opted-in eligible same-class coverage candidates
+      description: Requires draft grant. Existing exact class_staff plus active school and cover grant required. The
+        period’s original staff account is excluded; no HR data. This list is willingness, not a promise of availability.
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Private no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoverCandidatePage'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/terms/{term}/timetable/{period}/substitutions/{date}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/cls'
+    - $ref: '#/components/parameters/term'
+    - $ref: '#/components/parameters/period'
+    - $ref: '#/components/parameters/date'
+    get:
+      operationId: listExactOccurrenceTeacherSubstitutions
+      summary: Read only reviewed substitution records of one exact dated occurrence
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Private no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoverRecordPage'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+    post:
+      operationId: createExactOccurrenceTeacherSubstitutionDraft
+      summary: Propose one immutable exact occurrence and candidate
+      description: A stored V19 manual period, not a public or generated schedule; exact dated weekday within term. Today
+        through school today plus 30 days, before the actual local start; no closure, ambiguous local time, draft duplicates
+        or cross-class grant.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CoverDraft'
+      responses:
+        '201':
+          description: Private no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoverReceipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  ? /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/terms/{term}/timetable/{period}/substitutions/{date}/{substitution}/state
+  : parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/cls'
+    - $ref: '#/components/parameters/term'
+    - $ref: '#/components/parameters/period'
+    - $ref: '#/components/parameters/date'
+    - $ref: '#/components/parameters/substitution'
+    put:
+      operationId: reviewExactOccurrenceTeacherSubstitution
+      summary: Assign or cancel one reviewed private substitution
+      description: Different reviewer with publish grant, current candidate eligibility, before actual start, same timezone,
+        and no overlapping confirmed or existing recurring teacher window. Adjacent half-open intervals allowed. Draft
+        grantee cancels DRAFT; publish grantee cancels ASSIGNED. Terminal cancellations do not modify the base timetable.
+        Existing unexpired assigned holds also protect against new V19 schedules while paused; re-enable and explicitly
+        cancel to release early.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CoverChange'
+      responses:
+        '200':
+          description: Private no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CoverReceipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/my-timetable-substitutions:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    get:
+      operationId: listOwnExactCoveredTeacherOccurrences
+      summary: Read only currently scoped own confirmed coverage occurrences
+      description: Exact cover grant, opted-in profile and current class staff assignment are required. Excludes school
+        closures. Window inclusive, limited to 31 days within school today minus 30 through plus 30. Current exact profile/class
+        visibility filters run before the page limit. A concurrent revocation may still shorten a page during final reproof;
+        refresh the exact view to obtain more current rows, and do not infer missing assignments. No additional class,
+        attendance or exam permissions.
+      parameters:
+      - $ref: '#/components/parameters/from'
+      - $ref: '#/components/parameters/to'
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Private no-store result or minimal receipt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssignedCoverPage'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  headers:
+    NoStore:
+      schema:
+        type: string
+        const: no-store
+  parameters:
+    school:
+      name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    year:
+      name: year
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    cls:
+      name: cls
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    term:
+      name: term
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    period:
+      name: period
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    date:
+      name: date
+      in: path
+      required: true
+      schema:
+        type: string
+        format: date
+    substitution:
+      name: substitution
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 30
+    after:
+      name: after
+      in: query
+      schema:
+        type: string
+        format: uuid
+      description: Exclusive last UUID from this exact view
+    from:
+      name: from
+      in: query
+      required: true
+      schema:
+        type: string
+        format: date
+    to:
+      name: to
+      in: query
+      required: true
+      schema:
+        type: string
+        format: date
+  responses:
+    Error400:
+      description: Malformed fields, invalid date/time or window, or unsupported paging.
+    Error401:
+      description: Missing or invalid authentication.
+    Error403:
+      description: Substitutions disabled or exact scope/grant absent.
+    Error404:
+      description: No exact occurrence, candidate or substitution in scope.
+    Error409:
+      description: Existing live proposal, closed school or elapsed start, changed timezone, non-distinct reviewer, overlapping
+        teacher, or stale/terminal state.
+  schemas:
+    Capabilities:
+      type: object
+      required:
+      - canRead
+      - canDraft
+      - canPublish
+      - canCover
+      - schoolToday
+      - timezone
+      properties:
+        canRead:
+          type: boolean
+        canDraft:
+          type: boolean
+        canPublish:
+          type: boolean
+        canCover:
+          type: boolean
+        schoolToday:
+          type: string
+          format: date
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+      additionalProperties: false
+    Profile:
+      type: object
+      required:
+      - id
+      - label
+      - enabled
+      properties:
+        id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        label:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          maxLength: 100
+        enabled:
+          type: boolean
+      additionalProperties: false
+    ProfileUpdate:
+      type: object
+      required:
+      - enabled
+      properties:
+        enabled:
+          type: boolean
+      additionalProperties: false
+    CoverCandidate:
+      type: object
+      required:
+      - id
+      - label
+      properties:
+        id:
+          type: string
+          format: uuid
+        label:
+          type: string
+          minLength: 1
+          maxLength: 100
+      additionalProperties: false
+    CoverDraft:
+      type: object
+      required:
+      - candidateId
+      properties:
+        candidateId:
+          type: string
+          format: uuid
+      additionalProperties: false
+    OccurrenceContext:
+      type: object
+      required:
+      - coverOn
+      - startsAt
+      - endsAt
+      - timezone
+      - classLabel
+      - subjectLabel
+      - canDraftHere
+      properties:
+        coverOn:
+          type: string
+          format: date
+        startsAt:
+          type: string
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+          description: Original school-local wall time HH:mm
+        endsAt:
+          type: string
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+          description: Original school-local wall time HH:mm
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+        classLabel:
+          type: string
+          minLength: 1
+          maxLength: 100
+        subjectLabel:
+          type: string
+          minLength: 1
+          maxLength: 100
+        canDraftHere:
+          type: boolean
+      additionalProperties: false
+    AllowedActions:
+      type: object
+      required:
+      - canAssign
+      - canCancel
+      properties:
+        canAssign:
+          type: boolean
+        canCancel:
+          type: boolean
+      additionalProperties: false
+    CoverChange:
+      type: object
+      required:
+      - state
+      - expectedRevision
+      properties:
+        state:
+          type: string
+          enum:
+          - ASSIGNED
+          - CANCELLED
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 2
+      additionalProperties: false
+    CoverReceipt:
+      type: object
+      required:
+      - id
+      - state
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum:
+          - DRAFT
+          - ASSIGNED
+          - CANCELLED
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 2
+      additionalProperties: false
+    CoverRecord:
+      type: object
+      required:
+      - id
+      - candidateId
+      - candidateLabel
+      - coverOn
+      - timezone
+      - state
+      - revision
+      properties:
+        id:
+          type: string
+          format: uuid
+        candidateId:
+          type: string
+          format: uuid
+        candidateLabel:
+          type: string
+          minLength: 1
+          maxLength: 100
+        coverOn:
+          type: string
+          format: date
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+        state:
+          type: string
+          enum:
+          - DRAFT
+          - ASSIGNED
+          - CANCELLED
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 2
+      additionalProperties: false
+    AssignedCover:
+      type: object
+      required:
+      - id
+      - yearId
+      - classId
+      - termId
+      - periodId
+      - coverOn
+      - startsAt
+      - endsAt
+      - timezone
+      - subjectLabel
+      - classLabel
+      properties:
+        id:
+          type: string
+          format: uuid
+        yearId:
+          type: string
+          format: uuid
+        classId:
+          type: string
+          format: uuid
+        termId:
+          type: string
+          format: uuid
+        periodId:
+          type: string
+          format: uuid
+        coverOn:
+          type: string
+          format: date
+        startsAt:
+          type: string
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+          description: Original school-local wall time HH:mm
+        endsAt:
+          type: string
+          pattern: ^(?:[01][0-9]|2[0-3]):[0-5][0-9]$
+          description: Original school-local wall time HH:mm
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+        subjectLabel:
+          type: string
+          minLength: 1
+          maxLength: 100
+        classLabel:
+          type: string
+          minLength: 1
+          maxLength: 100
+      additionalProperties: false
+    CoverCandidatePage:
+      type: array
+      maxItems: 100
+      items:
+        $ref: '#/components/schemas/CoverCandidate'
+    CoverRecordPage:
+      type: array
+      maxItems: 100
+      items:
+        $ref: '#/components/schemas/CoverRecord'
+    AssignedCoverPage:
+      type: array
+      maxItems: 100
+      items:
+        $ref: '#/components/schemas/AssignedCover'

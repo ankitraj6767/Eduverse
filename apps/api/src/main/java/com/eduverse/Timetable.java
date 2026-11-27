@@ -106,13 +106,17 @@ class TimetableService {
         String room=input.room()==null || input.room().isBlank()?null:input.room().strip();
         String roomKey=room==null?null:room.toLowerCase(Locale.ROOT);
         if (roomKey!=null && roomKey.length()>100) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        // Acquire the V73 module lock before either the class-staff lock or
+        // the existing weekday teacher key. Default-off with no recorded
+        // covers preserves V19; existing holds remain reserved during a pause.
+        boolean checkCover=teacher!=null&&SchoolTimetableSubstitutionService.lockEnabled(db,school);
         if (teacher!=null) {
             ClassStaffService.scopedLock(db,school,year,cls,teacher,true);
             if (!staff.assigned(teacher,school,year,cls,false)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
-        periodLock(school,weekday,"class:"+cls);
-        if (teacher!=null) periodLock(school,weekday,"teacher:"+teacher);
-        if (roomKey!=null) periodLock(school,weekday,"room:"+roomKey);
+        periodLock(db,school,weekday,"class:"+cls);
+        if (teacher!=null) periodLock(db,school,weekday,"teacher:"+teacher);
+        if (roomKey!=null) periodLock(db,school,weekday,"room:"+roomKey);
         boolean conflict=db.sql("""
             select exists(select 1 from class_timetable_period p
                 join academic_term t on t.school_id=p.school_id and t.year_id=p.year_id and t.id=p.term_id
@@ -123,7 +127,13 @@ class TimetableService {
             """).param("school",school).param("weekday",weekday).param("starts",start).param("ends",end)
             .param("term_starts",window.startsOn()).param("term_ends",window.endsOn()).param("class",cls)
             .param("teacher",teacher).param("room",roomKey).query(Boolean.class).single();
-        if (conflict) throw new ResponseStatusException(HttpStatus.CONFLICT,"Timetable clash");
+        if(checkCover) {
+            schools.require(actor,school,"academics.manage");
+            if(!staff.assigned(teacher,school,year,cls,false))throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        if (conflict||(teacher!=null&&SchoolTimetableSubstitutionService.clashesWithCover(
+            db,school,teacher,weekday,start,end,window.startsOn(),window.endsOn())))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Timetable clash");
         UUID id=UUID.randomUUID();
         scoped("""
             insert into class_timetable_period(school_id,year_id,class_id,term_id,id,subject_id,
@@ -161,7 +171,7 @@ class TimetableService {
         return db.sql(sql).param("school",school).param("year",year).param("class",cls).param("term",term);
     }
 
-    private void periodLock(UUID school,int weekday,String resource) {
+    static void periodLock(JdbcClient db,UUID school,int weekday,String resource) {
         db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as timetable_lock")
             .param("key","eduverse:timetable:"+school+":"+weekday+":"+resource).query(Integer.class).single();
     }
