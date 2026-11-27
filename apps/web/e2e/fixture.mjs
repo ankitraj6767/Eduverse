@@ -10,6 +10,7 @@ import { createMemberCanteenFixture } from './member-canteen-fixture.mjs';
 import { createOwnTimetableCoverFixture } from './my-timetable-cover-fixture.mjs';
 import { createPublicSchoolHomepageFixture } from './public-school-homepage-fixture.mjs';
 import { createReviewedAttendanceFixture } from './reviewed-attendance-fixture.mjs';
+import { createOperationalChecklistDayFixture } from './operational-checklist-day-fixture.mjs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createHostelAttendanceFixture } from './hostel-attendance-fixture.mjs';
@@ -23,10 +24,12 @@ import { createStaffCanteenFixture } from './staff-canteen-fixture.mjs';
 import { createStaffSubstitutionFixture } from './staff-substitution-fixture.mjs';
 import { createAcademicRolloverFixture } from './academic-rollover-fixture.mjs';
 import { createHomepageCmsFixture } from './homepage-cms-fixture.mjs';
+import { createChecklistAdminFixture } from './operational-checklist-admin-fixture.mjs';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 const publicSchoolHomepageFixture = createPublicSchoolHomepageFixture();
 const reviewedAttendanceFixture = createReviewedAttendanceFixture();
+const operationalChecklistDayFixture = createOperationalChecklistDayFixture();
 const port = 8024;
 const issuer = 'http://127.0.0.1:' + port;
 const origin = 'http://127.0.0.1:3024';
@@ -212,6 +215,7 @@ const staffCanteenFixture=createStaffCanteenFixture();
 const staffSubstitutionFixture=createStaffSubstitutionFixture();
 const academicRolloverFixture=createAcademicRolloverFixture();
 const homepageCmsFixture=createHomepageCmsFixture();
+const checklistAdminFixture=createChecklistAdminFixture();
 let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
 const instructorSchool = '8554818c-eb0d-41af-8c34-e89ed704ac82';
@@ -911,6 +915,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/staff-substitution') return staffSubstitutionFixture.health(json);
   if (path.pathname === '/health/academic-rollover') return academicRolloverFixture.health(json);
   if (path.pathname === '/health/homepage-cms') return homepageCmsFixture.health(json);
+  if (path.pathname === '/health/operational-checklist-admin') return checklistAdminFixture.health(json);
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
@@ -952,6 +957,7 @@ const requestHandler = async (request, response) => {
     return json(200, { scenario });
   }
   if (path.pathname === '/health/reviewed-attendance') return reviewedAttendanceFixture.health(request,read,json);
+  if (path.pathname === '/health/operational-checklist-day') return operationalChecklistDayFixture.health(request,read,json);
   if (path.pathname === '/health/attendance-batch') {
     if (request.method === 'GET') return json(200, { calls: batchFixtureCalls, marks: [...batchFixtureMarks.values()] });
     if (request.method !== 'POST') return json(405, {});
@@ -2407,7 +2413,9 @@ const requestHandler = async (request, response) => {
   if (await staffSubstitutionFixture.api(path,request,response,read,json)) return;
   if (await academicRolloverFixture.api(path,request,response,read,json)) return;
   if (await homepageCmsFixture.api(path,request,response,read,json)) return;
+  if (await checklistAdminFixture.api(path,request,response,read,json)) return;
   if (path.pathname === '/api/v1/me/schools') return json(200, [
+    ...checklistAdminFixture.memberSchools,
     ...homepageCmsFixture.memberSchools,
     ...academicRolloverFixture.memberSchools,
     ...staffSubstitutionFixture.memberSchools,
@@ -2448,7 +2456,7 @@ const requestHandler = async (request, response) => {
     })),
 
     { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [...myTimetableCoverFixture.grants(), ...myStaffSurveyFixture.grants(), reportTemplateConfigure, calendarRead, calendarManage, draftPermission, reportApproverPermission, reportPublishPermission, 'fees.manage','fees.read','fees.issue','fees.payments.record','fees.payments.reverse','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', correctionsRequest, correctionsDecide, homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
-    { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: [] },
+    { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: operationalChecklistDayFixture.permissions() },
     { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
     { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },
     { id: admissionDocumentsManager, slug: 'fixture-admissions-docs', displayName: 'Fixture Synthetic Admissions', permissions: ['admissions.read','admissions.documents.manage'] },
@@ -2950,6 +2958,7 @@ const requestHandler = async (request, response) => {
     }
     return json(405,{});
   }
+  if (await operationalChecklistDayFixture.handle({path,request,read,json,school:foreign,accessToken})) return;
   const schoolAuditRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/audit-events$/);
   if (schoolAuditRoute) {
     const tenant = schoolAuditRoute[1];

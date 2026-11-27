@@ -347,3 +347,15 @@ An earlier attempt stopped at an unlocated registrar visibility assertion;
 only the private diagnostic reporter changed on the rerun, so the first
 failure's cause remains unproven. These checks do not prove the Docker
 workflow, production hosting, or physical-device security.
+
+## School-local routine checklist integrity
+
+The V79 signed routine checklist check passed in 732 ms using genuine
+synthetic Keycloak staff accounts and fresh PostgreSQL 17.12 after 77
+migrations. Concurrent starts converged on one day. Template changes
+and retirement did not affect its frozen version. Exact check, undo,
+and terminal close required current scope and revision; denied and
+repeated operations wrote nothing. The independent audit verified two
+template versions, four exact check changes and nine authorized events.
+[The synthetic checklist fixture](../infra/postgres/live-operational-checklist.sql)
+gives the local command. These are routine tasks, not safety certification.

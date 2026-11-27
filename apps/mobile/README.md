@@ -731,3 +731,17 @@ receipt is not proof of failure. There is no automatic retry, alternative save
 path, offline storage, or background sync. Leaving, locking, account/scope
 changes and sign-out discard the pending review; an already sent request may
 still have reached the school.
+
+### Online operational checklists
+
+V79 **Operational checklists** shows only the current server school day.
+The independent read grant and enabled module are required. An opened
+routine shows the exact frozen template version, fixed neutral items and
+current check states, even if its template head changed. Read plus complete
+lets staff explicitly review and confirm starting an active routine or
+checking/undoing one exact open item. Each update rechecks the same live
+scope, school day, immutable manifest and expected revision. A minimal
+receipt is followed by a fresh exact read; no optimistic change is shown
+and an uncertain response is never resent. No closing, configuration,
+person data, notes, offline storage or messaging is offered. Routine
+completion is not safety certification.

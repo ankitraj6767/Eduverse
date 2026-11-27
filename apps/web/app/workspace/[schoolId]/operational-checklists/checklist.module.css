@@ -1,0 +1,24 @@
+.picker, .confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .8rem;
+}
+.picker > label { display: grid; gap: .25rem; min-width: 0; }
+.picker input, .picker select { max-width: 100%; padding: .55rem; }
+.confirm { min-width: 0; border: 0; padding: 0; margin: 0; }
+.confirm label { flex-basis: 100%; }
+.actions, .items { list-style: none; padding: 0; margin: .9rem 0; }
+.actions { display: flex; flex-wrap: wrap; gap: .55rem; }
+.items li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .7rem;
+  border-top: 1px solid var(--line);
+  padding: .7rem 0;
+}
+.items strong { overflow-wrap: anywhere; }
+@media (max-width: 440px) {
+  .picker > *, .actions > *, .actions button, .confirm button { width: 100%; }
+}

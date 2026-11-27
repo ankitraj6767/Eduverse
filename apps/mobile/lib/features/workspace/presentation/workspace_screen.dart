@@ -47,6 +47,7 @@ part 'personal_exams_view.dart';
 part 'released_report_cards_view.dart';
 part 'school_calendar_view.dart';
 part 'staff_surveys_view.dart';
+part 'operational_checklists_view.dart';
 part 'teacher_cover_view.dart';
 part 'academic_rollover_preview_view.dart';
 part 'student_recognition_view.dart';
@@ -96,6 +97,7 @@ enum _WorkspaceArea {
   hostelAttendance,
   staffLeave,
   staffSurveys,
+  operationalChecklists,
 }
 
 class WorkspaceScreen extends ConsumerWidget {
@@ -216,6 +218,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _hostelAttendance = GlobalKey<_StaffHostelAttendanceViewState>();
   final _staffLeave = GlobalKey<_StaffLeaveViewState>();
   final _staffSurveys = GlobalKey<_StaffSurveysViewState>();
+  final _operationalChecklists = GlobalKey<_OperationalChecklistsViewState>();
   final _studentRecognition = GlobalKey<_StudentRecognitionViewState>();
   final _canteen = GlobalKey<_MemberCanteenViewState>();
   final _teacherCover = GlobalKey<_OwnTeacherCoverViewState>();
@@ -290,6 +293,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_operations.currentState?._returnToDate() ?? false) {
         return;
       } else if (_conferences.currentState?._back() ?? false) {
+        return;
+      } else if (_operationalChecklists.currentState?._back() ?? false) {
         return;
       } else if (_staffSurveys.currentState?._back() ?? false) {
         return;
@@ -518,6 +523,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.notices => _noticesPage(school),
                 _WorkspaceArea.hostel => _hostelPage(school),
                 _WorkspaceArea.certificates => _certificatesPage(school),
+                _WorkspaceArea.operationalChecklists =>
+                  _OperationalChecklistsView(
+                    key: _operationalChecklists,
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
                 _WorkspaceArea.academicRollover => _AcademicRolloverView(
                   key: _academicRollover,
                   school: school,
@@ -615,6 +626,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   library: () => setState(() => _area = _WorkspaceArea.library),
                   staffSurveys: () =>
                       setState(() => _area = _WorkspaceArea.staffSurveys),
+                  operationalChecklists: () => setState(
+                    () => _area = _WorkspaceArea.operationalChecklists,
+                  ),
                   staffLeave: () =>
                       setState(() => _area = _WorkspaceArea.staffLeave),
                   hostelAttendance: () =>

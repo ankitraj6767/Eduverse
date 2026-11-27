@@ -36,6 +36,7 @@ class _SchoolTools extends StatelessWidget {
     required this.hostelAttendance,
     required this.staffLeave,
     required this.staffSurveys,
+    required this.operationalChecklists,
   });
   final SchoolMembership school;
   final VoidCallback students;
@@ -71,6 +72,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback hostelAttendance;
   final VoidCallback staffLeave;
   final VoidCallback staffSurveys;
+  final VoidCallback operationalChecklists;
 
   @override
   Widget build(BuildContext context) {
@@ -333,6 +335,15 @@ class _SchoolTools extends StatelessWidget {
               'Compare one source and target class without moving learners.',
           allowed: true,
           open: academicRollover,
+        ),
+      if (school.canReadOperationalChecklists)
+        _tool(
+          icon: Icons.checklist_outlined,
+          label: 'Operational checklists',
+          description:
+              'Read today’s school routines and review permitted updates.',
+          allowed: true,
+          open: operationalChecklists,
         ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);

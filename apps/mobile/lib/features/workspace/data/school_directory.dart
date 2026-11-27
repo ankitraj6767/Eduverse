@@ -50,6 +50,7 @@ part 'teacher_cover.dart';
 part 'student_recognition.dart';
 part 'school_invitation.dart';
 part 'school_operations.dart';
+part 'operational_checklists.dart';
 part 'school_assets.dart';
 part 'school_facilities.dart';
 part 'school_stock.dart';
@@ -125,6 +126,11 @@ class SchoolMembership {
       permissions.contains('inventory.stock.alerts.read');
   bool get canReadStock => permissions.contains('inventory.stock.read');
   bool get canReadOperations => permissions.contains('analytics.overview.read');
+  bool get canReadOperationalChecklists =>
+      permissions.contains('operational_checklists.read');
+  bool get canCompleteOperationalChecklists =>
+      canReadOperationalChecklists &&
+      permissions.contains('operational_checklists.complete');
   bool get canReadAdmissions => permissions.contains('admissions.read');
   bool get canReadFees =>
       permissions.contains('fees.read') || permissions.contains('fees.manage');
@@ -315,6 +321,7 @@ class SchoolDirectory {
   final Object _hostelAuthority = Object();
   final Object _conferenceAuthority = Object();
   final Object _operationsAuthority = Object();
+  final Object _routineAuthority = Object();
   final Object _canteenAuthority = Object();
   final Object _teacherCoverAuthority = Object();
   final Object _rolloverAuthority = Object();

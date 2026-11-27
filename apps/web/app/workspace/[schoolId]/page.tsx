@@ -68,6 +68,8 @@ import { getAcademicRolloverCapability } from '../../../lib/academic-rollover-ap
 import { hasAcademicRolloverGrants } from '../../../lib/academic-rollover-contracts';
 import { getHomepageCmsDiscovery } from '../../../lib/homepage-cms-api';
 import { canHomepageManage, homepageCmsPath } from '../../../lib/homepage-cms-contracts';
+import { getOperationalChecklistCapabilities } from '../../../lib/operational-checklist-capability-api';
+import { CHECKLIST_GRANTS, operationalChecklistGrants } from '../../../lib/operational-checklist-capability-contracts';
 import { CALENDAR_MANAGE, CALENDAR_READ } from '../../../lib/calendar-event-contracts';
 import { REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT } from '../../../lib/report-template-contracts';
 import { REPORT_CARD_DRAFT } from '../../../lib/report-card-draft-contracts';
@@ -176,6 +178,8 @@ export default async function Directory({ params, searchParams }: {
     await getAcademicRolloverCapability(token, school.id).then((caps) => caps.enabled).catch(() => false);
   const hasHomepageCms = canHomepageManage(school.permissions) &&
     await getHomepageCmsDiscovery(token, school.id).then(caps => caps.enabled).catch(() => false);
+  const operationalChecklistAccess = CHECKLIST_GRANTS.some((grant) => school.permissions.includes(grant)) ?
+    await getOperationalChecklistCapabilities(token, school.id).then((caps) => operationalChecklistGrants(school.permissions, caps)).catch(() => undefined) : undefined;
   const hasCalendarEvents = [CALENDAR_READ, CALENDAR_MANAGE].some((key) => school.permissions.includes(key));
   const hasReportTemplates = [REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT].some((key) => school.permissions.includes(key));
   const hasReportDrafts = school.permissions.includes(REPORT_CARD_DRAFT);
@@ -231,6 +235,10 @@ export default async function Directory({ params, searchParams }: {
         {timetableSubstitutionAccess?.canCover &&
           <a className="button secondary" href={base + '/my-timetable-substitutions'}>My timetable cover <span aria-hidden="true">→</span></a>}
         {hasAcademicRollover && <a className="button secondary" href={base + '/academic-rollover-preview'}>Academic rollover preview <span aria-hidden="true">→</span></a>}
+        {(operationalChecklistAccess?.canConfigure || operationalChecklistAccess?.canClose) &&
+          <a className="button secondary" href={base + '/operational-checklist-admin'}>Operational checklist administration <span aria-hidden="true">→</span></a>}
+        {(operationalChecklistAccess?.canRead || operationalChecklistAccess?.canComplete) &&
+          <a className="button secondary" href={base + '/operational-checklists'}>Daily operational checklists <span aria-hidden="true">→</span></a>}
         {hasCalendarEvents && <Link className="button secondary" href={base + '/calendar-events'} prefetch={false}>School calendar events <span aria-hidden="true">→</span></Link>}
         {hasTransportTrips && <a className="button secondary" href={base + '/transport-trips'}>Transport trips <span aria-hidden="true">→</span></a>}
         {hasHostelInventory && <a className="button secondary" href={base + '/hostel-inventory'}>Hostel inventory <span aria-hidden="true">→</span></a>}
