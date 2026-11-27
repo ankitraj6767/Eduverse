@@ -26,6 +26,7 @@ class _SchoolTools extends StatelessWidget {
     required this.certificates,
     required this.helpdesk,
     required this.stock,
+    required this.stockAlerts,
     required this.assets,
     required this.hostelAttendance,
     required this.staffLeave,
@@ -54,6 +55,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback certificates;
   final VoidCallback helpdesk;
   final VoidCallback stock;
+  final VoidCallback stockAlerts;
   final VoidCallback assets;
   final VoidCallback hostelAttendance;
   final VoidCallback staffLeave;
@@ -262,6 +264,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Read registered assets and their state history.',
           allowed: true,
           open: assets,
+        ),
+      if (school.canReadStockAlerts)
+        _tool(
+          icon: Icons.warning_amber_outlined,
+          label: 'Low-stock queue',
+          description: 'Read items at or below their configured cutoff.',
+          allowed: true,
+          open: stockAlerts,
         ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);

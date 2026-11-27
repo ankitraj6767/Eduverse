@@ -43,6 +43,7 @@ part 'school_calendar_view.dart';
 part 'school_invite_form.dart';
 part 'school_operations_view.dart';
 part 'school_assets_view.dart';
+part 'school_stock_alerts_view.dart';
 part 'school_stock_view.dart';
 part 'staff_leave_view.dart';
 part 'student_homework_feedback_view.dart';
@@ -74,6 +75,7 @@ enum _WorkspaceArea {
   certificates,
   helpdesk,
   stock,
+  stockAlerts,
   assets,
   hostelAttendance,
   staffLeave,
@@ -496,6 +498,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.stockAlerts => _SchoolStockAlertsView(
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.stock => _SchoolStockView(
                   key: _stock,
                   school: school,
@@ -542,6 +548,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   hostelAttendance: () =>
                       setState(() => _area = _WorkspaceArea.hostelAttendance),
                   assets: () => setState(() => _area = _WorkspaceArea.assets),
+                  stockAlerts: () =>
+                      setState(() => _area = _WorkspaceArea.stockAlerts),
                   stock: () => setState(() => _area = _WorkspaceArea.stock),
                   helpdesk: () =>
                       setState(() => _area = _WorkspaceArea.helpdesk),

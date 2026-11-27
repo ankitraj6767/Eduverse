@@ -2,6 +2,8 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { key } from '../../../../lib/auth';
+import { schoolStockAlertCapability } from '../../../../lib/stock-alert-api';
+import { STOCK_ALERT_MANAGE, stockAlertPath } from '../../../../lib/stock-alert-contracts';
 import { getStockCapability, getStockItem, getStockItems, getStockLedger } from '../../../../lib/stock-register-api';
 import { STOCK_REGISTER_PAGE, stockDirectionLabels, stockRegisterQuery, stockRegisterUrl, type StockRegisterChoice } from '../../../../lib/stock-register-contracts';
 import { openStockRegister, sealStockRegister } from '../../../../lib/stock-register-ticket';
@@ -39,6 +41,9 @@ export default async function StockRegisterPage({ params, searchParams }: {
   ]);
   const items = view?.kind === 'list' ? await academicView(getStockItems(token, school.id, view.after)) : [];
   const item = view?.kind === 'item' || view?.kind === 'ledger' ? await academicView(getStockItem(token, school.id, view.item)) : null;
+  const alertCutoffUrl = item && view?.kind === 'item' && school.permissions.includes(STOCK_ALERT_MANAGE)
+    ? await schoolStockAlertCapability(token, school.id).then((caps) => caps.canManage ? stockAlertPath(school.id, item.id) : null).catch(() => null)
+    : null;
   const ledger = item && view?.kind === 'ledger' ? await academicView(getStockLedger(token, school.id, item.id, view.after)) : [];
   const itemPage = items.slice(0, STOCK_REGISTER_PAGE);
   const ledgerPage = ledger.slice(0, STOCK_REGISTER_PAGE);
@@ -82,6 +87,9 @@ export default async function StockRegisterPage({ params, searchParams }: {
         <dl><dt>Label</dt><dd>{item.label}</dd><dt>Code</dt><dd>{item.code}</dd><dt>Unit</dt><dd>{item.unitLabel}</dd>
           <dt>Balance</dt><dd>{item.quantity} {item.unitLabel}</dd><dt>Status</dt><dd>{item.active ? 'Active' : 'Retired'}</dd>
           <dt>Item reference</dt><dd><code>{item.id}</code></dd><dt>Current revision</dt><dd>{item.revision}</dd></dl>
+        {alertCutoffUrl && <p><a className="button secondary" href={alertCutoffUrl}>
+          {item.active ? 'Configure low-stock cutoff' : 'View retired item cutoff'}
+        </a></p>}
         {history && <p><a className="button secondary" href={history}>View movement history</a></p>}
         {target && <StockWriteForm key={selection} school={school.id} mode="known"
           target={{ item: item.id, revision: item.revision, retirementAvailable: item.quantity === 0, selection: target }} />}

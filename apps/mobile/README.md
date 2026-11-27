@@ -523,6 +523,18 @@ Dates are the school’s recorded calendar dates. Leaving or locking clears
 records and cancels reads. No mutations, assignments, financial or supplier
 data, staff or student identities, or exports are provided.
 
+### Read-only low-stock queue
+
+**Low-stock queue** is a V65 view requiring the dedicated
+`inventory.stock.alerts.read` permission and current server capability in
+the selected school. Stock-register or threshold-management permissions
+alone do not grant access. The view lists configured active items whose
+recorded integer quantity is at or below their cutoff, including zero.
+It is a changing, paged queue, not a count, historical alert log or
+reservation. It does not open stock records or edit thresholds, send
+notifications or create procurement actions. Leaving or locking clears the
+queue and cancels private reads.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

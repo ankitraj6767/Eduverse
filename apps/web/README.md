@@ -104,3 +104,7 @@ The optional staff leave workspace separates category settings, review and self-
 ### Exact hostel room attendance
 
 Authorized staff can open the manual roll call from an exact inventory room. Current allocations show bed codes only. History contains recorded marks for one school-local date, from today through the previous 30 days. Readers do not gain write access; manage-only staff can record a known allocation and see an opaque receipt, not a roster or history. A write binds one explicitly reviewed allocation, status and school day. A transfer never discloses the earlier room, bed or mark, and a lost response is not blindly retried.
+
+### Internal low-stock alerts
+
+The optional inventory alert queue shows active configured items whose current on-hand quantity is at or below the cutoff. Alert read and cutoff management are independent of ordinary stock permissions. An authorized manager can review and change only a known item's cutoff and threshold revision. Zero means alert only when none remain; disabling the cutoff is distinct. No stock movement, purchasing or outbound notification occurs.

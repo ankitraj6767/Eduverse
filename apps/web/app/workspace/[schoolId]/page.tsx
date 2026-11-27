@@ -35,6 +35,8 @@ import { staffHelpdeskCapabilities } from '../../../lib/staff-helpdesk-api';
 import { HELPDESK_GRANTS, helpdeskGrants } from '../../../lib/staff-helpdesk-contracts';
 import { staffLeaveAdminCapabilities } from '../../../lib/staff-leave-admin-api';
 import { LEAVE_ADMIN_GRANTS, leaveAdminGrants } from '../../../lib/staff-leave-admin-contracts';
+import { schoolStockAlertCapability } from '../../../lib/stock-alert-api';
+import { STOCK_ALERT_GRANTS, stockAlertGrants } from '../../../lib/stock-alert-contracts';
 import { ownStudent } from '../../../lib/student-homework-api';
 import { assignedClasses } from '../../../lib/assigned-class-api';
 import { linkedChildren } from '../../../lib/guardian-api';
@@ -115,6 +117,9 @@ export default async function Directory({ params, searchParams }: {
       Object.values(helpdeskGrants(caps, school.permissions)).some(Boolean)).catch(() => false);
   const hasStaffLeaveAdmin = !!staffLeaveCaps && LEAVE_ADMIN_GRANTS.some((grant) => school.permissions.includes(grant)) &&
     Object.values(leaveAdminGrants(staffLeaveCaps, school.permissions)).some(Boolean);
+  const hasStockAlerts = STOCK_ALERT_GRANTS.some((grant) => school.permissions.includes(grant)) &&
+    await schoolStockAlertCapability(token, school.id).then((caps) =>
+      Object.values(stockAlertGrants(school.permissions, caps)).some(Boolean)).catch(() => false);
   const hasHomework = [HOMEWORK_READ, HOMEWORK_MANAGE].some((key) => school.permissions.includes(key));
   const hasMarks = [EXAMS_MANAGE, ...MARK_GRANTS].some((key) => school.permissions.includes(key));
   const hasStaffExams = [EXAMS_READ, EXAMS_MANAGE].some((key) => school.permissions.includes(key));
@@ -167,6 +172,7 @@ export default async function Directory({ params, searchParams }: {
         {hasSchoolOperations && <a className="button secondary" href={base + '/operations'}>School operations overview <span aria-hidden="true">→</span></a>}
         {hasStaffHelpdesk && <a className="button secondary" href={base + '/helpdesk'}>Staff helpdesk <span aria-hidden="true">→</span></a>}
         {hasStaffLeaveAdmin && <a className="button secondary" href={base + '/staff-leave'}>Staff leave administration <span aria-hidden="true">→</span></a>}
+        {hasStockAlerts && <a className="button secondary" href={base + '/stock-alerts'}>Internal low-stock alerts <span aria-hidden="true">→</span></a>}
         {hasTransportStaff && <a className="button secondary" href={base + '/transport-routes'}>Staff transport routes <span aria-hidden="true">→</span></a>}
         {hasStaffExams && <Link className="button secondary" href={base + '/exams'}>School exam calendar <span aria-hidden="true">→</span></Link>}
         {hasReportTemplates && <Link className="button secondary" href={base + '/report-card-templates'} prefetch={false}>Report card templates <span aria-hidden="true">→</span></Link>}

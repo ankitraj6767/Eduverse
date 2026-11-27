@@ -1,0 +1,58 @@
+import type {Metadata} from 'next';
+import {notFound,redirect} from 'next/navigation';
+import {academicView} from '../../../../lib/academic-view';
+import {listSchoolLowStock} from '../../../../lib/stock-alert-api';
+import {STOCK_ALERT_PAGE,stockAlertPath,stockAlertQuery} from '../../../../lib/stock-alert-contracts';
+import {HomeworkFrame} from '../homework/frame';
+import styles from '../homework/homework.module.css';
+import {schoolStockAlertAccess} from './access';
+
+export const metadata:Metadata={title:'Internal low-stock alerts',robots:{index:false,follow:false}};
+export const dynamic='force-dynamic';
+
+export default async function SchoolLowStock({params,searchParams}:{
+  params:Promise<{schoolId:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>;
+}){
+  const filter=stockAlertQuery.safeParse(await searchParams);
+  if(!filter.success)notFound();
+  const {school,token,grants}=await schoolStockAlertAccess((await params).schoolId);
+  const {after,item}=filter.data;
+  if(item){
+    if(!grants.canManage)notFound();
+    redirect(stockAlertPath(school.id,item));
+  }
+  if(after&&!grants.canRead)notFound();
+  const all=grants.canRead?await academicView(listSchoolLowStock(token,school.id,after)):[];
+  const rows=all.slice(0,STOCK_ALERT_PAGE),next=all.length>STOCK_ALERT_PAGE&&rows.at(-1)?.itemId;
+  const format=new Intl.NumberFormat('en');
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Internal low-stock alerts" caption="Private inventory cutoffs">
+    <p className="lead">These alerts are visible only in Eduverse. They do not send notifications, place orders or change stock quantities.</p>
+    {grants.canRead&&<section className={'panel '+styles.panel} aria-labelledby="low-stock-queue">
+      <h2 id="low-stock-queue">Items at or below their cutoff</h2>
+      <p>Only active items with a configured cutoff appear. Results may change between pages as stock is updated.</p>
+      {rows.length?<ul className={styles.items}>{rows.map(row=><li className={styles.item} key={row.itemId}>
+        <h3>{row.label}</h3><p>{row.code} · {row.unitLabel}</p>
+        <dl>
+          <dt className="hint">On hand</dt><dd>{format.format(row.quantity)}</dd>
+          <dt className="hint">Low-stock cutoff</dt><dd>{format.format(row.threshold)}</dd>
+        </dl>
+        {grants.canManage&&<a href={stockAlertPath(school.id,row.itemId)} aria-label={'Configure cutoff for '+row.code}>Configure cutoff</a>}
+      </li>)}</ul>:<p>No low-stock alerts on this page.</p>}
+      {(after||next)&&<nav className="pagination" aria-label="Low-stock alert pages">
+        {after&&<a href={stockAlertPath(school.id)}>First page</a>}
+        {next&&<a href={stockAlertPath(school.id,undefined,next)}>Next page</a>}
+      </nav>}
+    </section>}
+    {grants.canManage&&<section className={'panel '+styles.panel} aria-labelledby="known-stock-item">
+      <h2 id="known-stock-item">Configure a known item</h2>
+      <p>Use only an exact stock item ID already provided for this school. This is not an item search.</p>
+      {!grants.canRead&&<p>Your account can configure a known item’s cutoff but cannot see the low-stock queue.</p>}
+      <form action={stockAlertPath(school.id)} method="get" className={styles.form} aria-label="Open a known item threshold">
+        <label>Known stock item ID<input name="item" required maxLength={36}
+          pattern="[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
+          autoComplete="off"/></label>
+        <div><button type="submit" className="button secondary">Open exact configuration</button></div>
+      </form>
+    </section>}
+  </HomeworkFrame>;
+}
