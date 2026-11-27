@@ -1,0 +1,152 @@
+openapi: 3.0.3
+info:
+  title: Eduverse private configured subject groups
+  version: 1.0.0
+  description: >-
+    Staff-only ordered grouping of already configured subjects in one school and one academic year.
+    Does not select electives for learners, allocate students or teachers, prove delivery, or change anything
+    in subjects, timetables, exams, courses, fees or publishing. Requires opt-in subject_groups and
+    academics.read + subject_groups.read; configuration additionally requires academics.manage +
+    subject_groups.manage. Do not include personal information in the short neutral label.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/subject-groups:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Year'}]
+    get:
+      operationId: listExactYearSubjectGroups
+      parameters:
+        - {in: query, name: after, schema: {$ref: '#/components/schemas/Code'}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 30}}
+      responses:
+        '200':
+          description: Metadata only, canonical code order ascending. Pass the final code as after. Includes retired groups.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/Header'}}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Missing'}
+  /api/v1/schools/{school}/academic-years/{year}/subject-groups/{code}:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Year'}, {$ref: '#/components/parameters/Code'}]
+    get:
+      operationId: getExactConfiguredSubjectGroup
+      responses:
+        '200':
+          description: Exact current version, with subjects in the saved order. After retirement returns the frozen last selection.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [code, label, state, revision, subjects]
+                properties:
+                  code: {$ref: '#/components/schemas/Code'}
+                  label: {$ref: '#/components/schemas/Label'}
+                  state: {$ref: '#/components/schemas/State'}
+                  revision: {$ref: '#/components/schemas/Revision'}
+                  subjects:
+                    type: array
+                    minItems: 1
+                    maxItems: 16
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, code, label]
+                      properties:
+                        id: {type: string, format: uuid}
+                        code: {type: string}
+                        label: {type: string}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Missing'}
+    put:
+      operationId: saveExactConfiguredSubjectGroup
+      description: >-
+        Revision zero only creates previously unused code. On an ACTIVE exact revision, replace the normalized
+        label and entire selected ordered list together. Identical successful review is a read-only no-op;
+        stale or terminal revision is rejected before checking the submitted subject IDs. No writes to subjects.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision, label, subjectIds]
+              properties:
+                expectedRevision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740990}
+                label: {$ref: '#/components/schemas/Label'}
+                subjectIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 16
+                  uniqueItems: true
+                  items: {type: string, format: uuid}
+      responses:
+        '200': {$ref: '#/components/responses/Saved'}
+        '201': {$ref: '#/components/responses/Saved'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Missing'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/schools/{school}/academic-years/{year}/subject-groups/{code}/retire:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Year'}, {$ref: '#/components/parameters/Code'}]
+    post:
+      operationId: retireExactConfiguredSubjectGroup
+      description: Terminal, exact reviewed ACTIVE revision, code can never be reused. Retains the last ordered group.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision]
+              properties:
+                expectedRevision: {type: integer, format: int64, minimum: 1, maximum: 9007199254740990}
+      responses:
+        '200': {$ref: '#/components/responses/Saved'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Missing'}
+        '409': {$ref: '#/components/responses/Conflict'}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    School: {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    Year: {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+    Code: {in: path, name: code, required: true, schema: {$ref: '#/components/schemas/Code'}}
+  headers:
+    NoStore: {schema: {type: string, enum: [no-store]}}
+  responses:
+    Invalid: {description: Invalid canonical code, limit, or malformed, duplicate, extra or trailing write fields.}
+    Denied: {description: Active school, enabled module and exact current academic and subject-group grants required.}
+    Missing: {description: Exact authorized year, group, or one or more selected subjects not found in this year. No mismatch identities.}
+    Conflict: {description: Stale or missing-for-revision, already-used or retired code. No accepted write.}
+    Saved:
+      description: Current metadata after the accepted review, without any subject contents.
+      headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Header'}
+  schemas:
+    Code: {type: string, pattern: '^[A-Z0-9][A-Z0-9_-]{0,23}$'}
+    Label:
+      type: string
+      minLength: 1
+      maxLength: 80
+      description: Trimmed NFC school-owned text, using letters, digits and limited neutral punctuation. No links, notes or personal information.
+    State: {type: string, enum: [ACTIVE, RETIRED]}
+    Revision: {type: integer, format: int64, minimum: 1, maximum: 9007199254740991}
+    Header:
+      type: object
+      additionalProperties: false
+      required: [code, label, state, revision]
+      properties:
+        code: {$ref: '#/components/schemas/Code'}
+        label: {$ref: '#/components/schemas/Label'}
+        state: {$ref: '#/components/schemas/State'}
+        revision: {$ref: '#/components/schemas/Revision'}
