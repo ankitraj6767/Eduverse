@@ -1,0 +1,66 @@
+import { expect as standardExpect, test } from '@playwright/test';
+
+const expect = standardExpect.configure({timeout:20_000});
+test.describe.configure({timeout:120_000,mode:'serial'});
+const root = '/schools/homepage-example';
+const fixture = 'http://127.0.0.1:8024/health/public-school-homepage';
+
+test('anonymous published homepage preserves reviewed block order and only includes exact live admission links', async ({page,request}) => {
+  const set = (mode:string) => request.post(fixture,{data:{mode}});
+  expect((await set('published')).ok()).toBe(true);
+  try {
+    await page.setViewportSize({width:360,height:800});
+    const response=await page.goto(root+'?preview=draft');
+    expect(response?.status()).toBe(200);
+    expect(response?.headers()['cache-control']).toContain('no-store');
+    const main=page.getByRole('main');
+    await expect(main.getByRole('heading',{level:1})).toHaveText('Homepage Example School');
+    await expect(main.getByRole('heading',{level:2})).toHaveText([
+      'Questions from families','Our learning community','Joining this school','Local details',
+    ]);
+    const faq=main.getByRole('region',{name:'Questions from families'});
+    await expect(faq.getByText('When can we visit?',{exact:true})).toBeVisible();
+    await expect(faq.getByText('Visitors can request an appointment after classes.',{exact:true})).toBeVisible();
+    const about=main.getByRole('region',{name:'Our learning community'});
+    await expect(about.getByText('Practice **curiosity** every day & learn together.',{exact:true})).toBeVisible();
+    await expect(about.getByRole('link')).toHaveCount(0);
+    await expect(about.locator('strong')).toHaveCount(0);
+    const link=page.getByRole('link',{name:'Primary school application'});
+    await expect(link).toHaveCount(1);
+    await expect(link).toHaveAttribute('href',root+'/apply/primary-intake');
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(360);
+    const calls: {resource:string,credential:boolean}[] = await (await request.get(fixture)).json();
+    expect(calls).toContainEqual({resource:'homepage',credential:false});
+    expect(calls.every((call)=>!call.credential)).toBe(true);
+
+    expect((await set('closed')).ok()).toBe(true);
+    await page.reload();
+    await expect(page.getByRole('region',{name:'Joining this school'})).toContainText('No online application forms are currently open.');
+    await expect(link).toHaveCount(0);
+
+    expect((await set('withdrawn')).ok()).toBe(true);
+    await page.reload();
+    await expect(main.getByRole('heading',{name:'Questions from families'})).toHaveCount(0);
+    await expect(main.getByRole('heading',{name:'Open applications'})).toBeVisible();
+    await expect(link).toHaveCount(1);
+  } finally {
+    await set('published');
+  }
+});
+
+test('unlisted branding is not bypassable and failed CMS reads do not pretend content was withdrawn', async ({page,request}) => {
+  const set = (mode:string) => request.post(fixture,{data:{mode}});
+  try {
+    expect((await set('unlisted')).ok()).toBe(true);
+    expect((await page.goto(root))?.status()).toBe(404);
+    expect(await (await request.get(fixture)).json()).not.toContainEqual({resource:'homepage',credential:false});
+    expect((await set('failure')).ok()).toBe(true);
+    await page.goto(root);
+    await expect(page.getByRole('heading',{name:'Homepage Example School'})).toBeVisible();
+    await expect(page.getByText('School website content is temporarily unavailable.',{exact:true})).toBeVisible();
+    await expect(page.getByRole('link',{name:'Primary school application'})).toHaveCount(1);
+    await expect(page.getByRole('heading',{name:'Joining this school'})).toHaveCount(0);
+  } finally {
+    await set('published');
+  }
+});

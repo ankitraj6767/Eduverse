@@ -1,0 +1,51 @@
+import { publicFormSummary } from '../../lib/applicant-contracts';
+import { slugSchema } from '../../lib/contracts';
+import type { SchoolHomepageBlock } from '../../lib/school-homepage-contracts';
+import styles from './school-homepage-blocks.module.css';
+import type { z } from 'zod';
+
+type Admissions = { slug: string; forms: readonly z.output<typeof publicFormSummary>[] };
+const sectionNames = { ABOUT: 'About', ADMISSIONS: 'Admissions', FAQ: 'Frequently asked questions' } as const;
+
+export function SchoolHomepageBlocks({ blocks, admissions, preview = false }: {
+  blocks: readonly SchoolHomepageBlock[];
+  admissions?: Admissions;
+  preview?: boolean;
+}) {
+  return <>{blocks.map((block) =>
+    <section key={block.kind} className={styles.section} aria-label={block.heading}>
+      <div className={styles.heading}>
+        <p className="eyebrow">{sectionNames[block.kind]}</p>
+        <h2>{block.heading}</h2>
+      </div>
+      <div className={styles.content}>
+        {block.kind === 'FAQ'
+          ? <dl className={styles.questions}>{block.entries.map(({question, answer}, index) =>
+            <div className={styles.question} key={index}>
+              <dt>{question}</dt><dd>{answer}</dd>
+            </div>
+          )}</dl>
+          : <p className={styles.body}>{block.body}</p>}
+        {block.kind === 'ADMISSIONS' && (preview
+          ? <p className={styles.note}>Live application links are not included in this private preview.</p>
+          : admissions && <SchoolAdmissionLinks {...admissions} showEmpty/>)}
+      </div>
+    </section>
+  )}</>;
+}
+
+export function SchoolAdmissionLinks({slug,forms,showEmpty = false}: Admissions & {showEmpty?: boolean}) {
+  const school = slugSchema.safeParse(slug);
+  if (!school.success) return null;
+  const exactForms = new Map<string, z.output<typeof publicFormSummary>>();
+  for (const form of forms) {
+    const parsed = publicFormSummary.safeParse(form);
+    if (parsed.success && !exactForms.has(parsed.data.formKey)) exactForms.set(parsed.data.formKey, parsed.data);
+  }
+  if (!exactForms.size) return showEmpty ? <p className={styles.note}>No online application forms are currently open.</p> : null;
+  return <ul className={styles.applications} aria-label="Open applications">
+    {[...exactForms.values()].map(({formKey, title}) => <li key={formKey}>
+      <a href={'/schools/' + encodeURIComponent(school.data) + '/apply/' + encodeURIComponent(formKey)}>{title}</a>
+    </li>)}
+  </ul>;
+}

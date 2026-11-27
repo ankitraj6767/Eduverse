@@ -5,8 +5,12 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ApiError, schoolBrand } from '../../../lib/api';
 import { publishedForms } from '../../../lib/applicant-api';
+import { publishedHomepage } from '../../../lib/school-homepage-api';
+import { SchoolAdmissionLinks, SchoolHomepageBlocks } from '../school-homepage-blocks';
 import { readableAccent, slugSchema } from '../../../lib/contracts';
 import { EduverseMark, OrbitArtwork } from '../../mark';
+
+export const dynamic = 'force-dynamic';
 
 type Props = { params: Promise<{ slug: string }> };
 const loadSchool = cache(async (slug: string) => {
@@ -26,7 +30,14 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 }
 export default async function SchoolPage({ params }: Props) {
   const school = await loadSchool((await params).slug);
-  const admissions = await publishedForms(school.slug);
+  const [admissions, homepage] = await Promise.all([
+    publishedForms(school.slug),
+    publishedHomepage(school.slug).catch((error: unknown) => {
+      if (error instanceof ApiError && error.status === 404) notFound();
+      return null;
+    }),
+  ]);
+  const hasAdmissionsBlock = homepage?.some((block) => block.kind === 'ADMISSIONS');
   const brand = readableAccent(school.brandColor);
   const initials = school.displayName.split(/\s+/u).slice(0, 2).map((word) => [...word][0]).join('').toLocaleUpperCase();
   return <div className="page-shell" style={{ '--brand': brand, '--school-color': school.brandColor } as CSSProperties}>
@@ -44,11 +55,12 @@ export default async function SchoolPage({ params }: Props) {
         </div>
         <div className="art-panel school-art"><OrbitArtwork /><span className="art-label">{school.displayName}</span></div>
       </section>
-      {admissions.length>0&&<section className="school-information" aria-labelledby="school-admissions">
+      {homepage === null
+        ? <p role="status">School website content is temporarily unavailable.</p>
+        : <SchoolHomepageBlocks blocks={homepage} admissions={{slug:school.slug,forms:admissions}}/>}
+      {!hasAdmissionsBlock && admissions.length > 0 && <section className="school-information" aria-labelledby="school-admissions">
         <div><p className="eyebrow">Admissions</p><h2 id="school-admissions">Open applications</h2></div>
-        <ul className="academic-list">{admissions.map(({formKey,title})=><li key={formKey}>
-          <Link href={'/schools/'+school.slug+'/apply/'+formKey}>{title}</Link>
-        </li>)}</ul>
+        <SchoolAdmissionLinks slug={school.slug} forms={admissions}/>
       </section>}
       <section className="school-information" aria-labelledby="school-info">
         <div><p className="eyebrow">School information</p><h2 id="school-info">Local details</h2></div>

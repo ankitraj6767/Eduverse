@@ -280,3 +280,15 @@ opening a generic error route. The database audit verified that previews did
 not write placements, marks, attendance, fees, or audit events.
 [The synthetic rollover fixture](../infra/postgres/live-academic-rollover.sql)
 gives the local command. No automatic or bulk promotion was used.
+
+## School homepage publication and anonymous read
+
+The V75 signed and anonymous homepage test passed in 945 ms with fresh
+PostgreSQL 17.12 and five genuine synthetic Keycloak accounts. It verified
+separate draft and publishing roles, an exact ordered public snapshot only
+for the active public school slug, and denial of private, foreign, stale,
+HTML, contact and URL inputs. Withdrawal removed the exact snapshot without
+altering either school's independent admissions forms. The database audit
+verified three immutable snapshots and six exact authorized workflow events.
+[The synthetic fixture](../infra/postgres/live-school-homepage.sql) gives the
+local command. No external site, domain or real school content was published.

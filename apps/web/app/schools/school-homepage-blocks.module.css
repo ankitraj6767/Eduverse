@@ -1,0 +1,38 @@
+.section {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(0,2fr);
+  gap: clamp(1rem, 4vw, 3rem);
+  border-top: 1px solid var(--line);
+  padding: clamp(1.6rem,4vw,3rem) 0;
+}
+
+.heading, .content { min-width: 0; overflow-wrap: anywhere; }
+.heading > p { margin-block: 0 .65rem; }
+.content { color: var(--muted); line-height: 1.65; }
+.body, .note, .questions { margin: 0; }
+.note { margin-top: 1rem; }
+.questions { display: grid; gap: .65rem; }
+.question {
+  padding: .85rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+  background: var(--paper);
+}
+.question dt { font-weight: 700; color: #202924; }
+.question dd { margin: .35rem 0 0; }
+.applications { list-style: none; padding: 0; margin: .75rem 0 0; }
+.applications a {
+  display: inline-block;
+  min-height: 2.75rem;
+  max-width: 100%;
+  padding: .5rem 0;
+  color: var(--brand);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: .21em;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 730px) {
+  .section { grid-template-columns: minmax(0,1fr); }
+}

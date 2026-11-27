@@ -8,6 +8,7 @@ import { createMyStaffSurveyFixture } from './my-staff-survey-fixture.mjs';
 import { createMemberRecognitionFixture } from './member-recognition-fixture.mjs';
 import { createMemberCanteenFixture } from './member-canteen-fixture.mjs';
 import { createOwnTimetableCoverFixture } from './my-timetable-cover-fixture.mjs';
+import { createPublicSchoolHomepageFixture } from './public-school-homepage-fixture.mjs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createHostelAttendanceFixture } from './hostel-attendance-fixture.mjs';
@@ -20,8 +21,10 @@ import { createStaffRecognitionFixture } from './staff-recognition-fixture.mjs';
 import { createStaffCanteenFixture } from './staff-canteen-fixture.mjs';
 import { createStaffSubstitutionFixture } from './staff-substitution-fixture.mjs';
 import { createAcademicRolloverFixture } from './academic-rollover-fixture.mjs';
+import { createHomepageCmsFixture } from './homepage-cms-fixture.mjs';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
+const publicSchoolHomepageFixture = createPublicSchoolHomepageFixture();
 const port = 8024;
 const issuer = 'http://127.0.0.1:' + port;
 const origin = 'http://127.0.0.1:3024';
@@ -206,6 +209,7 @@ const staffRecognitionFixture=createStaffRecognitionFixture();
 const staffCanteenFixture=createStaffCanteenFixture();
 const staffSubstitutionFixture=createStaffSubstitutionFixture();
 const academicRolloverFixture=createAcademicRolloverFixture();
+const homepageCmsFixture=createHomepageCmsFixture();
 let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
 const instructorSchool = '8554818c-eb0d-41af-8c34-e89ed704ac82';
@@ -904,6 +908,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/staff-canteen') return staffCanteenFixture.health(json);
   if (path.pathname === '/health/staff-substitution') return staffSubstitutionFixture.health(json);
   if (path.pathname === '/health/academic-rollover') return academicRolloverFixture.health(json);
+  if (path.pathname === '/health/homepage-cms') return homepageCmsFixture.health(json);
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
@@ -1748,6 +1753,8 @@ const requestHandler = async (request, response) => {
     return json(200, { access_token: details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : details.correctionReviewer ? correctionReviewerToken : details.certificateActor ? fixtureCertificateStaffTokens[details.certificateActor] : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
   }
   if (path.pathname === '/end-session') return go(origin + '/workspace');
+  if (path.pathname === '/health/public-school-homepage') return publicSchoolHomepageFixture.health(request,read,json);
+  if (publicSchoolHomepageFixture.handle({path,request,json,orchard})) return;
   if (path.pathname === '/api/v1/public/schools/orchard') {
     const { publicEnabled, brandRevision: _revision, ...publicBrand } = orchard;
     return publicEnabled ? json(200, publicBrand) : json(404, {});
@@ -2396,7 +2403,9 @@ const requestHandler = async (request, response) => {
   if (await staffCanteenFixture.api(path,request,response,read,json)) return;
   if (await staffSubstitutionFixture.api(path,request,response,read,json)) return;
   if (await academicRolloverFixture.api(path,request,response,read,json)) return;
+  if (await homepageCmsFixture.api(path,request,response,read,json)) return;
   if (path.pathname === '/api/v1/me/schools') return json(200, [
+    ...homepageCmsFixture.memberSchools,
     ...academicRolloverFixture.memberSchools,
     ...staffSubstitutionFixture.memberSchools,
     ...staffCanteenFixture.memberSchools,

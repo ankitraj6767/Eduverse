@@ -148,3 +148,9 @@ This opt-in workflow starts from an exact existing manual timetable period and a
 ### Read-only academic rollover class preview
 
 The default-off module requires `academic_rollover.preview`, `academics.manage` and `students.read`. Select exact source and target year/class pairs, or enter independently known IDs. The server returns aggregate reasons for up to 1,000 learners and no roster. An explicitly requested exact learner diagnostic rechecks the displayed snapshot and omits identities from its result; the learner ID stays out of browser URLs. Neither view approves, reserves or executes any promotion, changes enrollment or starts any job.
+
+### Private homepage authoring and reviewed public snapshots
+
+The opt-in website add-on lets authorized staff prepare a private ordered About, Admissions and FAQ draft with constrained plain text. Staff preview the exact sections without live links. A different authorized publisher may publish the nonempty saved snapshot at its current revision when the separate public school page setting allows it. Withdrawal removes the exact custom public snapshot, not branding, admissions configuration or the private draft. No HTML, links, uploads, domains or deployments are managed here.
+
+A branded public school homepage may display its current reviewed About, Admissions and FAQ blocks. Plain text is rendered without markup or external links. The existing same-school application links still come from currently published admission forms; withdrawing homepage content does not close intake. Exact public content is fetched anonymously without caching, and private previews stay in the signed school workspace.
