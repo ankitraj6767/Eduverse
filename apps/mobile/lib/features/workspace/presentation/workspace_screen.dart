@@ -18,6 +18,7 @@ part 'family_attendance_view.dart';
 part 'family_homework_view.dart';
 part 'family_invoices_view.dart';
 part 'family_recorded_fees_view.dart';
+part 'event_registration_view.dart';
 part 'facility_maintenance_view.dart';
 part 'fee_plans_view.dart';
 part 'guardian_conference_view.dart';

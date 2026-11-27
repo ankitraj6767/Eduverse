@@ -587,6 +587,21 @@ Leaving or locking cancels active reads and clears draft or review text.
 No maintenance queue, manager actions, spending, contacts, attachments,
 automatic closures or external messages are provided.
 
+### Private calendar event registration
+
+V69 **View event registration** is available from an exact published
+event, never a school closure. The app rechecks both modules, active
+membership, the original calendar page and exact account relationship
+before reading a seat. Learners can review and request a single seat or
+cancel their own current registration if the school still permits it.
+If a request cannot be confirmed, look up the exact current registration
+first. One explicitly reviewed retry can reuse the original operation
+only if the current offer and seat state still match. Cancellations never
+replay. Guardians explicitly choose one current linked child and have
+no write controls or names in the seat view. No attendee lists,
+capacity counts, fees, consent documents or notifications are exposed.
+Leaving or locking clears selected events and pending reviews.
+
 ### Native workspace capture privacy
 
 Private workspace rendering waits for the native privacy bridge to acknowledge

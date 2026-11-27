@@ -18,9 +18,16 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
   final _start = TextEditingController();
   final _end = TextEditingController();
   SchoolCalendarRange? _range;
+  PublishedCalendarEvent? _registrationEvent;
+  final _registration = GlobalKey<_EventRegistrationViewState>();
   String? _invalidRange;
 
   bool _returnToRange() {
+    if (_registrationEvent != null) {
+      if (_registration.currentState?._back() ?? false) return true;
+      setState(() => _registrationEvent = null);
+      return true;
+    }
     if (_range == null) return false;
     setState(() => _range = null);
     return true;
@@ -51,6 +58,14 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
 
   @override
   Widget build(BuildContext context) {
+    if (_registrationEvent case final event?) {
+      return _EventRegistrationView(
+        key: _registration,
+        school: widget.school,
+        runtime: widget.runtime,
+        event: event,
+      );
+    }
     final range = _range;
     if (range == null) {
       return _List(
@@ -140,7 +155,13 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
               onNext: data.next == null ? null : () => next(data.next!),
             );
           }
-          return _CalendarEventCard(data.events[index - 4]);
+          final event = data.events[index - 4];
+          return _CalendarEventCard(
+            event,
+            openRegistration: event.kind == PublishedCalendarKind.event
+                ? () => setState(() => _registrationEvent = event)
+                : null,
+          );
         },
       ),
     );
@@ -170,8 +191,9 @@ String _labelDateRange(BuildContext context, DateTime from, DateTime to) {
 }
 
 class _CalendarEventCard extends StatelessWidget {
-  const _CalendarEventCard(this.event);
+  const _CalendarEventCard(this.event, {this.openRegistration});
   final PublishedCalendarEvent event;
+  final VoidCallback? openRegistration;
 
   @override
   Widget build(BuildContext context) {
@@ -197,6 +219,11 @@ class _CalendarEventCard extends StatelessWidget {
                   ? 'School-wide'
                   : '$classLabel · Section ${event.section}',
             ),
+            if (openRegistration case final open?)
+              OutlinedButton(
+                onPressed: open,
+                child: const Text('View event registration'),
+              ),
           ],
         ),
       ),

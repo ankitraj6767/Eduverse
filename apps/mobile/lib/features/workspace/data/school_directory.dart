@@ -17,6 +17,7 @@ part 'family_attendance.dart';
 part 'family_homework.dart';
 part 'family_invoices.dart';
 part 'family_recorded_fees.dart';
+part 'event_registration.dart';
 part 'facility_maintenance.dart';
 part 'hostel_attendance.dart';
 part 'fee_plans.dart';

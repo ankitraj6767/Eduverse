@@ -39,6 +39,7 @@ enum PublishedCalendarKind {
 class PublishedCalendarEvent {
   const PublishedCalendarEvent._(
     this._eventId,
+    this._registration,
     this.title,
     this.kind,
     this.startsOn,
@@ -48,6 +49,7 @@ class PublishedCalendarEvent {
   );
 
   final String _eventId;
+  final _CalendarEventProvenance? _registration;
   final String title;
   final PublishedCalendarKind kind;
   final DateTime startsOn;
@@ -58,6 +60,7 @@ class PublishedCalendarEvent {
   static PublishedCalendarEvent _parse(
     SchoolCalendarRange range,
     Map<String, Object?> data,
+    _CalendarEventProvenance provenance,
   ) {
     final kind = switch (data['kind']) {
       'EVENT' => PublishedCalendarKind.event,
@@ -84,6 +87,7 @@ class PublishedCalendarEvent {
         : _field(data, 'section', 80);
     return PublishedCalendarEvent._(
       _id(data),
+      kind == PublishedCalendarKind.event ? provenance : null,
       _field(data, 'title', 120),
       kind,
       start,
@@ -149,8 +153,13 @@ extension SchoolCalendarDirectory on SchoolDirectory {
       },
       cancel: cancel,
       badRequest: _invalidDate,
-      parse: (item) => PublishedCalendarEvent._parse(range, item),
+      parse: (item) => PublishedCalendarEvent._parse(
+        range,
+        item,
+        _CalendarEventProvenance(scope, after),
+      ),
     );
+    if (scope != _calendarScope(school, range)) throw _forbidden;
     if (rows.length > SchoolDirectory.pageSize) throw _invalid;
     var previous = after?._last;
     for (final row in rows) {
