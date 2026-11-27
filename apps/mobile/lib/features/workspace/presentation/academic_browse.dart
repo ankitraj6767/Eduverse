@@ -38,6 +38,7 @@ class _SchoolTools extends StatelessWidget {
     required this.staffLeave,
     required this.staffSurveys,
     required this.staffTime,
+    required this.staffFollowups,
     required this.operationalChecklists,
   });
   final SchoolMembership school;
@@ -76,6 +77,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback staffLeave;
   final VoidCallback staffSurveys;
   final VoidCallback staffTime;
+  final VoidCallback staffFollowups;
   final VoidCallback operationalChecklists;
 
   @override
@@ -366,6 +368,14 @@ class _SchoolTools extends StatelessWidget {
               'Read private planning objectives for an exact configured selection.',
           allowed: true,
           open: curriculumObjectives,
+        ),
+      if (school.canReadOwnStaffFollowups)
+        _tool(
+          icon: Icons.task_alt_outlined,
+          label: 'My operational follow-ups',
+          description: 'Read your own follow-ups and recorded states.',
+          allowed: true,
+          open: staffFollowups,
         ),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);

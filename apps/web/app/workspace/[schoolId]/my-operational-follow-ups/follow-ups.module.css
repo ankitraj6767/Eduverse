@@ -1,0 +1,18 @@
+.options,.controls,.confirm {
+  display:flex;align-items:center;flex-wrap:wrap;gap:.7rem;
+}
+.fields,.confirm { border:0;min-width:0;margin:0;padding:0; }
+.fields { display:grid;gap:.7rem;align-items:start; }
+.fields label,.field { display:grid;min-width:0;gap:.3rem;max-width:25rem; }
+.field select,.fields label input { padding:.55rem;max-width:100%; }
+.fields > button { justify-self:start; }
+.confirm label { flex-basis:100%; }
+.records { list-style:none;margin:.8rem 0;padding:0; }
+.records li { display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:.6rem;padding:.75rem 0;
+  border-top:1px solid var(--line);overflow-wrap:anywhere; }
+.records li p { margin:.35rem 0 0; }
+.metadata {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.65rem;margin:1rem 0;}
+.metadata div {border:1px solid var(--line);border-radius:.55rem;padding:.7rem;}
+.metadata dt {font-weight:700;}
+.metadata dd {margin:.35rem 0 0;overflow-wrap:anywhere;}
+@media(max-width:430px) { .options > *, .controls > *, .confirm button, .fields > button { width:100%; } }

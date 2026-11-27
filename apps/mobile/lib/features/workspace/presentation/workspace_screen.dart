@@ -51,6 +51,7 @@ part 'released_report_cards_view.dart';
 part 'school_calendar_view.dart';
 part 'staff_surveys_view.dart';
 part 'staff_time_view.dart';
+part 'staff_followups_view.dart';
 part 'operational_checklists_view.dart';
 part 'teacher_cover_view.dart';
 part 'academic_rollover_preview_view.dart';
@@ -106,6 +107,7 @@ enum _WorkspaceArea {
   staffLeave,
   staffSurveys,
   staffTime,
+  staffFollowups,
   operationalChecklists,
 }
 
@@ -234,6 +236,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _staffLeave = GlobalKey<_StaffLeaveViewState>();
   final _staffSurveys = GlobalKey<_StaffSurveysViewState>();
   final _staffTime = GlobalKey<_OwnStaffTimeScreenState>();
+  final _staffFollowups = GlobalKey<_OwnStaffFollowupsViewState>();
   final _operationalChecklists = GlobalKey<_OperationalChecklistsViewState>();
   final _studentRecognition = GlobalKey<_StudentRecognitionViewState>();
   final _canteen = GlobalKey<_MemberCanteenViewState>();
@@ -317,6 +320,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_conferences.currentState?._back() ?? false) {
         return;
       } else if (_operationalChecklists.currentState?._back() ?? false) {
+        return;
+      } else if (_staffFollowups.currentState?._back() ?? false) {
         return;
       } else if (_staffTime.currentState?._back() ?? false) {
         return;
@@ -565,6 +570,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     school: school,
                     runtime: widget.runtime,
                   ),
+                _WorkspaceArea.staffFollowups => _OwnStaffFollowupsView(
+                  key: _staffFollowups,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.staffTime => _OwnStaffTimeScreen(
                   key: _staffTime,
                   school: school,
@@ -675,6 +685,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.staffSurveys),
                   staffTime: () =>
                       setState(() => _area = _WorkspaceArea.staffTime),
+                  staffFollowups: () =>
+                      setState(() => _area = _WorkspaceArea.staffFollowups),
                   operationalChecklists: () => setState(
                     () => _area = _WorkspaceArea.operationalChecklists,
                   ),

@@ -513,3 +513,16 @@ audits were present. The first fixture failed to seed due to its audit SQL
 parentheses; only the fixture changed. See
 [the synthetic fixture](../infra/postgres/live-helpdesk-recovery.sql).
 This does not revoke separately granted queue read or send a notification.
+
+## Own-only operational follow-ups and exact replay
+
+The V90 signed check passed in 866 ms with five genuine synthetic Keycloak
+accounts and fresh PostgreSQL 17.12 after 86 migrations. The same operation
+created one owned item under concurrent requests, and competing terminal
+actions changed it once. After an actual stored school timezone change,
+the same reviewed operation still returned its original owned record
+without changing the due date or generating audit rows. Paused access,
+stale review and extra content were denied. Owner SQL confirmed five
+expected owned records, 12 intended scoped audits and unchanged V79
+checklists. See the [synthetic fixture](../infra/postgres/live-staff-followups.sql).
+The list state is not proof of physical work and no reminders are sent.
