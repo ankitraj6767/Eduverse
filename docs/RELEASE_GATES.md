@@ -826,3 +826,12 @@ unrelated data. This proves the exact role and route lane, not campus
 or medical isolation, live operations and device behavior, or a
 production release. See the
 [signed test](../apps/web/qa-custom-transport-supervisor-live/role-and-route.test.mjs).
+
+## Private campus catalogue foundation
+
+V112 adds a school-local, default-off directory with independent read
+and write permissions. Codes remain reserved after terminal retirement.
+Exact revisions protect label changes and retirement; unchanged writes
+do not add an audit event. It does not create campus memberships or
+change access to any transport, academic, or other record. The native
+PostgreSQL suite passed all 195 API and PDF tests after 91 migrations.

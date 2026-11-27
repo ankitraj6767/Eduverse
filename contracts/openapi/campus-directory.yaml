@@ -1,0 +1,189 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private school campus directory
+  version: 0.1.0
+  description: >-
+    An opt-in, school-owned catalogue only. Its records neither confer campus
+    access, switch context, nor attach locations to transport, academic,
+    student, public or other domain records. No campus exists by default.
+    Keep labels to neutral site designations, not personal or address details.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/campuses/capabilities:
+    parameters: [{$ref: '#/components/parameters/School'}]
+    get:
+      operationId: campusDirectoryCapabilities
+      description: Returns only independent effective grants when the module is enabled and at least one is held.
+      responses:
+        '200':
+          description: Current capability independently reflects read and manage; no catalogue query.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Capability'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+  /api/v1/schools/{school}/campuses:
+    parameters: [{$ref: '#/components/parameters/School'}]
+    get:
+      operationId: listSchoolCampusDirectory
+      description: Requires campuses.directory.read. Stable ascending UUID keyset; returns active and retired records only for this school.
+      parameters:
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 30}}
+      responses:
+        '200':
+          description: Authorized catalogue page, at most 100 records.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items: {$ref: '#/components/schemas/Campus'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+    post:
+      operationId: createSchoolCampus
+      description: >-
+        Requires campuses.directory.manage, independent of catalogue read.
+        Code is ASCII, stripped of surrounding whitespace and canonicalized
+        to uppercase. It is immutable and reserved after retirement.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code, label]
+              properties:
+                code:
+                  type: string
+                  description: After stripping, 1–32 ASCII letters, numbers, hyphen and underscore; first must be alphanumeric.
+                label: {$ref: '#/components/schemas/Label'}
+      responses:
+        '201': {$ref: '#/components/responses/Receipt'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/schools/{school}/campuses/{campus}:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/CampusId'}]
+    get:
+      operationId: readSchoolCampus
+      description: Requires campuses.directory.read for the exact school and campus.
+      responses:
+        '200':
+          description: One exact catalogue row, including retired state if applicable.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Campus'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Absent'}
+  /api/v1/schools/{school}/campuses/{campus}/label:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/CampusId'}]
+    put:
+      operationId: renameSchoolCampus
+      description: >-
+        Requires campuses.directory.manage. Only ACTIVE records can be renamed.
+        When the normalized label is identical, the exact current revision
+        is checked first, then returned without a write or audit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [label, expectedRevision]
+              properties:
+                label: {$ref: '#/components/schemas/Label'}
+                expectedRevision: {$ref: '#/components/schemas/ExpectedRevision'}
+      responses:
+        '200': {$ref: '#/components/responses/Receipt'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Absent'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/schools/{school}/campuses/{campus}/retirement:
+    parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/CampusId'}]
+    put:
+      operationId: retireSchoolCampus
+      description: >-
+        Requires campuses.directory.manage. Exact ACTIVE row and revision
+        required; retirement is terminal and never updates another domain.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision]
+              properties:
+                expectedRevision: {$ref: '#/components/schemas/ExpectedRevision'}
+      responses:
+        '200': {$ref: '#/components/responses/Receipt'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Absent'}
+        '409': {$ref: '#/components/responses/Conflict'}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    School: {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    CampusId: {in: path, name: campus, required: true, schema: {type: string, format: uuid}}
+  headers:
+    NoStore: {schema: {type: string, const: no-store}}
+  responses:
+    Receipt:
+      description: Minimal revision receipt; no catalogue fields.
+      headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Receipt'}
+    Invalid: {description: Invalid exact input; JSON fields must occur once and have the expected type.}
+    Unauthenticated: {description: Authentication required.}
+    Denied: {description: Current school membership or effective grant is missing, or the module is disabled.}
+    Absent: {description: Exact campus is not visible in this school.}
+    Conflict: {description: Code reserved, stale revision, revision exhausted or record retired.}
+  schemas:
+    Capability:
+      type: object
+      additionalProperties: false
+      required: [canRead, canManage]
+      properties:
+        canRead: {type: boolean}
+        canManage: {type: boolean}
+    Label:
+      type: string
+      description: >-
+        After stripping and NFC normalization, 1–100 code points, including
+        letters or digits, optional combining marks, plain space and the
+        punctuation . , ' ’ ( ) & _ - – —. Do not enter addresses or personal details.
+    ExpectedRevision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [id, revision]
+      properties:
+        id: {type: string, format: uuid}
+        revision: {$ref: '#/components/schemas/ExpectedRevision'}
+    Campus:
+      type: object
+      additionalProperties: false
+      required: [id, code, label, state, revision]
+      properties:
+        id: {type: string, format: uuid}
+        code: {type: string, pattern: '^[A-Z0-9][A-Z0-9_-]{0,31}$'}
+        label: {$ref: '#/components/schemas/Label'}
+        state: {type: string, enum: [ACTIVE, RETIRED]}
+        revision: {$ref: '#/components/schemas/ExpectedRevision'}
