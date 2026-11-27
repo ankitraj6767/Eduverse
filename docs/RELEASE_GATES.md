@@ -646,3 +646,23 @@ continue. Revoking existing grants during a wait denied the pending
 operation without creating a placement or audit. A forced audit failure
 rolled back the nested placement and released the transaction lock.
 No migration was added. The lock is not an enrollment withdrawal policy.
+
+## Signed public admission to privately issued invoice
+
+The V101 native acceptance test followed one new synthetic public
+application through an independent admissions decision, once-only
+enrollment, a manually redeemed email-bound guardian invitation, class
+placement, and an invoice issued from a newly published fee plan.
+A second school and sibling stayed isolated, and the exact guardian
+invoice response was private. The migration owner confirmed the full
+lineage, the original ordered invoice lines, exactly 13 expected audit
+events, and no payment, reversal, or custody writes. The checked
+endpoints did not send notifications or collect money.
+
+The signed case and a separate direct-loopback, no-proxy transport
+regression passed on fresh Keycloak and PostgreSQL 17.12 with 89
+migrations. See the [signed test](../apps/web/qa-admission-invoice-bridge-live/lineage.test.mjs)
+and [fixture and audit](../infra/postgres/live-admission-invoice-bridge.sql).
+This covers the admissions-to-issued-invoice portion of Scenario B.
+It does not prove document verification, guardian checkout or settlement,
+report notification delivery, or a continuous journey into later academics.
