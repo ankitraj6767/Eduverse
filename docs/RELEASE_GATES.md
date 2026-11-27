@@ -308,3 +308,16 @@ transferred.
 [The synthetic fixture](../infra/postgres/live-admission-custody.sql) documents
 the local command. Real storage, antimalware, retention, consent, streaming
 limits and production access remain separate gates.
+
+## Signed reviewed attendance receipts
+
+The V77 signed attendance receipt check passed in 726 ms on fresh PostgreSQL
+17.12 using five genuine synthetic Keycloak accounts and 76 migrations.
+Concurrent exact submissions in different learner order produced one
+commit and one identical minimal receipt. Stale, unauthorized, closed,
+and mismatched requests wrote nothing; the legacy batch remained
+independent. The separate database audit verified one receipt, one audit
+per reviewed mark, and no denied writes.
+[The synthetic attendance fixture](../infra/postgres/live-reviewed-attendance.sql)
+shows the local command. This proves online server behavior only. It does
+not provide offline storage, device unlock, or automatic retry.
