@@ -813,3 +813,16 @@ stop schedule are displayed. The exact canonical mobile snapshot passed
 598 tests, plus fatal analysis and formatting. This is not physical
 device or production sign-in evidence and does not implement campus
 boundaries, live tracking, staffing or medical access.
+
+## Signed custom transport role delegation
+
+In a disposable PostgreSQL and Keycloak stack, an authorized registrar
+created a custom role through the API and assigned one published route.
+Role assignment and route delegation were independently required.
+An authenticated supervisor could not open other routes or the known
+student, invoice, and exam mark examined by an authorized control.
+The owner audit confirmed exactly six expected actions and preserved
+unrelated data. This proves the exact role and route lane, not campus
+or medical isolation, live operations and device behavior, or a
+production release. See the
+[signed test](../apps/web/qa-custom-transport-supervisor-live/role-and-route.test.mjs).
