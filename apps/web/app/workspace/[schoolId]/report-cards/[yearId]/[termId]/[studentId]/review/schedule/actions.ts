@@ -8,9 +8,9 @@ import { reportCardScopeSchema } from '../../../../../../../../../lib/report-car
 import { reviewedReport } from '../../../../../../../../../lib/report-card-review-api';
 import { REPORT_CARD_PUBLISH } from '../../../../../../../../../lib/report-card-review-contracts';
 import { cancelReportSchedule, reportSchedule, reportScheduleAvailable, scheduleReportRelease } from '../../../../../../../../../lib/report-card-schedule-api';
-import { approvedForSchedule, cancelReportScheduleInput, reportScheduleUrl, saveReportScheduleInput, validScheduleWindow } from '../../../../../../../../../lib/report-card-schedule-contracts';
+import { approvedForSchedule, cancelReportScheduleInput, reportScheduleUrl, sameScheduleInstant, saveReportScheduleInput, validScheduleWindow } from '../../../../../../../../../lib/report-card-schedule-contracts';
 
-export type ScheduleSaveState = { kind: 'idle' | 'error' | 'conflict' | 'success'; message?: string };
+export type ScheduleSaveState = { kind: 'idle' | 'error' | 'conflict' | 'success' | 'unconfirmed'; message?: string };
 
 export async function changeReleaseSchedule(rawScope: unknown, form: FormData): Promise<ScheduleSaveState> {
   if ((await headers()).get('origin') !== appOrigin()) return { kind: 'error', message: 'Request not permitted.' };
@@ -28,6 +28,7 @@ export async function changeReleaseSchedule(rawScope: unknown, form: FormData): 
     expectedScheduleRevision: form.get('expectedScheduleRevision'),
   };
 
+  let writeStarted = false;
   try {
     const school = (await memberships(token)).find(({ id }) => id === scope.data.schoolId);
     if (!school?.permissions.includes(REPORT_CARD_PUBLISH) || !await reportScheduleAvailable(token, scope.data)) return denied;
@@ -36,7 +37,11 @@ export async function changeReleaseSchedule(rawScope: unknown, form: FormData): 
       const input = cancelReportScheduleInput.safeParse(fields);
       if (!input.success || !current || current.state !== 'PENDING' ||
           current.scheduleRevision !== input.data.expectedScheduleRevision) return stale;
-      await cancelReportSchedule(token, scope.data, input.data);
+      writeStarted = true;
+      const cancelled = await cancelReportSchedule(token, scope.data, input.data);
+      if (cancelled.cardVersion !== current.cardVersion || !sameScheduleInstant(cancelled.publishAt, current.publishAt)) {
+        throw new Error('Unexpected cancelled schedule target');
+      }
     } else {
       const input = saveReportScheduleInput.safeParse(fields);
       if (!input.success || !validScheduleWindow(input.data.publishAt, Date.now())) return invalidTime;
@@ -44,6 +49,7 @@ export async function changeReleaseSchedule(rawScope: unknown, form: FormData): 
       if (!approvedForSchedule(reviewed) || reviewed.current.version !== input.data.version ||
           reviewed.review.reviewRevision !== input.data.expectedReviewRevision ||
           (current?.scheduleRevision ?? 0) !== input.data.expectedScheduleRevision) return stale;
+      writeStarted = true;
       await scheduleReportRelease(token, scope.data, input.data);
     }
     revalidatePath(reportScheduleUrl(scope.data));
@@ -55,8 +61,11 @@ export async function changeReleaseSchedule(rawScope: unknown, form: FormData): 
       if (error.status === 409) return stale;
       if (error.status === 401) return { kind: 'error', message: 'Sign in again before changing the schedule.' };
       if (error.status === 403 || error.status === 404) return denied;
-      if (error.status === 400 && intent === 'save') return invalidTime;
+      if (error.status === 400) return intent === 'save'
+        ? invalidTime : { kind: 'error', message: 'This schedule action is invalid.' };
     }
-    return { kind: 'error', message: 'We could not confirm the change. Reload the schedule status before trying again.' };
+    return writeStarted
+      ? { kind: 'unconfirmed', message: 'We could not confirm the change. Reload the schedule to check its current status before trying again.' }
+      : { kind: 'error', message: 'The current schedule could not be checked. No change was submitted.' };
   }
 }

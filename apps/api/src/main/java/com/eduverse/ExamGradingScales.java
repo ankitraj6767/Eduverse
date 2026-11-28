@@ -92,6 +92,8 @@ class ExamGradingScaleService {
         var bands=validated(input.bands());
         db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as grade_lock")
             .param("key","eduverse:grade-scale:"+school+":"+input.key()).query(Integer.class).single();
+        // The scale lock may have waited behind another writer. Reprove authority before reading its revision.
+        schools.require(actor,school,"exams.manage");
         long previous=db.sql("""
             select coalesce(max(version),0) from exam_grading_scale where school_id=:school and scale_key=:key
             """).param("school",school).param("key",input.key()).query(Long.class).single();

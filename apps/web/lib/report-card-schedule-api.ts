@@ -1,7 +1,7 @@
 import 'server-only';
 import { ApiError, response } from './api';
 import { reportCardScopeSchema, type ReportCardScope } from './report-card-draft-contracts';
-import { reportScheduleSchema, scheduleAvailabilitySchema, type CancelReportSchedule, type SaveReportSchedule } from './report-card-schedule-contracts';
+import { reportScheduleSchema, sameScheduleInstant, scheduleAvailabilitySchema, type CancelReportSchedule, type SaveReportSchedule } from './report-card-schedule-contracts';
 
 function path(scope: ReportCardScope) {
   const { schoolId, yearId, termId, studentId } = reportCardScopeSchema.parse(scope);
@@ -27,7 +27,7 @@ export async function reportSchedule(token: string, scope: ReportCardScope) {
 export async function scheduleReportRelease(token: string, scope: ReportCardScope, input: SaveReportSchedule) {
   const result = reportScheduleSchema.parse(await (await response(path(scope), token, input, 'PUT')).json());
   if (result.state !== 'PENDING' || result.scheduleRevision !== input.expectedScheduleRevision + 1 ||
-      result.cardVersion !== input.version || Date.parse(result.publishAt) !== Date.parse(input.publishAt))
+      result.cardVersion !== input.version || !sameScheduleInstant(result.publishAt, input.publishAt))
     throw new Error('Unexpected saved schedule');
   return result;
 }

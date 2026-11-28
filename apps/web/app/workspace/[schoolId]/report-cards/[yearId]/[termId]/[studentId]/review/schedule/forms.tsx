@@ -10,6 +10,7 @@ import styles from '../../draft.module.css';
 const subscribe = () => () => {};
 const clientSnapshot = () => true;
 const serverSnapshot = () => false;
+const needsReload = (state: ScheduleSaveState) => state.kind === 'conflict' || state.kind === 'unconfirmed';
 
 export function ReleaseScheduleForms({ scope, reviewed, schedule }: {
   scope: ReportCardScope; reviewed: ReviewedReport; schedule: ReportSchedule | null;
@@ -18,7 +19,8 @@ export function ReleaseScheduleForms({ scope, reviewed, schedule }: {
   const [date, setDate] = useState('');
   const [saveConfirmed, setSaveConfirmed] = useState(false);
   const [cancelConfirmed, setCancelConfirmed] = useState(false);
-  const [state, dispatch, pending] = useActionState<ScheduleSaveState, FormData>(async (_previous, form) => {
+  const [state, dispatch, pending] = useActionState<ScheduleSaveState, FormData>(async (previous, form) => {
+    if (needsReload(previous)) return previous;
     const result = await changeReleaseSchedule(scope, form);
     if (result.kind === 'success') {
       setDate('');
@@ -31,7 +33,7 @@ export function ReleaseScheduleForms({ scope, reviewed, schedule }: {
   const canChange = (schedule?.scheduleRevision ?? 0) < Number.MAX_SAFE_INTEGER;
   const canSave = canChange && approvedForSchedule(reviewed);
   const canCancel = canChange && schedule?.state === 'PENDING';
-  const locked = !hydrated || pending || state.kind === 'conflict';
+  const locked = !hydrated || pending || needsReload(state);
   const actionLabel = schedule?.state === 'PENDING' ? 'Replace pending release' : 'Schedule release';
 
   return <div className={styles.layout}>
@@ -76,6 +78,6 @@ export function ReleaseScheduleForms({ scope, reviewed, schedule }: {
     </form>}
     {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'}
       className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
-    {state.kind === 'conflict' && <p><a className="button secondary" href={reportScheduleUrl(scope)}>Reload schedule</a></p>}
+    {needsReload(state) && <p><a className="button secondary" href={reportScheduleUrl(scope)}>Reload schedule</a></p>}
   </div>;
 }

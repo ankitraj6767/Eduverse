@@ -38,6 +38,13 @@ export type ReportSchedule = z.output<typeof reportScheduleSchema>;
 export type SaveReportSchedule = z.output<typeof saveReportScheduleInput>;
 export type CancelReportSchedule = z.output<typeof cancelReportScheduleInput>;
 
+// The same instant can be serialized with different UTC offsets or precision.
+// Date.parse alone would silently discard any fractional precision beyond milliseconds.
+export function sameScheduleInstant(first: string, second: string) {
+  const fraction = (value: string) => /\.(\d+)/.exec(value)?.[1].replace(/0+$/, '') ?? '';
+  return Date.parse(first) === Date.parse(second) && fraction(first) === fraction(second);
+}
+
 export function validScheduleWindow(time: string, now: number) {
   const at = Date.parse(time);
   return at > now && at <= now + 365 * 24 * 60 * 60 * 1000;
