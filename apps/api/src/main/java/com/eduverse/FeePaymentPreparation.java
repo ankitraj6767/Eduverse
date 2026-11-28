@@ -1,6 +1,7 @@
 package com.eduverse;
 
 import java.math.BigInteger;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Currency;
 import java.util.Objects;
@@ -17,6 +18,7 @@ import java.util.regex.Pattern;
 final class FeePaymentPreparation {
     // V23 supports 20 issued invoice lines at up to 10^10 minor units each.
     private static final BigInteger MAX_INVOICE_MINOR = new BigInteger("200000000000");
+    private static final Duration MAX_WINDOW = Duration.ofMinutes(15);
     private static final long MAX_REVISION = 9_007_199_254_740_991L;
     private static final UUID NIL = new UUID(0, 0);
     private static final Pattern MINOR = Pattern.compile("0|[1-9][0-9]{0,11}");
@@ -93,7 +95,8 @@ final class FeePaymentPreparation {
             Objects.requireNonNull(state);
             Objects.requireNonNull(preparedAt);
             Objects.requireNonNull(expiresAt);
-            if (revision != (state == State.PREPARED ? 0 : 1) || !expiresAt.isAfter(preparedAt)) {
+            if (revision != (state == State.PREPARED ? 0 : 1) || !expiresAt.isAfter(preparedAt)
+                    || Duration.between(preparedAt, expiresAt).compareTo(MAX_WINDOW) > 0) {
                 throw new IllegalArgumentException("Inconsistent preparation state");
             }
         }
@@ -132,6 +135,8 @@ final class FeePaymentPreparation {
         if (current.isEmpty() || !current.get().owns(stored.review()) || !exactAttempt.equals(stored.attempt())) {
             return Cancel.UNAVAILABLE;
         }
+        // A rewound clock must not authorize a terminal write before the original preparation.
+        if (databaseNow.isBefore(stored.preparedAt())) return Cancel.CONFLICT;
         State observed = stored.observedAt(databaseNow);
         if (observed == State.CANCELLED && (expectedRevision == stored.revision() || expectedRevision == 0)) {
             return Cancel.NO_CHANGE;

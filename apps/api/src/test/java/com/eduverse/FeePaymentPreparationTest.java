@@ -95,6 +95,22 @@ final class FeePaymentPreparationTest {
         assertEquals(State.CANCELLED, existing(State.CANCELLED).observedAt(END.plusSeconds(1)));
     }
 
+    @Test void preparationWindowIsPositiveAndAtMostFifteenMinutes() {
+        assertDoesNotThrow(() -> new Stored(ATTEMPT, review(), State.PREPARED, 0, START, START.plusNanos(1)));
+        assertDoesNotThrow(() -> new Stored(ATTEMPT, review(), State.PREPARED, 0, START, START.plusSeconds(900)));
+        for (Instant deadline : new Instant[] {START.minusNanos(1), START, START.plusSeconds(900).plusNanos(1)}) {
+            assertThrows(IllegalArgumentException.class,
+                         () -> new Stored(ATTEMPT, review(), State.PREPARED, 0, START, deadline));
+        }
+    }
+
+    @Test void databaseTimeBeforePreparationDoesNotAllowCancellation() {
+        var authority = Optional.of(invoice());
+        assertEquals(Cancel.CONFLICT, cancel(authority, ATTEMPT, existing(State.PREPARED), 0, START.minusNanos(1)));
+        assertEquals(Cancel.APPLY, cancel(authority, ATTEMPT, existing(State.PREPARED), 0, START));
+        assertEquals(Cancel.UNAVAILABLE, cancel(Optional.empty(), ATTEMPT, existing(State.PREPARED), 0, START.minusNanos(1)));
+    }
+
     @Test void onlyExactCurrentPreparedRevisionCancelsAndTerminalExactRetryIsNoChange() {
         var authority = Optional.of(invoice());
         assertEquals(Cancel.APPLY, cancel(authority, ATTEMPT, existing(State.PREPARED), 0, END.minusNanos(1)));
