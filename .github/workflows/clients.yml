@@ -32,6 +32,8 @@ jobs:
         working-directory: apps/mobile
     steps:
       - uses: actions/checkout@v6
+      - name: Check native packaging source policy
+        run: python3 -B qa/test_native_packaging.py
       - name: Install verified Flutter SDK
         run: |
           curl --fail --silent --show-error --location --retry 3 \
