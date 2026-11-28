@@ -79,22 +79,28 @@ revision on an isolated runner and keep the full result before rollout.
 
 For a local logical recovery rehearsal, an approved Docker-capable runner can
 prestage the [PostgreSQL 17.12 Debian amd64 official image](https://hub.docker.com/layers/library/postgres/17.12-bookworm/images/sha256-c7a16500f728a9c09731e772f228ee7a29615585e8019772f05b620522f62d03)
-at the exact digest shown below. Use a minimal reviewed synthetic fixture
-checkout as your bind source; make it readable by UID 999. Do not mount
-credentials, restore metadata, or any school records.
+at the exact digest shown below. Use an already-authorized local Docker
+Engine on Linux amd64 and a frozen, minimal synthetic checkout readable by
+container UID 999. Do not mount credentials, restore metadata, any school
+records, or the engine socket. The empty environment prevents the image's
+default `PGDATA` from entering the script, and tmpfs masks the unused data
+volume. The drill itself uses only a private workspace under `/tmp`.
 
 ```sh
 image='docker.io/library/postgres@sha256:c7a16500f728a9c09731e772f228ee7a29615585e8019772f05b620522f62d03'
-docker run --rm --pull=never --network none --read-only \
+docker run --rm --pull=never --network none --read-only --platform linux/amd64 \
   --tmpfs /tmp:rw,mode=1777 --user 999:999 \
+  --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,nodev,size=1m,mode=0700 \
   --mount type=bind,src="$reviewed_synthetic_fixture_checkout",dst=/repo,readonly \
-  -e PG_BINDIR=/usr/lib/postgresql/17/bin --entrypoint /bin/bash "$image" \
-  /repo/scripts/test-recovery.sh
+  --entrypoint /usr/bin/env "$image" -i PATH=/usr/bin:/bin \
+  PG_BINDIR=/usr/lib/postgresql/17/bin /bin/bash /repo/scripts/test-recovery.sh --preflight-only
 ```
 
-The script previews by default. Do not use the apply flag until that private
-synthetic preview is reviewed. This exact container command has not run on the
-current cloud runner; it lacks Docker and the full PostgreSQL client toolchain.
+Match the output with the independently reviewed SQL inventory before repeating
+the same command without `--preflight-only` for the preview. An explicit reviewed
+digest is still required for any repair. This container command has not run
+on the current cloud runner; it lacks Docker and the full PostgreSQL client
+toolchain.
 
 
 ## Private certificate release and local fonts
