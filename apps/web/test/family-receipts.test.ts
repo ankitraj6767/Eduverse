@@ -34,3 +34,27 @@ test('phoney cursors, incoherent amounts, duplicate or out-of-order pages and fo
   assert.equal(receiptsInScope(actual, invoice, row(2).id), false);
   assert.equal(receiptsInScope(actual, { ...invoice, totalMinor: 99 }), false);
 });
+
+test('a complete first page reconciles all active receipts exactly, excluding reversals', () => {
+  const ledger = (recordedMinor: number, payments: ReturnType<typeof row>[]) =>
+    familyReceiptLedger.parse({balance:{...balance,recordedMinor,remainingMinor:balance.invoiceMinor-recordedMinor},payments});
+  const payments = [row(1),row(2),row(3)];
+  assert.equal(receiptsInScope(ledger(224,payments),invoice),true);
+  assert.equal(receiptsInScope(ledger(223,payments),invoice),false);
+  assert.equal(receiptsInScope(ledger(225,payments),invoice),false);
+  assert.equal(receiptsInScope(ledger(0,[row(2)]),invoice),true);
+  assert.equal(receiptsInScope(ledger(0,[]),invoice),true);
+  assert.equal(receiptsInScope(ledger(1,[]),invoice),false);
+});
+
+test('lookahead or cursor permits a higher ledger total, but never less than included active receipts', () => {
+  const payments = Array.from({length:FAMILY_RECEIPT_PAGE+1},(_,i)=>({...row(i+1),amountMinor:1}));
+  const ledger = (recordedMinor: number, rows: typeof payments) =>
+    familyReceiptLedger.parse({balance:{...balance,recordedMinor,remainingMinor:balance.invoiceMinor-recordedMinor},payments:rows});
+  assert.equal(receiptsInScope(ledger(60,payments),invoice),true);
+  assert.equal(receiptsInScope(ledger(23,payments),invoice),false); // the 25th row is real and non-reversed
+  assert.equal(receiptsInScope(ledger(60,payments.slice(0,FAMILY_RECEIPT_PAGE)),invoice),false); // exactly 24 unpaged is complete
+  assert.equal(receiptsInScope(ledger(60,[payments[2]]),invoice,row(2).id),true);
+  assert.equal(receiptsInScope(ledger(0,[payments[2]]),invoice,row(2).id),false);
+  assert.equal(receiptsInScope(ledger(60,[]),invoice,row(2).id),true);
+});

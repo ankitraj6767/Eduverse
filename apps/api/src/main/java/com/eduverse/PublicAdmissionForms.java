@@ -112,8 +112,44 @@ record ManagedAdmissionForm(UUID id,UUID pipelineId,String formKey,String title,
                             boolean enabled,long revision) {}
 record StoredAdmissionForm(UUID id,UUID pipelineId,String formKey,String title,String guidance,String questions,boolean enabled,long revision) {}
 record PublicFormView(String formKey,String title,String guidance,List<AdmissionQuestion> questions) {}
+@JsonDeserialize(using=PublicApplication.Decode.class)
 record PublicApplication(@NotBlank @Size(max=160) String applicantName,
-                         @NotNull @Size(max=8) Map<@NotBlank @Size(max=24) String,@NotBlank @Size(max=60) String> answers) {}
+                         @NotNull @Size(max=8) Map<@NotBlank @Size(max=24) String,@NotBlank @Size(max=60) String> answers) {
+    static final class Decode extends JsonDeserializer<PublicApplication> {
+        @Override public PublicApplication deserialize(JsonParser p,DeserializationContext c) throws IOException {
+            if(!p.isExpectedStartObjectToken())return invalid(c);
+            String name=null;
+            Map<String,String> answers=null;
+            while(p.nextToken()==JsonToken.FIELD_NAME) {
+                String field=p.currentName();
+                var token=p.nextToken();
+                switch(field) {
+                    case "applicantName" -> {
+                        if(name!=null||token!=JsonToken.VALUE_STRING)return invalid(c);
+                        name=p.getText();
+                    }
+                    case "answers" -> {
+                        if(answers!=null||token!=JsonToken.START_OBJECT)return invalid(c);
+                        answers=new java.util.HashMap<>();
+                        while(p.nextToken()==JsonToken.FIELD_NAME) {
+                            String question=p.currentName();
+                            if(answers.size()>=8||p.nextToken()!=JsonToken.VALUE_STRING
+                                ||answers.putIfAbsent(question,p.getText())!=null)return invalid(c);
+                        }
+                        if(p.currentToken()!=JsonToken.END_OBJECT)return invalid(c);
+                    }
+                    default -> c.handleUnknownProperty(p,this,PublicApplication.class,field);
+                }
+            }
+            // Do not let a repeated or coerced field replace the reviewed selection.
+            if(p.currentToken()!=JsonToken.END_OBJECT||name==null||answers==null)return invalid(c);
+            return new PublicApplication(name,Map.copyOf(answers));
+        }
+        private static PublicApplication invalid(DeserializationContext c) throws IOException {
+            return c.reportInputMismatch(PublicApplication.class,"Expected one applicant name and distinct text answers");
+        }
+    }
+}
 record PublishedFormSummary(String formKey,String title) {}
 record ApplicantAnswer(String label,String selected) {}
 record CaseAnswers(String questions,String answers) {}

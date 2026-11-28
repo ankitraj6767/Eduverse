@@ -28,9 +28,14 @@ export function receiptsInScope(
   if (ledger.balance.currency !== invoice.currency || ledger.balance.currencyMinorDigits !== invoice.currencyMinorDigits ||
       ledger.balance.invoiceMinor !== invoice.totalMinor) return false;
   let previous = after;
+  let pageRecorded = 0n;
   for (const payment of ledger.payments) {
     if ((previous && payment.id <= previous) || payment.amountMinor > ledger.balance.invoiceMinor) return false;
+    if (!payment.reversed) pageRecorded += BigInt(payment.amountMinor);
     previous = payment.id;
   }
-  return true;
+  const recorded = BigInt(ledger.balance.recordedMinor);
+  if (pageRecorded > recorded) return false;
+  // A cursor or an extra lookahead row means the total can include receipts outside this page.
+  return !!after || ledger.payments.length > FAMILY_RECEIPT_PAGE || pageRecorded === recorded;
 }
