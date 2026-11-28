@@ -13,7 +13,10 @@ const messages={
 
 export function ReportAvailabilityCheck({ticket}:{ticket:string}){
   const ready=useSyncExternalStore(subscribe,()=>true,()=>false);
-  const [state,action,pending]=useActionState<ReportAvailabilityState,FormData>(viewReportAvailability.bind(null,ticket),{kind:'idle'});
+  const [state,action,pending]=useActionState<ReportAvailabilityState,FormData>(async(previous,fields)=>{
+    try{return await viewReportAvailability(ticket,previous,fields);}
+    catch{return {kind:'unavailable'};}
+  },{kind:'idle'});
   return <form action={action}>
     <button type="submit" className="button secondary" disabled={!ready||pending}>
       {pending?'Checking report availability…':'Check report availability'}

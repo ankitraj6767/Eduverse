@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {compileFunction} from 'node:vm';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+import type {ReportAvailabilityState} from '../lib/family-report-availability-contracts.ts';
 import {parseReportAvailabilityWire,REPORT_AVAILABILITY_MAX_BYTES,reportAvailabilityApiPath,reportAvailabilityReferences,reportAvailabilityScope,summarizeReportAvailability}
   from '../lib/family-report-availability-contracts.ts';
 import {openReportAvailability,reportAvailabilitySessionBinding,sealReportAvailability}
@@ -62,4 +68,51 @@ test('wire parser rejects stream-size equivalents, duplicate decoded keys and no
     valid+' '.repeat(REPORT_AVAILABILITY_MAX_BYTES+1-valid.length),
     '["'+ 'é'.repeat(4500) +'"]',
   ]) assert.throws(()=>parseReportAvailabilityWire(invalid));
+});
+
+test('a lost availability response replaces earlier feedback with a neutral, manually retryable result',async()=>{
+  const file=new URL('../app/workspace/[schoolId]/my-report-cards/availability-check.tsx',import.meta.url);
+  const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{
+    fileName:file.pathname,reportDiagnostics:true,
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
+  });
+  assert.deepEqual(diagnostics,[]);
+  const implementation={} as typeof import('../app/workspace/[schoolId]/my-report-cards/availability-check.tsx');
+  const external=createRequire(import.meta.url);
+  const calls:unknown[][]=[];
+  const ticket='sealed-exact-selected-child';
+  let dispatch:((previous:ReportAvailabilityState,fields:FormData)=>Promise<ReportAvailabilityState>)|undefined;
+  let state:ReportAvailabilityState={kind:'available'};
+  let pending=false;
+  compileFunction(outputText,['require','exports'])((name:string)=>{
+    if(name==='react')return {
+      useSyncExternalStore:()=>true,
+      useActionState:(callback:typeof dispatch)=>{dispatch=callback;return [state,()=>{},pending];},
+    };
+    if(name==='./availability-action')return {viewReportAvailability:async (...args:unknown[])=>{
+      calls.push(args);
+      if(calls.length===1)throw new Error('Synthetic private transport error');
+      return {kind:'none'};
+    }};
+    return external(name);
+  },implementation);
+  const render=()=>renderToStaticMarkup(implementation.ReportAvailabilityCheck({ticket}));
+  assert.match(render(),/There is a report availability notice/);
+  assert.deepEqual(calls,[]);
+  pending=true;
+  assert.match(render(),/disabled="">Checking report availability/);
+  assert.doesNotMatch(render(),/There is a report availability notice/);
+  const fields=new FormData();
+  const check=()=>{assert.ok(dispatch);return dispatch(state,fields);};
+  state=await check();
+  pending=false;
+  assert.deepEqual(state,{kind:'unavailable'});
+  const unavailable=render();
+  assert.match(unavailable,/Report availability could not be checked. The released reports list is separate./);
+  assert.doesNotMatch(unavailable,/There is a report availability notice|No report availability notice|Synthetic private/);
+  assert.match(unavailable,/<button type="submit" class="button secondary">Check report availability/);
+  assert.deepEqual(calls,[[ticket,{kind:'available'},fields]]);
+  state=await check();
+  assert.match(render(),/No report availability notice is available/);
+  assert.deepEqual(calls,[[ticket,{kind:'available'},fields],[ticket,{kind:'unavailable'},fields]]);
 });

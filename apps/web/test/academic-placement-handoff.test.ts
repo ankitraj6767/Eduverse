@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {EncryptJWT} from 'jose';
+import {EncryptJWT,jwtDecrypt} from 'jose';
 import {existsSync,readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
@@ -128,7 +128,7 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       searchParams:Promise.resolve(query)}));
   };
   return {calls,revalidated,prepared,paths:()=>calls.map(({path})=>path),student:()=>page('students/[studentId]'),academics:(query:Query)=>page('academics',query),
-    attendance:(query:Query)=>page('attendance',query),admission:()=>page('admissions/[caseId]'),
+    attendance:(query:Query)=>page('attendance',query),admission:(query?:Query)=>page('admissions/[caseId]',query),
     async submit(change:Change,studentId=student.id){
       const {saveAcademic}=load(resolve(web,'app/workspace/[schoolId]/academics/actions.ts')) as {
         saveAcademic:(school:string,change:Change,form:FormData)=>Promise<{kind:string;message?:string}>;
@@ -434,4 +434,54 @@ test('unconfirmed enrollment, wrong case, and permissions never produce a placem
   const unavailable=fixture({permissions:admissionGrants,caseStatus:403});
   await assert.rejects(unavailable.admission(),denied);
   assert.deepEqual(unavailable.paths(),[member,caseApi]);
+});
+
+
+test('admission placement returns to the exact authorized originating case and its case queue page',async()=>{
+  const admissions=directory+'/admissions', path=admissions+'/'+admission.id, caseListAfter=id(88);
+  const f=fixture({permissions:admissionGrants});
+  const source=await f.admission({caseListAfter});
+  const next=extract(source,'Continue to class placement');
+  assert.equal(next.path,academics);
+  assert.deepEqual(Object.keys(next.query),['placement']);
+  for(const value of [admission.id,caseListAfter,admission.reference,student.id]){
+    assert.ok(!next.query.placement.includes(value));
+  }
+  const picker=await f.academics(next.query);
+  const selectedYear=await f.academics(extract(picker,'View classes').query);
+  const selectedClass=await f.academics(extract(selectedYear,'Choose class for placement').query);
+  const exact={path,query:{caseListAfter}};
+  for(const page of [picker,selectedYear,selectedClass]){
+    assert.deepEqual(extract(page,'Back to this admission case'),exact);
+    assert.deepEqual(extract(page,'Back to this student record'),{path:profile,query:{}});
+    assert.match(page,/<a[^>]+data-prefetch="off">Back to this admission case<[/]a>/);
+  }
+  assert.equal(f.paths().filter((api)=>api===caseApi).length,1);
+  assert.equal(f.paths().filter((api)=>api===caseApi+'/enrollment').length,1);
+  assert.ok(f.calls.every(({method})=>method==='GET'));
+  assert.ok(f.prepared[0]?.placement);
+  const review=await jwtDecrypt(f.prepared[0].placement!,secret);
+  assert.ok(!Object.hasOwn(review.payload,'admissionReturn'));
+  assert.deepEqual(review.payload.target,{year:year.id,classId:classroom.id});
+
+  const reopened=await f.admission(exact.query);
+  assert.deepEqual(extract(reopened,'Admissions'),{path:admissions,query:{after:caseListAfter}});
+  assert.equal(f.paths().filter((api)=>api===caseApi).length,2);
+});
+
+test('the origin link is absent from other placement entries or after admission authority is removed',async()=>{
+  const f=fixture({permissions:admissionGrants});
+  const {query}=extract(await f.admission({caseListAfter:['bad',id(88)]}),'Continue to class placement');
+  assert.deepEqual(extract(await f.academics(query),'Back to this admission case'),
+    {path:directory+'/admissions/'+admission.id,query:{}});
+  const fromStudent=extract(await f.student(),'Place this student');
+  assert.doesNotMatch(await f.academics(fromStudent.query),/Back to this admission case/);
+
+  const removed=fixture({permissions:admissionGrants.filter(value=>value!=='admissions.read')});
+  const picker=await removed.academics(query);
+  assert.match(picker,/Back to this student record/);
+  assert.doesNotMatch(picker,/Back to this admission case|\/admissions\//);
+  assert.deepEqual(removed.paths(),[member,detail,years]);
+  await assert.rejects(removed.admission(),denied);
+  assert.ok(!removed.paths().includes(caseApi));
 });

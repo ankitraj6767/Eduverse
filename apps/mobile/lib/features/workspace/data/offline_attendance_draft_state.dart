@@ -468,12 +468,16 @@ final class OfflineAttendanceDraftState {
   }
 
   /// Models interruption of the *same memory object*, not persistent recovery.
-  /// A reserved or recorded journal is always treated as possibly dispatched.
-  /// An interruption before journaling discards the draft. The eventual
-  /// trusted lifecycle adapter must retire each interrupted foreground epoch
-  /// and supply a fresh handle on foreground reentry.
+  /// A handed-off or recorded journal is treated as possibly dispatched.
+  /// A journal token alone cannot have dispatched; interrupting before its
+  /// payload handoff discards the draft. The eventual trusted lifecycle
+  /// adapter must retire each interrupted foreground epoch and supply a
+  /// fresh handle on foreground reentry.
   void interrupt() {
-    if (_phase == OfflineAttendancePhase.journalPending ||
+    final journalHandedOff =
+        _phase == OfflineAttendancePhase.journalPending &&
+        _journal?._payloadIssued == true;
+    if (journalHandedOff ||
         _phase == OfflineAttendancePhase.dispatchRecorded ||
         _phase == OfflineAttendancePhase.verifyOnly) {
       if (_foregroundEpoch case final epoch?) {

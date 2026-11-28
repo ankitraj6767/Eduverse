@@ -446,6 +446,51 @@ void main() {
     expect(draft.resolveReceipt(f.at(10), command, receipt), isTrue);
   });
 
+  test('interruption before any journal handoff purges the draft', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    final journal = draft.beginJournal(f.at(5), f.ready(draft))!;
+    expect(draft.phase, OfflineAttendancePhase.journalPending);
+    draft.interrupt();
+    expect(draft.phase, OfflineAttendancePhase.closed);
+    expect(draft.payloadForJournal(f.at(5), journal), isNull);
+    final resumed = f.at(6, foreground: OfflineAttendanceHandle());
+    expect(draft.requestFreshProof(resumed), isNull);
+    expect(draft.readHistoricalReceipt(resumed), isNull);
+    expect(
+      draft.dispatchRecorded(resumed, journal, authorityStillCurrent: true),
+      isNull,
+    );
+  });
+
+  test(
+    'interruption after handoff keeps only fresh read-only verification',
+    () {
+      final f = _Fixture();
+      final draft = f.reviewed();
+      final journal = draft.beginJournal(f.at(5), f.ready(draft))!;
+      final handedOff = draft.payloadForJournal(f.at(5), journal)!;
+      draft.interrupt();
+      expect(draft.phase, OfflineAttendancePhase.verifyOnly);
+      final next = OfflineAttendanceHandle();
+      final resumed = f.at(6, foreground: next);
+      expect(draft.payloadForJournal(resumed, journal), isNull);
+      expect(
+        draft.dispatchRecorded(resumed, journal, authorityStillCurrent: true),
+        isNull,
+      );
+      final check = f.verify(draft, 7, foreground: next);
+      expect(
+        draft.payloadForCommand(f.at(8, foreground: next), check),
+        handedOff,
+      );
+      expect(
+        draft.resolveReceipt(f.at(9, foreground: next), check, receipt),
+        isTrue,
+      );
+    },
+  );
+
   test('loss of current authority before journal acknowledgement closes', () {
     final f = _Fixture();
     final draft = f.reviewed();

@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
-import { academicPlacementPath, canOpenAcademicPlacement, sealAcademicPlacement } from '../../../../../lib/academic-placement-entry';
+import { academicPlacementPath, canOpenAcademicPlacement, sealAdmissionPlacement } from '../../../../../lib/academic-placement-entry';
 import { key } from '../../../../../lib/auth';
 import { hasSyntheticDocuments } from '../../../../../lib/admission-document-content-api';
 import { CASE_PAGE, enrollment, history, loadCase, pipeline } from '../../../../../lib/admissions';
@@ -36,7 +36,9 @@ export default async function AdmissionCasePage({params, searchParams}: {
     user.has('admissions.documents.manage') ? hasSyntheticDocuments(token, school.id, record.id).catch(() => false) : false,
   ]).catch(onAdmissionError);
   const placementLink = enrolled && canOpenAcademicPlacement(school.permissions)
-    ? academicPlacementPath(school.id, await sealAcademicPlacement(key(), token, school.id, enrolled.studentId))
+    ? academicPlacementPath(school.id, await sealAdmissionPlacement(key(), token, school.id, enrolled.studentId, {
+      caseId:record.id, caseListAfter:returnCursor.success ? returnCursor.data : undefined,
+    }))
     : null;
   const {stages, moveStatus, enrollmentStatus} = admissionNextSteps(record, workflow, user, enrolled !== null);
   const labels = new Map(workflow.stages.map((stage) => [stage.key, stage.label]));

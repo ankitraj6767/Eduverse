@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { academicClasses, academicYears, ApiError, classRoster, DIRECTORY_LIMIT, memberships, students } from '../../../../lib/api';
 import { key, sessionToken } from '../../../../lib/auth';
-import { academicPlacementToken, canOpenAcademicPlacement, openAcademicPlacement, sealAcademicPlacement } from '../../../../lib/academic-placement-entry';
+import { admissionPlacementReturnPath, academicPlacementToken, canOpenAcademicPlacement, openAcademicPlacement, sealAcademicPlacement } from '../../../../lib/academic-placement-entry';
 import { exactYearPlacement } from '../../../../lib/academic-placement-api';
 import { studentRecord } from '../../../../lib/student-record-api';
 import { classAgendaPath } from '../../../../lib/class-agenda-contracts';
@@ -63,6 +63,8 @@ export default async function AcademicSetup({ params, searchParams }: {
   const placementEntry = placement ? await openAcademicPlacement(key(), placement, token, school.id) : null;
   if (placement && (!placementEntry || placementEntry.target)) notFound();
   const placementStudent = placementEntry ? await authorized(studentRecord(token, school.id, placementEntry.student)) : null;
+  const admissionReturn = placementStudent && placementEntry?.admissionReturn && school.permissions.includes('admissions.read')
+    ? admissionPlacementReturnPath(school.id, placementEntry.admissionReturn) : null;
   const years = canRead ? await authorized(academicYears(token, school.id)) : [];
   const year = years.find(({ id: yearId }) => yearId === query.year);
   if (query.year && !year) notFound();
@@ -123,7 +125,8 @@ export default async function AcademicSetup({ params, searchParams }: {
       {placementStudent && <section className="panel" aria-label="Exact placement student">
         <p><strong>Placing:</strong> {placementStudent.displayName} ({placementStudent.studentNumber})</p>
         <p>Choose an existing academic year and class, then confirm the placement. Nothing is changed by choosing a class.</p>
-        <Link className="text-link" prefetch={false} href={'/workspace/' + school.id + '/students/' + placementStudent.id}>Back to this student record</Link>
+        <p><Link className="text-link" prefetch={false} href={'/workspace/' + school.id + '/students/' + placementStudent.id}>Back to this student record</Link></p>
+        {admissionReturn && <p><Link className="text-link" prefetch={false} href={admissionReturn}>Back to this admission case</Link></p>}
       </section>}
       {classQuery && (selectedAgendaLink || canViewAttendance) && <nav className="workspace-tools" aria-label="Class tools">
         {canViewAttendance && <Link className="button secondary" prefetch={attendanceReturn ? false : undefined}

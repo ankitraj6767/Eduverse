@@ -15,17 +15,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.server.ResponseStatusException;
 
-/** Ordinary authority decisions and receipt replay ordering, with no database or concurrency simulation. */
+/** Ordinary authority, receipt replay and audit binding contracts without a database. */
 final class RecordedFeeOperationAuthorityContractTest {
     private static UUID id(int n) { return new UUID(0, n); }
     private static final UUID SCHOOL = id(1), INVOICE = id(2), OPERATION = id(3), RECEIPT = id(4);
     private static final String ACTOR = "synthetic-fee-registrar";
-    private static final String READ = "fees.read", RECORD = "fees.payments.record";
+    private static final String READ = "fees.read", RECORD = "fees.payments.record", REVERSE = "fees.payments.reverse";
     private static final OffsetDateTime ISSUED = OffsetDateTime.parse("2026-11-23T09:00:00Z");
     private static final LocalDate RECEIVED = LocalDate.of(2026, 11, 25);
     private static final NewRecordedFeePayment RETRY = new NewRecordedFeePayment(OPERATION, "CASH", 45L, RECEIVED);
@@ -72,13 +74,97 @@ final class RecordedFeeOperationAuthorityContractTest {
         fixture.done();
     }
 
+    @Test void newOfflineReceiptAuditIdentifiesTheExactReceiptAndInvoice() {
+        var fixture = new Fixture();
+        fixture.invoiceLockCheck();
+        fixture.authority(true, true);
+        fixture.operationLock();
+        fixture.authority(true, true);
+        fixture.expect("from fee_recorded_payment where school_id=:school and operation_id=:operation",
+                Map.of("school", SCHOOL, "operation", OPERATION), FeeOperation.class, "optional", Optional.empty());
+        fixture.expect("sum(amount_minor),0) from fee_invoice_line", Map.of("school", SCHOOL, "invoice", INVOICE),
+                Long.class, "single", 100L);
+        fixture.expect("sum(p.amount_minor),0) from fee_recorded_payment p", Map.of("school", SCHOOL, "invoice", INVOICE),
+                Long.class, "single", 0L);
+        var captured = new java.util.concurrent.atomic.AtomicReference<RecordedFeePayment>();
+        fixture.write("insert into fee_recorded_payment(school_id,invoice_id,id,operation_id,receipt_reference,method,received_on,amount_minor)",
+                bindings -> {
+                    var payment = (UUID) bindings.get("id");
+                    var reference = "RCPT-" + payment.toString().replace("-", "").toUpperCase(java.util.Locale.ROOT);
+                    assertEquals(Map.of("school", SCHOOL, "invoice", INVOICE, "id", payment, "operation", OPERATION,
+                            "reference", reference, "method", "CASH", "day", RECEIVED, "amount", 45L), bindings);
+                    captured.set(new RecordedFeePayment(payment, reference, "CASH", RECEIVED, 45L, ISSUED, false, null));
+                });
+        fixture.audit("fees.payment.offline-recorded", () -> captured.get().id());
+        fixture.readReceipt(captured::get);
+
+        var response = fixture.record();
+        assertNotNull(captured.get());
+        assertEquals(new RecordedPaymentResult(captured.get(), true), response);
+        fixture.done();
+    }
+
+    @Test void originalAndExactRetriedReversalUseOneAuditEventForTheSameReceipt() {
+        var fixture = new Fixture();
+        fixture.operation = REVERSE;
+        var original = new RecordedFeePayment(RECEIPT, "RCPT-SYNTHETIC", "CASH", RECEIVED, 45,
+                ISSUED.plusDays(2), false, null);
+        var reversed = new RecordedFeePayment(RECEIPT, original.receiptReference(), original.method(), RECEIVED, 45,
+                original.createdAt(), true, ISSUED.plusDays(3));
+        fixture.invoiceLockCheck();
+        fixture.authority(true, true);
+        fixture.readReceipt(() -> original);
+        fixture.write("insert into fee_recorded_payment_reversal(school_id,invoice_id,payment_id,reason)",
+                bindings -> assertEquals(Map.of("school", SCHOOL, "invoice", INVOICE,
+                        "payment", RECEIPT, "reason", "Duplicate entry"), bindings));
+        fixture.audit("fees.payment.offline-reversed", () -> RECEIPT);
+        fixture.readReceipt(() -> reversed);
+        assertEquals(reversed, fixture.reverse("  Duplicate entry  "));
+        fixture.done();
+
+        fixture.invoiceLockCheck();
+        fixture.authority(true, true);
+        fixture.readReceipt(() -> reversed);
+        fixture.expect("from fee_recorded_payment_reversal where school_id=:school and invoice_id=:invoice and payment_id=:payment",
+                Map.of("school", SCHOOL, "invoice", INVOICE, "payment", RECEIPT), String.class, "single", "Duplicate entry");
+        assertEquals(reversed, fixture.reverse("Duplicate entry"));
+        fixture.done();
+    }
+
     private static final class Fixture {
-        record Step(String sql, Map<String, Object> bindings, Class<?> projection, String resultMethod, Object result) {}
+        record Step(String sql, Consumer<Map<String, Object>> verifyBindings, Class<?> projection,
+                    String resultMethod, Supplier<?> result) {}
         final ArrayDeque<Step> steps = new ArrayDeque<>();
+        String operation = RECORD;
         final JdbcClient db = this::statement;
         final FeeRecordedPaymentService service = new FeeRecordedPaymentService(db, new SchoolService(db), null);
 
         RecordedPaymentResult record() { return service.record(ACTOR, SCHOOL, INVOICE, RETRY); }
+
+        RecordedFeePayment reverse(String explanation) {
+            return service.reverse(ACTOR, SCHOOL, INVOICE, RECEIPT, new ReverseRecordedFeePayment(explanation));
+        }
+
+        void audit(String action, Supplier<UUID> payment) {
+            write("insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id) "
+                    + "values(:audit,:school,:actor,:action,:payment,:invoice)", bindings -> {
+                var audit = (UUID) bindings.get("audit");
+                assertNotNull(audit);
+                assertFalse(audit.equals(payment.get()));
+                assertEquals(Map.of("audit", audit, "school", SCHOOL, "actor", ACTOR, "action", action,
+                        "payment", payment.get(), "invoice", INVOICE), bindings);
+            });
+        }
+
+        void readReceipt(Supplier<RecordedFeePayment> value) {
+            steps.add(new Step("p.school_id=:school and p.invoice_id=:invoice and p.id=:payment",
+                    bindings -> assertEquals(Map.of("school", SCHOOL, "invoice", INVOICE, "payment", value.get().id()), bindings),
+                    RecordedFeePayment.class, "optional", () -> Optional.of(value.get())));
+        }
+
+        void write(String sql, Consumer<Map<String, Object>> verifyBindings) {
+            steps.add(new Step(sql, verifyBindings, null, "update", () -> 1));
+        }
 
         void invoiceLockCheck() {
             authority(true, true);
@@ -96,7 +182,7 @@ final class RecordedFeeOperationAuthorityContractTest {
             expect("select set_config('eduverse.school_id', :school, true)",
                     Map.of("school", SCHOOL.toString()), String.class, "single", SCHOOL.toString());
             permission(READ, canRead);
-            if (canRead) permission(RECORD, canRecord);
+            if (canRead) permission(operation, canRecord);
         }
 
         void permission(String permission, boolean allowed) {
@@ -106,7 +192,7 @@ final class RecordedFeeOperationAuthorityContractTest {
         }
 
         void expect(String sql, Map<String, Object> bindings, Class<?> projection, String method, Object result) {
-            steps.add(new Step(sql, bindings, projection, method, result));
+            steps.add(new Step(sql, actual -> assertEquals(bindings, actual), projection, method, () -> result));
         }
 
         JdbcClient.StatementSpec statement(String source) {
@@ -124,16 +210,22 @@ final class RecordedFeeOperationAuthorityContractTest {
                             yield self;
                         }
                         case "query" -> {
-                            assertEquals(step.bindings(), bindings);
+                            assertFalse(step.resultMethod().equals("update"));
+                            step.verifyBindings().accept(bindings);
                             assertEquals(step.projection(), args[0]);
                             var resultType = JdbcClient.MappedQuerySpec.class;
                             yield Proxy.newProxyInstance(resultType.getClassLoader(), new Class<?>[]{resultType},
                                     (result, handle, unused) -> {
                                         assertEquals(step.resultMethod(), handle.getName());
-                                        return step.result();
+                                        return step.result().get();
                                     });
                         }
-                        default -> throw new AssertionError("The authority contract permits no ledger or audit writes");
+                        case "update" -> {
+                            assertEquals("update", step.resultMethod());
+                            step.verifyBindings().accept(bindings);
+                            yield step.result().get();
+                        }
+                        default -> throw new AssertionError("Unsupported database interaction");
                     }));
         }
 
