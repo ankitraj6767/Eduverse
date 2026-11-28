@@ -9,7 +9,7 @@ const subscribe = () => () => {};
 const client = () => true;
 const server = () => false;
 const CompletionContext = createContext<{
-  completed: Map<string, string>; notice?: Notice; available: boolean; canWrite: boolean;
+  completed: Map<string, string>; notice?: Notice; available: boolean; canWrite: boolean; readOnly: boolean;
   pendingLesson?: string; mark: (lessonId: string) => void;
 } | null>(null);
 
@@ -46,7 +46,7 @@ export function CourseCompletion({ initial, editable, schoolId, courseId, childr
     });
   };
 
-  return <CompletionContext.Provider value={{ completed, notice, available: Boolean(initial), canWrite: editable && !locked,
+  return <CompletionContext.Provider value={{ completed, notice, available: Boolean(initial), canWrite: editable && !locked, readOnly: !editable,
     pendingLesson: pending ? pendingLesson : undefined, mark }}>
     {initial ? <p aria-live="polite">{completed.size} of {initial.lessonCount} lessons completed.</p>
       : <p role="status">Lesson completion is unavailable right now. Reload the course to try again.</p>}
@@ -65,7 +65,7 @@ export function LessonCompletion({ id, title }: { id: string; title: string }) {
       ? <button className="button secondary" type="button" onClick={() => context.mark(id)}
         aria-label={'Mark ' + title + ' complete'} disabled={!hydrated || Boolean(context.pendingLesson)}>
         {context.pendingLesson === id ? 'Saving…' : 'Mark complete'}</button>
-      : null}
+      : context.readOnly ? <p>Not marked complete.</p> : null}
     {notice && <p role={notice.type === 'saved' ? 'status' : 'alert'} className={notice.type === 'saved' ? 'success' : 'alert'}>
       {notice.text}
     </p>}

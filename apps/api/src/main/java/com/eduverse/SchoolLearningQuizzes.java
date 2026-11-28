@@ -13,6 +13,7 @@ import jakarta.validation.constraints.*;
 import java.io.IOException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.text.Normalizer;
 import java.util.List;
 import java.util.Locale;
 import java.util.TreeMap;
@@ -212,8 +213,10 @@ class LearningQuizService {
         recheckStaff(actor,school,year,cls);
         requireDraft(present,input.expectedRevision());
         var choices=input.choices().stream().map(LearningQuizService::plain).toList();
+        // Canonically equal spellings cannot represent two different answer choices.
         if(input.correctIndex()<0||input.correctIndex()>=choices.size()||
-            choices.stream().map(it->it.toLowerCase(Locale.ROOT)).distinct().count()!=choices.size()) throw badRequest();
+            choices.stream().map(it->Normalizer.normalize(it,Normalizer.Form.NFC).toLowerCase(Locale.ROOT))
+                .distinct().count()!=choices.size()) throw badRequest();
         int position=exact(db.sql("select coalesce(max(position),0)+1"+QUESTIONS),school,course,quiz).query(Integer.class).single();
         if(position>50) throw conflict();
         UUID id=UUID.randomUUID();
