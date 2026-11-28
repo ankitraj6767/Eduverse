@@ -160,7 +160,8 @@ record StudentHonourInput(Map<String,JsonNode> fields) {
                    (token!=JsonToken.VALUE_STRING&&token!=JsonToken.VALUE_NUMBER_INT))return invalid(context);
                 values.put(field,parser.readValueAsTree());
             }
-            if(parser.currentToken()!=JsonToken.END_OBJECT)return invalid(context);
+            // Both recognition commands consume one standalone JSON object.
+            if(parser.currentToken()!=JsonToken.END_OBJECT||parser.nextToken()!=null)return invalid(context);
             return new StudentHonourInput(Map.copyOf(values));
         }
         private static StudentHonourInput invalid(DeserializationContext context)throws IOException {

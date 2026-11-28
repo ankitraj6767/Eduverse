@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import {existsSync,readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {compileFunction} from 'node:vm';
+import {createElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+
+const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
+const id=(n:number)=>'a8f43c41-8efe-48b0-ac88-'+String(n).padStart(12,'0');
+const school={id:id(1),slug:'synthetic-school',displayName:'Synthetic school'};
+const caseId=id(2),docId=id(3),token='synthetic-staff',origin='http://127.0.0.1:8080';
+const app='/workspace/'+school.id+'/admissions/'+caseId+'/test-documents',slot=app+'/'+docId;
+const member='/api/v1/me/schools',exact='/api/v1/schools/'+school.id+'/admission-cases/'+caseId;
+const gate=exact+'/document-content-capability',list=exact+'/documents',availability=list+'/'+docId+'/content/availability';
+const noDownload='This slot has a clean scan verdict, but no test file is currently available to download.';
+const requiresClean='Only content with a current clean verdict can be downloaded.';
+const denied=new Error('Synthetic no access');
+const cleanUnavailable={state:'CLEAN',canUpload:false,canDownload:false};
+
+function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityStatus=200}:{
+  status?:typeof cleanUnavailable;role?:boolean;gateStatus?:number;availabilityStatus?:number;
+}={}){
+  const calls:{path:string;query:Record<string,string>}[]=[];
+  const cache=new Map<string,Record<string,unknown>>();
+  const fetchFixture:typeof fetch=async(url,options)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,origin);
+    assert.equal(options?.method,'GET');
+    assert.equal(options?.cache,'no-store');
+    assert.equal(options?.body,undefined);
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
+    const path=url.pathname;
+    calls.push({path,query:Object.fromEntries(url.searchParams)});
+    if(path===member)return Response.json([{...school,permissions:['admissions.read',...(role?['admissions.documents.manage']:[])]}]);
+    if(path===gate)return gateStatus===200?Response.json({enabled:true}):new Response(null,{status:gateStatus});
+    if(path===list)return Response.json([{id:docId,label:'Synthetic empty slot',state:status.state}]);
+    assert.equal(path,availability,'No binary transfer is performed on a slot GET');
+    return availabilityStatus===200?Response.json(status):new Response(null,{status:availabilityStatus});
+  };
+  function load(file:string):Record<string,unknown>{
+    const cached=cache.get(file);
+    if(cached)return cached;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,
+        ignoreDeprecations:'6.0'}});
+    assert.deepEqual(diagnostics,[]);
+    const module={exports:{}};
+    cache.set(file,module.exports);
+    const importPath=(name:string):unknown=>{
+      if(name==='server-only')return {};
+      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw denied;}};
+      if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
+      if(name.endsWith('.module.css'))return {};
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
+      if(path===resolve(web,'app/workspace/[schoolId]/admissions/[caseId]/test-documents/[docId]/upload-form')){
+        return {SyntheticUploadForm:()=>createElement('p',null,'Existing upload form')};
+      }
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      importPath,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
+    return module.exports;
+  }
+  const entry=load(resolve(web,'app/workspace/[schoolId]/admissions/[caseId]/test-documents/[docId]/page.tsx')) as {
+    default:(request:{params:Promise<{schoolId:string;caseId:string;docId:string}>;
+      searchParams:Promise<{after?:string|string[]}>})=>Promise<ReactNode>;
+  };
+  return {calls,paths:()=>calls.map(({path})=>path),async render(after?:string|string[]){
+    return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id,caseId,docId}),
+      searchParams:Promise.resolve({after})}));
+  }};
+}
+
+test('clean verdict without downloadable content is stated explicitly without creating a download or transfer',async()=>{
+  const after=id(9),f=fixture();
+  const html=await f.render(after);
+  assert.match(html,/Clean verdict/);
+  assert.ok(html.includes(noDownload));
+  assert.ok(!html.includes(requiresClean));
+  assert.doesNotMatch(html,/Download exact clean test file|Existing upload form|\/content"/);
+  assert.ok(html.includes('href="'+slot+'?after='+after+'">Refresh slot status</a>'));
+  assert.deepEqual(f.calls,[{path:member,query:{}},{path:gate,query:{}},{path:availability,query:{}},{path:list,query:{limit:'17',after}}]);
+});
+
+test('exact clean download still depends on the availability flag and still points only to its private route',async()=>{
+  const f=fixture({status:{...cleanUnavailable,canDownload:true}});
+  const html=await f.render();
+  assert.ok(!html.includes(noDownload));
+  assert.ok(html.includes('href="'+slot+'/content">Download exact clean test file</a>'));
+  assert.deepEqual(f.paths(),[member,gate,availability,list]);
+});
+
+test('pending, scanning and quarantined states preserve status and never get the clean-only availability message',async()=>{
+  for(const [state,heading,canUpload] of [['PENDING','Pending upload',true],['SCANNING','Awaiting scan verdict',false],
+    ['QUARANTINED','Quarantined',false]] as const){
+    const html=await fixture({status:{state,canUpload,canDownload:false}}).render();
+    assert.match(html,new RegExp('>'+heading+'</h2>'));
+    assert.ok(!html.includes(noDownload) && html.includes(requiresClean));
+    assert.equal(html.includes('Existing upload form'),canUpload);
+    assert.doesNotMatch(html,/Download exact clean test file/);
+  }
+});
+
+test('forbidden capability, no document grant, malformed cursor and denied exact availability stay closed',async()=>{
+  const deniedCap=fixture({gateStatus:404});
+  await assert.rejects(deniedCap.render(),denied);
+  assert.deepEqual(deniedCap.paths(),[member,gate]);
+  const noGrant=fixture({role:false});
+  await assert.rejects(noGrant.render(),denied);
+  assert.deepEqual(noGrant.paths(),[member]);
+  const wrongCursor=fixture();
+  await assert.rejects(wrongCursor.render([id(9)]),denied);
+  assert.deepEqual(wrongCursor.calls,[]);
+  const exactDenied=fixture({availabilityStatus:403});
+  await assert.rejects(exactDenied.render(),denied);
+  assert.deepEqual(exactDenied.paths(),[member,gate,availability,list]);
+});

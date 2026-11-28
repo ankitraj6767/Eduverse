@@ -36,7 +36,9 @@ export default async function SyntheticSlotPage({ params, searchParams }: {
       {availability.canUpload && <SyntheticUploadForm url={slotUrl + '/content'} docId={id.data} />}
       {availability.canDownload ?
         <p><a className="button primary" href={slotUrl + '/content'}>Download exact clean test file</a></p> :
-        <p className="hint">Only content with a current clean verdict can be downloaded. No previews or public links are provided.</p>}
+        <p className="hint">{availability.state === 'CLEAN'
+          ? 'This slot has a clean scan verdict, but no test file is currently available to download.'
+          : 'Only content with a current clean verdict can be downloaded.'} No previews or public links are provided.</p>}
       <p><a href={slotUrl + suffix}>Refresh slot status</a></p>
     </section>
   </main>;
