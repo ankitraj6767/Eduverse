@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { compileFunction } from 'node:vm';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+import * as pdfContract from '../lib/report-card-pdf-contracts.ts';
 import { isPrivatePdfNavigation, looksLikeReportPdf, MAX_REPORT_PDF_BYTES, parseReportPdfRequest } from '../lib/report-card-pdf-contracts.ts';
 const id = '266ec2d9-d684-49d8-8c9b-ab8410aff408';
 const origin = 'https://school.example.test';
@@ -22,4 +29,148 @@ test('only exact opaque release links and bounded complete PDF bytes are accepte
   assert.equal(looksLikeReportPdf(payload.slice(0, -7)), false);
   assert.equal(looksLikeReportPdf(new TextEncoder().encode('<!doctype html>%%EOF')), false);
   assert.equal(looksLikeReportPdf(new Uint8Array(MAX_REPORT_PDF_BYTES + 1)), false);
+});
+
+const external = createRequire(import.meta.url);
+const released = '/workspace/' + id + '/my-report-cards/pdf?mode=student&report=' + id;
+const pdfPath = released + '&version=1';
+const newerPath = released + '&version=2';
+const pdfBlob = () => new Blob([payload], {type:'application/pdf'});
+const pdfReply = (blob:()=>Promise<Blob>) => ({status:200,headers:new Headers({'Content-Type':'application/pdf'}),blob});
+function delayed<T>(){
+  let complete:((value:T)=>void)|undefined;
+  const result=new Promise<T>((resolve)=>{complete=resolve;});
+  return {result,finish(value:T){assert.ok(complete);complete(value);}};
+}
+
+function browser(reply:()=>Promise<ReturnType<typeof pdfReply>>, brokenClick=false) {
+  const element=external('react/jsx-runtime');
+  const requests:Array<{path:string;signal:AbortSignal|null|undefined;options?:RequestInit}>=[];
+  const changes:Array<{state:string;url:string;message?:string}>=[];
+  const fired:string[][]=[],opened:Blob[]=[],revoked:string[]=[],removed:string[]=[],timers:Array<()=>void>=[];
+  const refs:Array<{current:unknown}>=[];
+  let nextRef=0;
+  let cleanup:(()=>void)|undefined;
+  let effectUrl:unknown;
+  let state:typeof changes[number]|undefined;
+  let handler:(()=>Promise<void>)|undefined;
+  const file=new URL('../app/workspace/[schoolId]/my-report-cards/pdf-button.tsx',import.meta.url);
+  const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{
+    fileName:file.pathname,reportDiagnostics:true,compilerOptions:{
+      module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true,
+    },
+  });
+  assert.deepEqual(diagnostics,[]);
+  const exports={} as typeof import('../app/workspace/[schoolId]/my-report-cards/pdf-button.tsx');
+  compileFunction(outputText,['require','exports','fetch','window','document'])((name:string)=>{
+    if(name==='react')return {
+      useSyncExternalStore:()=>true,
+      useState:(initial:typeof changes[number])=>[state??=initial,(next:typeof changes[number])=>{state=next;changes.push(next);}],
+      useRef:(initial:unknown)=>{const i=nextRef++; return refs[i]??=( {current:initial} );},
+      useLayoutEffect:(apply:()=>()=>void,deps:unknown[])=>{if(effectUrl!==deps[0]){cleanup?.();effectUrl=deps[0];cleanup=apply();}},
+      useEffect: (apply:()=>()=>void)=> {cleanup=apply();}, // Allows the original source to reproduce the stale completion in this fixture.
+    };
+    if(name==='react/jsx-runtime')return {...element,jsx:(type:string,props:{onClick?:()=>Promise<void>},key:unknown)=>{
+      if(type==='button')handler=props.onClick;
+      return element.jsx(type,props,key);
+    }};
+    if(name.endsWith('report-card-pdf-contracts'))return pdfContract;
+    return external(name);
+  },exports,async(target:URL,options?:RequestInit)=>{
+    requests.push({path:target.pathname+target.search,signal:options?.signal,options});return reply();
+  },{
+    location:{origin},
+    URL:{createObjectURL:(blob:Blob)=>{opened.push(blob);return 'blob:fixture-'+opened.length;},
+      revokeObjectURL:(url:string)=>revoked.push(url)},
+    setTimeout:(run:()=>void,delay:number)=>{assert.equal(delay,10_000);timers.push(run);},
+  },{
+    createElement:(tag:string)=>{assert.equal(tag,'a');return {
+      href:'',download:'',hidden:false,
+      click(){if(brokenClick)throw new Error('Synthetic click refusal');fired.push([this.href,this.download]);},
+      remove(){removed.push(this.href);},
+    };},
+    body:{appendChild:()=>{}},
+  });
+  return {requests,changes,fired,opened,revoked,removed,timers,
+    render(url:string){nextRef=0;return renderToStaticMarkup(createElement(exports.ReportPdfButton,{url}));},
+    currentHandler(){assert.ok(handler);return handler;},
+    unmount(){cleanup?.();cleanup=undefined;},
+  };
+}
+
+test('a late header or body from a detached report cannot start a download',async()=>{
+  const headers=delayed<ReturnType<typeof pdfReply>>();
+  let reads=0;
+  const headerBrowser=browser(()=>headers.result);
+  headerBrowser.render(pdfPath);
+  const proceed=headerBrowser.currentHandler();
+  const first=proceed();
+  headerBrowser.unmount();
+  headers.finish(pdfReply(async()=>{reads++;return pdfBlob();}));
+  await first;
+  await proceed();
+  assert.equal(headerBrowser.requests.length,1);
+  assert.equal(headerBrowser.requests[0].signal?.aborted,true);
+  assert.equal(reads,0);
+  assert.deepEqual(headerBrowser.opened,[]);
+  assert.deepEqual(headerBrowser.changes.map(x=>x.state),['pending']);
+
+  const body=delayed<Blob>(),bodyRead=delayed<true>();
+  const bodyBrowser=browser(async()=>pdfReply(()=>{bodyRead.finish(true);return body.result;}));
+  bodyBrowser.render(pdfPath);
+  const pending=bodyBrowser.currentHandler()();
+  await bodyRead.result;
+  bodyBrowser.unmount();
+  body.finish(pdfBlob());
+  await pending;
+  assert.equal(bodyBrowser.requests[0].signal?.aborted,true);
+  assert.deepEqual(bodyBrowser.fired,[]);
+  assert.deepEqual(bodyBrowser.opened,[]);
+  assert.deepEqual(bodyBrowser.changes.map(x=>x.state),['pending']);
+});
+
+test('a different released version does not inherit a stale download or block its own action',async()=>{
+  const oldBody=delayed<Blob>(),decoded=delayed<true>();
+  let fetches=0;
+  const client=browser(async()=>pdfReply(()=>++fetches===1?(decoded.finish(true),oldBody.result):Promise.resolve(pdfBlob())));
+  client.render(pdfPath);
+  const oldStart=client.currentHandler();
+  const old=oldStart();
+  await decoded.result;
+  const next=client.render(newerPath);
+  assert.doesNotMatch(next,/Preparing PDF|download started/);
+  await oldStart();
+  await client.currentHandler()();
+  oldBody.finish(pdfBlob());
+  await old;
+  assert.equal(client.requests.length,2);
+  assert.equal(client.requests[0].signal?.aborted,true);
+  assert.equal(client.requests[1].path,newerPath);
+  assert.equal(client.requests[1].options?.credentials,'same-origin');
+  assert.equal(client.requests[1].options?.cache,'no-store');
+  assert.equal(client.requests[1].options?.redirect,'error');
+  assert.deepEqual(client.fired,[['blob:fixture-1',pdfContract.REPORT_PDF_NAME]]);
+  assert.deepEqual(client.changes.filter(x=>x.state==='started').map(x=>x.url),[newerPath]);
+  assert.deepEqual(client.removed,['blob:fixture-1']);
+  assert.equal(client.timers.length,1);
+  client.timers[0]();
+  assert.deepEqual(client.revoked,['blob:fixture-1']);
+});
+
+test('invalid blob length or a failed browser click never claims a download',async()=>{
+  for(const blob of [new Blob(),new Blob([new Uint8Array(MAX_REPORT_PDF_BYTES+1)])]){
+    const f=browser(async()=>pdfReply(async()=>blob));
+    f.render(pdfPath);
+    await f.currentHandler()();
+    assert.deepEqual(f.opened,[]);
+    assert.deepEqual(f.changes.map(x=>x.state),['pending','error']);
+  }
+  const failure=browser(async()=>pdfReply(async()=>pdfBlob()),true);
+  failure.render(pdfPath);
+  await failure.currentHandler()();
+  assert.deepEqual(failure.fired,[]);
+  assert.deepEqual(failure.removed,['blob:fixture-1']);
+  assert.deepEqual(failure.revoked,['blob:fixture-1']);
+  assert.deepEqual(failure.timers,[]);
+  assert.deepEqual(failure.changes.map(x=>x.state),['pending','error']);
 });

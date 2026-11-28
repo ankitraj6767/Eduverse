@@ -7,7 +7,7 @@ import { appOrigin, sessionToken } from '../../../../../lib/auth';
 import { applicationSchema, formRoute } from '../../../../../lib/applicant-contracts';
 import { submitApplication } from '../../../../../lib/applicant-api';
 
-export type ApplicationState = {kind: 'idle' | 'error' | 'success'; message?: string};
+export type ApplicationState = {kind: 'idle' | 'error' | 'success' | 'unconfirmed'; message?: string};
 
 export async function applyForSchool(rawSchool: string, rawForm: string, _previous: ApplicationState, fields: FormData): Promise<ApplicationState> {
   if ((await headers()).get('origin') !== appOrigin()) return {kind: 'error', message: 'Request not allowed.'};
@@ -23,7 +23,7 @@ export async function applyForSchool(rawSchool: string, rawForm: string, _previo
   try {
     await submitApplication(token,route.data.slug,route.data.formKey,data.data);
     revalidatePath('/schools/'+route.data.slug+'/apply/'+route.data.formKey);
-    return {kind: 'success', message: 'Application received. Keep your reference number.'};
+    return {kind: 'success', message: 'Application received. Check application status for your reference number.'};
   } catch (cause) {
     if (cause instanceof ApiError) {
       if (cause.status===403) return {kind:'error',message:'Use a verified account email before applying.'};
@@ -31,6 +31,6 @@ export async function applyForSchool(rawSchool: string, rawForm: string, _previo
       if (cause.status===400) return {kind:'error',message:'Check that you answered all required questions using the options provided.'};
       if (cause.status===404) return {kind:'error',message:'This school is no longer accepting applications on this form.'};
     }
-    return {kind:'error',message:'Could not confirm submission. Return to this page to check for a receipt before retrying.'};
+    return {kind:'unconfirmed',message:'We could not confirm submission. Check application status for a receipt before trying again.'};
   }
 }

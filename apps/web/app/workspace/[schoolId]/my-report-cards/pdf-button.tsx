@@ -1,25 +1,39 @@
 'use client';
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { MAX_REPORT_PDF_BYTES, REPORT_PDF_NAME } from '../../../../lib/report-card-pdf-contracts';
 
 const subscribe = () => () => {};
 const client = () => true;
 const server = () => false;
 const fallback = 'The report PDF is unavailable right now. You can print the report instead.';
-const downloadName = 'Eduverse-Report-Card.pdf';
-type DownloadState = { state: 'idle' | 'pending' | 'error' | 'started'; message?: string };
+type DownloadState = { url: string; state: 'idle' | 'pending' | 'error' | 'started'; message?: string };
 
 export function ReportPdfButton({ url }: { url: string }) {
   const ready = useSyncExternalStore(subscribe, client, server);
-  const [result, setResult] = useState<DownloadState>({ state: 'idle' });
+  const [download, setDownload] = useState<DownloadState>({ url, state: 'idle' });
+  const result: DownloadState = download.url === url ? download : { url, state: 'idle' };
   const active = useRef<AbortController | null>(null);
-  useEffect(() => () => active.current?.abort(), []);
+  const visibleUrl = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    visibleUrl.current = url;
+    return () => {
+      visibleUrl.current = null;
+      const controller = active.current;
+      active.current = null;
+      controller?.abort();
+    };
+  }, [url]);
 
   async function start() {
-    if (active.current) return;
+    if (active.current || visibleUrl.current !== url) return;
     const controller = new AbortController();
     active.current = controller;
-    setResult({ state: 'pending' });
+    const current = () => visibleUrl.current === url && active.current === controller && !controller.signal.aborted;
+    const update = (state: DownloadState['state'], message?: string) => {
+      if (current()) setDownload({ url, state, message });
+    };
+    update('pending');
     try {
       const target = new URL(url, window.location.origin);
       if (target.origin !== window.location.origin) throw new Error('Invalid private report URL');
@@ -27,26 +41,32 @@ export function ReportPdfButton({ url }: { url: string }) {
         credentials: 'same-origin', mode: 'same-origin', cache: 'no-store', redirect: 'error',
         signal: controller.signal, headers: { Accept: 'application/pdf' },
       });
-      if (response.status === 401) return setResult({ state: 'error', message: 'Sign in again before downloading the report.' });
+      if (!current()) return;
+      if (response.status === 401) return update('error', 'Sign in again before downloading the report.');
       if (response.status === 403 || response.status === 404)
-        return setResult({ state: 'error', message: 'That released report is no longer available. Reopen the report list to check access.' });
+        return update('error', 'That released report is no longer available. Reopen the report list to check access.');
       if (response.status !== 200 || response.headers.get('content-type') !== 'application/pdf')
-        return setResult({ state: 'error', message: fallback });
+        return update('error', fallback);
       const blob = await response.blob();
+      // Keep a late response tied to the private report that initiated it.
+      if (!current()) return;
+      if (blob.size < 16 || blob.size > MAX_REPORT_PDF_BYTES) return update('error', fallback);
       const href = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = href;
-      link.download = downloadName;
-      link.hidden = true;
-      document.body.appendChild(link);
-      try { link.click(); }
-      finally {
-        link.remove();
+      try {
+        const link = document.createElement('a');
+        link.href = href;
+        link.download = REPORT_PDF_NAME;
+        link.hidden = true;
+        document.body.appendChild(link);
+        try { link.click(); } finally { link.remove(); }
         window.setTimeout(() => window.URL.revokeObjectURL(href), 10_000);
+      } catch (error) {
+        window.URL.revokeObjectURL(href);
+        throw error;
       }
-      setResult({ state: 'started', message: 'PDF download started.' });
+      update('started', 'PDF download started.');
     } catch {
-      if (!controller.signal.aborted) setResult({ state: 'error', message: fallback });
+      update('error', fallback);
     } finally {
       if (active.current === controller) active.current = null;
     }

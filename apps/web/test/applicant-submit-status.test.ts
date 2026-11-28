@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict';
+import { readFileSync, existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { compileFunction } from 'node:vm';
+import { type ReactElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+import type { ApplicationState } from '../app/schools/[slug]/apply/[formKey]/actions.ts';
+
+const web=fileURLToPath(new URL('../',import.meta.url)), external=createRequire(import.meta.url);
+const source='app/schools/[slug]/apply/[formKey]/';
+const slug='cedar-school', formKey='grade-five', token='synthetic-applicant';
+const origin='https://eduverse.invalid';
+const formPage='/schools/'+slug+'/apply/'+formKey;
+const upstream='/api/v1/public/schools/'+slug+'/admission-forms/'+formKey+'/applications';
+const exactReceipt={reference:'APP-'+'A'.repeat(32),outcome:'OPEN',submittedAt:'2026-01-01T00:00:00Z'};
+const input=()=>{
+  const form=new FormData();
+  form.set('reviewed','yes');
+  form.set('applicantName','Synthetic applicant');
+  form.set('q:attendance','Choice A');
+  return form;
+};
+type Reducer=(previous:ApplicationState,fields:FormData)=>ApplicationState|Promise<ApplicationState>;
+type Options={ready?:boolean; pending?:boolean; state?:ApplicationState};
+function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean}={}){
+  const writes:unknown[][]=[], invalidations:string[]=[];
+  let options:Options={}, reducer:Reducer|undefined, clientCalls=0;
+  const modules=new Map<string,Record<string,unknown>>();
+  const fetchFixture:typeof fetch=async(url,init)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,'http://127.0.0.1:8080');
+    assert.equal(url.pathname,upstream);
+    assert.equal(init?.method,'POST');
+    assert.equal(init?.cache,'no-store');
+    assert.equal(init?.redirect,'error');
+    assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+token);
+    writes.push([url.pathname,init?.body]);
+    if(reply instanceof Error)throw reply;
+    return typeof reply==='number'?new Response('Private upstream detail',{status:reply}):Response.json(reply);
+  };
+  function load(file:string):Record<string,unknown>{
+    const memo=modules.get(file);
+    if(memo)return memo;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{
+      fileName:file,reportDiagnostics:true,compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,
+        target:ts.ScriptTarget.ES2022,esModuleInterop:true,ignoreDeprecations:'6.0'},
+    });
+    assert.deepEqual(diagnostics,[]);
+    const module={exports:{}};
+    modules.set(file,module.exports);
+    const from=(name:string):unknown=>{
+      if(name==='server-only')return {};
+      if(name==='next/cache')return {revalidatePath:(path:string)=>invalidations.push(path)};
+      if(name==='next/headers')return {headers:async()=>new Headers({origin:requestOrigin})};
+      if(name==='react')return {
+        useSyncExternalStore:()=>options.ready??true,
+        useActionState:(callback:Reducer)=>{
+          reducer=callback;
+          return [options.state??{kind:'idle'},()=>{},options.pending??false];
+        },
+      };
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(loseBrowserReply&&path===resolve(web,source,'actions'))return {
+        applyForSchool:async()=>{clientCalls++;throw new Error('Synthetic browser reply lost');},
+      };
+      if(path===resolve(web,'lib/auth'))return {appOrigin:()=>origin,sessionToken:async()=>signed?token:null};
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      from,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:'http://127.0.0.1:8080'}});
+    return module.exports;
+  }
+  const {applyForSchool}=load(resolve(web,source+'actions.ts')) as typeof import('../app/schools/[slug]/apply/[formKey]/actions.ts');
+  const {ApplicantForm}=load(resolve(web,source+'form.tsx')) as typeof import('../app/schools/[slug]/apply/[formKey]/form');
+  return {
+    writes,invalidations,clientCalls:()=>clientCalls,
+    apply:(fields=input(),rawSchool=slug,rawForm=formKey)=>applyForSchool(rawSchool,rawForm,{kind:'idle'},fields),
+    form(renderOpts:Options){
+      options=renderOpts;
+      reducer=undefined;
+      const form=ApplicantForm({slug,formKey,questions:[{key:'attendance',label:'Attendance',required:true,options:['Choice A','Choice B']}]}) as ReactElement<{onSubmit?:(event:{preventDefault:()=>void})=>void}>;
+      assert.ok(reducer);
+      const queued:Reducer=reducer;
+      let blocked=false;
+      form.props.onSubmit?.({preventDefault:()=>{blocked=true;}});
+      return {html:renderToStaticMarkup(form),blocked,submitQueued:queued};
+    },
+  };
+}
+const submitDisabled=/<button(?=[^>]*type="submit")(?=[^>]*disabled="")[^>]*>/;
+const reloadMarkup=new RegExp('href="'+formPage+'">\\s*Check application status\\s*</a>');
+test('uncertain acknowledgement keeps the actual intake form locked with a fixed status read',async()=>{
+  for(const reply of [503,new DOMException('Private timeout','TimeoutError'),{...exactReceipt,reference:'malformed'}]){
+    const f=fixture(reply);
+    const result=await f.apply();
+    assert.equal(result.kind,'unconfirmed');
+    assert.match(result.message??'',/Check application status for a receipt before trying again/);
+    const rendered=f.form({state:result});
+    assert.ok(rendered.blocked);
+    assert.match(rendered.html,submitDisabled);
+    assert.match(rendered.html,/<fieldset[^>]*disabled=""/);
+    assert.match(rendered.html,/role="alert"/);
+    assert.match(rendered.html,reloadMarkup);
+    assert.doesNotMatch(rendered.html,/Private upstream detail|Private timeout|malformed|APP-[A-Z0-9]+/);
+    assert.deepEqual(await rendered.submitQueued(result,input()),result);
+    assert.deepEqual(f.writes,[[upstream,JSON.stringify({applicantName:'Synthetic applicant',answers:{attendance:'Choice A'}})]]);
+    assert.deepEqual(f.invalidations,[]);
+  }
+});
+test('confirmed receipt offers the same fresh status route without returning its reference to the client',async()=>{
+  const f=fixture();
+  const state=await f.apply();
+  assert.equal(state.kind,'success');
+  assert.match(state.message??'',/reference number/);
+  assert.deepEqual(Object.keys(state).sort(),['kind','message']);
+  const rendered=f.form({state});
+  assert.ok(rendered.blocked);
+  assert.match(rendered.html,submitDisabled);
+  assert.match(rendered.html,/role="status"/);
+  assert.match(rendered.html,reloadMarkup);
+  assert.doesNotMatch(rendered.html,new RegExp(exactReceipt.reference));
+  assert.equal(await rendered.submitQueued(state,input()),state);
+  assert.equal(f.writes.length,1);
+  assert.deepEqual(f.invalidations,[formPage]);
+});
+test('known rejections still allow correction, while unsent origin/route/consent/session failures make no writes',async()=>{
+  const expected=new Map([
+    [400,/required questions/],[401,/Sign in again/],[403,/verified account email/],[404,/no longer accepting/],
+  ]);
+  for(const [status,message] of expected){
+    const f=fixture(status);
+    const state=await f.apply();
+    assert.equal(state.kind,'error');
+    assert.match(state.message??'',message);
+    const rendered=f.form({state});
+    assert.equal(rendered.blocked,false);
+    assert.doesNotMatch(rendered.html,submitDisabled);
+    assert.doesNotMatch(rendered.html,reloadMarkup);
+  }
+  const noConsent=input(); noConsent.delete('reviewed');
+  for(const [f,fields,s] of [[fixture(),noConsent,slug],[fixture({},{signed:false}),input(),slug],
+    [fixture({},{requestOrigin:'https://different.invalid'}),input(),slug],[fixture(),input(),'bad/path']] as const){
+    const state=await f.apply(fields,s);
+    assert.equal(state.kind,'error');
+    assert.deepEqual(f.writes,[]);
+  }
+  for(const options of [{ready:false},{pending:true}]){
+    const rendered=fixture().form(options);
+    assert.ok(rendered.blocked);
+    assert.match(rendered.html,submitDisabled);
+    assert.doesNotMatch(rendered.html,reloadMarkup);
+  }
+});
+
+test('a rejected browser request cannot trigger a queued applicant retry',async()=>{
+  const f=fixture(exactReceipt,{loseBrowserReply:true});
+  const form=f.form({});
+  const reply=await form.submitQueued({kind:'idle'},input());
+  assert.equal(reply.kind,'unconfirmed');
+  assert.equal(f.clientCalls(),1);
+  assert.equal(await form.submitQueued(reply,input()),reply);
+  assert.equal(f.clientCalls(),1);
+  const locked=f.form({state:reply});
+  assert.ok(locked.blocked);
+  assert.match(locked.html,reloadMarkup);
+  assert.deepEqual(f.writes,[]);
+  assert.deepEqual(f.invalidations,[]);
+});
