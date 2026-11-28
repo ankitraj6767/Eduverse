@@ -22,7 +22,35 @@ current verification.
 
 ## Local logical-restore rehearsal
 
-On an approved disposable development machine with a full PostgreSQL 17 toolchain, run `bash scripts/test-recovery.sh`. Preview is the default. Use `--preflight-only` for a no-start synthetic SQL inventory SHA-256. A reviewer records that digest from the exact frozen source before using `--apply-reviewed-synthetic SHA256`; the formerly unpinned flag is rejected. A mismatch stops before startup. This is a point-in-time SQL fingerprint, not a signature, binary verification, or protection against concurrent checkout edits. Keep the reviewed checkout read-only throughout the rehearsal. The default preview checks the complete expected synthetic tuple before exporting the private CSV, in a single read-only snapshot; an incorrect tuple fails even if there is only one row. Changes to the preview or other inventoried SQL invalidate previous approvals. Recompute and review the frozen inventory with `--preflight-only` before any deliberate apply. The deliberate apply path restores one exact Cedar historical report revision into a completely new disposable current database and verifies that newer Willow attendance and Cedar link/quarantine restrictions survive. The script refuses existing database connection/runtime state, starts only a private Unix socket, and does not take externally supplied backups. Shell and mocked boundary checks passed; the current cloud image lacked PostgreSQL clients, so a native dump/restore run is still pending. This local logical script does not prove production recovery targets of 15 minutes (RPO) and four hours (RTO), identity recovery, or document decryption.
+On an approved disposable development machine with a full PostgreSQL 17
+toolchain, run `bash scripts/test-recovery.sh`. Preview is the default.
+
+1. Run `bash scripts/test-recovery.sh --preflight-only` to record the exact
+   synthetic SQL inventory SHA-256 without starting PostgreSQL.
+2. Run the default preview in an isolated disposable cluster. It checks the
+   complete expected synthetic tuple in a read-only snapshot before exporting
+   the private CSV. Review that preview separately before any deliberate apply.
+3. On a separate disposable rehearsal, supply the reviewed digest using
+   `--apply-reviewed-synthetic SHA256`. The previously unpinned flag is
+   rejected. Keep the checkout read-only and review a fresh preview whenever
+   an inventoried file changes.
+
+The runner verifies the inventory and freezes private copies of the SQL
+before PostgreSQL starts. A changed digest stops the run. Migration and fixture
+execution use only those copies, not files reopened from the checkout. The
+digest is not a signature and does not authenticate database binaries.
+
+The deliberate apply path restores one exact Cedar historical report revision
+to a new disposable current database and verifies that newer Willow
+attendance and Cedar link and quarantine restrictions survive. The script
+rejects existing connection or database runtime state, uses only a private
+Unix socket, and does not accept externally supplied backups.
+
+Shell checks, 22 mock controls and a PostgreSQL 17.12 seven-tool read-only
+preflight passed. No PostgreSQL process was started by those checks. A genuine
+dump, restore, preview and reviewed apply remain open on an eligible isolated
+runner. This local rehearsal does not establish production recovery targets of
+15 minutes (RPO) or four hours (RTO), identity recovery, or document decryption.
 
 ## Native debug packaging rehearsal
 
@@ -99,8 +127,8 @@ docker run --rm --pull=never --network none --read-only --platform linux/amd64 \
 Match the output with the independently reviewed SQL inventory before repeating
 the same command without `--preflight-only` for the preview. An explicit reviewed
 digest is still required for any repair. This container command has not run
-on the current cloud runner; it lacks Docker and the full PostgreSQL client
-toolchain.
+on the current cloud runner. A read-only check with the pinned native tools
+is not a substitute for running this isolated container rehearsal.
 
 
 ## Private certificate release and local fonts
