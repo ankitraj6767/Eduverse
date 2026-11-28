@@ -73,10 +73,10 @@ class FixtureApiError extends Error {
   readonly status:number;
   constructor(status:number) {super('Synthetic API refusal');this.status=status;}
 }
-function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; permissions?:string[]; renderState?:Reply; lostClient?:boolean}={}){
+function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; latest?:Reviewed|Error; permissions?:string[]; renderState?:Reply; lostClient?:boolean}={}){
   const requests:unknown[][]=[], revalidations:string[]=[], clientUpdates:unknown[]=[];
   let dispatch: ((state:Reply,form:FormData)=>Promise<Reply>)|undefined;
-  let clientCalls=0;
+  let clientCalls=0, reads=0;
   let hookIndex=0;
   const hookState:unknown[]=[];
   const api = {
@@ -88,7 +88,11 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
     response:async (path:string, active:string, input?:reviewContracts.ReportReviewInput, method?:string) => {
       assert.equal(path,apiPath); assert.equal(active,token);
       requests.push([method??'GET', input??null]);
-      if(!method){if(opts.readError) throw opts.readError; return Response.json(previous);}
+      if(!method){
+        const value = ++reads===1 ? opts.readError??previous : opts.latest??previous;
+        if(value instanceof Error) throw value;
+        return Response.json(value);
+      }
       assert.equal(method,'PUT');
       if(output instanceof Error) throw output;
       return Response.json(output);
@@ -246,4 +250,40 @@ test('an unchanged released version preserves withdrawal confirmation across a p
   assert.equal(element(tree,'input',(p)=>p.name==='confirm').props.checked,true);
   assert.equal(element(tree,'button').props.disabled,false);
   assert.deepEqual(fixture.requests,[]);
+});
+
+test('a definite 409 is not an uncertain write when the diagnostic review reread is unavailable',async()=>{
+  for(const diagnosticFailure of [new Error('Synthetic diagnostic failure'),new FixtureApiError(503),new FixtureApiError(403)]){
+    const f=wire(approved,new FixtureApiError(409),{latest:diagnosticFailure});
+    const result=await f.actions.saveReportReview(reportScope,confirm('RELEASE',2));
+    assert.equal(result.kind,'conflict');
+    assert.match(result.message??'',/No change was made/);
+    assert.doesNotMatch(result.message??'',/Synthetic diagnostic|School records used by this draft/);
+    assert.deepEqual(f.requests,[['GET',null],['PUT',{action:'RELEASE',version:2,expectedReviewRevision:4}],['GET',null]]);
+    assert.deepEqual(f.revalidations,[]);
+    const ui=wire(approved,afterRelease,{renderState:result});
+    assert.match(ui.html(),/Reload review status/);
+    assert.equal(await ui.dispatch(result,confirm('RELEASE',2)),result);
+    assert.deepEqual(ui.requests,[]);
+  }
+  const lost=wire(approved,new Error('Synthetic lost PUT response'));
+  assert.deepEqual(await lost.actions.saveReportReview(reportScope,confirm('RELEASE',2)),unconfirmed);
+  assert.equal(lost.requests.length,2);
+});
+test('only the same intact review supports source-outdated advice; known withdrawal conflict needs no diagnostic read',async()=>{
+  for(const latest of [
+    {...approved,current:{...approved.current,id:id(30)}},
+    {...approved,current:{...approved.current,templateId:id(31)}},
+    {...approved,review:{...approved.review,releasedVersion:null}},
+    {...approved,review:{...approved.review,approvedVersion:null}},
+  ]){
+    const f=wire(approved,new FixtureApiError(409),{latest});
+    assert.equal((await f.actions.saveReportReview(reportScope,confirm('RELEASE',2))).kind,'conflict');
+    assert.equal(f.requests.length,3);
+  }
+  const withdrawn=wire(approved,new FixtureApiError(409),{latest:new FixtureApiError(503)});
+  const result=await withdrawn.actions.saveReportReview(reportScope,confirm('WITHDRAW',1));
+  assert.equal(result.kind,'conflict');
+  assert.match(result.message??'',/No change was made/);
+  assert.deepEqual(withdrawn.requests,[['GET',null],['PUT',{action:'WITHDRAW',version:1,expectedReviewRevision:4}]]);
 });

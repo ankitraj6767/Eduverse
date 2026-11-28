@@ -66,7 +66,7 @@ final class ReportCardPdfDownloadBoundaryContractTest {
                 return rendered;
             }
         };
-        var route = new ReportCardPdfDownloads(reports(events, new Read(GUARDIAN, SCHOOL, YEAR, TERM, CHILD), REPORT, REPORT), renderer);
+        var route = new ReportCardPdfDownloads(reports(events, new Read(GUARDIAN, SCHOOL, YEAR, TERM, CHILD), REPORT, syntheticReport(1)), renderer);
 
         var result = route.child(principal(GUARDIAN), SCHOOL, YEAR, TERM, CHILD, 1);
         assertEquals(List.of("resolved exact report", "rendered exact report", "resolved exact report"), events);
@@ -99,6 +99,27 @@ final class ReportCardPdfDownloadBoundaryContractTest {
         assertEquals(List.of("resolved exact report", "rendered exact report", "resolved exact report"), events);
     }
 
+    @Test void equalRevisionNumberWithDifferentAuthorizedProjectionDoesNotApproveHeldRendering() {
+        var events = new ArrayList<String>();
+        var renderer = new ReportCardPdf("") {
+            @Override byte[] render(FamilyReportCard card) {
+                assertSame(REPORT, card);
+                events.add("rendered exact report");
+                return "synthetic-render-result".getBytes(StandardCharsets.UTF_8);
+            }
+        };
+        // Prescribed immutable comparison values only; there is no relinking, service or concurrency.
+        var scope = new Read(LEARNER, SCHOOL, YEAR, TERM, null);
+        var route = new ReportCardPdfDownloads(reports(events, scope, REPORT,
+            syntheticReport(1, "Another synthetic template label")), renderer);
+
+        var refusal = assertThrows(ResponseStatusException.class,
+                () -> route.own(principal(LEARNER), SCHOOL, YEAR, TERM, 1));
+        assertEquals(HttpStatus.NOT_FOUND, refusal.getStatusCode());
+        assertFalse(refusal.getHeaders().containsKey(HttpHeaders.CONTENT_DISPOSITION));
+        assertEquals(List.of("resolved exact report", "rendered exact report", "resolved exact report"), events);
+    }
+
     private record Read(String actor, UUID school, UUID year, UUID term, UUID child) {}
 
     private static ReportCardReleaseService reports(List<String> events, Read expected, FamilyReportCard... answers) {
@@ -117,8 +138,12 @@ final class ReportCardPdfDownloadBoundaryContractTest {
     }
 
     private static FamilyReportCard syntheticReport(long version) {
+        return syntheticReport(version, PRIVATE_LABEL);
+    }
+
+    private static FamilyReportCard syntheticReport(long version, String template) {
         return new FamilyReportCard(version, "Synthetic learner label", "Retained class", "A", "Historical term",
-                PRIVATE_LABEL, List.of(new ReportTemplateSection("TEACHER_REMARKS", "Teacher comments")),
+                template, List.of(new ReportTemplateSection("TEACHER_REMARKS", "Teacher comments")),
                 List.of(), List.of(), "Synthetic remarks.", null);
     }
 }

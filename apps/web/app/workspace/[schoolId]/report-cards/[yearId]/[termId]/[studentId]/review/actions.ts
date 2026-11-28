@@ -36,9 +36,14 @@ export async function saveReportReview(rawScope: unknown, form: FormData): Promi
       await changeReportReview(token, scope.data, input.data, previous);
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 409)) throw error;
-      const latest = await reviewedReport(token, scope.data);
-      if (input.data.action === 'WITHDRAW' || latest.review.reviewRevision !== previous.review.reviewRevision ||
-          latest.current.version !== previous.current.version) return conflict;
+      const rejected: ReviewSaveState = { kind: 'conflict', message: 'No change was made. Reload the current report review before trying again.' };
+      if (input.data.action === 'WITHDRAW') return rejected;
+      // The 409 already refused the write; this read can only refine the advice.
+      const latest = await reviewedReport(token, scope.data).catch(() => null);
+      if (!latest || latest.current.id !== previous.current.id || latest.current.templateId !== previous.current.templateId ||
+          latest.current.version !== previous.current.version || latest.review.reviewRevision !== previous.review.reviewRevision ||
+          latest.review.approvedVersion !== previous.review.approvedVersion ||
+          latest.review.releasedVersion !== previous.review.releasedVersion) return rejected;
       return { kind: 'outdated', message: 'School records used by this draft changed or are unavailable. Save a fresh private draft before approving or releasing. No change was made.' };
     }
     revalidatePath(reportCardReviewUrl(scope.data));

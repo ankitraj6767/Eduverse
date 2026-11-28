@@ -56,7 +56,8 @@ class ReportCardPdfDownloads {
         var card=reports.released(actor,school,year,term,child);
         if(card.version()!=requested) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         byte[] data=pdf.render(card);
-        if(reports.released(actor,school,year,term,child).version()!=requested)
+        // Versions are local to a report card. Revalidate the complete projection used to render.
+        if(!card.equals(reports.released(actor,school,year,term,child)))
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_PDF).cacheControl(CacheControl.noStore())
             .header("Content-Disposition",ContentDisposition.attachment().filename("Eduverse-Report-Card.pdf").build().toString())

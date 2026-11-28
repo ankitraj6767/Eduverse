@@ -94,11 +94,12 @@ class _ReleasedReportCardsView extends StatelessWidget {
           count: data.cards.length + 4,
           item: (_, index) {
             if (index == 0) {
+              final name = data.verifiedChildName;
               return _Heading(
                 'Released report cards',
-                child == null
+                name == null
                     ? '${school.displayName} · Your reports'
-                    : '${school.displayName} · ${child!.displayName}',
+                    : '${school.displayName} · $name',
               );
             }
             if (index == 1) {

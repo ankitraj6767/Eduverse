@@ -22,9 +22,14 @@ begin
   if exists(select 1 from pg_roles where rolname=current_user and (rolsuper or rolbypassrls)) or current_user<>'edu_app'
     then raise exception 'expected restricted runtime role'; end if;
   if exists(select 1 from class_attendance where school_id=willow) then raise exception 'Cedar sees Willow'; end if;
-  if (exists(select 1 from school_report_card_revision where school_id=cedar and card_id=card and version=1
-         and snapshot='{"syntheticOnly":true,"revision":1}'::jsonb)) is distinct from history_expected
-    then raise exception 'historical report repair differs from expectation'; end if;
+  if (exists(select 1 from school_report_card_revision where school_id=cedar and card_id=card and version=1))
+       is distinct from history_expected
+    then raise exception 'historical report revision presence differs from expectation'; end if;
+  if history_expected and not exists(select 1 from school_report_card_revision
+       where school_id=cedar and card_id=card and version=1
+         and template_id='ab750000-0000-4000-8000-000000000001'
+         and snapshot='{"syntheticOnly":true,"revision":1}'::jsonb and created_at='2025-05-31T12:00:00Z'::timestamptz)
+    then raise exception 'historical report revision does not match the reviewed tuple'; end if;
   if not exists(select 1 from school_report_card_review q
        join school_report_card_revision r on r.school_id=q.school_id and r.card_id=q.card_id and r.version=q.released_version
        where q.school_id=cedar and q.card_id=card and q.review_revision=4 and q.approved_version=2 and q.released_version=2

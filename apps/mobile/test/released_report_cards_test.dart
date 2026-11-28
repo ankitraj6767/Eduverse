@@ -419,6 +419,100 @@ void main() {
     },
   );
 
+  test(
+    'linked report page uses the freshly authorized name but details stay historical',
+    () async {
+      var renamed = false;
+      var revoked = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          childrenPath when revoked => (200, [child(2)]),
+          childrenPath when renamed => (
+            200,
+            [
+              {...child(1), 'displayName': 'Corrected linked learner'},
+              child(2),
+            ],
+          ),
+          _ => standard(r),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final linked = (await directory.reportCardChildren(
+        school,
+      )).children.first;
+      expect(linked.displayName, 'Linked child 1');
+      renamed = true;
+      final page = await directory.releasedReportCards(school, child: linked);
+      expect(page.verifiedChildName, 'Corrected linked learner');
+      final detail = await directory.releasedReportCard(
+        school,
+        page.cards.single,
+        child: linked,
+      );
+      expect(detail!.studentName, 'Synthetic learner');
+      expect(
+        (await directory.releasedReportCards(school)).verifiedChildName,
+        isNull,
+      );
+      final reportRequests = adapter.requests
+          .where((r) => r.path == _familyCards || r.path == _familyDetail)
+          .length;
+      revoked = true;
+      await expectLater(
+        directory.releasedReportCards(school, child: linked),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(
+        adapter.requests.where(
+          (r) => r.path == _familyCards || r.path == _familyDetail,
+        ),
+        hasLength(reportRequests),
+      );
+    },
+  );
+
+  testWidgets(
+    'guardian report refresh replaces the stale child name and clears denied content',
+    (tester) async {
+      var renamed = false;
+      var revoked = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          childrenPath when revoked => (200, [child(2)]),
+          childrenPath when renamed => (
+            200,
+            [
+              {...child(1), 'displayName': 'Corrected linked learner'},
+              child(2),
+            ],
+          ),
+          _ => standard(r),
+        },
+      );
+      await mount(tester, adapter);
+      await tapInList(tester, 'Linked report cards');
+      await tapInList(tester, 'Linked child 1');
+      expect(find.text('Oak Grove · Linked child 1'), findsOneWidget);
+      renamed = true;
+      await tapInList(tester, 'Refresh report cards');
+      expect(find.text('Oak Grove · Corrected linked learner'), findsOneWidget);
+      expect(find.text('Oak Grove · Linked child 1'), findsNothing);
+      expect(find.text('Synthetic term 1'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path == _familyDetail), isEmpty);
+      revoked = true;
+      await tapInList(tester, 'Refresh report cards');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Oak Grove · Corrected linked learner'), findsNothing);
+      expect(find.text('Synthetic term 1'), findsNothing);
+      expect(
+        adapter.requests.where((r) => r.path == _familyCards),
+        hasLength(2),
+      );
+    },
+  );
+
   testWidgets(
     'linked path exposes names only in chooser and marks only in detail',
     (tester) async {

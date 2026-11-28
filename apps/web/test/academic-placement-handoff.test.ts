@@ -7,11 +7,13 @@ import {dirname,resolve} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {compileFunction} from 'node:vm';
-import {createElement,type ReactNode} from 'react';
+import {createElement,isValidElement,type ReactElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
+import type {AcademicState} from '../app/workspace/[schoolId]/academics/actions.ts';
 
 type Query=Record<string,string|string[]|undefined>;
+type PlacementReducer=(state:AcademicState,form:FormData)=>Promise<AcademicState>;
 type Change={kind:'placement';yearId:string;classId:string;placement?:string};
 const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
 const id=(n:number)=>'37c941f3-cc20-4cf1-8031-'+String(n).padStart(12,'0');
@@ -43,13 +45,15 @@ const origin='http://127.0.0.1:8080',originalToken='synthetic-registrar',secret=
 const denied=new Error('Synthetic unavailable');
 const full=['academics.read','academics.manage','students.read','attendance.read'];
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
-function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200}:{
+function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,commitOnPut=false}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
   classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number;writeStatus?:number;
-  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;
+  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;commitOnPut?:boolean;
 }={}){
   const calls:{path:string;query:Record<string,string>;method:string;body?:string}[]=[],revalidated:string[]=[],prepared:Change[]=[];
   const cache=new Map<string,Record<string,unknown>>();
+  const formModulePath=resolve(web,'app/workspace/[schoolId]/academics/form.tsx');
+  let placementView:AcademicState={kind:'idle'}, reducer:PlacementReducer|undefined, reloadCount=0;
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -59,6 +63,7 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
     calls.push({path,query:Object.fromEntries(url.searchParams),method:options!.method!,body:options?.body as string|undefined});
     if(options?.method==='PUT'){
       assert.equal(path,apply,'Only the exact enrolled student can be written in the synthetic reviewed test');
+      if(commitOnPut)existingPlacements.push(placed(classroom));
       return writeStatus===200?Response.json({studentId:student.id,yearId:year.id,classId:receiptClass}):new Response(null,{status:writeStatus});
     }
     assert.equal(options?.method,'GET');
@@ -103,6 +108,9 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       if(name==='next/link')return ({children,href,className,prefetch}:{children?:ReactNode;href:string;className?:string;prefetch?:boolean})=>
         createElement('a',{href,className,'data-prefetch':prefetch===false?'off':undefined},children);
       if(name.endsWith('.module.css'))return {};
+      if(name==='react'&&file===formModulePath)return {...external(name),useActionState:(callback:PlacementReducer)=>{
+        reducer=callback;return [placementView,()=>{},false];
+      }};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {key:()=>secret,sessionToken:async()=>token,appOrigin:()=>origin};
@@ -116,8 +124,8 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       };
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
-    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
-      from,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
+    compileFunction(outputText,['require','module','exports','fetch','process','window'],{filename:file})(
+      from,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}},{location:{reload:()=>{reloadCount++;}}});
     return module.exports;
   }
   const page=async(filepath:string,query:Query={})=>{
@@ -129,6 +137,18 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
   };
   return {calls,revalidated,prepared,paths:()=>calls.map(({path})=>path),student:()=>page('students/[studentId]'),academics:(query:Query)=>page('academics',query),
     attendance:(query:Query)=>page('attendance',query),admission:(query?:Query)=>page('admissions/[caseId]',query),
+    renderPlacementForm(change:Change,state:AcademicState={kind:'idle'}){
+      placementView=state;reducer=undefined;
+      const {AcademicForm}=load(formModulePath) as typeof import('../app/workspace/[schoolId]/academics/form');
+      const tree=AcademicForm({schoolId:school.id,change,children:createElement('select',{name:'studentId'})});
+      assert.ok(reducer);
+      const props=tree.props as {children:unknown[];onSubmit?:(event:{preventDefault:()=>void})=>void};
+      let prevented=false;
+      props.onSubmit?.({preventDefault:()=>{prevented=true;}});
+      const reload=props.children.find((node)=>isValidElement(node)&&node.type==='button'&&
+        (node as ReactElement<{children:string}>).props.children==='Check placement') as ReactElement<{onClick:()=>void}>|undefined;
+      return {html:renderToStaticMarkup(tree),action:reducer as PlacementReducer,prevented,reload:reload?.props.onClick,reloadCount:()=>reloadCount};
+    },
     async submit(change:Change,studentId=student.id){
       const {saveAcademic}=load(resolve(web,'app/workspace/[schoolId]/academics/actions.ts')) as {
         saveAcademic:(school:string,change:Change,form:FormData)=>Promise<{kind:string;message?:string}>;
@@ -228,7 +248,7 @@ test('the existing placement action reauthorizes the bound selection and sends o
   assert.deepEqual(f.calls.at(-1),{path:apply,query:{},method:'PUT',body:JSON.stringify({classId:classroom.id})});
   assert.deepEqual(f.revalidated,[academics]);
   const changed=fixture({receiptClass:id(81)});
-  assert.equal((await changed.submit(confirmation)).kind,'error');
+  assert.equal((await changed.submit(confirmation)).kind,'unconfirmed');
   assert.deepEqual(changed.revalidated,[]);
 });
 
@@ -295,7 +315,7 @@ test('an existing 409 race leaves the placement untouched and reload locates the
   assert.ok(confirmation?.placement);
   existingPlacements.push(placed(assignedElsewhere));
   const conflict=await f.submit(confirmation);
-  assert.equal(conflict.kind,'error');
+  assert.equal(conflict.kind,'conflict');
   assert.match(conflict.message??'',/already placed in a different class.*placement was not changed/);
   assert.deepEqual(f.revalidated,[]);
   const reload=await f.academics(scope);
@@ -484,4 +504,51 @@ test('the origin link is absent from other placement entries or after admission 
   assert.deepEqual(removed.paths(),[member,detail,years]);
   await assert.rejects(removed.admission(),denied);
   assert.ok(!removed.paths().includes(caseApi));
+});
+
+
+test('a lost acknowledgement after exact placement keeps the enrolled learner’s safe registrar continuation',async()=>{
+  const f=fixture({permissions:admissionGrants,writeStatus:503,commitOnPut:true});
+  const caseListAfter=id(88);
+  const link=extract(await f.admission({caseListAfter}),'Continue to class placement');
+  const selection={...link.query,year:year.id,class:classroom.id};
+  assert.match(await f.academics(selection),/data-kind="placement" data-exact="true"/);
+  const confirm=f.prepared.at(-1);
+  assert.ok(confirm?.placement);
+  const initial=f.renderPlacementForm(confirm);
+  const fields=new FormData();fields.set('studentId',student.id);
+  const uncertain=await initial.action({kind:'idle'},fields);
+  assert.equal(uncertain.kind,'unconfirmed');
+  assert.match(uncertain.message??'',/Check the existing placement/);
+  const locked=f.renderPlacementForm(confirm,uncertain);
+  assert.ok(locked.prevented);
+  assert.match(locked.html,/<fieldset[^>]+disabled=""/);
+  assert.match(locked.html,/<button[^>]+disabled=""[^>]+type="submit"/);
+  assert.match(locked.html,/Check placement/);
+  assert.equal(await initial.action(uncertain,fields),uncertain);
+  assert.equal(f.calls.filter(({method})=>method==='PUT').length,1);
+  assert.deepEqual(f.revalidated,[]);
+  assert.equal(locked.reloadCount(),0);
+  locked.reload?.();
+  assert.equal(locked.reloadCount(),1);
+  const readback=await f.academics(selection);
+  assert.match(readback,/Placement already recorded/);
+  assert.match(readback,/Grade 5 · Section A/);
+  assert.doesNotMatch(readback,/data-kind="placement"/);
+  assert.deepEqual(extract(readback,'Back to this admission case'),{path:directory+'/admissions/'+admission.id,query:{caseListAfter}});
+  assert.ok(!f.paths().includes(students));
+  assert.equal(f.calls.filter(({method})=>method==='PUT').length,1);
+});
+
+test('exact conflicts and success offer placement readback, but generic placement has no new lock',async()=>{
+  const f=fixture();
+  const status:AcademicState[]=[{kind:'conflict'},{kind:'success'},{kind:'error'}];
+  for(const state of status){
+    const actual=f.renderPlacementForm({...expectedChange,placement:'synthetic-exact-ticket'},state);
+    assert.equal(actual.prevented,state.kind!=='error');
+    assert.equal(Boolean(actual.reload),state.kind!=='error');
+    const generic=f.renderPlacementForm(expectedChange,state);
+    assert.equal(generic.prevented,false);
+    assert.equal(generic.reload,undefined);
+  }
 });

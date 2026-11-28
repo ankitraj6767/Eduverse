@@ -69,10 +69,17 @@ class ReportCardSelection {
 }
 
 class ReportCardsPage {
-  const ReportCardsPage._(this.cards, this.next, this.availabilityAccess);
+  const ReportCardsPage._(
+    this.cards,
+    this.next,
+    this.availabilityAccess,
+    this.verifiedChildName,
+  );
   final List<ReportCardSelection> cards;
   final ReportCardCursor? next;
   final ReportAvailabilityAccess availabilityAccess;
+  // Null only for self-service; the child label comes from this page's proof.
+  final String? verifiedChildName;
 }
 
 enum ReleasedReportSectionKind { exams, attendance, teacher, principal }
@@ -341,13 +348,9 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
     ReportCardChild? child,
     ReportCardCursor? after,
     CancelToken? cancel,
-  }) async {
-    final scope = _reportScope(school);
-    await _verifyReportAudience(school, scope, child, after, cancel);
-    return _loadReportCards(school, scope, child, after, cancel);
-  }
+  }) => _loadReportCards(school, _reportScope(school), child, after, cancel);
 
-  Future<void> _verifyReportAudience(
+  Future<String?> _verifyReportAudience(
     SchoolMembership school,
     _ReportScope scope,
     ReportCardChild? child,
@@ -359,6 +362,7 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
             (after._scope != scope || after._childId != child?._id))) {
       throw _forbidden;
     }
+    String? verifiedChildName;
     if (child == null) {
       final student = await myStudent(school, cancel: cancel);
       if (student._scope != _studentHomeworkScope(school)) throw _forbidden;
@@ -368,12 +372,18 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
         after: child._after,
         cancel: cancel,
       );
-      if (linked.familyAccess?._scope != _familyScope(school) ||
-          !linked.children.any((entry) => entry._studentId == child._id)) {
-        throw _forbidden;
-      }
+      verifiedChildName = verifiedLinkedReportChildName(
+        verifiedFamilyScope:
+            linked.familyAccess?._scope == _familyScope(school),
+        selectedChildId: child._id,
+        linkedChildren: linked.children.map(
+          (entry) => (id: entry._studentId, displayName: entry.displayName),
+        ),
+      );
+      if (verifiedChildName == null) throw _forbidden;
     }
     if (scope != _reportScope(school)) throw _forbidden;
+    return verifiedChildName;
   }
 
   Future<ReportCardsPage> _loadReportCards(
@@ -383,6 +393,16 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
     ReportCardCursor? after,
     CancelToken? cancel,
   ) async {
+    final verifiedChildName = await _verifyReportAudience(
+      school,
+      scope,
+      child,
+      after,
+      cancel,
+    );
+    if (scope != _reportScope(school) || _session.protectedReadsSuspended) {
+      throw _forbidden;
+    }
     final root = '/api/v1/schools/${school.id}/my-report-cards';
     final rows = await _get(
       child == null ? root : '$root/children/${child._id}',
@@ -419,6 +439,7 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
           ? ReportCardCursor._(scope, child?._id, rows.last._cursor)
           : null,
       ReportAvailabilityAccess._(scope, child),
+      verifiedChildName,
     );
   }
 
@@ -433,7 +454,6 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       throw _forbidden;
     }
     final after = selection._after;
-    await _verifyReportAudience(school, scope, child, after, cancel);
     final listed = await _loadReportCards(school, scope, child, after, cancel);
     final current = findReleasedReportSnapshot(
       listed.cards,

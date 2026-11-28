@@ -11,6 +11,7 @@ import 'applicant_status_wire.dart';
 import 'bounded_utf8_body.dart';
 import 'conference_wall_clock.dart';
 import 'fee_currency.dart';
+import 'guardian_report_audience.dart';
 import 'lesson_read_context.dart';
 import 'recorded_fee_reconciliation.dart';
 import 'released_report_selection.dart';

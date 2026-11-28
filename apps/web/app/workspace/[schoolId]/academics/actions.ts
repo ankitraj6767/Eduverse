@@ -7,7 +7,7 @@ import { appOrigin, key, sessionToken } from '../../../../lib/auth';
 import { canOpenAcademicPlacement, openAcademicPlacement } from '../../../../lib/academic-placement-entry';
 import { ACADEMICS_MANAGE, newAcademicClassSchema, newAcademicYearSchema, schoolIdSchema } from '../../../../lib/contracts';
 
-export type AcademicState = { kind: 'idle' | 'success' | 'error'; message?: string };
+export type AcademicState = { kind: 'idle' | 'success' | 'error' | 'conflict' | 'unconfirmed'; message?: string };
 type AcademicChange = { kind: 'year' } | { kind: 'class'; yearId: string } | { kind: 'placement'; yearId: string; classId: string; placement?: string };
 const fail = (message: string): AcademicState => ({ kind: 'error', message });
 
@@ -17,6 +17,7 @@ export async function saveAcademic(schoolId: string, change: AcademicChange, for
   if (!id.success) return fail('School not available.');
   const token = await sessionToken();
   if (!token) return fail('Sign in again before saving.');
+  const exactPlacement = change.kind === 'placement' && change.placement !== undefined;
   try {
     const school = (await memberships(token)).find((item) => item.id === id.data);
     if (!school?.permissions.includes(ACADEMICS_MANAGE)) return fail('You do not have permission to make this change.');
@@ -61,11 +62,16 @@ export async function saveAcademic(schoolId: string, change: AcademicChange, for
       if (error.status === 401) return fail('Sign in again before saving.');
       if (error.status === 403) return fail('You do not have permission to make this change.');
       if (error.status === 404) return fail('This student, class, or year is not available in this school.');
-      if (error.status === 409) return fail(change.kind === 'year' ? 'An academic year with that name already exists.' :
-        change.kind === 'class' ? 'That class and section already exist for this year.' :
-          'This student is already placed in a different class for this academic year. Their placement was not changed.');
+      if (error.status === 409) {
+        const message = change.kind === 'year' ? 'An academic year with that name already exists.' :
+          change.kind === 'class' ? 'That class and section already exist for this year.' :
+            'This student is already placed in a different class for this academic year. Their placement was not changed.';
+        return exactPlacement ? { kind: 'conflict', message } : fail(message);
+      }
       if (error.status === 400) return fail('Check your entries and try again.');
     }
-    return fail('We could not confirm the change. Reload the page and check before trying again.');
+    return exactPlacement
+      ? { kind: 'unconfirmed', message: 'We could not confirm the placement. Check the existing placement before trying again.' }
+      : fail('We could not confirm the change. Reload the page and check before trying again.');
   }
 }
