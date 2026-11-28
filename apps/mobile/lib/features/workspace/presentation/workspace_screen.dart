@@ -12,6 +12,7 @@ import '../data/workspace_providers.dart';
 part 'workspace_appearance_view.dart';
 part 'academic_browse.dart';
 part 'admissions_view.dart';
+part 'staff_admission_pipelines_view.dart';
 part 'assigned_classes_view.dart';
 part 'assigned_timetable_view.dart';
 part 'assigned_lesson_plan_view.dart';
@@ -89,6 +90,7 @@ enum _WorkspaceArea {
   assigned,
   children,
   admissions,
+  staffAdmissionPipelines,
   fees,
   studentHomework,
   personalExams,
@@ -568,6 +570,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 _WorkspaceArea.assigned => _assignedPage(school),
                 _WorkspaceArea.children => _familyPage(school),
                 _WorkspaceArea.admissions => _admissionsPage(school),
+                _WorkspaceArea.staffAdmissionPipelines =>
+                  _StaffAdmissionPipelinesView(
+                    key: ValueKey(('staff-admission-pipelines', school.id)),
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
                 _WorkspaceArea.fees => _feesPage(school),
                 _WorkspaceArea.studentHomework => _studentHomeworkPage(school),
                 _WorkspaceArea.personalExams => _personalExaminations(school),
@@ -728,6 +736,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.children),
                   admissions: () =>
                       setState(() => _area = _WorkspaceArea.admissions),
+                  staffAdmissionPipelines: () => setState(
+                    () => _area = _WorkspaceArea.staffAdmissionPipelines,
+                  ),
                   fees: () => setState(() => _area = _WorkspaceArea.fees),
                   studentHomework: () =>
                       setState(() => _area = _WorkspaceArea.studentHomework),

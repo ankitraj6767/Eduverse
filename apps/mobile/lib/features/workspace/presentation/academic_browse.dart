@@ -8,6 +8,7 @@ class _SchoolTools extends StatelessWidget {
     required this.assigned,
     required this.children,
     required this.admissions,
+    required this.staffAdmissionPipelines,
     required this.fees,
     required this.studentHomework,
     required this.examinations,
@@ -53,6 +54,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback assigned;
   final VoidCallback children;
   final VoidCallback admissions;
+  final VoidCallback staffAdmissionPipelines;
   final VoidCallback fees;
   final VoidCallback studentHomework;
   final VoidCallback examinations;
@@ -132,6 +134,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'View applicant cases and stage history.',
           allowed: true,
           open: admissions,
+        ),
+      if (school.canReadStaffAdmissionPipelines)
+        _tool(
+          icon: Icons.alt_route_outlined,
+          label: 'Admissions pipelines',
+          description: 'Browse configured stages and allowed transitions.',
+          allowed: true,
+          open: staffAdmissionPipelines,
         ),
       if (school.canReadFees)
         _tool(

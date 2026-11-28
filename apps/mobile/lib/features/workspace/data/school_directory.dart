@@ -14,6 +14,7 @@ part 'academic_rollover_preview.dart';
 part 'curriculum_objectives.dart';
 part 'subject_groups.dart';
 part 'admissions_cases.dart';
+part 'staff_admission_pipelines.dart';
 part 'applicant_status.dart';
 part 'applicant_submission.dart';
 part 'applicant_cancellation.dart';
@@ -168,6 +169,8 @@ class SchoolMembership {
       canReadOperationalChecklists &&
       permissions.contains('operational_checklists.complete');
   bool get canReadAdmissions => permissions.contains('admissions.read');
+  bool get canReadStaffAdmissionPipelines =>
+      canReadAdmissions || permissions.contains('admissions.configure');
   bool get canReadFees =>
       permissions.contains('fees.read') || permissions.contains('fees.manage');
   bool get canReadStudents => permissions.contains('students.read');
@@ -423,6 +426,7 @@ class SchoolDirectory {
   final Object _schoolCalendarAuthority = Object();
   final Object _familyAttendanceAuthority = Object();
   final Object _admissionsAuthority = Object();
+  final Object _staffAdmissionPipelineAuthority = Object();
   final Object _applicantStatusAuthority = Object();
   final _attemptedApplicantForms = <(SchoolSlug, PublicFormKey)>{};
   final Object _feeAuthority = Object();
