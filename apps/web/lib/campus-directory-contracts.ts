@@ -33,7 +33,19 @@ export const canEditCampus=(row:CampusRow)=>row.state==='ACTIVE';
 export const canRetireCampus=(row:CampusRow)=>canEditCampus(row)&&row.revision<REVISION_LIMIT;
 export const sameCampusSnapshot=(left:CampusRow,right:CampusRow)=>
   left.id===right.id&&left.code===right.code&&left.label===right.label&&left.state===right.state&&left.revision===right.revision;
-export const campusSearch=z.strictObject({after:campusId.optional()});
+const campusPageFilter=z.enum(['active','retired']);
+export const campusSearch=z.strictObject({after:campusId.optional(),state:campusPageFilter.optional()});
+export type CampusSearch=z.output<typeof campusSearch>;
+export function campusBrowsePath(school:string,context:CampusSearch={},record?:string){
+  const path=campusPath(school,record);
+  const {after,state}=campusSearch.parse(context);
+  const query=new URLSearchParams({...(after?{after}:{}),...(state?{state}:{})});
+  return query.size?path+'?'+query:path;
+}
+export function campusRowsForPage(rows:readonly CampusRow[],state?:CampusSearch['state']){
+  if(!state)return rows;
+  return rows.filter(row=>row.state===(state==='active'?'ACTIVE':'RETIRED'));
+}
 export function parseCampusPage(input:unknown,after?:string){
   const rows=z.array(campusRow).max(CAMPUS_PAGE_SIZE+1).parse(input);
   let cursor=after===undefined?undefined:campusId.parse(after);

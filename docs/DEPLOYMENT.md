@@ -33,13 +33,13 @@ actual platform/image digest and provenance separately from this receipt.
 The offline plan binds the source receipt, Dockerfile Git and SHA-256
 identities, declared base digests, and explicit target platform. A plan with
 an unpinned external Dockerfile frontend or stage exits nonzero and contains
-no proposed build commands. The current web recipe's floating external
-frontend requires an independently reviewed immutable pin before this gate can
-pass; base image pins do not fix that input. For a builder-bundled frontend,
-record the approved builder/frontend identity separately. Independently
-verify the selected platform manifests and dependency provenance on the
-approved builder. Record the plan outside the frozen context; a successful
-plan is not permission to build or evidence that any build occurred.
+no proposed build commands. The web recipe pins the stable Dockerfile
+frontend's immutable index separately from the Node base image. For the
+API's builder-bundled frontend, record the approved builder/frontend
+identity separately. Independently verify the selected frontend and base
+platform manifests and dependency provenance on the approved builder.
+Record the plan outside the frozen context; a successful plan is not
+permission to build or evidence that any build occurred.
 
 When building is authorized on an eligible builder, build the source-only,
 non-root API image using the reviewed plan's per-platform command from the

@@ -103,6 +103,9 @@ class FeePlanService {
     FeePlanView create(String actor,UUID school,NewFeePlan body) {
         scopes(actor,school);
         verifyCurrency(body.currency());
+        String label=labelForStorage(body.label());
+        var lines=body.lines().stream()
+            .map(line->new FeeLine(labelForStorage(line.label()),line.amountMinor(),line.dueOn())).toList();
         var year=db.sql("""
             select id,label,starts_on,ends_on from academic_year where school_id=:school and id=:year
             """).param("school",school).param("year",body.yearId()).query(AcademicYear.class).optional()
@@ -113,21 +116,21 @@ class FeePlanService {
                 """).param("school",school).param("year",body.yearId()).param("class",body.classId()).query(Boolean.class).single();
             if(!exists) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
-        if(body.lines().stream().anyMatch(line->line.dueOn().isBefore(year.startsOn()) || line.dueOn().isAfter(year.endsOn())))
+        if(lines.stream().anyMatch(line->line.dueOn().isBefore(year.startsOn()) || line.dueOn().isAfter(year.endsOn())))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         UUID id=UUID.randomUUID();
         db.sql("""
             insert into fee_plan(school_id,id,year_id,class_id,label,currency)
             values(:school,:id,:year,:class,:label,:currency)
             """).param("school",school).param("id",id).param("year",body.yearId()).param("class",body.classId())
-            .param("label",body.label().strip()).param("currency",body.currency()).update();
-        for(int i=0;i<body.lines().size();i++) {
-            var line=body.lines().get(i);
+            .param("label",label).param("currency",body.currency()).update();
+        for(int i=0;i<lines.size();i++) {
+            var line=lines.get(i);
             db.sql("""
                 insert into fee_plan_line(school_id,plan_id,position,label,amount_minor,due_on)
                 values(:school,:id,:position,:label,:amount,:due)
                 """).param("school",school).param("id",id).param("position",i+1)
-                .param("label",line.label().strip()).param("amount",line.amountMinor()).param("due",line.dueOn()).update();
+                .param("label",line.label()).param("amount",line.amountMinor()).param("due",line.dueOn()).update();
         }
         audit(actor,school,id,"fees.plan.created");
         return detail(school,id);
@@ -166,6 +169,16 @@ class FeePlanService {
         if(!schools.hasPermission(actor,school,"fees.read")&&!schools.hasPermission(actor,school,"fees.manage"))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         schools.scope(school);
+    }
+
+    private static String labelForStorage(String input) {
+        String label=input.strip();
+        // PostgreSQL cannot store NUL, and unpaired surrogates do not represent Unicode text.
+        // Validate every label before writing the draft or any installment.
+        if(label.isBlank() || label.codePoints().anyMatch(ch->ch==0 ||
+            (ch>=Character.MIN_SURROGATE && ch<=Character.MAX_SURROGATE)))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return label;
     }
 
     private void verifyCurrency(String code) {
