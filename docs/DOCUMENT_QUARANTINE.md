@@ -9,7 +9,16 @@ Do not accept real student documents until the complete upload, malware-scan, ac
 
 Passing database state tests is not a storage or malware-scanner integration test.
 
-The baseline API implements intents, immutable storage attestation, event deduplication, and quarantine metadata in PostgreSQL. Ingestion and scanner callbacks require separate allowlist entries and separate trusted roles. Pending verdicts can arrive before storage attestation; they count only for the exact bound version and digest. The local integration suite demonstrates this behavior with synthetic identifiers and no file bytes. No production storage signer or malware-scanner provider is enabled.
+The baseline API implements upload intents, immutable storage attestation, scan
+event deduplication and quarantine metadata in PostgreSQL. Ingestion and
+scanner callbacks use separate allowlists and trusted roles. A callback before
+storage attestation gets HTTP 409 and records no verdict. Attestation always
+moves the new object into SCANNING; it does not apply a previous verdict. The
+scanner must retry after the exact object is bound. An exact duplicate is safe
+after binding; an event ID reused with different contents conflicts. A
+non-clean verdict for the bound bytes takes precedence over a clean verdict.
+These state changes are tested with synthetic inputs. There is no production
+storage signer or malware-scanner provider enabled.
 
 ## Opt-in synthetic encrypted byte store
 
@@ -37,3 +46,31 @@ audit history. A saved local copy cannot be revoked remotely. Keep this feature
 off for real records until a real scanner, protected storage, managed key
 rotation, timeout/quota controls, and retention/erasure procedures have passed
 their own end-to-end tests.
+
+## Separate staff review gate (not connected)
+
+A clean malware scan says the file passed the scan. It does not say the
+document is suitable evidence for an admissions decision. The internal
+checklist policy is an isolated, unit-tested prerequisite. No admissions
+transition, storage route or permission uses it yet.
+
+Before enabling the policy for a school:
+
+1. Pin the case to a published, immutable checklist for its exact school and
+   pipeline version. Evaluate only the case's current selection for each
+   requirement. A free-text label must never select or satisfy a requirement.
+2. Persist the reviewer decision independently of scanning. Bind it to the
+   exact school, case, requirement, document, immutable object version and
+   SHA-256 digest. Replacing a file or requirement needs a fresh staff review.
+   Reject pending, quarantined, missing, rejected and revoked evidence.
+3. Check current reviewer authority for the review operation. During a
+   gated transition, check transition authority, the current selected object
+   and the recorded staff review in the same transaction as the transition.
+   Record the authorized actor and outcome without storing file contents in
+   the audit trail.
+4. Prove these operations in PostgreSQL with separate synthetic identities
+   for admissions staff and the scanner and separate schools. Cover a
+   ready checklist, an incomplete checklist, replacement, later quarantine,
+   reviewer reassignment and conflicting edits. Keep the gate off until
+   those checks pass and the existing flow for schools without a checklist
+   is verified unchanged.

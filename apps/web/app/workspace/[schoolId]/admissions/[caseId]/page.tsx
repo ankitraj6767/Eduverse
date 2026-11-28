@@ -4,6 +4,7 @@ import type { Metadata } from 'next';
 import { hasSyntheticDocuments } from '../../../../../lib/admission-document-content-api';
 import { CASE_PAGE, enrollment, history, loadCase, pipeline } from '../../../../../lib/admissions';
 import { outcomeLabels } from '../../../../../lib/admission-contracts';
+import { admissionNextSteps } from '../../../../../lib/admission-next-steps';
 import { schoolIdSchema } from '../../../../../lib/contracts';
 import { staffFormAnswers } from '../../../../../lib/managed-admission-forms';
 import { EduverseMark } from '../../../../mark';
@@ -31,9 +32,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
     staffFormAnswers(token, school.id, record.id),
     user.has('admissions.documents.manage') ? hasSyntheticDocuments(token, school.id, record.id).catch(() => false) : false,
   ]).catch(onAdmissionError);
-  const targets = new Set(workflow.transitions.filter((move) => move.fromStage === record.stageKey).map((move) => move.toStage));
-  const stages = workflow.stages.filter((stage) => targets.has(stage.key) && (stage.outcome === 'OPEN' || user.has('admissions.decide')))
-    .map((stage) => ({key: stage.key, label: stage.label, terminal: stage.outcome !== 'OPEN'}));
+  const {stages, moveStatus, enrollmentStatus} = admissionNextSteps(record, workflow, user, enrolled !== null);
   const labels = new Map(workflow.stages.map((stage) => [stage.key, stage.label]));
   const rows = events.slice(0, CASE_PAGE);
   const href = url + '/' + record.id;
@@ -52,10 +51,16 @@ export default async function AdmissionCasePage({params, searchParams}: {
           <p>Pipeline: <Link href={url + '/pipelines/' + workflow.id}>{workflow.label}</Link></p>
           {syntheticDocumentsEnabled && <p><Link href={href + '/test-documents'} prefetch={false}>Synthetic document testing</Link></p>}
           {enrolled && <p>Enrolled as <Link href={'/workspace/' + school.id + '/students/' + enrolled.studentId}>{enrolled.studentNumber}</Link>.</p>}
+          {moveStatus === 'no-moves' && record.outcome === 'OPEN' && <p className="hint">No next stage is configured for this case.</p>}
+          {moveStatus === 'read-only' && <p className="hint">You can review this case, but your role cannot move it to another stage.</p>}
+          {moveStatus === 'decision-restricted' && <p className="hint">Only staff with decision permission can select a final outcome.</p>}
+          {enrollmentStatus === 'available' && <p className="hint">This case is approved. Enroll the applicant to create their student record.</p>}
+          {enrollmentStatus === 'read-only' && <p className="hint">This case is approved and not yet enrolled. Your role cannot enroll the applicant.</p>}
+          {enrollmentStatus === 'not-visible' && <p className="hint">Your role cannot view enrollment status for this approved case.</p>}
         </section>
-        {user.has('admissions.transition') && stages.length > 0 &&
+        {stages.length > 0 &&
           <AdmissionUpdateForm key={'move-' + record.revision} school={school.id} caseId={record.id} revision={record.revision} operation="move" stages={stages} />}
-        {approved && !enrolled && user.has('admissions.enroll') && user.has('students.create') && user.has('students.read') &&
+        {enrollmentStatus === 'available' &&
           <AdmissionUpdateForm school={school.id} caseId={record.id} revision={record.revision} operation="enroll" />}
       </div>
       <section className="panel attendance-roster" aria-labelledby="case-answers">
