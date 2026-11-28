@@ -52,6 +52,8 @@ const snapshot = z.object({
   const kinds = new Set(content.sections.map(({ kind }) => kind));
   return (!content.exams.length || kinds.has('EXAM_RESULTS')) &&
     (!content.attendance.length || kinds.has('ATTENDANCE_SUMMARY')) &&
+    // A snapshot holds one released mark per exam, even if titles or scores match.
+    new Set(content.exams.map(({ examId }) => examId.toLowerCase())).size === content.exams.length &&
     new Set(content.attendance.map(({ status }) => status)).size === content.attendance.length &&
     (!content.teacherRemarks || kinds.has('TEACHER_REMARKS')) &&
     (!content.principalRemarks || kinds.has('PRINCIPAL_REMARKS'));

@@ -55,6 +55,10 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
           <dt>Submitted at</dt><dd><time dateTime={receipt.submittedAt}>{submittedAt.format(new Date(receipt.submittedAt))} UTC</time></dd>
         </dl>
         <p>Keep this reference. You can return here with the same account even after the form closes.</p>
+        {published.kind==='loaded'&&!form&&<p>New applications are not currently available through this form. You can still track the application you submitted.</p>}
+        {receipt.outcome==='OPEN'&&<p>While your application is under review, you do not need to submit another one.{' '}
+          <a className="text-link" href={applicantCancellationPath({slug,formKey})}>Refresh application status</a>
+        </p>}
         {cancellation?.canCancel&&<p><a className="text-link" href={applicantCancellationPath({slug,formKey},true)}>Review application cancellation</a></p>}
         {receipt.outcome==='ADMITTED'&&<p>Approval is not confirmation of enrollment. Contact the school for next steps.</p>}
       </section>:<section className="panel">

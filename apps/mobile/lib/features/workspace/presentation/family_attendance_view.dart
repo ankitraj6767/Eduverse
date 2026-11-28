@@ -174,11 +174,28 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
             );
           }
           if (index == 1) {
+            final counts = data.pageStatusCounts;
+            final locale = MaterialLocalizations.of(context);
+            final summary = counts.entries
+                .map(
+                  (entry) =>
+                      '${entry.key.label}: ${locale.formatDecimal(entry.value)}',
+                )
+                .join(' · ');
             return Semantics(
               liveRegion: true,
-              child: Text(
-                '${_labelDateRange(context, range.from, range.to)}\n'
-                'School-local dates · Recorded marks only · Newest first',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 8,
+                children: [
+                  Text(
+                    '${_labelDateRange(context, range.from, range.to)}\n'
+                    'School-local dates · Recorded marks only · Newest first',
+                  ),
+                  if (data.records.isNotEmpty)
+                    Text('Marks on this page only: $summary'),
+                  const Text('Unrecorded dates are not counted as absences.'),
+                ],
               ),
             );
           }

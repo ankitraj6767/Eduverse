@@ -100,6 +100,10 @@ class FamilyAttendancePage {
   final String? verifiedChildName;
   final List<FamilyAttendanceRecord> records;
   final FamilyAttendanceCursor? next;
+
+  /// Summary of these verified records only, not all dates in the range.
+  Map<AttendanceStatus, int> get pageStatusCounts =>
+      attendancePageStatusCounts(records.map((record) => record.status));
 }
 
 extension FamilyAttendanceDirectory on SchoolDirectory {

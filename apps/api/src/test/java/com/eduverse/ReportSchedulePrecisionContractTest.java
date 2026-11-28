@@ -2,12 +2,18 @@ package com.eduverse;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.lang.reflect.Proxy;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.TimeZone;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -51,12 +57,30 @@ final class ReportSchedulePrecisionContractTest {
         assertEquals(exact.plusNanos(1_000).toInstant(),storageInstant);
     }
 
+    @Test void rescheduleCannotUseTheLastStorableRevisionForAPendingState() {
+        var fixture=new ReviewFixture();
+        var instant=OffsetDateTime.now(ZoneOffset.UTC).plusDays(1).withNano(123_456_000);
+        var failure=assertThrows(ResponseStatusException.class,() -> fixture.schedule(instant,4L,9_007_199_254_740_990L));
+        assertEquals(HttpStatus.CONFLICT,failure.getStatusCode());
+        assertEquals(List.of("scope","card"),fixture.calls);
+    }
+
+    @Test void nextLowerRevisionCanStillBeScheduledWithRoomForOneTerminalUpdate() {
+        var instant=OffsetDateTime.now(ZoneOffset.UTC).plusDays(1).withNano(123_456_000);
+        var fixture=new ReviewFixture(instant);
+        assertEquals(new ReportSchedule(9_007_199_254_740_990L,4L,instant,"PENDING",null),
+            fixture.schedule(instant,4L,9_007_199_254_740_989L));
+        assertEquals(List.of("scope","card","review","schedule update","audit"),fixture.calls);
+    }
+
     private static final class ReviewFixture {
         final List<String> calls=new ArrayList<>();
         final ReportCardScheduleService service;
 
-        ReviewFixture() {
-            JdbcClient db = sql -> { throw new AssertionError("Neither denied schedule nor stale review may reach a write"); };
+        ReviewFixture() { this(null); }
+
+        ReviewFixture(OffsetDateTime validInstant) {
+            JdbcClient db = source -> statement(source,validInstant);
             var schools=new SchoolService(db);
             var drafts=new ReportCardDraftService(db,schools,null,null,null) {
                 @Override ReportCardScope scope(String actor,UUID school,UUID year,UUID term,UUID student,String permission) {
@@ -85,8 +109,52 @@ final class ReportSchedulePrecisionContractTest {
             service=new ReportCardScheduleService(db,schools,drafts,releases);
         }
 
-        ReportSchedule schedule(OffsetDateTime time) {
-            return service.schedule(ACTOR,SCHOOL,YEAR,TERM,STUDENT,new SaveReportSchedule(time,5L,6L,0L));
+        ReportSchedule schedule(OffsetDateTime time) { return schedule(time,5L,0L); }
+
+        ReportSchedule schedule(OffsetDateTime time, long version, long expectedSchedule) {
+            return service.schedule(ACTOR,SCHOOL,YEAR,TERM,STUDENT,new SaveReportSchedule(time,version,6L,expectedSchedule));
+        }
+
+        JdbcClient.StatementSpec statement(String source,OffsetDateTime time) {
+            if(time==null) throw new AssertionError("Neither denied schedule nor stale review may reach a write");
+            var sql=source.strip().replaceAll("\\s+"," ");
+            boolean update=sql.startsWith("update school_report_card_schedule");
+            if(update) {
+                assertTrue(sql.contains("state='PENDING',processed_at=null,schedule_revision=schedule_revision+1"));
+                assertTrue(sql.contains("where school_id=:school and card_id=:card and schedule_revision=:expected"));
+            } else assertTrue(sql.contains("values(:audit,:school,:actor,:action,:card,:student)"));
+            var values=new HashMap<String,Object>();
+            var type=JdbcClient.StatementSpec.class;
+            return type.cast(Proxy.newProxyInstance(type.getClassLoader(),new Class<?>[]{type},(self,method,args) ->
+                switch(method.getName()) {
+                    case "param" -> {
+                        assertEquals(2,args.length);
+                        assertFalse(values.containsKey(args[0]));
+                        values.put((String)args[0],args[1]);
+                        yield self;
+                    }
+                    case "query" -> {
+                        assertTrue(update);
+                        assertEquals(ReportSchedule.class,args[0]);
+                        assertEquals(Map.of("school",SCHOOL,"card",CARD,"version",4L,"review",6L,"at",time,
+                            "actor",ACTOR,"expected",9_007_199_254_740_989L),values);
+                        calls.add("schedule update");
+                        var projection=JdbcClient.MappedQuerySpec.class;
+                        yield Proxy.newProxyInstance(projection.getClassLoader(),new Class<?>[]{projection},(r,complete,unused) -> {
+                            assertEquals("optional",complete.getName());
+                            return Optional.of(new ReportSchedule(9_007_199_254_740_990L,4L,time,"PENDING",null));
+                        });
+                    }
+                    case "update" -> {
+                        assertFalse(update);
+                        assertInstanceOf(UUID.class,values.get("audit"));
+                        assertEquals(Map.of("audit",values.get("audit"),"school",SCHOOL,"actor",ACTOR,
+                            "action","reports.cards.release-scheduled","card",CARD,"student",STUDENT),values);
+                        calls.add("audit");
+                        yield 1;
+                    }
+                    default -> throw new AssertionError("Unexpected JDBC method");
+                }));
         }
     }
 }

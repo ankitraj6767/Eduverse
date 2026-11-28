@@ -1,15 +1,5 @@
 part of 'school_directory.dart';
 
-enum AttendanceStatus {
-  present('Present'),
-  absent('Absent'),
-  late('Late'),
-  excused('Excused');
-
-  const AttendanceStatus(this.label);
-  final String label;
-}
-
 class AttendanceEntry {
   const AttendanceEntry._(
     this.studentId,

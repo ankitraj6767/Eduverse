@@ -145,6 +145,33 @@ class ExportTest(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("bytes or mode", run.stderr)
 
+    def test_verify_refuses_writable_context_directories_and_external_alias(self):
+        self.assertEqual(self.run_export().returncode, 0)
+        for directory in (self.out, self.out / "apps/web"):
+            with self.subTest(directory=directory.name):
+                original = directory.stat().st_mode & 0o777
+                directory.chmod(original | 0o020)
+                result = self.run_export(verify=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("directory must not be group- or world-writable", result.stderr)
+                directory.chmod(original)
+        source = self.out / "apps/web/package.json"
+        alias = self.out.parent / "outside-context-alias"
+        alias.hardlink_to(source)
+        result = self.run_export(verify=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("must not be hardlinked", result.stderr)
+
+    def test_new_export_keeps_private_directories_with_permissive_umask(self):
+        original = os.umask(0)
+        try:
+            result = self.run_export()
+        finally:
+            os.umask(original)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.out / "apps/web").stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.out / "SOURCE.json").stat().st_mode & 0o777, 0o600)
+
     def frozen_recipes(self, *, frontend="pinned", extra=""):
         api = "docker.io/library/example-api:fixture@sha256:" + "a" * 64
         web = "docker.io/library/example-web:fixture@sha256:" + "b" * 64

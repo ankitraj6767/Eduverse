@@ -104,6 +104,9 @@ class ReportCardScheduleService {
         // schedule a silently rounded instant different from the one the publisher reviewed.
         if(publishAt.getNano()%1_000!=0||!publishAt.isAfter(now)||publishAt.isAfter(now.plus(365,ChronoUnit.DAYS)))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        // V37 bounds the stored revision. Saving a pending revision must leave room
+        // for its required terminal RELEASED, BLOCKED or CANCELLED transition.
+        if(body.expectedScheduleRevision()>9007199254740989L) throw conflict();
         var review=releases.review(actor,school,year,term,student);
         if(card.revision()!=body.version()||review.current().version()!=body.version()||!body.version().equals(review.review().approvedVersion())
             ||review.review().reviewRevision()!=body.expectedReviewRevision()||body.version().equals(review.review().releasedVersion()))

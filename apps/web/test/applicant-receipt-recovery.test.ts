@@ -213,3 +213,30 @@ test('a retained owner receipt documents when it was submitted, never a decision
     assert.doesNotMatch(html,/Submitted at|2026-11-28|Application reference/);
   }
 });
+
+test('an in-review owner can refresh the same exact receipt without confusing unavailable intake with withdrawal',async()=>{
+  const closedNotice=/New applications are not currently available through this form/;
+  const refreshLabel='Refresh application status';
+  for(const publicReply of [404,503,form]){
+    const current=fixture({publicReply,ownReply:{...receipt,outcome:'OPEN'}});
+    const html=await current.render();
+    const href=html.match(/<a[^>]*href="([^"]+)"[^>]*>Refresh application status<[/]a>/)?.[1];
+    assert.equal(href, '/schools/'+school+'/apply/'+formKey);
+    assert.match(html,/Under review/);
+    assert.match(html,/you do not need to submit another one/);
+    assert.doesNotMatch(html,/TEST: applicant form|Application cancelled|Not approved/);
+    assert.equal(closedNotice.test(html),publicReply===404);
+    assert.deepEqual(current.received,[...ownReads,[context,'Bearer '+token]]);
+
+    const [, , linkedSchool, , linkedForm]=href!.split('/');
+    const decision=fixture({publicReply,ownReply:receipt});
+    const latest=await decision.render(linkedSchool,linkedForm);
+    assert.match(latest,/>Approved</);
+    assert.ok(latest.includes(reference));
+    assert.match(latest,/Approval is not confirmation of enrollment/);
+    assert.doesNotMatch(latest,new RegExp(refreshLabel));
+    assert.deepEqual(decision.received,ownReads);
+  }
+  const other=await fixture({session:'different-owner',publicReply:404,ownReply:404}).render();
+  assert.doesNotMatch(other,/Refresh application status|you do not need to submit another one|Application reference/);
+});

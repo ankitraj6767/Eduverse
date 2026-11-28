@@ -129,17 +129,23 @@ def inspect_output(output, blobs, source, sums):
         directories.update(p.as_posix() for p in Path(rel).parents if p != Path("."))
     if not output.is_dir() or output.is_symlink():
         raise Refused("expected a real exported context directory")
+    if output.stat().st_mode & 0o022:
+        raise Refused("exported context directory must not be group- or world-writable")
     for path in output.rglob("*"):
         rel = path.relative_to(output).as_posix()
         if path.is_symlink():
             raise Refused("exported context contains a symlink")
         if rel in directories and path.is_dir():
+            if path.stat().st_mode & 0o022:
+                raise Refused("exported context directory must not be group- or world-writable")
             directories.remove(rel)
             continue
         if rel not in files or not path.is_file():
             raise Refused("unexpected path in the exported context")
         data, mode = files.pop(rel)
         meta = path.stat()
+        if meta.st_nlink != 1 or meta.st_mode & 0o022:
+            raise Refused("exported file must not be hardlinked or group- or world-writable")
         if (meta.st_size != len(data) or (mode is not None and meta.st_mode & 0o7777 != mode)
                 or path.read_bytes() != data):
             raise Refused("exported path does not match the reviewed bytes or mode")
@@ -154,15 +160,19 @@ def export(repo, commit, output, verify_only):
     blobs = list(exact_files(repo, reviewed_tree(repo, commit)))
     source, sums = receipt_for(commit, blobs)
     if not verify_only:
-        output.mkdir(mode=0o700)
-        for rel, mode, _, data in blobs:
-            path = output / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("xb") as handle:
-                handle.write(data)
-                os.fchmod(handle.fileno(), int(mode[-3:], 8))
-        (output / "SOURCE.json").write_bytes(source)
-        (output / "SHA256SUMS").write_bytes(sums)
+        old_umask = os.umask(0o077)
+        try:
+            output.mkdir(mode=0o700)
+            for rel, mode, _, data in blobs:
+                path = output / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("xb") as handle:
+                    handle.write(data)
+                    os.fchmod(handle.fileno(), int(mode[-3:], 8))
+            (output / "SOURCE.json").write_bytes(source)
+            (output / "SHA256SUMS").write_bytes(sums)
+        finally:
+            os.umask(old_umask)
     inspect_output(output, blobs, source, sums)
     return blobs, source
 

@@ -8,6 +8,7 @@ import '../../schools/data/public_admission_forms.dart'
 import '../../schools/domain/school_brand.dart';
 import '../auth/workspace_session.dart';
 import 'applicant_status_wire.dart';
+import 'attendance_status.dart';
 import 'bounded_utf8_body.dart';
 import 'conference_wall_clock.dart';
 import 'fee_currency.dart';
@@ -16,6 +17,8 @@ import 'lesson_read_context.dart';
 import 'placement_history_identity.dart';
 import 'recorded_fee_reconciliation.dart';
 import 'released_report_selection.dart';
+
+export 'attendance_status.dart' show AttendanceStatus;
 
 part 'workspace_appearance.dart';
 part 'academic_rollover_preview.dart';

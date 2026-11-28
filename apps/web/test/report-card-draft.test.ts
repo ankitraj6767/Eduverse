@@ -274,3 +274,14 @@ test('refreshed report draft cannot submit retained remarks against a newly supp
     assert.deepEqual(f.calls,[]);
   }
 });
+
+test('a historical draft retains distinct same-title exams in source order but cannot count one exam twice', () => {
+  const captured = content.exams[0]!;
+  const otherExam = {...captured, examId:stableCardId, markVersion:1};
+  const historical = {...draftBefore, cardRevision:3, content:{...content, exams:[captured,otherExam]}};
+  assert.deepEqual(reportCardDraftSchema.parse(historical),historical);
+  for(const repeated of [captured,{...captured,markVersion:3},{...captured,examId:captured.examId.toUpperCase()}]){
+    const impossible={...historical,content:{...historical.content,exams:[captured,repeated]}};
+    assert.equal(reportCardDraftSchema.safeParse(impossible).success,false);
+  }
+});

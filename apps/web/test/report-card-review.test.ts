@@ -287,3 +287,30 @@ test('only the same intact review supports source-outdated advice; known withdra
   assert.match(result.message??'',/No change was made/);
   assert.deepEqual(withdrawn.requests,[['GET',null],['PUT',{action:'WITHDRAW',version:1,expectedReviewRevision:4}]]);
 });
+
+test('staff review cannot confirm approval or release against two captured sources for the same exam',async()=>{
+  const captured: Reviewed['current']['content']['exams'][number] = {
+    examId:'34f5f2c8-2150-4499-ac5d-13715ae96e4f',markVersion:1,examTitle:'Science exam',subjectLabel:'Science',
+    status:'SCORED',points:8,maximumPoints:10,gradeLabel:null,
+  };
+  const second={...captured,examId:id(39),markVersion:2};
+  const withExams=(view:Reviewed, exams:Reviewed['current']['content']['exams']):Reviewed=>({
+    ...view,current:{...view.current,content:{...view.current.content,exams,
+      sections:[{kind:'EXAM_RESULTS',heading:'Results'},...view.current.content.sections]}},
+  });
+  for(const [operation,predecessor,confirmed] of [['APPROVE',report,afterApprove],['RELEASE',approved,afterRelease]] as const){
+    const approveForm=confirm(operation,2);
+    const good=wire(withExams(predecessor,[captured,second]),withExams(confirmed,[captured,second]));
+    assert.equal((await good.actions.saveReportReview(reportScope,approveForm)).kind,'success');
+    assert.deepEqual(good.revalidations,[webPath]);
+    const conflictingMarks=[captured,{...second,examId:captured.examId.toUpperCase()}];
+    const denied=wire(withExams(predecessor,conflictingMarks),confirmed);
+    assert.equal((await denied.actions.saveReportReview(reportScope,approveForm)).kind,'error');
+    assert.deepEqual(denied.requests,[['GET',null]]);
+    assert.deepEqual(denied.revalidations,[]);
+    const uncertain=wire(withExams(predecessor,[captured,second]),withExams(confirmed,conflictingMarks));
+    assert.deepEqual(await uncertain.actions.saveReportReview(reportScope,approveForm),unconfirmed);
+    assert.deepEqual(uncertain.requests,[['GET',null],['PUT',{action:operation,version:2,expectedReviewRevision:4}]]);
+    assert.deepEqual(uncertain.revalidations,[]);
+  }
+});

@@ -133,6 +133,12 @@ void main() {
       expect(first.verifiedChildName, isNull);
       expect(first.records, hasLength(50));
       expect(first.records.first.status, AttendanceStatus.excused);
+      expect(first.pageStatusCounts, {
+        AttendanceStatus.present: 0,
+        AttendanceStatus.absent: 0,
+        AttendanceStatus.late: 0,
+        AttendanceStatus.excused: 50,
+      });
       final next = await directory.familyAttendance(
         school,
         range,
@@ -140,6 +146,12 @@ void main() {
       );
       expect(next.records.map((row) => row.date.day), [29, 28]);
       expect(next.records.first.status, AttendanceStatus.late);
+      expect(next.pageStatusCounts, {
+        AttendanceStatus.present: 0,
+        AttendanceStatus.absent: 0,
+        AttendanceStatus.late: 1,
+        AttendanceStatus.excused: 1,
+      });
       expect(next.next, isNull);
       expect(adapter.requests.map((r) => r.path), [
         _student,
@@ -360,6 +372,21 @@ void main() {
       expect(adapter.requests.where((r) => r.path.startsWith(_mine)), isEmpty);
       await enterDates(tester, _to);
       await tapInList(tester, 'Show attendance records');
+      expect(
+        find.text(
+          'Marks on this page only: Present: 0 · Absent: 0 · Late: 0 · Excused: 1',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Unrecorded dates are not counted as absences.'),
+        findsOneWidget,
+      );
+      await tester.scrollUntilVisible(
+        find.text('Status: Excused').hitTestable(),
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.textContaining('February 29, 2028'), findsWidgets);
       expect(find.text('Status: Excused'), findsOneWidget);
       expect(find.text('Synthetic class · Section A'), findsOneWidget);
@@ -374,7 +401,13 @@ void main() {
             .map((r) => r.path),
         [_linked],
       );
-      await tapInList(tester, 'Change date range');
+      await tester.scrollUntilVisible(
+        find.text('Change date range').hitTestable(),
+        -120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Change date range').hitTestable());
+      await tester.pumpAndSettle();
       expect(find.text('Status: Excused'), findsNothing);
       expect(find.text('Oak Grove · Linked child 1'), findsNothing);
       await tester.tap(find.byTooltip('Back'));
@@ -393,11 +426,17 @@ void main() {
       await mount(tester, adapter, 'My attendance');
       await enterDates(tester, _to);
       await tapInList(tester, 'Show attendance records');
-      expect(find.text('Status: Late'), findsOneWidget);
+      expect(
+        find.text(
+          'Marks on this page only: Present: 0 · Absent: 0 · Late: 1 · Excused: 0',
+        ),
+        findsOneWidget,
+      );
       revoked = true;
       await tapInList(tester, 'Refresh attendance');
       expect(find.text('Access no longer available'), findsOneWidget);
       expect(find.text('Status: Late'), findsNothing);
+      expect(find.textContaining('Marks on this page only:'), findsNothing);
       expect(find.textContaining('No attendance records'), findsNothing);
     },
   );
