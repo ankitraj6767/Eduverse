@@ -233,10 +233,14 @@ class SchoolLibraryService {
 
     private JdbcClient.StatementSpec listing(String sql,UUID school,String search,int limit,UUID after) {
         String name=plain(search,true);
+        String canonical=name==null?null:canonicalIsbn(name);
+        boolean isbnAlias=canonical!=null&&!canonical.equals(name);
         var query=db.sql(sql+
-            (name==null?"":" and (starts_with(lower(b.title),lower(:search)) or starts_with(lower(b.author),lower(:search)) or starts_with(b.isbn,:search))")+
+            (name==null?"":" and (starts_with(lower(b.title),lower(:search)) or starts_with(lower(b.author),lower(:search)) or starts_with(b.isbn,:search)"
+                +(isbnAlias?" or b.isbn=:canonicalIsbn":"")+")")+
             (after==null?"":" and b.id>:after")+" order by b.id limit :limit").param("school",school).param("limit",limit);
         if(name!=null) query.param("search",name);
+        if(isbnAlias) query.param("canonicalIsbn",canonical);
         if(after!=null) query.param("after",after);
         return query;
     }
@@ -251,16 +255,22 @@ class SchoolLibraryService {
 
     private static String isbn(String raw) {
         if(raw==null||raw.isBlank()) return null;
+        String canonical=canonicalIsbn(raw);
+        if(canonical==null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return canonical;
+    }
+
+    private static String canonicalIsbn(String raw) {
         String value=raw.replace("-","").replace(" ","").toUpperCase(Locale.ROOT);
         if(value.matches("^[0-9]{9}[0-9X]$")) {
             int check=0;
             for(int i=0;i<10;i++) check+=(10-i)*(value.charAt(i)=='X'?10:value.charAt(i)-'0');
-            if(check%11!=0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            if(check%11!=0) return null;
             String stem="978"+value.substring(0,9);
             return stem+check13(stem);
         }
         if(value.matches("^97[89][0-9]{10}$")&&value.charAt(12)-'0'==check13(value.substring(0,12))) return value;
-        throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return null;
     }
 
     private static int check13(String digits) {

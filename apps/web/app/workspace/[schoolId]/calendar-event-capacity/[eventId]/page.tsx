@@ -17,24 +17,27 @@ export default async function ExactEventCapacity({params}:{params:Promise<{schoo
   const scope={school:school.id,event:parsed.data};
   const event=await academicView(getCalendarEventCapacityContext(token,scope));
   const config=grants.canRead?await academicView(readCalendarEventCapacity(token,scope)):null;
-  const today=config?.schoolToday??schoolToday;
+  const conflictingWindow=config?.closesOn!=null&&config.closesOn>=event.startsOn;
+  const today=(conflictingWindow?undefined:config?.schoolToday)??schoolToday;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="School calendar" title="Exact event seat capacity">
     <p><a href={eventCapacityPath(school.id)}>Open another known event</a></p>
     <section className="panel" aria-labelledby="capacity-exact-heading">
       <h2 id="capacity-exact-heading">{event.title}</h2>
       <p>Published event · Starts <time dateTime={event.startsOn}>{event.startsOn}</time> · School date <time dateTime={today}>{today}</time></p>
       <p className="hint">Event ID: {event.eventId}</p>
-      {config&&(config.capacity!==null?
-        <dl className="summary-grid">
-          <div><dt>Occupied seats</dt><dd>{config.reserved} of {config.capacity}</dd></div>
-          <div><dt>Intake setting</dt><dd>{config.enabled?'Enabled during the registration window':'Disabled'}</dd></div>
-          <div><dt>Inclusive window</dt><dd>{config.opensOn} to {config.closesOn}</dd></div>
-          <div><dt>Capacity revision</dt><dd>{config.revision}</dd></div>
-        </dl>:
-        <p>No seat registration settings have been created. Capacity revision: 0.</p>)}
-      {grants.canManage&&(today<event.startsOn?
-        <CapacityForm key={config?.revision??'manage-only'} scope={scope} event={event} config={config} schoolToday={today}/>:
-        <p>This event has started. Its registration settings can no longer be edited.</p>)}
+      {conflictingWindow?<p role="alert">Registration details could not be verified against this event date. Reload the event before relying on them.</p>:<>
+        {config&&(config.capacity!==null?
+          <dl className="summary-grid">
+            <div><dt>Occupied seats</dt><dd>{config.reserved} of {config.capacity}</dd></div>
+            <div><dt>Intake setting</dt><dd>{config.enabled?'Enabled during the registration window':'Disabled'}</dd></div>
+            <div><dt>Inclusive window</dt><dd>{config.opensOn} to {config.closesOn}</dd></div>
+            <div><dt>Capacity revision</dt><dd>{config.revision}</dd></div>
+          </dl>:
+          <p>No seat registration settings have been created. Capacity revision: 0.</p>)}
+        {grants.canManage&&(today<event.startsOn?
+          <CapacityForm key={config?.revision??'manage-only'} scope={scope} event={event} config={config} schoolToday={today}/>:
+          <p>This event has started. Its registration settings can no longer be edited.</p>)}
+      </>}
     </section>
   </HomeworkFrame>;
 }
