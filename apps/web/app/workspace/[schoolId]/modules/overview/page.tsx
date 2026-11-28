@@ -3,7 +3,7 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../lib/academic-view';
 import { moduleSettings } from '../../../../../lib/school-modules';
 import { schoolModuleLabel } from '../../../../../lib/school-module-contracts';
-import { filterSchoolModules, moduleOverviewQuery } from '../../../../../lib/module-overview-contracts';
+import { disabledModulePrerequisites, filterSchoolModules, moduleOverviewQuery } from '../../../../../lib/module-overview-contracts';
 import { HomeworkFrame } from '../../homework/frame';
 import styles from '../../homework/homework.module.css';
 
@@ -19,11 +19,12 @@ export default async function SchoolModuleOverview({ params, searchParams }: {
   const filter = moduleOverviewQuery.safeParse(await searchParams);
   const rows = filter.success ? await academicView(moduleSettings(token, school.id)) : null;
   const visible = filter.success && rows ? filterSchoolModules(rows, filter.data) : [];
+  const blockers = disabledModulePrerequisites(rows ?? []);
   const settings = '/workspace/' + school.id + '/modules';
   const root = settings + '/overview';
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school settings" title="Check school module settings">
-    <p className="lead">Check whether an optional module is enabled for this school without changing any settings.</p>
+    <p className="lead">Read this school’s optional module settings without changing them.</p>
     <p>Setting a module to enabled does not give anyone permission to use it. Access also depends on the account’s roles and the feature’s own requirements.</p>
     <p><a className="text-link" href={settings}>Back to manage modules</a></p>
     <section className="panel" aria-labelledby="module-filter">
@@ -43,10 +44,16 @@ export default async function SchoolModuleOverview({ params, searchParams }: {
       {!rows.length ? <p>No optional modules are listed for this school.</p> : <>
         <p>Showing {visible.length} of {rows.length} configured modules.</p>
         {visible.length ? <ul className="academic-list">
-          {visible.map(({ key, enabled }) => <li key={key}>
-            <div><h3>{schoolModuleLabel(key)}</h3><p className="hint">{key}</p></div>
-            <span>{enabled ? 'Enabled for this school' : 'Disabled for this school'}</span>
-          </li>)}
+          {visible.map(({ key, enabled }) => {
+            const prerequisite = blockers.get(key);
+            return <li key={key}>
+              <div><h3>{schoolModuleLabel(key)}</h3><p className="hint">{key}</p></div>
+              <div>
+                <p>{enabled ? 'Enabled in school settings' : 'Disabled in school settings'}</p>
+                {prerequisite && <p className="hint">Unavailable while {schoolModuleLabel(prerequisite)} is disabled.</p>}
+              </div>
+            </li>;
+          })}
         </ul> : <p>No module settings match the selected filters.</p>}
       </>}
     </section>}

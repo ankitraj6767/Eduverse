@@ -8,7 +8,7 @@ import { compileFunction } from 'node:vm';
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
-import { filterSchoolModules, moduleOverviewQuery } from '../lib/module-overview-contracts.ts';
+import { disabledModulePrerequisites, filterSchoolModules, moduleOverviewQuery } from '../lib/module-overview-contracts.ts';
 
 const web=fileURLToPath(new URL('../',import.meta.url)), requireExternal=createRequire(import.meta.url);
 const school={id:'96e0be19-f7e2-4bf8-bbb3-0a546a100001',slug:'synthetic-school',displayName:'Synthetic school'};
@@ -72,7 +72,7 @@ test('read-only school overview renders enabled vs disabled and filters without 
   const f=fixture();
   const all=await f.render();
   assert.match(all,/Calendar Events/);assert.match(all,/Family Notices/);
-  assert.match(all,/Enabled for this school/);assert.match(all,/Disabled for this school/);
+  assert.match(all,/Enabled in school settings/);assert.match(all,/Disabled in school settings/);
   assert.match(all,/does not give anyone permission to use it/);
   assert.doesNotMatch(all,/type="checkbox"|expectedRevision|Save module|Bearer synthetic/);
   const filtered=await f.render({state:'disabled',q:'family_notices'});
@@ -99,4 +99,37 @@ test('keeps empty catalog distinct from zero matches, and preserves current scop
   assert.deepEqual(ungranted.calls,['/api/v1/me/schools']);assert.deepEqual(foreign.calls,['/api/v1/me/schools']);
   assert.deepEqual(anon.calls,[]);
   for(const status of [401,403,404])await assert.rejects(fixture({status}).render(),(error)=>error===(status===401?signIn:noSchool));
+});
+
+
+test('annotations include only verified disabled prerequisite pairs from one unfiltered settings response',()=>{
+  const item=(key:string,enabled:boolean)=>({key,enabled,revision:1});
+  const reservation=item('library_reservations',true), library=item('library',false);
+  const registration=item('event_registration',true), calendar=item('calendar',false);
+  const unrelated=item('calendar_events',true);
+  assert.deepEqual([...disabledModulePrerequisites([registration,library,unrelated,reservation,calendar])],
+    [['library_reservations','library'],['event_registration','calendar']]);
+  for(const rows of [
+    [unrelated,calendar], [reservation], [library], [reservation,item('library',true)],
+    [item('library_reservations',false),library], [reservation,library,library],
+    [reservation,reservation,library],
+  ]) assert.equal(disabledModulePrerequisites(rows).size,0);
+});
+
+test('filtered SSR distinguishes a configured switch from a blocked feature without any extra request',async()=>{
+  const f=fixture({data:[
+    {key:'library_reservations',enabled:true,revision:1},
+    {key:'library',enabled:false,revision:2},
+    {key:'event_registration',enabled:true,revision:3},
+    {key:'calendar',enabled:true,revision:1},
+  ]});
+  const selected=await f.render({q:'library_reservations',state:'enabled'});
+  assert.match(selected,/Showing 1 of 4/);
+  assert.match(selected,/Enabled in school settings/);
+  assert.match(selected,/Unavailable while Library is disabled/);
+  assert.doesNotMatch(selected,/Disabled in school settings|Event Registration/);
+  assert.deepEqual(f.calls,['/api/v1/me/schools',modulePath]);
+  const openFlag=await f.render({q:'event_registration',state:'enabled'});
+  assert.match(openFlag,/Event Registration/);
+  assert.doesNotMatch(openFlag,/Unavailable while|ready to use/);
 });
