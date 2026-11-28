@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict';
+import {existsSync,readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {compileFunction} from 'node:vm';
+import {createElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+
+type Query=Record<string,string|string[]|undefined>;
+const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
+const id=(n:number)=>'8e6e483a-c7fb-49e0-880a-'+String(n).padStart(12,'0');
+const school={id:id(1),slug:'synthetic-school',displayName:'Synthetic school'};
+const today='2026-11-28';
+const selection={year:id(10),cls:id(11),term:id(12),period:id(13),date:'2026-11-30'};
+const earlier={...selection,date:'2026-11-13'};
+const member='/api/v1/me/schools',base='/api/v1/schools/'+school.id;
+const caps=base+'/timetable-substitutions/capabilities';
+const datedApi=(date:string)=>base+'/academic-years/'+selection.year+'/classes/'+selection.cls+
+  '/terms/'+selection.term+'/timetable/'+selection.period+'/substitutions/'+date;
+const pickPath='/workspace/'+school.id+'/staff-timetable-substitutions',exactPath=pickPath+'/occurrence';
+const directory='app/workspace/[schoolId]/staff-timetable-substitutions';
+const origin='http://127.0.0.1:8080',token='synthetic-scheduling-session';
+const denied=new Error('Synthetic not found');
+
+function fixture({role='read',date=selection.date,replyDate=date}:{
+  role?:'read'|'draft'|'publish'|'none';date?:string;replyDate?:string;
+}={}){
+  const calls:{path:string;query:Record<string,string>}[]=[];
+  const cache=new Map<string,Record<string,unknown>>();
+  const day=datedApi(date);
+  const fetchFixture:typeof fetch=async(url,options)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,origin);
+    assert.equal(options?.method,'GET');
+    assert.equal(options?.cache,'no-store');
+    assert.equal(options?.body,undefined);
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
+    const path=url.pathname;
+    calls.push({path,query:Object.fromEntries(url.searchParams)});
+    if(path===member)return Response.json([{...school,permissions:role==='none'?[]:['timetable_substitutions.'+role]}]);
+    if(path===caps)return Response.json({canRead:role==='read',canDraft:role==='draft',canPublish:role==='publish',canCover:false,
+      schoolToday:today,timezone:'Asia/Kolkata'});
+    if(path===day+'/context')return Response.json({coverOn:replyDate,startsAt:'10:00',endsAt:'11:00',timezone:'Asia/Kolkata',
+      classLabel:'Synthetic class',subjectLabel:'Synthetic subject',canDraftHere:role==='draft'});
+    if(role==='draft')assert.equal(path,day+'/candidates','Draft-only view cannot read records');
+    else assert.equal(path,day,'Read-only view cannot request candidates');
+    return Response.json([]);
+  };
+  function load(file:string):Record<string,unknown>{
+    const cached=cache.get(file);
+    if(cached)return cached;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,
+        ignoreDeprecations:'6.0'}});
+    assert.deepEqual(diagnostics,[]);
+    const module={exports:{}};
+    cache.set(file,module.exports);
+    const from=(name:string):unknown=>{
+      if(name==='server-only')return {};
+      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw denied;}};
+      if(name==='next/link')return ({children,href,className}:{children?:ReactNode;href:string;className?:string})=>
+        createElement('a',{href,className},children);
+      if(name.endsWith('.module.css'))return {form:'form',items:'items',item:'item'};
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
+      if(path===resolve(web,directory,'forms'))return {ProposeTeacherCover:()=>assert.fail('No candidate records returned')};
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      from,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
+    return module.exports;
+  }
+  async function render(segment:string,query:Query){
+    const page=load(resolve(web,directory,segment,'page.tsx')) as {
+      default:(args:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
+    };
+    return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve(query)}));
+  }
+  return {calls,exact:(query:Query=selection)=>render('occurrence',query),picker:(query:Query={})=>render('.',query)};
+}
+
+function link(html:string,label:string){
+  const href=html.match(new RegExp('<a href="([^"]+)">'+label+'</a>'))?.[1];
+  assert.ok(href,label);
+  return new URL(href.replaceAll('&amp;','&'),origin);
+}
+
+test('change from a dated occurrence keeps the exact school-local date in the real picker, and allows changing just the period',async()=>{
+  const f=fixture({date:earlier.date}),coverAfter=id(100),candidateAfter=id(200);
+  const exactHtml=await f.exact({...earlier,coverAfter,candidateAfter});
+  const picker=link(exactHtml,'Change the manual period or date');
+  assert.equal(picker.pathname,pickPath);
+  assert.deepEqual(Object.fromEntries(picker.searchParams),earlier);
+  const query=Object.fromEntries(picker.searchParams);
+  const pickerHtml=await f.picker(query);
+  assert.match(pickerHtml,new RegExp('<input(?=[^>]*name="date")(?=[^>]*value="'+earlier.date+'")[^>]*>'));
+  assert.doesNotMatch(pickerHtml,new RegExp('<input(?=[^>]*name="date")(?=[^>]*value="'+today+'")'));
+  const changed={...query,period:id(14)};
+  const changedHref=link(await f.picker(changed),'Open this dated manual period');
+  assert.equal(changedHref.pathname,exactPath);
+  assert.deepEqual(Object.fromEntries(changedHref.searchParams),changed);
+  const api=datedApi(earlier.date);
+  assert.deepEqual(f.calls,[{path:member,query:{}},{path:caps,query:{}},{path:api+'/context',query:{}},
+    {path:api,query:{limit:'21',after:coverAfter}},{path:member,query:{}},{path:caps,query:{}},
+    {path:member,query:{}},{path:caps,query:{}}]);
+});
+
+test('new generic picker still defaults to school-today and does not invent a period link',async()=>{
+  const f=fixture(),html=await f.picker();
+  assert.match(html,new RegExp('<input(?=[^>]*name="date")(?=[^>]*value="'+today+'")[^>]*>'));
+  assert.doesNotMatch(html,/Open this dated manual period/);
+  assert.deepEqual(f.calls.map(({path})=>path),[member,caps]);
+});
+
+test('draft-only access retains a future occurrence without acquiring record-read permission',async()=>{
+  const f=fixture({role:'draft'}),html=await f.exact({...selection,coverAfter:id(100),candidateAfter:id(200)});
+  assert.doesNotMatch(html,/Substitutions for this occurrence/);
+  const query=Object.fromEntries(link(html,'Change the manual period or date').searchParams);
+  assert.deepEqual(query,selection);
+  const picker=await f.picker(query);
+  assert.match(picker,new RegExp('<input(?=[^>]*name="date")(?=[^>]*min="'+today+'")(?=[^>]*max="2026-12-28")'+
+    '(?=[^>]*value="'+selection.date+'")[^>]*>'));
+  const api=datedApi(selection.date);
+  assert.deepEqual(f.calls,[{path:member,query:{}},{path:caps,query:{}},{path:api+'/context',query:{}},
+    {path:api+'/candidates',query:{limit:'21',after:id(200)}},{path:member,query:{}},{path:caps,query:{}}]);
+});
+
+test('malformed date, response-date mismatch or publish-only access cannot produce a verified picker link',async()=>{
+  const invalid=fixture();
+  await assert.rejects(invalid.exact({...selection,date:[selection.date]}),denied);
+  assert.deepEqual(invalid.calls,[]);
+  const mismatched=fixture({replyDate:today});
+  await assert.rejects(mismatched.exact(),/Unexpected dated substitution occurrence/);
+  assert.deepEqual(mismatched.calls.map(({path})=>path),[member,caps,datedApi(selection.date)+'/context']);
+  const publish=fixture({role:'publish'});
+  await assert.rejects(publish.exact(),denied);
+  assert.doesNotMatch(await publish.picker(selection),/Check known period and date|Open this dated manual period/);
+  assert.deepEqual(publish.calls.map(({path})=>path),[member,caps,member,caps]);
+});

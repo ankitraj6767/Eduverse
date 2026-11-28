@@ -8,6 +8,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.time.LocalTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -102,6 +103,10 @@ class TimetableService {
             select id,code,label from academic_subject where school_id=:school and year_id=:year and id=:subject
             """).param("school",school).param("year",year).param("subject",input.subjectId())
             .query(AcademicSubject.class).optional().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        // A weekly period must occur at least once inside its inclusive term.
+        int daysUntilWeekday=Math.floorMod(weekday-window.startsOn().getDayOfWeek().getValue(),7);
+        if (daysUntilWeekday>ChronoUnit.DAYS.between(window.startsOn(),window.endsOn()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Weekday does not occur in the term");
         String teacher=input.teacherSubject()==null || input.teacherSubject().isBlank()?null:input.teacherSubject();
         String room=input.room()==null || input.room().isBlank()?null:input.room().strip();
         String roomKey=room==null?null:room.toLowerCase(Locale.ROOT);

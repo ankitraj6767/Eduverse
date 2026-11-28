@@ -29,8 +29,9 @@ export default async function StaffSubstitutionOccurrence({params,searchParams}:
   ]);
   const seen=records?.slice(0,SUBSTITUTION_PAGE),options=candidates?.slice(0,SUBSTITUTION_PAGE);
   const lastRecord=seen?.at(-1),lastCandidate=options?.at(-1);
+  const picker=staffSubstitutionPath(school.id)+'?'+new URLSearchParams(selection.data);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Manual timetable" title="Exact dated timetable occurrence">
-    <p><a href={staffSubstitutionPath(school.id,{...scope,date:undefined})}>Change the manual period or date</a></p>
+    <p><a href={picker}>Change the manual period or date</a></p>
     <section className="panel" aria-labelledby="exact-period-heading">
       <h2 id="exact-period-heading">{context.classLabel} · {context.subjectLabel}</h2>
       <p>{context.coverOn} · {context.startsAt} to {context.endsAt} ({context.timezone})</p>
