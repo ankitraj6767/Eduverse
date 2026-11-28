@@ -1,11 +1,17 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import java.io.IOException;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
@@ -39,7 +45,16 @@ class AdmissionEnrollments {
 
 record AdmissionEnrollment(UUID caseId,UUID studentId,String studentNumber,OffsetDateTime enrolledAt) {}
 record EnrollAdmission(@NotBlank @Pattern(regexp="^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$") String studentNumber,
-                       @NotNull @Min(0) @Max(9007199254740991L) Long expectedRevision) {}
+                       @JsonDeserialize(using=EnrollAdmission.RevisionToken.class)
+                       @NotNull @Min(0) @Max(9007199254740991L) Long expectedRevision) {
+    static final class RevisionToken extends JsonDeserializer<Long> {
+        @Override public Long deserialize(JsonParser parser,DeserializationContext context) throws IOException {
+            if(!parser.hasToken(JsonToken.VALUE_NUMBER_INT))
+                return context.reportInputMismatch(Long.class,"Expected a JSON integer for expectedRevision");
+            return parser.getLongValue();
+        }
+    }
+}
 record EnrollmentCandidate(String applicantName,long revision,String outcome) {}
 
 @Service

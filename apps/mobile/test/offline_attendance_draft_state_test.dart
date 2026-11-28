@@ -491,6 +491,33 @@ void main() {
     },
   );
 
+  test('receipt requires exact handoff from the current verify attempt', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    f.dispatch(draft);
+    draft.interrupt();
+    final next = OfflineAttendanceHandle();
+    final unused = f.verify(draft, 8, foreground: next);
+    final unrelated = f.reviewed();
+    f.dispatch(unrelated);
+    unrelated.interrupt();
+    final foreign = f.verify(unrelated, 8, foreground: next);
+    final context = f.at(9, foreground: next);
+    expect(unrelated.payloadForCommand(context, foreign), isNotNull);
+    expect(draft.payloadForCommand(context, foreign), isNull);
+    expect(draft.resolveReceipt(context, unused, receipt), isFalse);
+    expect(draft.phase, OfflineAttendancePhase.verifyOnly);
+    expect(draft.readHistoricalReceipt(context), isNull);
+    expect(draft.payloadForCommand(context, unused), isNull);
+
+    final current = f.verify(draft, 10, foreground: next);
+    final then = f.at(11, foreground: next);
+    expect(draft.payloadForCommand(then, current)?.operationId, _operation);
+    expect(draft.resolveReceipt(then, unused, receipt), isFalse);
+    expect(draft.resolveReceipt(then, current, receipt), isTrue);
+    expect(draft.readHistoricalReceipt(then), receipt);
+  });
+
   test('loss of current authority before journal acknowledgement closes', () {
     final f = _Fixture();
     final draft = f.reviewed();
@@ -558,6 +585,7 @@ void main() {
       expect(draft.phase, OfflineAttendancePhase.verifyOnly);
       expect(draft.resolveReceipt(f.at(8), send, receipt), isFalse);
       final first = f.verify(draft, 9);
+      expect(draft.payloadForCommand(f.at(10), first), isNotNull);
       expect(draft.resolveReceipt(f.at(11), first, null), isFalse);
       expect(draft.readHistoricalReceipt(f.at(11)), isNull);
       expect(draft.reopen(f.at(11)), isFalse);
@@ -585,6 +613,10 @@ void main() {
       draft.interrupt();
       final foreground = OfflineAttendanceHandle();
       final verify = f.verify(draft, 8, foreground: foreground);
+      expect(
+        draft.payloadForCommand(f.at(9, foreground: foreground), verify),
+        isNotNull,
+      );
       expect(draft.resolveReceipt(f.at(10), send, receipt), isFalse);
       expect(
         draft.resolveReceipt(f.at(10, foreground: foreground), verify, receipt),
@@ -791,6 +823,7 @@ void main() {
     final current = f.at(10, foreground: next);
     expect(draft.readHistoricalReceipt(current), isNull);
     expect(draft.resolveReceipt(current, send, receipt), isFalse);
+    expect(draft.payloadForCommand(current, verify), isNotNull);
     expect(draft.resolveReceipt(current, verify, receipt), isTrue);
     expect(draft.readHistoricalReceipt(current), receipt);
     draft.interrupt();

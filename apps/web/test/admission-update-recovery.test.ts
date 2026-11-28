@@ -79,15 +79,22 @@ function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; m
   return {writes, revalidations, redirects, actions, update};
 }
 
-function renderedForm(lane: Lane, state: AdmissionState, options: {ready?: boolean; pending?: boolean} = {}) {
+type ChangeTransition = (state: AdmissionState, fields: FormData) => Promise<AdmissionState>;
+function renderedForm(lane: Lane, state: AdmissionState, options: {ready?: boolean; pending?: boolean;
+  change?: ReturnType<typeof fixture>['actions']['changeAdmissionCase'];
+} = {}) {
   let reloads = 0;
+  let transition: ChangeTransition | undefined;
   const forms = load<typeof import('../app/workspace/[schoolId]/admissions/forms.tsx')>(root + 'forms.tsx', {
     'react/jsx-runtime': external('react/jsx-runtime'),
     react: {
       useSyncExternalStore: () => options.ready ?? true,
-      useActionState: () => [state, () => {}, options.pending ?? false],
+      useActionState: (callback: ChangeTransition) => {
+        transition = callback;
+        return [state, () => {}, options.pending ?? false];
+      },
     },
-    './actions': {changeAdmissionCase: () => { throw new Error('Fixture must not dispatch'); }},
+    './actions': {changeAdmissionCase: options.change ?? (() => { throw new Error('Fixture must not dispatch'); })},
   }, () => reloads++);
   const tree = forms.AdmissionUpdateForm({school, caseId, revision: 7, operation: lane,
     stages: [{key: 'review', label: 'Review', terminal: false}]});
@@ -96,7 +103,11 @@ function renderedForm(lane: Lane, state: AdmissionState, options: {ready?: boole
   const button = children.find((element) => isValidElement(element) && element.type === 'button' &&
     ['Reload case', 'Check enrolled student'].includes(String((element as ReactElement<{children?: string}>).props.children))) as
       ReactElement<{children?: string; type: string; onClick: () => void}> | undefined;
-  return {html, button, reloads: () => reloads};
+  let prevented = false;
+  (tree.props as {onSubmit?: (event: {preventDefault: () => void}) => void})
+    .onSubmit?.({preventDefault: () => {prevented = true;}});
+  assert.ok(transition);
+  return {html, button, reloads: () => reloads, prevented, submit: transition as ChangeTransition};
 }
 
 const disabledWrite = /<button(?=[^>]*type="submit")(?=[^>]*disabled="")[^>]*>/;
@@ -311,4 +322,58 @@ test('definite staff intake refusals remain correctable and ordinary exact succe
     assert.match(guarded.html, disabledWrite);
     assert.doesNotMatch(guarded.html, /Review admissions list/);
   }
+});
+
+
+function enrollmentFields(studentNumber = 'QA.123') {
+  const fields = new FormData();
+  fields.set('revision', '7');
+  fields.set('studentNumber', studentNumber);
+  return fields;
+}
+
+test('queued enrollment cannot replace a confirmed or uncertain acknowledgement with another write', async () => {
+  for (const [reply, kind, label] of [
+    [success, 'success', 'Check enrolled student'],
+    [() => {throw new ApiError(503);}, 'unconfirmed', 'Reload case'],
+    [() => {throw new ApiError(409);}, 'conflict', 'Reload case'],
+  ] as const) {
+    const f = fixture(reply);
+    const options = {change: f.actions.changeAdmissionCase};
+    const first = renderedForm('enroll', {kind:'idle'}, options);
+    assert.equal(first.prevented, false);
+    const result = await first.submit({kind:'idle'}, enrollmentFields());
+    assert.equal(result.kind, kind);
+    const queued = await first.submit(result, enrollmentFields('QA.456'));
+    assert.equal(f.writes.length, 1, 'another enrollment PUT must not be sent');
+    assert.equal(queued, result);
+    assert.deepEqual(f.writes, [[apiUrl + '/enrollment', 'fixture-token', {studentNumber:'QA.123', expectedRevision:7}, 'PUT']]);
+    const locked = renderedForm('enroll', result, options);
+    assert.ok(locked.prevented);
+    assert.match(locked.html, disabledWrite);
+    assert.equal(locked.button?.props.children, label);
+    assert.equal(locked.reloads(), 0);
+    locked.button?.props.onClick();
+    assert.equal(locked.reloads(), 1);
+    assert.equal(f.writes.length, 1);
+  }
+});
+
+test('browser-to-Next enrollment reply loss restores a manual case check and never repeats the action', async () => {
+  let homeCalls = 0;
+  const change = async () => {homeCalls++; throw new Error('Private details from browser');};
+  const outbound = renderedForm('enroll', {kind:'idle'}, {change});
+  const value = await outbound.submit({kind:'idle'}, enrollmentFields());
+  assert.equal(value.kind, 'unconfirmed');
+  const locked = renderedForm('enroll', value, {change});
+  assert.ok(locked.prevented);
+  assert.match(locked.html, /role="alert"/);
+  assert.match(locked.html, disabledWrite);
+  assert.equal(locked.button?.props.children, 'Reload case');
+  assert.doesNotMatch(locked.html, /Private details from browser/);
+  assert.equal(await outbound.submit(value, enrollmentFields()), value);
+  assert.equal(homeCalls, 1);
+  const denied = await fixture(() => {throw new ApiError(422);}).update('enroll');
+  assert.equal(denied.kind, 'error');
+  assert.equal(renderedForm('enroll', denied).prevented, false);
 });

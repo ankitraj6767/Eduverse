@@ -77,6 +77,7 @@ sealed class OfflineAttendanceCommand {
 
   final Duration _proofStartedAt;
   final Duration _startedAt;
+  bool _payloadIssued = false;
 }
 
 /// A one-shot write intent, only from the matched journal acknowledgement.
@@ -177,8 +178,6 @@ final class OfflineAttendanceDraftState {
   OfflineAttendanceReady? _ready;
   OfflineAttendanceJournalWork? _journal;
   OfflineAttendanceCommand? _activeCommand;
-  // This instance admits at most one send. Once issued, do not rearm it.
-  bool _sendPayloadIssued = false;
   OfflineAttendanceHistoricalReceipt? _receipt;
   OfflineAttendancePhase _phase = OfflineAttendancePhase.editing;
 
@@ -436,12 +435,12 @@ final class OfflineAttendanceDraftState {
   ) {
     if (!identical(command, _activeCommand)) return null;
     final sending = command is OfflineAttendanceSendCommand;
-    if (sending && _sendPayloadIssued) {
+    if (sending && command._payloadIssued) {
       _live(context);
       return null;
     }
     final payload = _currentPayload(context, command._proofStartedAt);
-    if (sending && payload != null) _sendPayloadIssued = true;
+    if (payload != null) command._payloadIssued = true;
     return payload;
   }
 
@@ -554,6 +553,8 @@ final class OfflineAttendanceDraftState {
     }
   }
 
+  /// Match a result only to a send or verify attempt that obtained its exact
+  /// payload. A result cannot replace the adapter's request handoff.
   bool resolveReceipt(
     OfflineAttendanceContext context,
     OfflineAttendanceCommand command,
@@ -562,7 +563,7 @@ final class OfflineAttendanceDraftState {
     if (!identical(command, _activeCommand) || !_live(context)) {
       return false;
     }
-    if ((command is OfflineAttendanceSendCommand && !_sendPayloadIssued) ||
+    if (!command._payloadIssued ||
         context.tick - command._startedAt >= _proofLifetime ||
         receipt == null ||
         receipt.operationId != _operation ||

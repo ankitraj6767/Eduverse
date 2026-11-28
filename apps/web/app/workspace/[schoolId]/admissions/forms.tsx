@@ -5,6 +5,9 @@ import { addAdmissionCase, changeAdmissionCase, type AdmissionState } from './ac
 
 const subscribe = () => () => {};
 function useReady() { return useSyncExternalStore(subscribe, () => true, () => false); }
+function mustReloadCase(state: AdmissionState, enrolling: boolean) {
+  return state.kind === 'conflict' || state.kind === 'unconfirmed' || (enrolling && state.kind === 'success');
+}
 
 export function AdmissionIntakeForm({school, pipelines}: {school: string; pipelines: readonly {id: string; label: string}[]}) {
   const ready = useReady();
@@ -38,12 +41,23 @@ export function AdmissionUpdateForm({school, caseId, revision, operation, stages
   stages?: readonly {key: string; label: string; terminal: boolean}[];
 }) {
   const ready = useReady();
-  const [state, action, pending] = useActionState<AdmissionState, FormData>(changeAdmissionCase.bind(null, school, caseId, operation), {kind: 'idle'});
-  const label = operation === 'move' ? 'Move case' : 'Enroll student';
-  const enrollmentConfirmed = operation === 'enroll' && state.kind === 'success';
-  const needsReload = state.kind === 'conflict' || state.kind === 'unconfirmed' || enrollmentConfirmed;
+  const enrolling = operation === 'enroll';
+  const [state, action, pending] = useActionState<AdmissionState, FormData>(async (previous, fields) => {
+    if (!enrolling) return changeAdmissionCase(school, caseId, operation, previous, fields);
+    // Ignore a submission already queued before the first enrollment result arrived.
+    if (mustReloadCase(previous, true)) return previous;
+    try {
+      return await changeAdmissionCase(school, caseId, operation, previous, fields);
+    } catch {
+      return {kind: 'unconfirmed', message: 'Could not confirm enrollment. Reload the case and check the current status before trying again.'};
+    }
+  }, {kind: 'idle'});
+  const label = enrolling ? 'Enroll student' : 'Move case';
+  const enrollmentConfirmed = enrolling && state.kind === 'success';
+  const needsReload = mustReloadCase(state, enrolling);
   const locked = !ready || pending || needsReload;
-  return <form action={action} className="panel academic-form" aria-labelledby={'heading-' + operation}>
+  return <form action={action} className="panel academic-form" aria-labelledby={'heading-' + operation}
+    onSubmit={enrolling ? (event) => { if (locked) event.preventDefault(); } : undefined}>
     <h2 id={'heading-' + operation}>{label}</h2>
     <input type="hidden" name="revision" value={revision} />
     <fieldset className="academic-fields" disabled={locked} aria-label={label + ' fields'}>
