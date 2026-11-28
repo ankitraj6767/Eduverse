@@ -62,6 +62,7 @@ part 'personal_exam_results.dart';
 part 'personal_exams.dart';
 part 'staff_exam_schedule.dart';
 part 'staff_grade_scales.dart';
+part 'staff_report_templates.dart';
 part 'released_report_cards.dart';
 part 'report_card_availability.dart';
 part 'school_calendar.dart';
@@ -185,6 +186,9 @@ class SchoolMembership {
       permissions.contains('exams.manage');
   bool get canReadStaffExamSchedule => _hasStaffExams;
   bool get canReadStaffGradeScales => permissions.contains('exams.manage');
+  bool get canReadStaffReportTemplates =>
+      permissions.contains('reports.cards.template') ||
+      permissions.contains('reports.cards.draft');
   bool get canReadStaffTerminology =>
       canReadAcademics &&
       (permissions.contains('staff_terminology.read') ||
@@ -441,6 +445,7 @@ class SchoolDirectory {
   final Object _personalExamAuthority = Object();
   final Object _staffExamScheduleAuthority = Object();
   final Object _staffGradeScaleAuthority = Object();
+  final Object _staffReportTemplatesAuthority = Object();
   final Object _reportsAuthority = Object();
   final Dio _dio;
   final WorkspaceSession _session;

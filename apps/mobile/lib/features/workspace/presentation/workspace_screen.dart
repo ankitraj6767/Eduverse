@@ -59,6 +59,7 @@ part 'personal_exam_result_view.dart';
 part 'personal_exams_view.dart';
 part 'staff_exam_schedule_view.dart';
 part 'staff_grade_scales_view.dart';
+part 'staff_report_templates_view.dart';
 part 'released_report_cards_view.dart';
 part 'report_card_availability_view.dart';
 part 'school_calendar_view.dart';
@@ -98,6 +99,7 @@ enum _WorkspaceArea {
   personalExams,
   staffExamSchedule,
   staffGradeScales,
+  staffReportTemplates,
   reportCards,
   linkedReportCards,
   calendar,
@@ -595,6 +597,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.staffReportTemplates =>
+                  _StaffReportTemplatesView(
+                    key: ValueKey(('staff-report-templates', school)),
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
                 _WorkspaceArea.reportCards => _reportCardsPage(
                   school,
                   guardian: false,
@@ -759,6 +767,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.staffExamSchedule),
                   staffGradeScales: () =>
                       setState(() => _area = _WorkspaceArea.staffGradeScales),
+                  staffReportTemplates: () => setState(
+                    () => _area = _WorkspaceArea.staffReportTemplates,
+                  ),
                   reportCards: () =>
                       setState(() => _area = _WorkspaceArea.reportCards),
                   linkedReportCards: () =>
