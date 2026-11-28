@@ -73,6 +73,7 @@ class _Fixture {
   OfflineAttendanceSendCommand dispatch(OfflineAttendanceDraftState draft) {
     final proof = ready(draft);
     final journal = draft.beginJournal(at(5), proof)!;
+    expect(draft.payloadForJournal(at(5), journal), isNotNull);
     return draft.dispatchRecorded(at(6), journal, authorityStillCurrent: true)!;
   }
 
@@ -370,6 +371,7 @@ void main() {
 
     final sending = f.reviewed();
     final work = sending.beginJournal(f.at(5), f.ready(sending))!;
+    expect(sending.payloadForJournal(f.at(5), work), isNotNull);
     final send = sending.dispatchRecorded(
       f.at(32),
       work,
@@ -418,10 +420,37 @@ void main() {
     expect(draft.readHistoricalReceipt(f.at(10)), receipt);
   });
 
+  test('an acknowledgement without exact journal handoff cannot dispatch', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    final journal = draft.beginJournal(f.at(5), f.ready(draft))!;
+    final foreignDraft = f.reviewed();
+    final foreign = foreignDraft.beginJournal(f.at(5), f.ready(foreignDraft))!;
+    expect(foreignDraft.payloadForJournal(f.at(5), foreign), isNotNull);
+    expect(draft.payloadForJournal(f.at(5), foreign), isNull);
+    expect(foreignDraft.payloadForJournal(f.at(5), journal), isNull);
+    expect(
+      draft.dispatchRecorded(f.at(6), journal, authorityStillCurrent: true),
+      isNull,
+    );
+    expect(draft.phase, OfflineAttendancePhase.verifyOnly);
+    expect(draft.payloadForJournal(f.at(6), journal), isNull);
+    expect(
+      draft.dispatchRecorded(f.at(7), journal, authorityStillCurrent: true),
+      isNull,
+    );
+    final command = f.verify(draft, 8);
+    final payload = draft.payloadForCommand(f.at(9), command)!;
+    expect(payload.operationId, _operation);
+    expect(payload.marks.single.learner, same(f.learner));
+    expect(draft.resolveReceipt(f.at(10), command, receipt), isTrue);
+  });
+
   test('loss of current authority before journal acknowledgement closes', () {
     final f = _Fixture();
     final draft = f.reviewed();
     final journal = draft.beginJournal(f.at(5), f.ready(draft))!;
+    expect(draft.payloadForJournal(f.at(5), journal), isNotNull);
     expect(
       draft.dispatchRecorded(f.at(6), journal, authorityStillCurrent: false),
       isNull,

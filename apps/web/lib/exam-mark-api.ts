@@ -3,7 +3,7 @@ import 'server-only';
 import { z } from 'zod';
 import { ApiError, response } from './api';
 import {
-  MARK_PAGE, markRosterRowSchema, markSessionSchema, policySchema, staffMarkSchema, type MarkInput, type MarkTransition,
+  MARK_PAGE, markRosterRowSchema, markSessionSchema, policySchema, staffMarkSchema, type MarkInput, type MarkTransition, type StaffMark,
 } from './exam-mark-contracts';
 
 const school = (id: string) => '/api/v1/schools/' + z.uuid().parse(id);
@@ -40,10 +40,15 @@ export async function saveExamMark(token: string, schoolId: string, examId: stri
     throw new Error('Unexpected saved examination mark');
   return result;
 }
-export async function transitionExamMark(token: string, schoolId: string, examId: string, studentId: string, input: MarkTransition) {
+export async function transitionExamMark(token: string, schoolId: string, examId: string, studentId: string, input: MarkTransition,
+  previous?: StaffMark) {
+  if (input.action === 'APPROVE' && (!previous || previous.revision !== input.expectedRevision ||
+      previous.version !== input.version || previous.approvedVersion !== null)) throw new Error('Expected exact mark before approval');
   const result = staffMarkSchema.parse(await (await response(mark(schoolId, examId, studentId) + '/state', token, input, 'PUT')).json());
   if (result.revision !== input.expectedRevision + 1 ||
-      (input.action === 'APPROVE' && result.approvedVersion !== input.version) ||
+      (input.action === 'APPROVE' && (!previous || result.approvedVersion !== input.version ||
+        result.releasedVersion !== previous.releasedVersion || result.status !== previous.status ||
+        result.points !== previous.points || result.maximumPoints !== previous.maximumPoints)) ||
       (input.action === 'RELEASE' && (result.version !== input.version || result.approvedVersion !== input.version ||
         result.releasedVersion !== input.version)) ||
       (input.action === 'WITHDRAW' && result.releasedVersion !== null)) throw new Error('Unexpected examination mark transition');

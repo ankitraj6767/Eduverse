@@ -112,7 +112,7 @@ test('mark release confirms only the exact current approved and released version
 });
 
 type Reply = import('../app/workspace/[schoolId]/exam-marks/actions.ts').MarkActionReply;
-type WorkflowKind = 'receipt-mismatch' | 'success' | 'conflict' | 'denial' | 'read-failure' | 'lost-client';
+type WorkflowKind = 'receipt-mismatch' | 'success' | 'conflict' | 'denial' | 'read-failure' | 'lost-client' | 'approval-read-denied' | 'approval-read-failed';
 const markPath = '../app/workspace/[schoolId]/exam-marks/';
 const origin = 'https://eduverse.example';
 const workflowMark: markContracts.StaffMark = {
@@ -138,7 +138,9 @@ class WorkflowApiError extends Error {
   readonly status:number;
   constructor(status:number) {super('Synthetic response status');this.status=status;}
 }
-function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}){
+function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
+  before?:markContracts.StaffMark; after?:markContracts.StaffMark;
+}={}){
   const requests:unknown[][]=[], invalidations:string[]=[];
   let clientCalls=0;
   let dispatch:((previous:Reply, form:FormData)=>Promise<Reply>)|undefined;
@@ -147,14 +149,19 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}){
     memberships:async (token:string)=>{
       assert.equal(token,syntheticToken);
       if(mode==='read-failure')throw new Error('Synthetic membership unavailable');
-      return [{id:receiptSchool,permissions:[markContracts.MARKS_ENTER,markContracts.MARKS_PUBLISH]}];
+      return [{id:receiptSchool,permissions:[markContracts.MARKS_ENTER,markContracts.MARKS_APPROVE,markContracts.MARKS_PUBLISH]}];
     },
     response:async (...args:unknown[])=>{
       requests.push(args);
+      if(args[0]===receiptBase&&args.length===2){
+        if(mode==='approval-read-denied')throw new WorkflowApiError(404);
+        if(mode==='approval-read-failed')throw new Error('Synthetic current mark unavailable');
+        return Response.json(fixture.before??workflowMark);
+      }
       if(mode==='conflict')throw new WorkflowApiError(409);
       if(mode==='denial')throw new WorkflowApiError(403);
       assert.equal(args[0],receiptBase+'/state');
-      return Response.json({...workflowMark,revision:5,releasedVersion:mode==='receipt-mismatch'?1:2});
+      return Response.json(fixture.after??{...workflowMark,revision:5,releasedVersion:mode==='receipt-mismatch'?1:2});
     },
   };
   const shared=(name:string):unknown=>{
@@ -237,5 +244,48 @@ test('exact transition success, definite API denial/conflict and pre-write read 
     assert.equal(reply.kind,kind);
     assert.equal(f.requests.length,writes);
     assert.deepEqual(f.invalidations,kind==='success'?[markContracts.examMarksUrl(receiptSchool),'/workspace/'+receiptSchool+'/my-exams']:[]);
+  }
+});
+
+function transitionForm(action:markContracts.MarkTransition['action'],version:number,expectedRevision=4){
+  const data=releaseForm();
+  data.set('action',action);data.set('version',String(version));data.set('expectedRevision',String(expectedRevision));
+  return data;
+}
+
+test('approval cannot claim success if the exact response rewrites the previously released mark or private score', async()=>{
+  const before={...workflowMark,approvedVersion:null};
+  const reply={...workflowMark,revision:5};
+  for(const after of [{...reply,releasedVersion:null},{...reply,releasedVersion:2},{...reply,points:7.25}]){
+    assert.equal(staffMarkSchema.safeParse(after).success,true);
+    const f=workflow('success',{kind:'idle'},{before,after});
+    const result=await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,transitionForm('APPROVE',2));
+    assert.deepEqual(f.requests,[[receiptBase,syntheticToken],
+      [receiptBase+'/state',syntheticToken,{action:'APPROVE',expectedRevision:4,version:2},'PUT']]);
+    assert.equal(result.kind,'unconfirmed');
+    assert.deepEqual(f.invalidations,[]);
+  }
+  const valid=workflow('success',{kind:'idle'},{before,after:reply});
+  assert.equal((await valid.actions.changeMark(receiptSchool,receiptExam,receiptLearner,transitionForm('APPROVE',2))).kind,'success');
+});
+
+test('an approval preflight never writes against a changed revision, version or approval',async()=>{
+  for(const before of [{...workflowMark,revision:5,approvedVersion:null},
+    {...workflowMark,version:3,approvedVersion:null},workflowMark]){
+    assert.equal(staffMarkSchema.safeParse(before).success,true);
+    const f=workflow('success',{kind:'idle'},{before});
+    assert.equal((await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,transitionForm('APPROVE',2))).kind,'conflict');
+    assert.deepEqual(f.requests,[[receiptBase,syntheticToken]]);
+    assert.deepEqual(f.invalidations,[]);
+  }
+});
+
+test('a missing or failed approval preflight is a known unsent write, not an unconfirmed transition',async()=>{
+  for(const mode of ['approval-read-denied','approval-read-failed'] as const){
+    const f=workflow(mode);
+    const result=await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,transitionForm('APPROVE',2));
+    assert.equal(result.kind,'error');
+    assert.deepEqual(f.requests,[[receiptBase,syntheticToken]]);
+    assert.deepEqual(f.invalidations,[]);
   }
 });

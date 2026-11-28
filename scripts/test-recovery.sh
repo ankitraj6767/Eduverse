@@ -134,7 +134,13 @@ clean() {
       exit 1
     fi
   fi
-  rm -rf -- "$work"
+  if ! rm -rf -- "$work" || [[ -e $work || -L $work ]]; then
+    echo 'Recovery drill could not remove its private workspace.' >&2
+    exit 1
+  fi
+  if ((code == 0 && started)); then
+    echo 'Recovery rehearsal completed and private workspace removed.'
+  fi
   exit "$code"
 }
 trap clean EXIT

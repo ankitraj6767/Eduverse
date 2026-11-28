@@ -30,11 +30,13 @@ export async function addAdmissionCase(school: string, _state: AdmissionState, f
     created = await createCase(token, id.data, input.data);
   } catch (cause) {
     if (cause instanceof ApiError) {
+      if (cause.status === 400) return error('Check the pipeline, case reference and applicant name.');
+      if (cause.status === 401) return error('Sign in again before adding a case.');
       if (cause.status === 409) return error('That case reference is already in use.');
       if (cause.status === 404) return error('This pipeline is not available for the selected school.');
       if (cause.status === 403) return error('You do not have permission to add an admission case.');
     }
-    return error('Could not confirm the new case. Check the admissions list before trying again.');
+    return {kind: 'unconfirmed', message: 'We could not confirm whether the case was created. Check the admissions list before trying again.'};
   }
   const root = '/workspace/' + school + '/admissions';
   revalidatePath(root);

@@ -67,12 +67,17 @@ toolchain, run `bash scripts/test-recovery.sh`. Preview is the default.
    default preview in an isolated disposable cluster and check that its
    printed SQL inventory matches preflight. Require the
    `Verified synthetic preview: Cedar report-card history, revision 1 only.`
-   receipt. The runner checks the tuple in a read-only snapshot and removes
-   the private CSV when it cleans up; there is no CSV to inspect after exit.
+   phase receipt. The runner checks the tuple in a read-only snapshot and removes
+   the private CSV on clean teardown; there is no CSV to inspect after success.
 3. On a separate disposable rehearsal, supply the reviewed digest using
    `--apply-reviewed-synthetic SHA256`. The previously unpinned flag is
    rejected. Keep the checkout read-only and review a fresh preview whenever
    an inventoried file changes.
+
+For either run, require exit status 0 and the final
+`Recovery rehearsal completed and private workspace removed.` receipt. Phase receipts can
+appear before cleanup; a failed stop leaves the workspace for isolated operator
+cleanup and is not a successful rehearsal.
 
 The runner verifies the inventory and freezes private copies of the SQL
 before PostgreSQL starts. A changed digest stops the run. Migration and fixture

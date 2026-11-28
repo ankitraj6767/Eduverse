@@ -74,7 +74,7 @@ else:
         "unexpected-data-dir": ("select current_setting('data_directory')", str(work/"other-pg")),
         "unexpected-socket-dir": ("select current_setting('unix_socket_directories')", str(work/"other-socket")),
     }.get(mode)
-    require(mode == "after-freeze" or invalid_setting is not None)
+    require(mode in ("after-freeze", "stop-refusal") or invalid_setting is not None)
     if tool == "initdb":
         require(args[:2] == ["-D", str(work/"pg")])
         require(all((frozen/name).read_text() == content for name, content in values.items()))
@@ -87,6 +87,8 @@ else:
         require(("--pgdata="+str(work/"pg")) in args)
         require(("start" in args) != ("stop" in args))
         trace("cluster operation mocked", "start" if "start" in args else "stop")
+        if mode == "stop-refusal" and "stop" in args:
+            raise SystemExit(86)
     else:
         connection = ["--host="+str(work/"socket"), "--port=5432", "--username=drill_admin", "--no-password"]
         require(args[:4] == connection)
@@ -231,7 +233,18 @@ class SnapshotBoundary(unittest.TestCase):
         stages = [row[1] for row in events if row[0] == "cluster operation mocked"]
         self.assertEqual(stages, ["start", "stop"])
         self.assertEqual("Reviewed repair verified:" in result.stdout, apply)
+        self.assertTrue(result.stdout.rstrip().endswith("Recovery rehearsal completed and private workspace removed."))
         self.assertFalse((self.root / "private work").exists())
+
+    def test_stop_failure_preserves_workspace_without_completion_receipt(self):
+        result, events = self.run_fixture("stop-refusal")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Verified synthetic preview:", result.stdout)
+        self.assertNotIn("Recovery rehearsal completed and private workspace removed.", result.stdout)
+        self.assertIn("Recovery drill could not stop its private server", result.stderr)
+        self.assertEqual([row[1] for row in events if row[0] == "cluster operation mocked"],
+                         ["start", "stop"])
+        self.assertTrue((self.root / "private work").is_dir())
 
     def test_preview_reads_only_rehashed_bytes_after_checkout_drift(self):
         self.assert_frozen_reads(False)

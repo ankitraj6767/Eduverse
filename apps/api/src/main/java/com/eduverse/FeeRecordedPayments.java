@@ -236,6 +236,8 @@ class FeeRecordedPaymentService {
         access(actor,school,RECORD);
         db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as fee_record_lock")
             .param("key","eduverse:fee-record-operation:"+school+":"+input.operationId()).query(Integer.class).single();
+        // The final lock can also wait; require current authority before receipt replay or writing.
+        access(actor,school,RECORD);
         var same=db.sql("""
             select id,invoice_id,method,received_on,amount_minor from fee_recorded_payment where school_id=:school and operation_id=:operation
             """).param("school",school).param("operation",input.operationId()).query(FeeOperation.class).optional();

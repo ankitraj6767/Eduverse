@@ -67,6 +67,7 @@ final class OfflineAttendanceReady {
 final class OfflineAttendanceJournalWork {
   OfflineAttendanceJournalWork._(this._proofStartedAt);
   final Duration _proofStartedAt;
+  bool _payloadIssued = false;
 }
 
 /// Correlation for one send or verify intent. Keeping an old command does not
@@ -379,9 +380,11 @@ final class OfflineAttendanceDraftState {
   /// Model acknowledgement of the write-ahead boundary. A future trusted
   /// adapter must atomically reserve the unique operation and record the
   /// immutable payload before acknowledging it
-  /// here. No journal is read or written; only a matching still-live
-  /// acknowledgement with no known revocation may yield the one-shot send
-  /// intent. A real server must still enforce authority and revisions.
+  /// here. No journal is read or written. Only an acknowledgement for a
+  /// still-live token that yielded its payload can produce a send intent.
+  /// An acknowledgement without a modeled handoff is inconsistent and
+  /// becomes verification-only. The future adapter must prove durability,
+  /// and the server must still enforce authority and revisions.
   OfflineAttendanceSendCommand? dispatchRecorded(
     OfflineAttendanceContext context,
     OfflineAttendanceJournalWork work, {
@@ -397,7 +400,8 @@ final class OfflineAttendanceDraftState {
       revoke();
       return null;
     }
-    if (context.tick - work._proofStartedAt >= _proofLifetime) {
+    if (!work._payloadIssued ||
+        context.tick - work._proofStartedAt >= _proofLifetime) {
       _enterVerifyOnly();
       return null;
     }
@@ -417,7 +421,9 @@ final class OfflineAttendanceDraftState {
     OfflineAttendanceJournalWork work,
   ) {
     if (!identical(work, _journal)) return null;
-    return _currentPayload(context, work._proofStartedAt);
+    final payload = _currentPayload(context, work._proofStartedAt);
+    if (payload != null) work._payloadIssued = true;
+    return payload;
   }
 
   /// Obtain the exact payload at the current send/verify boundary. Only the

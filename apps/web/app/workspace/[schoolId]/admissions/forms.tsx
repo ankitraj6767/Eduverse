@@ -8,10 +8,17 @@ function useReady() { return useSyncExternalStore(subscribe, () => true, () => f
 
 export function AdmissionIntakeForm({school, pipelines}: {school: string; pipelines: readonly {id: string; label: string}[]}) {
   const ready = useReady();
-  const [state, action, pending] = useActionState<AdmissionState, FormData>(addAdmissionCase.bind(null, school), {kind: 'idle'});
-  return <form action={action} className="panel academic-form" aria-labelledby="new-case-heading">
+  const [state, action, pending] = useActionState<AdmissionState, FormData>(
+    // An intake event can already be queued when the first acknowledgement is lost.
+    (previous, fields) => previous.kind === 'unconfirmed' ? previous : addAdmissionCase(school, previous, fields),
+    {kind: 'idle'},
+  );
+  const needsReview = state.kind === 'unconfirmed';
+  const locked = !ready || pending || needsReview;
+  return <form action={action} className="panel academic-form" aria-labelledby="new-case-heading"
+    onSubmit={(event) => { if (locked) event.preventDefault(); }}>
     <h2 id="new-case-heading">Open an admission case</h2>
-    <fieldset className="academic-fields" disabled={!ready || pending} aria-label="Admission case fields">
+    <fieldset className="academic-fields" disabled={locked} aria-label="Admission case fields">
       <div><label htmlFor="applicant">Applicant name</label><input id="applicant" name="applicantName" maxLength={160} required autoComplete="off" /></div>
       <div><label htmlFor="case-ref">Case reference</label><input id="case-ref" name="reference" maxLength={40} required /></div>
       <div><label htmlFor="pipeline-choice">Admission pipeline</label>
@@ -20,8 +27,9 @@ export function AdmissionIntakeForm({school, pipelines}: {school: string; pipeli
           {pipelines.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
         </select></div>
     </fieldset>
-    <button className="button" disabled={!ready || pending} type="submit">{pending ? 'Creating…' : 'Create admission case'}</button>
+    <button className="button" disabled={locked} type="submit">{pending ? 'Creating…' : 'Create admission case'}</button>
     {state.message && <p role="alert" className="alert">{state.message}</p>}
+    {needsReview && <a className="button secondary" href={'/workspace/' + encodeURIComponent(school) + '/admissions'}>Review admissions list</a>}
   </form>;
 }
 

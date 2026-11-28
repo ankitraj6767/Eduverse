@@ -32,11 +32,14 @@ const caseId = '8bc015a5-bceb-48ae-bdcd-536e529ee9e6';
 const studentId = '7b7a9b46-5215-4eca-b74e-e953c172e1a2';
 const origin = 'https://eduverse.example';
 const caseUrl = '/workspace/' + school + '/admissions/' + caseId;
-const apiUrl = '/api/v1/schools/' + school + '/admission-cases/' + caseId;
+const queueUrl = '/workspace/' + school + '/admissions';
+const intakeUrl = '/api/v1/schools/' + school + '/admission-cases';
+const apiUrl = intakeUrl + '/' + caseId;
+const redirected = new Error('Synthetic Next redirect');
 type Lane = 'move' | 'enroll';
 const lanes = ['move', 'enroll'] as const;
-type Reply = (lane: Lane) => object | void;
-const success: Reply = (lane) => lane === 'move'
+type Reply = (lane: Lane | 'intake') => object | void;
+const success: Reply = (lane) => lane !== 'enroll'
   ? {id: caseId, pipelineId: studentId, reference: 'FIXTURE-C', applicantName: 'Synthetic applicant',
     stageKey: 'review', stageLabel: 'Review', outcome: 'OPEN', revision: 8}
   : {caseId, studentId, studentNumber: 'QA.123', enrolledAt: '2026-11-28T00:00:00Z'};
@@ -48,10 +51,10 @@ class ApiError extends Error {
 
 function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; moveStatus?: number} = {}) {
   const writes: unknown[][] = [];
-  const revalidations: string[] = [];
+  const revalidations: string[] = [], redirects: string[] = [];
   const api = {ApiError, async response(path: string, token: string, input: unknown, method: string) {
     writes.push([path, token, input, method]);
-    const lane = path.endsWith('/moves') ? 'move' : 'enroll';
+    const lane = path === intakeUrl ? 'intake' : path.endsWith('/moves') ? 'move' : 'enroll';
     return {status: lane === 'move' ? options.moveStatus ?? 200 : 200, json: async () => reply(lane)};
   }};
   const admissions = load('../lib/admissions.ts', {
@@ -60,7 +63,7 @@ function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; m
   const actions = load<typeof import('../app/workspace/[schoolId]/admissions/actions.ts')>(root + 'actions.ts', {
     'next/cache': {revalidatePath: (path: string) => revalidations.push(path)},
     'next/headers': {headers: async () => new Headers({origin: options.origin ?? origin})},
-    'next/navigation': {redirect: () => assert.fail('Unexpected redirect')},
+    'next/navigation': {redirect: (path: string) => { redirects.push(path); throw redirected; }},
     '../../../../lib/api': api,
     '../../../../lib/auth': {appOrigin: () => origin, sessionToken: async () => options.signedOut ? null : 'fixture-token'},
     '../../../../lib/contracts': {schoolIdSchema},
@@ -73,7 +76,7 @@ function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; m
     form.set(lane === 'move' ? 'targetStage' : 'studentNumber', lane === 'move' ? 'review' : 'QA.123');
     return actions.changeAdmissionCase(school, caseId, lane, {kind: 'idle'}, form);
   };
-  return {writes, revalidations, actions, update};
+  return {writes, revalidations, redirects, actions, update};
 }
 
 function renderedForm(lane: Lane, state: AdmissionState, options: {ready?: boolean; pending?: boolean} = {}) {
@@ -220,5 +223,92 @@ test('a synchronous same-case move must confirm the exact chosen stage and next 
     rendered.button?.props.onClick();
     assert.equal(rendered.reloads(), 1);
     assert.equal(f.writes.length, 1);
+  }
+});
+
+
+type IntakeTransition = (state: AdmissionState, fields: FormData) => AdmissionState | Promise<AdmissionState>;
+function intakeFields(reference = 'FIXTURE-C') {
+  const fields = new FormData();
+  fields.set('pipelineId', studentId);
+  fields.set('reference', reference);
+  fields.set('applicantName', 'Synthetic applicant');
+  return fields;
+}
+
+function renderIntake(addAdmissionCase: ReturnType<typeof fixture>['actions']['addAdmissionCase'],
+    state: AdmissionState, options: {pending?: boolean; ready?: boolean} = {}) {
+  let reducer: IntakeTransition | undefined;
+  const forms = load<typeof import('../app/workspace/[schoolId]/admissions/forms.tsx')>(root + 'forms.tsx', {
+    'react/jsx-runtime': external('react/jsx-runtime'),
+    react: {
+      useSyncExternalStore: () => options.ready ?? true,
+      useActionState(callback: IntakeTransition) {
+        reducer = callback;
+        return [state, () => {}, options.pending ?? false];
+      },
+    },
+    './actions': {addAdmissionCase},
+  });
+  const tree = forms.AdmissionIntakeForm({school, pipelines: [{id: studentId, label: 'Synthetic intake'}]});
+  const props = tree.props as {onSubmit?: (event: {preventDefault: () => void}) => void};
+  let eventStopped = false;
+  props.onSubmit?.({preventDefault: () => { eventStopped = true; }});
+  assert.ok(reducer);
+  return {html: renderToStaticMarkup(tree), eventStopped, submit: reducer};
+}
+
+test('uncertain manual intake cannot queue another creation, even with a different reference', async () => {
+  for (const reply of [
+    () => { throw new DOMException('Private test timeout', 'TimeoutError'); },
+    () => { throw new ApiError(503); },
+    () => ({id: 'bad receipt'}),
+  ]) {
+    const f = fixture(reply);
+    const action = f.actions.addAdmissionCase;
+    const original = renderIntake(action, {kind:'idle'});
+    assert.equal(original.eventStopped, false);
+    const result = await original.submit({kind:'idle'}, intakeFields());
+    assert.equal(result.kind, 'unconfirmed');
+    assert.match(result.message ?? '', /could not confirm whether the case was created/);
+    const locked = renderIntake(action, result);
+    assert.ok(locked.eventStopped);
+    assert.match(locked.html, /role="alert"/);
+    assert.match(locked.html, /<fieldset[^>]*disabled=""/);
+    assert.match(locked.html, disabledWrite);
+    assert.ok(locked.html.includes('href="' + queueUrl + '">Review admissions list'));
+    assert.doesNotMatch(locked.html, /FIXTURE-C|Private test timeout|bad receipt/);
+    assert.equal(await original.submit(result, intakeFields('DIFFERENT')), result);
+    assert.deepEqual(f.writes, [[intakeUrl, 'fixture-token',
+      {pipelineId: studentId, reference: 'FIXTURE-C', applicantName: 'Synthetic applicant'}, 'POST']]);
+    assert.deepEqual(f.revalidations, []);
+    assert.deepEqual(f.redirects, []);
+  }
+});
+
+test('definite staff intake refusals remain correctable and ordinary exact success still redirects', async () => {
+  for (const status of [400,401,403,404,409]) {
+    const f = fixture(() => { throw new ApiError(status); });
+    const result = await f.actions.addAdmissionCase(school, {kind:'idle'}, intakeFields());
+    assert.equal(result.kind, 'error');
+    const available = renderIntake(f.actions.addAdmissionCase, result);
+    assert.equal(available.eventStopped, false);
+    assert.doesNotMatch(available.html, /Review admissions list/);
+    assert.doesNotMatch(available.html, disabledWrite);
+    assert.equal(f.writes.length, 1);
+    assert.deepEqual(f.redirects, []);
+  }
+
+  const f = fixture(success);
+  const rendered = renderIntake(f.actions.addAdmissionCase, {kind:'idle'});
+  await assert.rejects(async () => rendered.submit({kind:'idle'}, intakeFields()), redirected);
+  assert.deepEqual(f.revalidations, [queueUrl]);
+  assert.deepEqual(f.redirects, [caseUrl]);
+  assert.equal(f.writes.length, 1);
+  for (const options of [{pending: true}, {ready: false}]) {
+    const guarded = renderIntake(f.actions.addAdmissionCase, {kind:'idle'}, options);
+    assert.ok(guarded.eventStopped);
+    assert.match(guarded.html, disabledWrite);
+    assert.doesNotMatch(guarded.html, /Review admissions list/);
   }
 });
