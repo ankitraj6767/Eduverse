@@ -25,5 +25,9 @@ export async function privateReceipt(token: string, school: string, form: string
 }
 
 export async function submitApplication(token: string, school: string, form: string, input: z.output<typeof applicationSchema>) {
-  return receiptSchema.parse(await (await response(formPath(school,form) + '/applications',token,input,'POST')).json());
+  const result = await response(formPath(school,form) + '/applications',token,input,'POST');
+  // Creation and an idempotent replay both return a synchronous 200 receipt.
+  // A different 2xx (such as Accepted) is not proof that submission finished.
+  if (result.status !== 200) throw new ApiError(result.status);
+  return receiptSchema.parse(await result.json());
 }

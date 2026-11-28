@@ -30,8 +30,8 @@ const detailFor=(row=subject,version=row.version)=>({
 const detailApi=schoolApi+'/academic-years/'+subject.yearId+'/terms/'+subject.termId+'/my-report-card';
 
 
-function fixture({rows=[subject,alternative],linked=true,detail=detailFor(),membership=true,availability=false}:{
-  rows?:ReturnType<typeof report>[];linked?:boolean;detail?:ReturnType<typeof detailFor>|number;membership?:boolean;availability?:boolean;
+function fixture({rows=[subject,alternative],linked=true,detail=detailFor(),membership=true,availability=false,rawList}:{
+  rows?:ReturnType<typeof report>[];linked?:boolean;detail?:ReturnType<typeof detailFor>|number;membership?:boolean;availability?:boolean;rawList?:string;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -50,7 +50,7 @@ function fixture({rows=[subject,alternative],linked=true,detail=detailFor(),memb
     if(path===detailApi||path===detailApi+'/children/'+child.studentId)
       return typeof detail==='number'?new Response('Internal body',{status:detail}):Response.json(detail);
     assert.ok(path===reportsApi||path===reportsApi+'/children/'+child.studentId,path);
-    return Response.json(rows.map((row)=>({...row,privateIdentity:canary})));
+    return rawList===undefined?Response.json(rows.map((row)=>({...row,privateIdentity:canary}))):new Response(rawList);
   };
   function load(file:string):Record<string,unknown>{
     const cached=cache.get(file);
@@ -227,11 +227,29 @@ test('invalid released pages cannot choose a detail or expose a next-page link',
     [notAdvanced,subject],
     [...clean,{...clean[19],version:2}]]){
     const fail=fixture({rows});
-    await assert.rejects(fail.render(childLink),/Invalid released report page/);
+    const html=await fail.render(childLink);
+    assert.match(html,/Could not verify this page of released reports/);
+    assert.match(html,/role="alert"/);
+    assert.doesNotMatch(html,/Open report card|Next page|Private student name|Download PDF|Print report card|No released report cards|Check report availability/);
+    const link=html.match(/href="([^"]+)">Reload released reports<\/a>/)?.[1];
+    assert.ok(link);
+    const url=new URL(link.replaceAll('&amp;','&'),origin);
+    assert.equal(url.pathname,app);
+    assert.deepEqual(Object.fromEntries(url.searchParams),listQuery);
     assert.deepEqual(fail.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId]);
-    await assert.rejects(fixture({rows}).render(listQuery),/Invalid released report page/);
+    assert.match(await fixture({rows,availability:true}).render(listQuery),/Could not verify this page of released reports/);
   }
   const valid=fixture({rows:[subject,alternative]});
   assert.match(await valid.render(childLink),/Download PDF/);
   assert.equal(valid.paths().at(-1),detailApi+'/children/'+child.studentId);
+});
+
+
+test('unreadable list JSON shows the scoped recovery without reading or revealing its body',async()=>{
+  const f=fixture({rawList:'{"broken":"Private fixture bytes',availability:true});
+  const html=await f.render(childLink);
+  assert.match(html,/Could not verify this page of released reports/);
+  assert.match(html,/Reload released reports/);
+  assert.doesNotMatch(html,/Private fixture bytes|Open report card|Next page|Check report availability/);
+  assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId]);
 });

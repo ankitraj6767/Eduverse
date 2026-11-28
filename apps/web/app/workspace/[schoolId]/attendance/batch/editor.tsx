@@ -37,7 +37,9 @@ export function BatchEditor({ context, initial, canRequestCorrection }: {
   };
   const refresh = () => start(async () => {
     setConfirmed(false); setRefreshNote(undefined);
-    const latest = await reloadAttendanceBatch(context);
+    const latest = await reloadAttendanceBatch(context).catch(() => ({
+      kind: 'error' as const, message: 'We could not reload the roster. Your draft has not been cleared.',
+    }));
     if (latest.kind === 'denied') { setOutcome(latest); setDraft({}); return; }
     if (latest.kind === 'error') { setRefreshNote({ text: latest.message, error: true }); return; }
     const kept = prepareBatch(latest.snapshot.rows, draft, latest.snapshot.caps);
@@ -52,7 +54,10 @@ export function BatchEditor({ context, initial, canRequestCorrection }: {
     if (!hydrated || pending || !confirmed || !batch.length || blocked) return;
     start(async () => {
       setConfirmed(false); setRefreshNote(undefined);
-      const result = await saveAttendanceBatch(context, { marks: batch }, confirmed);
+      // A failed response does not tell us whether the server committed the batch.
+      const result = await saveAttendanceBatch(context, { marks: batch }, confirmed).catch(() => ({
+        kind: 'unconfirmed' as const, message: 'We could not confirm whether the batch saved. Reload current marks before trying again.',
+      }));
       setOutcome(result);
       if (result.kind === 'denied') setDraft({});
       if (result.kind === 'saved') {

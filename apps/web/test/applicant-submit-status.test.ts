@@ -5,7 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { compileFunction } from 'node:vm';
-import { type ReactElement } from 'react';
+import { createElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import type { ApplicationState } from '../app/schools/[slug]/apply/[formKey]/actions.ts';
@@ -15,7 +15,9 @@ const source='app/schools/[slug]/apply/[formKey]/';
 const slug='cedar-school', formKey='grade-five', token='synthetic-applicant';
 const origin='https://eduverse.invalid';
 const formPage='/schools/'+slug+'/apply/'+formKey;
-const upstream='/api/v1/public/schools/'+slug+'/admission-forms/'+formKey+'/applications';
+const formApi='/api/v1/public/schools/'+slug+'/admission-forms/'+formKey;
+const upstream=formApi+'/applications', mine=formApi+'/my-application';
+const formView={formKey,title:'Grade Five Admission',guidance:'Fixture admissions form',questions:[]};
 const exactReceipt={reference:'APP-'+'A'.repeat(32),outcome:'OPEN',submittedAt:'2026-01-01T00:00:00Z'};
 const input=()=>{
   const form=new FormData();
@@ -26,13 +28,27 @@ const input=()=>{
 };
 type Reducer=(previous:ApplicationState,fields:FormData)=>ApplicationState|Promise<ApplicationState>;
 type Options={ready?:boolean; pending?:boolean; state?:ApplicationState};
-function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean}={}){
-  const writes:unknown[][]=[], invalidations:string[]=[];
+function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false,writeCode=200,readback=404}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean;writeCode?:number;readback?:number|object}={}){
+  const writes:unknown[][]=[], invalidations:string[]=[], reads:Array<[string,string|null]>=[];
   let options:Options={}, reducer:Reducer|undefined, clientCalls=0;
   const modules=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,init)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,'http://127.0.0.1:8080');
+    const authorization=new Headers(init?.headers).get('Authorization');
+    if (init?.method==='GET') {
+      assert.equal(init.cache,'no-store');
+      assert.equal(init.redirect,'error');
+      reads.push([url.pathname,authorization]);
+      if (url.pathname===formApi) {
+        assert.equal(authorization,null);
+        return Response.json(formView);
+      }
+      assert.equal(authorization,'Bearer '+token);
+      if (url.pathname===mine+'/cancellation') return new Response(null,{status:404});
+      assert.equal(url.pathname,mine);
+      return typeof readback==='number'?new Response(null,{status:readback}):Response.json(readback);
+    }
     assert.equal(url.pathname,upstream);
     assert.equal(init?.method,'POST');
     assert.equal(init?.cache,'no-store');
@@ -40,7 +56,7 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
     assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+token);
     writes.push([url.pathname,init?.body]);
     if(reply instanceof Error)throw reply;
-    return typeof reply==='number'?new Response('Private upstream detail',{status:reply}):Response.json(reply);
+    return typeof reply==='number'?new Response('Private upstream detail',{status:reply}):Response.json(reply,{status:writeCode});
   };
   function load(file:string):Record<string,unknown>{
     const memo=modules.get(file);
@@ -54,9 +70,12 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
     modules.set(file,module.exports);
     const from=(name:string):unknown=>{
       if(name==='server-only')return {};
+      if(name==='next/link')return ({children,href,className}:{children:ReactNode;href:string;className?:string}) =>
+        createElement('a',{href,className},children);
       if(name==='next/cache')return {revalidatePath:(path:string)=>invalidations.push(path)};
       if(name==='next/headers')return {headers:async()=>new Headers({origin:requestOrigin})};
       if(name==='react')return {
+        useEffect:()=>{},
         useSyncExternalStore:()=>options.ready??true,
         useActionState:(callback:Reducer)=>{
           reducer=callback;
@@ -78,7 +97,12 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
   const {applyForSchool}=load(resolve(web,source+'actions.ts')) as typeof import('../app/schools/[slug]/apply/[formKey]/actions.ts');
   const {ApplicantForm}=load(resolve(web,source+'form.tsx')) as typeof import('../app/schools/[slug]/apply/[formKey]/form');
   return {
-    writes,invalidations,clientCalls:()=>clientCalls,
+    writes,invalidations,reads,clientCalls:()=>clientCalls,
+    async renderFreshStatus(){
+      options={ready:false};
+      const {default:Page}=load(resolve(web,source+'page.tsx')) as typeof import('../app/schools/[slug]/apply/[formKey]/page');
+      return renderToStaticMarkup(await Page({params:Promise.resolve({slug,formKey})}));
+    },
     apply:(fields=input(),rawSchool=slug,rawForm=formKey)=>applyForSchool(rawSchool,rawForm,{kind:'idle'},fields),
     form(renderOpts:Options){
       options=renderOpts;
@@ -170,4 +194,37 @@ test('a rejected browser request cannot trigger a queued applicant retry',async(
   assert.match(locked.html,reloadMarkup);
   assert.deepEqual(f.writes,[]);
   assert.deepEqual(f.invalidations,[]);
+});
+
+
+test('non-200 success envelopes cannot confirm submission; only the later exact signed route can show status',async()=>{
+  for(const writeCode of [201,202,203]){
+    const f=fixture(exactReceipt,{writeCode,readback:{...exactReceipt,outcome:'ADMITTED'}});
+    const result=await f.apply();
+    assert.deepEqual(Object.keys(result).sort(),['kind','message']);
+    assert.equal(result.kind,'unconfirmed');
+    assert.deepEqual(f.reads,[]);
+    const locked=f.form({state:result});
+    assert.ok(locked.blocked);
+    assert.match(locked.html,reloadMarkup);
+    assert.doesNotMatch(locked.html,/Application received|APP-[A-Z0-9]+/);
+    assert.equal(await locked.submitQueued(result,input()),result);
+    assert.equal(f.writes.length,1);
+    assert.deepEqual(f.invalidations,[]);
+
+    const readback=await f.renderFreshStatus();
+    assert.match(readback,/Application status/);
+    assert.match(readback,new RegExp(exactReceipt.reference));
+    assert.match(readback,/Approval is not confirmation of enrollment/);
+    assert.doesNotMatch(readback,/Submit application/);
+    assert.deepEqual(f.reads,[[formApi,null],[mine,'Bearer '+token]]);
+    assert.equal(f.writes.length,1);
+  }
+
+  const absent=fixture(exactReceipt,{writeCode:202});
+  assert.equal((await absent.apply()).kind,'unconfirmed');
+  const readback=await absent.renderFreshStatus();
+  assert.doesNotMatch(readback,/Application received|Application reference|APP-[A-Z0-9]+/);
+  assert.deepEqual(absent.reads,[[formApi,null],[mine,'Bearer '+token]]);
+  assert.equal(absent.writes.length,1);
 });

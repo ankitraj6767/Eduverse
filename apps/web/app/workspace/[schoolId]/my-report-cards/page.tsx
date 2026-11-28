@@ -8,7 +8,7 @@ import type { ReportAvailabilityScope } from '../../../../lib/family-report-avai
 import { reportAvailabilitySession } from '../../../../lib/family-report-availability-session';
 import { sealReportAvailability } from '../../../../lib/family-report-availability-ticket';
 import {
-  FAMILY_REPORT_PAGE, familyReportQuery, familyReportUrl, matchesReleasedSummary, type FamilyReportQuery,
+  FAMILY_REPORT_PAGE, InvalidReleasedReportPage, familyReportQuery, familyReportUrl, matchesReleasedSummary, type FamilyReportQuery,
 } from '../../../../lib/family-report-card-contracts';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
@@ -56,10 +56,13 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   const selectedChild = child && children.find(({ studentId }) => studentId === child);
   if (child && !selectedChild) notFound();
   const canList = mode === 'student' || !!selectedChild;
-  const records = canList ? await academicView(releasedReportSummaries(token, school.id, child, after)) : [];
-  const page = records.slice(0, FAMILY_REPORT_PAGE);
+  const records = canList ? await academicView(releasedReportSummaries(token, school.id, child, after)).catch((error: unknown) => {
+    if (error instanceof InvalidReleasedReportPage) return null;
+    throw error;
+  }) : [];
+  const page = records?.slice(0, FAMILY_REPORT_PAGE) ?? [];
   const selected = report ? page.find(({ cursor }) => cursor === report) : undefined;
-  if (report && (!selected || version === undefined || version > selected.version)) notFound();
+  if (records && report && (!selected || version === undefined || version > selected.version)) notFound();
   let releaseChanged = !!selected && version !== undefined && version < selected.version;
   let details = selected && !releaseChanged ? await academicView(releasedReport(token, school.id, selected, child)) : null;
   if (details && selected && !matchesReleasedSummary(selected, details)) {
@@ -72,7 +75,7 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   }
 
   // Mint from only the existing authorized list view; no signal API is called on page load.
-  const availabilityScope: ReportAvailabilityScope | null = details || releaseChanged ? null
+  const availabilityScope: ReportAvailabilityScope | null = !records || details || releaseChanged ? null
     : mode === 'student' ? {schoolId:school.id,mode}
     : mode === 'children' && selectedChild ? {schoolId:school.id,mode,child:selectedChild.studentId}
     : null;
@@ -122,7 +125,12 @@ export default async function MyReportCardsPage({ params, searchParams }: {
         <p role="status">This link does not open the current released version. Return to the list to choose it.</p>
         <a className="button secondary" href={route(reportPage)}>Back to released reports</a>
       </section>}
-      {canList && !details && !releaseChanged && <section className={'panel ' + styles.panel}>
+      {records === null && <section className={'panel ' + styles.panel} aria-labelledby="released-page-unverified">
+        <h2 id="released-page-unverified">Could not verify this page of released reports</h2>
+        <p role="alert">Reload the list for the same selection. No report or download was opened.</p>
+        <a className="button secondary" href={route(reportPage)}>Reload released reports</a>
+      </section>}
+      {records && canList && !details && !releaseChanged && <section className={'panel ' + styles.panel}>
         <div className={styles.controls}>
           <a className="button secondary" href={mode === 'children' ? route({ mode, childAfter }) : base}>
             {mode === 'children' ? 'Choose another linked child' : 'Back to report choices'}
