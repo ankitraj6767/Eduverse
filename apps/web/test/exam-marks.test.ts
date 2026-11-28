@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { compileFunction } from 'node:vm';
 import ts from 'typescript';
-import { createElement } from 'react';
+import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as commonContracts from '../lib/contracts.ts';
 import * as examContracts from '../lib/exam-contracts.ts';
@@ -184,7 +184,7 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
     if(name==='react'){
       let stateIndex=0;
       return {useSyncExternalStore:()=>true,useActionState:(fn:typeof dispatch)=>{dispatch=fn;return [rendered,()=>{},false];},
-        useState:(seed?:unknown)=>[stateIndex++%2===1?'RELEASE':seed,()=>{}]};
+        useState:(seed?:unknown)=>[stateIndex++===0?'RELEASE':seed,()=>{}]};
     }
     if(name==='./actions')return {...actions,changeMark:async(...args:Parameters<typeof actions.changeMark>)=>{
       clientCalls++;
@@ -288,4 +288,78 @@ test('a missing or failed approval preflight is a known unsent write, not an unc
     assert.deepEqual(f.requests,[[receiptBase,syntheticToken]]);
     assert.deepEqual(f.invalidations,[]);
   }
+});
+
+type MarkInputProps = {
+  children?: ReactNode; name?: string; value?: string | number; defaultValue?: number; disabled?: boolean;
+  'aria-label'?: string; onChange?: (event: {target: {value: string}}) => void;
+};
+function findMarkElement(tree: ReactNode, match: (node: ReactElement<MarkInputProps>) => boolean): ReactElement<MarkInputProps> | undefined {
+  if (Array.isArray(tree)) return tree.map((child) => findMarkElement(child, match)).find(Boolean);
+  if (!isValidElement<MarkInputProps>(tree)) return undefined;
+  return match(tree) ? tree : findMarkElement(tree.props.children, match);
+}
+function authorEditor() {
+  // Run the actual components and their change handlers, with state isolated by the rendered component key.
+  const rootState: unknown[] = [], childState = new Map<string | null, unknown[]>();
+  let state = rootState, index = 0;
+  const forms = loadWorkflow<typeof import('../app/workspace/[schoolId]/exam-marks/forms.tsx')>(markPath + 'forms.tsx', (name) => {
+    if (name === 'react') return { useSyncExternalStore: () => true, useActionState: () => [{kind:'idle'}, () => {}, false],
+      useState: (seed?: unknown) => {
+        const activeState = state, i = index++;
+        if (!(i in activeState)) activeState[i] = seed;
+        return [activeState[i], (value: unknown) => { activeState[i] = value; }];
+      } };
+    if (name === './actions' || name.endsWith('.module.css')) return {};
+    if (name.endsWith('/exam-mark-contracts')) return markContracts;
+    return external(name);
+  });
+  const render = (value: markContracts.StaffMark | null, editorPermissions = [markContracts.MARKS_ENTER]) => {
+    index = 0; state = rootState;
+    const tree = forms.MarkEditor({schoolId:receiptSchool,exam:workflowExam,studentId:receiptLearner,value,permissions:editorPermissions});
+    const direct = findMarkElement(tree, (node) => node.props['aria-label'] === 'Record private exam mark');
+    if (direct) return direct;
+    const child = findMarkElement(tree, (node) => typeof node.type === 'function' && node.type.name === 'RecordMarkForm');
+    if (!child || typeof child.type !== 'function') return undefined;
+    state = childState.get(child.key) ?? [];
+    childState.set(child.key, state);
+    index = 0;
+    const renderRecord = child.type as (props: MarkInputProps) => ReactNode;
+    return findMarkElement(renderRecord(child.props), (node) => node.props['aria-label'] === 'Record private exam mark');
+  };
+  const input = (form: ReactNode, name: string) => findMarkElement(form, (node) => node.props.name === name);
+  const edit = (form: ReactNode, name: string, value: string) => {
+    const field = input(form, name);
+    assert.ok(field, 'Missing field ' + name);
+    // Native uncontrolled inputs do not require an onChange handler.
+    field.props.onChange?.({target:{value}});
+  };
+  return {render, input, edit};
+}
+
+test('a teacher’s edited score survives a status toggle on the same exact record, but only scored marks send points', () => {
+  const f = authorEditor();
+  f.edit(f.render(workflowMark), 'points', '0.00');
+  for (const status of ['ABSENT', 'EXEMPT']) {
+    f.edit(f.render(workflowMark), 'status', status);
+    assert.equal(f.input(f.render(workflowMark), 'points'), undefined);
+    f.edit(f.render(workflowMark), 'status', 'SCORED');
+    const restored = f.input(f.render(workflowMark), 'points');
+    assert.equal(restored?.props.value ?? restored?.props.defaultValue, '0.00');
+  }
+  assert.equal(f.input(f.render(workflowMark), 'expectedRevision')?.props.value, 4);
+});
+
+test('a changed exact record starts a clean editor at the verified new mark without stale status or points', () => {
+  const f = authorEditor();
+  f.edit(f.render(workflowMark), 'points', '7.50');
+  f.edit(f.render(workflowMark), 'status', 'EXEMPT');
+  const approvedSameVersion = {...workflowMark,revision:5,releasedVersion:2};
+  assert.equal(f.input(f.render(approvedSameVersion), 'status')?.props.value, 'SCORED');
+  assert.equal(f.input(f.render(approvedSameVersion), 'expectedRevision')?.props.value, 5);
+  assert.equal(f.input(f.render(approvedSameVersion), 'points')?.props.value, '8.25');
+  const corrected = {...workflowMark,revision:6,version:3,approvedVersion:null,status:'ABSENT' as const,points:null};
+  assert.equal(f.input(f.render(corrected), 'status')?.props.value, 'ABSENT');
+  assert.equal(f.input(f.render(corrected), 'points'), undefined);
+  assert.equal(f.render(corrected,[markContracts.MARKS_APPROVE]), undefined);
 });

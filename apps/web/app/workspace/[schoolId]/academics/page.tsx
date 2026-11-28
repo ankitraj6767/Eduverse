@@ -72,8 +72,13 @@ export default async function AcademicSetup({ params, searchParams }: {
   const classList = placementStudent ? returnedClasses.filter((row) => row.yearId === year?.id) : returnedClasses;
   const selectedClass = classList.find(({ id: classId }) => classId === query.class);
   if (query.class && !selectedClass) notFound();
-  const placementState = placementStudent && year && selectedClass
-    ? await authorized(exactYearPlacement(token, school.id, placementStudent.id, year.id)) : null;
+  const placementState = placementStudent && year
+    ? await authorized(exactYearPlacement(token, school.id, placementStudent.id, year.id)).catch((error: unknown) => {
+      // The early year shortcut is optional; never infer an empty placement from an outage.
+      if (!selectedClass && ((error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
+          (error instanceof DOMException && error.name === 'TimeoutError'))) return { kind: 'unverified' as const };
+      throw error;
+    }) : null;
   const currentClass = placementState?.kind === 'placed' ? placementState.placement : null;
   const currentClassChoice = currentClass && classList.find(({id}) => id === currentClass.classId);
   const placementReview = placementStudent && year && selectedClass && placementState?.kind === 'empty'
@@ -106,7 +111,17 @@ export default async function AcademicSetup({ params, searchParams }: {
   const url = (values: Record<string, string>) => base + '?' + new URLSearchParams({ ...values, ...(placement ? { placement } : {}) });
   const yearQuery = year ? { year: year.id } : null;
   const classQuery = year && selectedClass ? { year: year.id, class: selectedClass.id } : null;
-  const canViewAttendance = classQuery && canAccessAttendance(school.permissions);
+  const canReadAttendance = canAccessAttendance(school.permissions);
+  const canViewAttendance = classQuery && canReadAttendance;
+  const recordedClassQuery = year && !selectedClass && currentClassChoice ? { year: year.id, class: currentClassChoice.id } : null;
+  const recordedAttendanceReturn = recordedClassQuery && canReadAttendance && placement
+    ? await sealAttendancePlacementReturn(key(), token, {
+      school: school.id, year: recordedClassQuery.year, classId: recordedClassQuery.class,
+    }, placement) : null;
+  const attendanceHref = (scope: {year: string; class: string}, returnTicket?: string | null) =>
+    '/workspace/' + school.id + '/attendance?' + new URLSearchParams({
+      ...scope, ...(returnTicket ? { fromPlacement: returnTicket } : {}),
+    });
   const attendanceReturn = canViewAttendance && classQuery && placement && currentClass?.classId === classQuery.class
     ? await sealAttendancePlacementReturn(key(), token, {school:school.id, year:classQuery.year, classId:classQuery.class}, placement)
     : null;
@@ -130,9 +145,7 @@ export default async function AcademicSetup({ params, searchParams }: {
       </section>}
       {classQuery && (selectedAgendaLink || canViewAttendance) && <nav className="workspace-tools" aria-label="Class tools">
         {canViewAttendance && <Link className="button secondary" prefetch={attendanceReturn ? false : undefined}
-          href={'/workspace/' + school.id + '/attendance?' + new URLSearchParams({
-            ...classQuery, ...(attendanceReturn ? { fromPlacement: attendanceReturn } : {}),
-          })}>Class attendance <span aria-hidden="true">→</span></Link>}
+          href={attendanceHref(classQuery, attendanceReturn)}>Class attendance <span aria-hidden="true">→</span></Link>}
         {selectedAgendaLink && <a className="button secondary" href={selectedAgendaLink}>Class agenda <span aria-hidden="true">→</span></a>}
       </nav>}
       {!year && <div className="academic-layout">
@@ -154,6 +167,17 @@ export default async function AcademicSetup({ params, searchParams }: {
       </div>}
       {year && yearQuery && !selectedClass && <div className="academic-layout">
         <section className="panel" aria-labelledby="classes-heading">
+          {placementStudent && currentClass && <section className="panel" aria-labelledby="recorded-year-placement">
+            <h2 id="recorded-year-placement">Recorded class for this year</h2>
+            <p>{currentClass.classLabel} · Section {currentClass.section}</p>
+            {recordedClassQuery ? <div className="workspace-tools">
+              <Link className="button secondary" href={url(recordedClassQuery)} prefetch={false}>Open recorded class roster</Link>
+              {recordedAttendanceReturn && <Link className="button secondary"
+                href={attendanceHref(recordedClassQuery, recordedAttendanceReturn)} prefetch={false}>Open recorded class attendance</Link>}
+            </div> : <p className="hint">The recorded class is not in the available class list.</p>}
+          </section>}
+          {placementStudent && placementState?.kind === 'unverified' &&
+            <p role="status" className="hint">The recorded class could not be verified for this year.</p>}
           <h2 id="classes-heading">{display.classSingular} and {display.sectionSingular.toLowerCase()} list</h2>
           {classList.length ? <ul className="academic-list">{classList.map((row) => <li key={row.id}>
             <div><strong>{row.label}</strong><p className="hint">{display.sectionSingular} {row.section}</p></div>

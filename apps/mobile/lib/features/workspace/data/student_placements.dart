@@ -84,18 +84,16 @@ extension StudentPlacementsDirectory on SchoolDirectory {
       cancel: cancel,
       parse: (data) => StudentPlacement._parse(student, data),
     );
-    if (rows.length > 100) throw _invalid;
-    final years = <String>{};
-    StudentPlacement? previous;
-    for (final row in rows) {
-      if (!years.add(row._yearId) ||
-          (previous != null &&
-              (row.startsOn.isAfter(previous.startsOn) ||
-                  (row.startsOn == previous.startsOn &&
-                      row._yearId.compareTo(previous._yearId) <= 0)))) {
-        throw _invalid;
-      }
-      previous = row;
+    if (!isConsistentPlacementHistory(
+      rows.map(
+        (row) => (
+          yearId: row._yearId,
+          classId: row._classId,
+          startsOn: row.startsOn,
+        ),
+      ),
+    )) {
+      throw _invalid;
     }
     return rows;
   }

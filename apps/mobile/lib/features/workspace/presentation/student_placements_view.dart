@@ -53,7 +53,7 @@ class _StudentPlacementsView extends StatelessWidget {
                   ),
                 ),
               const Text(
-                'School academic years, newest first. Up to 100 recorded placements.',
+                'School academic years, newest first. Up to 100 recorded placements. The year dates are not enrollment periods.',
               ),
             ],
           );
@@ -83,7 +83,7 @@ class _StudentPlacementsView extends StatelessWidget {
                   ),
                 ),
                 Text('${placement.classLabel} · Section ${placement.section}'),
-                Text('$start to $end'),
+                Text('Academic year dates: $start to $end'),
                 if (openProvenance case final open?)
                   OutlinedButton(
                     onPressed: () => open(placement),

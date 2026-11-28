@@ -47,7 +47,7 @@ const full=['academics.read','academics.manage','students.read','attendance.read
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
 function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,commitOnPut=false}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
-  classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number;writeStatus?:number;
+  classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error;writeStatus?:number;
   enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;commitOnPut?:boolean;
 }={}){
   const calls:{path:string;query:Record<string,string>;method:string;body?:string}[]=[],revalidated:string[]=[],prepared:Change[]=[];
@@ -82,7 +82,10 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
     if(path===years)return Response.json([year]);
     if(path===classes)return Response.json(classOptions??[readClass]);
     if(path===detail)return studentStatus===200?Response.json(readStudent):new Response(null,{status:studentStatus});
-    if(path===placements)return placementStatus===200?Response.json(existingPlacements):new Response(null,{status:placementStatus});
+    if(path===placements){
+      if(placementStatus instanceof Error)throw placementStatus;
+      return placementStatus===200?Response.json(existingPlacements):new Response(null,{status:placementStatus});
+    }
     if(path===roster||path===classes+'/'+assignedElsewhere.id+'/students')return Response.json([other]);
     if(path.endsWith('/attendance/'+attendanceDay+'/roster')) {
       assert.ok([classroom.id,assignedElsewhere.id].some(classId=>path===classes+'/'+classId+'/attendance/'+attendanceDay+'/roster'));
@@ -192,7 +195,7 @@ test('an exact enrolled student profile opens a private placement path through e
   assert.doesNotMatch(options,/S-OTHER/);
   assert.match(classroomHtml,/Class attendance/);
   assert.ok(!f.paths().includes(students));
-  assert.equal(f.paths().filter((path)=>path===placements).length,1);
+  assert.equal(f.paths().filter((path)=>path===placements).length,2);
   assert.ok(f.calls.every(({method})=>method==='GET'));
 });
 
@@ -550,5 +553,62 @@ test('exact conflicts and success offer placement readback, but generic placemen
     const generic=f.renderPlacementForm(expectedChange,state);
     assert.equal(generic.prevented,false);
     assert.equal(generic.reload,undefined);
+  }
+});
+
+
+test('confirmed enrollment can open the actual recorded class attendance directly from the exact year',async()=>{
+  const f=fixture({permissions:[...admissionGrants,'attendance.read'],existingPlacements:[placed(assignedElsewhere)],
+    classOptions:[classroom,assignedElsewhere]});
+  const selected=extract(await f.admission({caseListAfter:id(88)}),'Continue to class placement');
+  const yearUrl=extract(await f.academics(selected.query),'View classes');
+  const html=await f.academics(yearUrl.query);
+  assert.match(html,/Recorded class for this year/);
+  assert.match(html,/Grade 5 · Section B/);
+  assert.deepEqual(extract(html,'Open recorded class roster'),{path:academics,query:{
+    year:year.id,class:assignedElsewhere.id,placement:selected.query.placement,
+  }});
+  const continuation=extract(html,'Open recorded class attendance');
+  assert.equal(continuation.path,attendance);
+  const {fromPlacement,...scope}=continuation.query;
+  assert.deepEqual(scope,{year:year.id,class:assignedElsewhere.id});
+  assert.ok(fromPlacement);
+  assert.ok(!fromPlacement.includes(student.id) && !fromPlacement.includes(admission.id));
+  assert.equal(f.paths().filter(path=>path===placements).length,1);
+  assert.ok(!f.paths().includes(roster));
+  assert.ok(!f.paths().some(path=>path.includes('/attendance/')));
+  const datePicker=await f.attendance(continuation.query);
+  assert.match(datePicker,/name="fromPlacement"/);
+  assert.deepEqual(extract(datePicker,'Grade 5 · B'),{path:academics,query:{
+    year:year.id,class:assignedElsewhere.id,placement:selected.query.placement,
+  }});
+  const dated=await f.attendance({...continuation.query,date:attendanceDay});
+  assert.match(dated,new RegExp('Attendance for <time[^>]*>'+attendanceDay));
+  assert.ok(f.paths().includes(classes+'/'+assignedElsewhere.id+'/attendance/'+attendanceDay+'/roster'));
+  assert.ok(!f.paths().includes(classes+'/'+classroom.id+'/attendance/'+attendanceDay+'/roster'));
+  assert.ok(f.calls.every(({method})=>method==='GET'));
+});
+
+test('wrong-year, unavailable and unauthorized placement contexts never suggest a guessed attendance link',async()=>{
+  const placement=await exactPlacement(),query={year:year.id,placement};
+  const generic=fixture({existingPlacements:[placed()]});
+  const ordinary=await generic.academics({year:year.id});
+  assert.doesNotMatch(ordinary,/Recorded class for this year|Open recorded class attendance/);
+  assert.ok(!generic.paths().includes(placements));
+  const unplaced=await fixture({existingPlacements:[{...placed(),yearId:id(77)}]}).academics(query);
+  assert.doesNotMatch(unplaced,/Recorded class for this year|Open recorded class attendance/);
+  const beyondList=await fixture({existingPlacements:[placed(assignedElsewhere)]}).academics(query);
+  assert.match(beyondList,/The recorded class is not in the available class list/);
+  assert.doesNotMatch(beyondList,/Open recorded class roster|Open recorded class attendance/);
+  for(const placementStatus of [503,new DOMException('Private deadline','TimeoutError')]){
+    const unavailable=await fixture({placementStatus}).academics(query);
+    assert.match(unavailable,/The recorded class could not be verified for this year/);
+    assert.doesNotMatch(unavailable,/Open recorded class roster|Open recorded class attendance|Private deadline/);
+  }
+  const noAttendance=await fixture({permissions:admissionGrants,existingPlacements:[placed()]}).academics(query);
+  assert.match(noAttendance,/Open recorded class roster/);
+  assert.doesNotMatch(noAttendance,/Open recorded class attendance/);
+  for(const placementStatus of [401,403,404]){
+    await assert.rejects(fixture({placementStatus}).academics(query),denied);
   }
 });

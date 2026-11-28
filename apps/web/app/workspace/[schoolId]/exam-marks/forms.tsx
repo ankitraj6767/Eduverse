@@ -44,11 +44,33 @@ export function PermanentMarkPolicy({ schoolId, exam, scale }: {
 
 type Transition = { action: 'APPROVE' | 'RELEASE' | 'WITHDRAW'; version: number; label: string; note: string };
 
+function RecordMarkForm({ value, maximumPoints, action, blocked, pending }: {
+  value: StaffMark | null; maximumPoints: MarkSession['maximumPoints'];
+  action: (data: FormData) => void; blocked: boolean; pending: boolean;
+}) {
+  const [status, selectStatus] = useState(value?.status ?? '');
+  const [points, setPoints] = useState(value?.points == null ? '' : String(value.points));
+  return <form className={styles.form} action={action} aria-label="Record private exam mark"
+    onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (blocked) event.preventDefault(); }}>
+    <h3>{value ? 'Record a corrected version' : 'Record the first mark'}</h3>
+    <p className="hint">Saving is private and does not replace or withdraw any already released version.</p>
+    <input type="hidden" name="intent" value="record" />
+    <input type="hidden" name="expectedRevision" value={value?.revision ?? 0} />
+    <label>Mark status<select name="status" required value={status} disabled={blocked}
+      onChange={(event) => selectStatus(event.target.value as '' | NonNullable<StaffMark['status']>)}>
+      <option value="">Select status</option><option value="SCORED">Scored</option><option value="ABSENT">Absent</option><option value="EXEMPT">Exempt</option>
+    </select></label>
+    {status === 'SCORED' && <label>Points<input type="number" min={0} max={maximumPoints ?? undefined} step={0.01}
+      inputMode="decimal" name="points" required disabled={blocked} value={points}
+      onChange={(event) => setPoints(event.target.value)} /></label>}
+    <div className={styles.actions}><button type="submit" className="button" disabled={blocked || !status}>{pending ? 'Saving…' : 'Save private mark'}</button></div>
+  </form>;
+}
+
 export function MarkEditor({ schoolId, exam, studentId, permissions, value }: {
   schoolId: string; exam: MarkSession; studentId: string; permissions: string[]; value: StaffMark | null;
 }) {
   const ready = useSyncExternalStore(subscribe, client, server);
-  const [status, selectStatus] = useState(value?.status ?? '');
   const [transition, selectTransition] = useState<Transition['action'] | ''>('');
   const [state, action, pending] = useActionState<MarkActionReply, FormData>(async (previous, data) => {
     if (needsReload(previous.kind)) return previous;
@@ -78,20 +100,9 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value }: {
   }
   const chosen = controls.find(({ action }) => action === transition);
   return <div className={styles.form}>
-    {mayRecord && <form key={'record-' + (value?.version ?? 0)} className={styles.form} action={action} aria-label="Record private exam mark"
-      onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (blocked) event.preventDefault(); }}>
-      <h3>{value ? 'Record a corrected version' : 'Record the first mark'}</h3>
-      <p className="hint">Saving is private and does not replace or withdraw any already released version.</p>
-      <input type="hidden" name="intent" value="record" />
-      <input type="hidden" name="expectedRevision" value={value?.revision ?? 0} />
-      <label>Mark status<select name="status" required value={status} disabled={blocked}
-        onChange={(event) => selectStatus(event.target.value as '' | NonNullable<StaffMark['status']>)}>
-        <option value="">Select status</option><option value="SCORED">Scored</option><option value="ABSENT">Absent</option><option value="EXEMPT">Exempt</option>
-      </select></label>
-      {status === 'SCORED' && <label>Points<input type="number" min={0} max={exam.maximumPoints ?? undefined} step={0.01}
-        inputMode="decimal" name="points" required disabled={blocked} defaultValue={value?.points ?? undefined} /></label>}
-      <div className={styles.actions}><button type="submit" className="button" disabled={blocked || !status}>{pending ? 'Saving…' : 'Save private mark'}</button></div>
-    </form>}
+    {/* Do not carry a locally edited score or status into a new exact review revision. */}
+    {mayRecord && <RecordMarkForm key={schoolId + ':' + exam.id + ':' + studentId + ':' + (value?.revision ?? 0)}
+      value={value} maximumPoints={exam.maximumPoints} action={action} blocked={blocked} pending={pending} />}
     {value && controls.length > 0 && <form key={'transition-' + value.revision} className={styles.form + ' ' + styles.state}
       action={action} aria-label="Approve, release or withdraw exam mark" onReset={(event) => event.preventDefault()}
       onSubmit={(event) => { if (blocked) event.preventDefault(); }}>

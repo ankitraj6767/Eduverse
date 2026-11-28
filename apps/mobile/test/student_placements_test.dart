@@ -180,7 +180,7 @@ void main() {
   });
 
   test(
-    'invalid dates, IDs, duplicate years and result ordering fail closed',
+    'invalid dates, IDs, duplicate class or year and result ordering fail closed',
     () async {
       await signIn();
       dio.httpClientAdapter = DirectoryAdapter((_) => (200, [_student]));
@@ -191,6 +191,10 @@ void main() {
       for (final reply in [
         [_older, _entry],
         [_entry, _entry],
+        [
+          _entry,
+          {..._older, 'classId': firstClassId},
+        ],
         [
           {..._entry, 'classId': 'not-an-id'},
         ],
@@ -255,6 +259,8 @@ void main() {
         100,
       );
       expect(find.text('Senior primary · Section East'), findsOneWidget);
+      expect(find.textContaining('Academic year dates:'), findsWidgets);
+      expect(find.textContaining('not enrollment periods'), findsOneWidget);
       expect(find.textContaining('February 29, 2028'), findsOneWidget);
       final older = find.text('Previous year').hitTestable();
       await tester.scrollUntilVisible(older, 130);
