@@ -46,7 +46,7 @@ export default async function RouteTrips({params,searchParams}:{
     {query.success&&<section className={'panel attendance-roster '+styles.panel} aria-labelledby="trip-records">
       <h2 id="trip-records">Trips on this route</h2>
       {rows.length?<ul className={styles.items}>{rows.map((trip)=><li key={trip.id} className={styles.item}>
-        <a href={staffTripPath(school.id,route.id,trip.id,{routeAfter:scope.routeAfter,from,to})}>
+        <a href={staffTripPath(school.id,route.id,trip.id,{routeAfter:scope.routeAfter,from,to,tripAfter:query.data.after})}>
           {trip.serviceOn} · {tripDirectionLabel[trip.direction]}</a>
         <p>{tripStateLabel[trip.state]}</p>
       </li>)}</ul>:<p>No trips in this window.</p>}

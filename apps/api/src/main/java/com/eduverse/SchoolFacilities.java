@@ -198,7 +198,8 @@ record FacilityInput(Map<String,JsonNode> fields) {
                 if(data.size()>=3||data.containsKey(key)||value==null||!value.isScalarValue())return invalid(context);
                 data.put(key,parser.readValueAsTree());
             }
-            if(parser.currentToken()!=JsonToken.END_OBJECT)return invalid(context);
+            // FacilityInput is a standalone request body; there must be no second JSON value.
+            if(parser.currentToken()!=JsonToken.END_OBJECT||parser.nextToken()!=null)return invalid(context);
             return new FacilityInput(Map.copyOf(data));
         }
         private static FacilityInput invalid(DeserializationContext context)throws IOException {

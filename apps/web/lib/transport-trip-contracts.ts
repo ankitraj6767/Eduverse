@@ -38,7 +38,9 @@ const windowFields={from:localDate.optional(),to:localDate.optional()};
 const windowOk=({from,to}:{from?:string;to?:string})=>!from&&!to||!!from&&!!to&&validTripWindow(from,to);
 export const tripListQuery=z.strictObject({routeAfter:transportId.optional(),...windowFields,after:transportId.optional()})
   .refine((value)=>windowOk(value)&&(!value.after||!!value.from));
-export const tripDetailQuery=z.strictObject({routeAfter:transportId.optional(),...windowFields,riderAfter:transportId.optional()}).refine(windowOk);
+export const tripDetailQuery=z.strictObject({routeAfter:transportId.optional(),...windowFields,
+  tripAfter:transportId.optional(),riderAfter:transportId.optional()})
+  .refine((value)=>windowOk(value)&&(!value.tripAfter||!!value.from));
 export const planTripInput=z.strictObject({serviceOn:localDate,direction});
 export const transitionTripInput=z.strictObject({state:change,expectedRevision:revisionForm});
 export const markTripInput=z.strictObject({mark,expectedRevision:revisionForm});
@@ -60,7 +62,7 @@ export function validTripMarks(trip:TripRecord):TripMark[]{
   return trip.state==='STARTED'?[trip.direction==='PICKUP'?'BOARDED':'DROPPED_OFF','ABSENT']:[];
 }
 export function staffTripPath(school:string,route?:string,trip?:string,filters?:{
-  routeAfter?:string;from?:string;to?:string;after?:string;riderAfter?:string;
+  routeAfter?:string;from?:string;to?:string;after?:string;tripAfter?:string;riderAfter?:string;
 }){
   const base='/workspace/'+school+'/transport-trips'+(route?'/'+route:'')+(trip?'/'+trip:'');
   const params=new URLSearchParams();

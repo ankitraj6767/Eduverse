@@ -19,17 +19,19 @@ export default async function TripDetail({params,searchParams}:{
   const schoolId=transportId.safeParse(raw.schoolId),routeId=transportId.safeParse(raw.routeId),tripId=transportId.safeParse(raw.tripId);
   const query=tripDetailQuery.safeParse(await searchParams);
   if(!schoolId.success||!routeId.success||!tripId.success||!query.success)notFound();
-  const {routeAfter,riderAfter,from,to}=query.data;
+  const {routeAfter,tripAfter,riderAfter,from,to}=query.data;
+  const listContext={routeAfter,from,to};
   const scope:TripScope={school:schoolId.data,route:routeId.data,routeAfter};
   const {school,token,route,canPlan,schoolToday,timezone}=await exactTripRouteAccess(scope);
   const trip=await academicView(staffExactTrip(token,scope,tripId.data));
   const all=trip.state==='READY'?[]:await academicView(staffTripRiders(token,scope,trip.id,riderAfter));
   const riders=all.slice(0,TRIP_PAGE),next=all.length>TRIP_PAGE&&riders.at(-1)?.studentId;
-  const url=staffTripPath(school.id,route.id,trip.id,{routeAfter,from,to,riderAfter});
+  const detailContext={...listContext,tripAfter};
+  const url=staffTripPath(school.id,route.id,trip.id,{...detailContext,riderAfter});
   const actions=permittedTripActions(trip,route,canPlan,schoolToday);
   const marks=validTripMarks(trip);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={tripDirectionLabel[trip.direction]+' trip'} caption="Exact staff transport trip">
-    <a className="text-link" href={staffTripPath(school.id,route.id,undefined,{routeAfter,from,to})}>Back to trips for this route</a>
+    <a className="text-link" href={staffTripPath(school.id,route.id,undefined,{...listContext,after:tripAfter})}>Back to trips for this route</a>
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="exact-transport-trip">
       <h2 id="exact-transport-trip">Trip record</h2>
       <p><strong>Route:</strong> {route.label} ({route.code})</p>
@@ -47,8 +49,8 @@ export default async function TripDetail({params,searchParams}:{
           {!!marks.length&&<RiderMarkForm key={rider.revision} scope={scope} trip={trip} rider={rider} available={marks} after={riderAfter} url={url}/>}
         </li>)}</ul>:<p>No frozen riders on this page.</p>}
       {trip.state!=='READY'&&(riderAfter||next)&&<nav className="pagination" aria-label="Frozen rider pages">
-        {riderAfter&&<a href={staffTripPath(school.id,route.id,trip.id,{routeAfter,from,to})}>First page</a>}
-        {next&&<a href={staffTripPath(school.id,route.id,trip.id,{routeAfter,from,to,riderAfter:next})}>Next page</a>}
+        {riderAfter&&<a href={staffTripPath(school.id,route.id,trip.id,detailContext)}>First page</a>}
+        {next&&<a href={staffTripPath(school.id,route.id,trip.id,{...detailContext,riderAfter:next})}>Next page</a>}
       </nav>}
     </section>
   </HomeworkFrame>;
