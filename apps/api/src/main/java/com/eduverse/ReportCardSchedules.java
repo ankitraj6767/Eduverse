@@ -99,7 +99,10 @@ class ReportCardScheduleService {
     ReportSchedule schedule(String actor,UUID school,UUID year,UUID term,UUID student,SaveReportSchedule body) {
         var card=card(actor,school,year,term,student);
         var now=OffsetDateTime.now(Clock.systemUTC());
-        if(!body.publishAt().isAfter(now)||body.publishAt().isAfter(now.plus(365,ChronoUnit.DAYS)))
+        var publishAt=body.publishAt();
+        // The due worker reads a PostgreSQL timestamp. Reject sub-microsecond values rather than
+        // schedule a silently rounded instant different from the one the publisher reviewed.
+        if(publishAt.getNano()%1_000!=0||!publishAt.isAfter(now)||publishAt.isAfter(now.plus(365,ChronoUnit.DAYS)))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         var review=releases.review(actor,school,year,term,student);
         if(card.revision()!=body.version()||review.current().version()!=body.version()||!body.version().equals(review.review().approvedVersion())
@@ -115,7 +118,7 @@ class ReportCardScheduleService {
             where school_id=:school and card_id=:card and schedule_revision=:expected
             """;
         var sql=statement(change+" returning "+RETURNING,school,card.id()).param("version",body.version())
-            .param("review",body.expectedReviewRevision()).param("at",body.publishAt()).param("actor",actor);
+            .param("review",body.expectedReviewRevision()).param("at",publishAt).param("actor",actor);
         if(body.expectedScheduleRevision()!=0) sql.param("expected",body.expectedScheduleRevision());
         var scheduled=sql.query(ReportSchedule.class).optional().orElseThrow(ReportCardScheduleService::conflict);
         audit(actor,school,card.id(),student,"reports.cards.release-scheduled");
