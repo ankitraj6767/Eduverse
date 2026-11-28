@@ -57,6 +57,15 @@ class ReportCardSelection {
   final String termLabel;
   final String templateLabel;
   final int version;
+
+  ReleasedReportSnapshotKey get _snapshotKey => (
+    cursor: _cursor,
+    yearId: _yearId,
+    termId: _termId,
+    version: version,
+    termLabel: termLabel,
+    templateLabel: templateLabel,
+  );
 }
 
 class ReportCardsPage {
@@ -426,15 +435,11 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
     final after = selection._after;
     await _verifyReportAudience(school, scope, child, after, cancel);
     final listed = await _loadReportCards(school, scope, child, after, cancel);
-    final current = listed.cards
-        .where(
-          (row) =>
-              row._cursor == selection._cursor &&
-              row._yearId == selection._yearId &&
-              row._termId == selection._termId &&
-              row.version == selection.version,
-        )
-        .firstOrNull;
+    final current = findReleasedReportSnapshot(
+      listed.cards,
+      selection._snapshotKey,
+      (row) => row._snapshotKey,
+    );
     if (scope != _reportScope(school)) throw _forbidden;
     if (current == null) return null;
     final root =
@@ -445,7 +450,7 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       cancel: cancel,
       onNotFound: () => null,
       rawJsonByteLimit: _maxReleasedReportBytes,
-      parse: (wire) => _parseReleasedReportCard(wire, current),
+      parse: (wire) => _parseReleasedReportCard(wire, selection),
     );
   }
 }

@@ -124,7 +124,17 @@ final class ReportDraftNoteLineageContractTest {
         JdbcClient.StatementSpec statement(String sql) {
             var step=steps.pollFirst();
             assertNotNull(step, "unexpected report query or write");
-            assertTrue(sql.strip().replaceAll("\\s+", " ").contains(step.sql()), step.sql());
+            var normalized=sql.strip().replaceAll("\\s+", " ");
+            assertTrue(normalized.contains(step.sql()), step.sql());
+            if (step.projection()==StoredReportInput.class) {
+                assertTrue(normalized.contains("order by e.exam_on,e.starts_minute,e.id limit 101"),
+                    "exam selection cap must retain the same deterministic tie-breaker");
+                assertTrue(normalized.contains("jsonb_agg(to_jsonb(released)-array['sort_exam_on','sort_start_minute'] "
+                    + "order by sort_exam_on,sort_start_minute,\"examId\")"),
+                    "ordered exam snapshot must not serialize internal sort keys");
+                assertTrue(normalized.contains("jsonb_agg(to_jsonb(counted) order by status)"),
+                    "attendance snapshot must aggregate in explicit status order");
+            }
             var values=new HashMap<String,Object>();
             return proxy(JdbcClient.StatementSpec.class, (self, method, args) -> switch (method.getName()) {
                 case "param" -> {

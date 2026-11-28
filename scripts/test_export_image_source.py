@@ -192,6 +192,14 @@ class ExportTest(unittest.TestCase):
         self.assertIn("COPY --from", plan["blockers"][0])
         self.assertNotIn("proposed_build_argvs", plan)
 
+    def test_unreviewed_run_frontend_option_blocks_plan(self):
+        self.frozen_recipes(extra="RUN --network=none --future-option=fixture :\n")
+        run = self.run_export(verify=True, platform="linux/amd64")
+        self.assertEqual(run.returncode, 1)
+        plan = json.loads(run.stdout)
+        self.assertIn("RUN frontend option", plan["blockers"][0])
+        self.assertNotIn("proposed_build_argvs", plan)
+
     def test_nonliteral_and_tabbed_unpinned_from_block_plan(self):
         self.frozen_recipes(extra="FROM\t${BASE_VARIABLE}  AS final\n")
         run = self.run_export(verify=True, platform="linux/amd64")

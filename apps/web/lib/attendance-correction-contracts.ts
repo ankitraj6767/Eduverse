@@ -4,6 +4,10 @@ import { attendanceDateSchema, attendanceMarkSchema } from './attendance-contrac
 export const CORRECTIONS_REQUEST = 'attendance.corrections.request';
 export const CORRECTIONS_DECIDE = 'attendance.corrections.decide';
 export const CORRECTION_PAGE = 20;
+export const correctionUnconfirmed = () => ({
+  kind: 'unconfirmed' as const,
+  message: 'We could not confirm the correction change. Reload current attendance before trying again.',
+});
 const id = z.uuid();
 const status = attendanceMarkSchema.shape.status;
 const boundedReason = z.string().trim().min(1).max(400).refine((text) => !/[\p{Cc}\p{Cf}]/u.test(text));

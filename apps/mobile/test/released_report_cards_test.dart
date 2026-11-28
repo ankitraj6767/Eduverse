@@ -370,6 +370,55 @@ void main() {
     expect(adapter.requests.last.path, _detail);
   });
 
+  test(
+    'same-version label drift requires a fresh linked report selection',
+    () async {
+      var summary = _summary(1);
+      var snapshot = _card;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _ when r.path == _familyCards => (200, [summary]),
+          _ when r.path == _familyDetail => (200, snapshot),
+          _ => standard(r),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final linked = (await directory.reportCardChildren(
+        school,
+      )).children.first;
+      final item = (await directory.releasedReportCards(
+        school,
+        child: linked,
+      )).cards.single;
+      for (final field in ['termLabel', 'templateLabel']) {
+        summary = {..._summary(1), field: 'Revised label'};
+        snapshot = {..._card, field: 'Revised label'};
+        expect(
+          await directory.releasedReportCard(school, item, child: linked),
+          isNull,
+        );
+        expect(adapter.requests.where((r) => r.path == _familyDetail), isEmpty);
+      }
+
+      final refreshed = (await directory.releasedReportCards(
+        school,
+        child: linked,
+      )).cards.single;
+      final exact = await directory.releasedReportCard(
+        school,
+        refreshed,
+        child: linked,
+      );
+      expect(exact?.templateLabel, 'Revised label');
+      expect(exact?.studentName, 'Synthetic learner');
+      expect(
+        adapter.requests.where((r) => r.path == _familyDetail),
+        hasLength(1),
+      );
+    },
+  );
+
   testWidgets(
     'linked path exposes names only in chooser and marks only in detail',
     (tester) async {

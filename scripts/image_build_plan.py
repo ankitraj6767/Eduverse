@@ -67,7 +67,16 @@ def inspect_recipe(data):
             stages.append({"alias": alias, "source": source, "kind": kind})
             aliases.add(alias)
             current = alias
-        elif op in {"ADD", "ONBUILD"} or (op == "RUN" and re.search(r"(?:^|\s)--mount(?=[=\s]|$)", payload)):
+        elif op == "RUN":
+            # The reviewed web compiler runs with network disabled. Other
+            # frontend options require independent builder and input review.
+            if payload.startswith("--"):
+                option, *command = payload.split(None, 1)
+                if option != "--network=none" or not command or command[0].startswith("--"):
+                    raise PlanRefused("RUN frontend option requires separately reviewed builder planning")
+            if re.search(r"(?:^|\s)--mount(?=[=\s]|$)", payload):
+                raise PlanRefused("Dockerfile instruction requires separately reviewed source planning")
+        elif op in {"ADD", "ONBUILD"}:
             raise PlanRefused("Dockerfile instruction requires separately reviewed source planning")
         elif op == "COPY":
             markers = re.findall(r"(?i)(?:^|\s)--from(?=[=\s]|$)", payload)

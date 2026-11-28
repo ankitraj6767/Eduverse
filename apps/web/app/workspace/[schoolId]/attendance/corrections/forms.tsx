@@ -2,31 +2,34 @@
 
 import { useActionState, useState, useSyncExternalStore } from 'react';
 import { attendanceStatusLabels } from '../../../../../lib/attendance-contracts';
-import type { Correction, CorrectionScope, SourceMark } from '../../../../../lib/attendance-correction-contracts';
+import { correctionUnconfirmed, type Correction, type CorrectionScope, type SourceMark } from '../../../../../lib/attendance-correction-contracts';
 import { resolveCorrection, submitCorrection, type CorrectionReply } from './actions';
 import styles from '../../exams/exam.module.css';
 
 const subscribe = () => () => {};
 const client = () => true;
 const server = () => false;
+const needsReload = (state: CorrectionReply) => state.kind === 'conflict' || state.kind === 'unconfirmed';
+const perform = (previous: CorrectionReply, submit: () => Promise<CorrectionReply>) =>
+  needsReload(previous) ? previous : submit().catch(correctionUnconfirmed);
 
 function Message({ state }: { state: CorrectionReply }) {
   return <>
     {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>
       {state.message}</p>}
-    {state.kind === 'conflict' && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload current attendance</button>}
+    {needsReload(state) && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload current attendance</button>}
   </>;
 }
 
 export function RequestMarkCorrection({ scope, mark }: { scope: CorrectionScope; mark: SourceMark }) {
   const ready = useSyncExternalStore(subscribe, client, server);
   const [state, action, pending] = useActionState<CorrectionReply, FormData>(
-    (_previous, input) => submitCorrection(scope, mark.studentId, mark.revision, input), { kind: 'idle' },
+    (previous, input) => perform(previous, () => submitCorrection(scope, mark.studentId, mark.revision, input)), { kind: 'idle' },
   );
-  const blocked = !ready || pending || state.kind === 'conflict';
+  const blocked = !ready || pending || needsReload(state);
   return <div className={styles.form}>
     {state.kind !== 'success' && <form className={styles.form} aria-label="Request attendance correction" action={action}
-      onReset={(event) => event.preventDefault()}>
+      onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (blocked) event.preventDefault(); }}>
       <label>Proposed attendance status<select name="requestedStatus" defaultValue="" required disabled={blocked}>
         <option value="">Select a different status</option>
         {Object.entries(attendanceStatusLabels).filter(([key]) => key !== mark.status).map(([key, label]) =>
@@ -44,13 +47,13 @@ export function DecideMarkCorrection({ scope, correction, allow }: { scope: Corr
   const ready = useSyncExternalStore(subscribe, client, server);
   const [decision, selectDecision] = useState('');
   const [state, action, pending] = useActionState<CorrectionReply, FormData>(
-    (_previous, input) => resolveCorrection(scope, correction.id, correction.revision, input), { kind: 'idle' },
+    (previous, input) => perform(previous, () => resolveCorrection(scope, correction.id, correction.revision, input)), { kind: 'idle' },
   );
-  const blocked = !ready || pending || state.kind === 'conflict';
+  const blocked = !ready || pending || needsReload(state);
   return <div className={styles.form}>
     {allow && correction.canDecide && correction.state === 'PENDING' && state.kind !== 'success' &&
       <form className={styles.form + ' ' + styles.state} aria-label={'Decide correction for ' + correction.studentName}
-        action={action} onReset={(event) => event.preventDefault()}>
+        action={action} onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (blocked) event.preventDefault(); }}>
         <label>Decision<select name="decision" value={decision} onChange={(event) => selectDecision(event.target.value)} required disabled={blocked}>
           <option value="">Select a decision</option><option value="APPROVE">Approve and apply correction</option>
           <option value="REJECT">Reject without changing attendance</option>

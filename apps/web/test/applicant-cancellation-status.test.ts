@@ -8,6 +8,7 @@ import {compileFunction} from 'node:vm';
 import {createElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
+import type {CancellationState} from '../app/schools/[slug]/apply/[formKey]/cancel/actions.ts';
 
 const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
 const base='app/schools/[slug]/apply/[formKey]/';
@@ -22,14 +23,16 @@ const initial={outcome:'OPEN',revision:2,canCancel:true};
 const withdrawn={outcome:'WITHDRAWN',revision:3,canCancel:false};
 type Mode='acknowledged'|'uncertain'|'conflict';
 type Context={outcome:string;revision:number;canCancel:boolean};
-function fixture({token=owner,context=initial,reply=200,mode='uncertain',replaced=false}:{
-  token?:string|null;context?:Context;reply?:number;mode?:Mode;replaced?:boolean;
+type ClientAction=(prior:CancellationState,fields:FormData)=>Promise<CancellationState>;
+function fixture({token=owner,context=initial,reply=200,mode='uncertain',replaced=false,client=false,browserLost=false}:{
+  token?:string|null;context?:Context;reply?:number;mode?:Mode;replaced?:boolean;client?:boolean;browserLost?:boolean;
 }={}){
   const modules=new Map<string,Record<string,unknown>>();
   const issued:string[]=[];
   const calls:Array<{path:string;method:string;body?:string;bearer:string|null}>=[];
   let active=context;
-  let keyReads=0;
+  let keyReads=0, browserCalls=0;
+  let state:CancellationState={kind:'idle'}, reducer:ClientAction|undefined;
   const fetchFixture:typeof fetch=async(url,init)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -72,11 +75,27 @@ function fixture({token=owner,context=initial,reply=200,mode='uncertain',replace
       if(name==='next/navigation')return {notFound:()=>{throw notFound;}};
       if(name==='next/headers')return {headers:async()=>new Headers({origin})};
       if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
+      if(client&&name==='react')return {
+        ...external(name),useSyncExternalStore:()=>true,useRef:(current:unknown)=>({current}),
+        useActionState:(callback:ClientAction)=>{reducer=callback;return [state,()=>{},false];},
+      };
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {appOrigin:()=>origin,sessionToken:async()=>token,key:()=>{keyReads++;return secret;}};
+      if(path===resolve(web,base+'cancel/actions')&&browserLost)return {cancelApplication:async (...args:Parameters<
+          typeof import('../app/schools/[slug]/apply/[formKey]/cancel/actions.ts')['cancelApplication']>)=>{
+        browserCalls++;
+        const actual=load(path+'.ts') as typeof import('../app/schools/[slug]/apply/[formKey]/cancel/actions.ts');
+        const result=await actual.cancelApplication(...args);
+        assert.equal(result.kind,'success','Synthetic browser receives no response only after the upstream action succeeded');
+        throw new Error('Private lost browser response');
+      }};
       if(path===resolve(web,base+'cancel/form'))return {ApplicantCancellationForm:({review}:{review:string})=>{
         issued.push(review);
+        if(client){
+          const actual=load(path+'.tsx') as typeof import('../app/schools/[slug]/apply/[formKey]/cancel/form');
+          return createElement(actual.ApplicantCancellationForm,{review});
+        }
         return createElement('form',null,createElement('button',{type:'submit'},'Confirm application cancellation'));
       }};
       if(path===resolve(web,base+'form'))return {ApplicantForm:()=>createElement('span',null,'Unexpected intake form')};
@@ -86,11 +105,21 @@ function fixture({token=owner,context=initial,reply=200,mode='uncertain',replace
       from,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
     return module.exports;
   }
-  const render=async(path:string,params:{slug:string;formKey:string}={slug,formKey})=>{
+  const route=async(path:string,params:{slug:string;formKey:string}={slug,formKey})=>{
     const page=load(resolve(web,base+path+'page.tsx')) as {default(p:{params:Promise<typeof params>}):Promise<ReactNode>};
-    return renderToStaticMarkup(await page.default({params:Promise.resolve(params)}));
+    return page.default({params:Promise.resolve(params)});
   };
-  return {issued,calls,keyReads:()=>keyReads,review:(params?:{slug:string;formKey:string})=>render('cancel/',params),status:()=>render(''),
+  const render=async(path:string,params?:{slug:string;formKey:string})=>renderToStaticMarkup(await route(path,params));
+  return {issued,calls,keyReads:()=>keyReads,browserCalls:()=>browserCalls,review:(params?:{slug:string;formKey:string})=>render('cancel/',params),status:()=>render(''),
+    async mount(){
+      const tree=await route('cancel/');
+      return (view:CancellationState={kind:'idle'})=>{
+        state=view;reducer=undefined;
+        const html=renderToStaticMarkup(tree);
+        assert.ok(reducer,'Real private cancellation client must render');
+        return {html,action:reducer as ClientAction};
+      };
+    },
     async submit(ticket:string){
       const {cancelApplication}=load(resolve(web,base+'cancel/actions.ts')) as typeof import('../app/schools/[slug]/apply/[formKey]/cancel/actions.ts');
       const data=new FormData();data.set('reviewed','yes');
@@ -161,4 +190,47 @@ test('no authenticated positive context means the cancellation route remains not
   const invalid=fixture({context:withdrawn});
   await assert.rejects(invalid.review({slug,formKey:'bad/path'}),notFound);
   assert.deepEqual(invalid.calls,[]);
+});
+
+
+test('an acknowledged cancellation with a lost browser reply stays in its exact status recovery UI',async()=>{
+  const f=fixture({mode:'acknowledged',client:true,browserLost:true});
+  const render=await f.mount();
+  const before=render();
+  assert.match(before.html,/Confirm application cancellation/);
+  const fields=new FormData();
+  fields.set('reviewed','yes');
+  const uncertain=await before.action({kind:'idle'},fields);
+  assert.equal(uncertain.kind,'error');
+  const locked=render(uncertain);
+  assert.match(locked.html,/role="alert"[^>]*>Could not confirm cancellation/);
+  assert.ok(locked.html.includes(returnLink));
+  assert.doesNotMatch(locked.html,/Confirm application cancellation|Private lost browser response|Application cancelled|APP-[B]+/);
+  const priorCalls=f.calls.length;
+  assert.equal(await before.action(uncertain,fields),uncertain);
+  assert.equal(f.browserCalls(),1);
+  assert.equal(f.calls.length,priorCalls);
+  assert.equal(f.calls.filter(({method})=>method==='PUT').length,1);
+
+  const exact=await f.status();
+  assert.match(exact,/>Withdrawn</);
+  assert.ok(exact.includes(reference));
+  assert.doesNotMatch(exact,/Review application cancellation/);
+});
+
+test('a normal cancellation acknowledgement suppresses any confirmation already queued',async()=>{
+  const f=fixture({mode:'acknowledged',client:true});
+  const render=await f.mount(),before=render();
+  const fields=new FormData();
+  fields.set('reviewed','yes');
+  const confirmed=await before.action({kind:'idle'},fields);
+  assert.equal(confirmed.kind,'success');
+  const earlierRequests=f.calls.length;
+  const queued=await before.action(confirmed,fields);
+  assert.equal(f.calls.length,earlierRequests,'a queued confirmation needs no second authorization read');
+  assert.equal(queued,confirmed);
+  const after=render(confirmed).html;
+  assert.match(after,/role="status"[^>]*>Application cancelled/);
+  assert.ok(after.includes(returnLink));
+  assert.doesNotMatch(after,/Confirm application cancellation/);
 });

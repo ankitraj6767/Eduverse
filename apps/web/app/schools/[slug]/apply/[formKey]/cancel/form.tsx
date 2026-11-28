@@ -7,7 +7,16 @@ const subscribe=()=>()=>{};
 export function ApplicantCancellationForm({review}:{review:string}){
   const ready=useSyncExternalStore(subscribe,()=>true,()=>false);
   const sent=useRef(false);
-  const [state,action,pending]=useActionState<CancellationState,FormData>(cancelApplication.bind(null,review),{kind:'idle'});
+  const [state,action,pending]=useActionState<CancellationState,FormData>(async (previous,fields)=>{
+    // The confirmation is one-shot even if another reducer event was already queued.
+    if(previous.kind!=='idle')return previous;
+    try {
+      return await cancelApplication(review,previous,fields);
+    } catch {
+      // Losing the browser response does not say whether the cancellation committed.
+      return {kind:'error',message:'Could not confirm cancellation. Return to application status before taking any further action.'};
+    }
+  },{kind:'idle'});
   return <form action={action} className="academic-form" onSubmit={(event)=>{
     if(!ready||pending||state.kind!=='idle'||sent.current){event.preventDefault();return;}
     sent.current=true;

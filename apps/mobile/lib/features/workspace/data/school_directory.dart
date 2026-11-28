@@ -10,6 +10,7 @@ import '../auth/workspace_session.dart';
 import 'applicant_status_wire.dart';
 import 'bounded_utf8_body.dart';
 import 'fee_currency.dart';
+import 'released_report_selection.dart';
 
 part 'workspace_appearance.dart';
 part 'academic_rollover_preview.dart';

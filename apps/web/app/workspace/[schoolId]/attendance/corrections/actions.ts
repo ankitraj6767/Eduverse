@@ -7,10 +7,10 @@ import { appOrigin, sessionToken } from '../../../../../lib/auth';
 import { schoolIdSchema } from '../../../../../lib/contracts';
 import { proposeCorrection, decideCorrection } from '../../../../../lib/attendance-correction-api';
 import {
-  CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionDecision, correctionRequest, correctionScope, type CorrectionScope,
+  CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionDecision, correctionRequest, correctionScope, correctionUnconfirmed, type CorrectionScope,
 } from '../../../../../lib/attendance-correction-contracts';
 
-export type CorrectionReply = { kind: 'idle' | 'error' | 'conflict' | 'success'; message?: string };
+export type CorrectionReply = { kind: 'idle' | 'error' | 'conflict' | 'unconfirmed' | 'success'; message?: string };
 const invalid = (message: string): CorrectionReply => ({ kind: 'error', message });
 async function authorize(rawScope: CorrectionScope, required: string) {
   if ((await headers()).get('origin') !== appOrigin()) return { error: invalid('Request not permitted.') };
@@ -23,7 +23,7 @@ async function authorize(rawScope: CorrectionScope, required: string) {
   // The API validates exact class authority, the day, the existing mark and the actor’s distinct decision scope.
   return { token, scope: scope.data };
 }
-function failure(cause: unknown): CorrectionReply {
+function failure(cause: unknown, attempted: boolean): CorrectionReply {
   if (cause instanceof ApiError) {
     if (cause.status === 400) return invalid('Check the attendance date, status and plain-text reason.');
     if (cause.status === 401) return invalid('Sign in again before making this change.');
@@ -31,7 +31,7 @@ function failure(cause: unknown): CorrectionReply {
     if (cause.status === 404) return invalid('The linked class, existing mark or correction is no longer available.');
     if (cause.status === 409) return { kind: 'conflict', message: 'The mark or request changed, or a pending request already exists. Reload and review the latest record.' };
   }
-  return invalid('The change could not be confirmed. Check the current correction records before trying again.');
+  return attempted ? correctionUnconfirmed() : invalid('The current correction could not be checked. Try again.');
 }
 function refresh(scope: CorrectionScope) {
   const root = '/workspace/' + scope.schoolId;
@@ -40,6 +40,7 @@ function refresh(scope: CorrectionScope) {
   revalidatePath(root + '/my-classes');
 }
 export async function submitCorrection(scope: CorrectionScope, studentId: string, expectedMarkRevision: number, form: FormData): Promise<CorrectionReply> {
+  let attempted = false;
   try {
     const auth = await authorize(scope, CORRECTIONS_REQUEST);
     if (auth.error) return auth.error;
@@ -47,12 +48,14 @@ export async function submitCorrection(scope: CorrectionScope, studentId: string
       studentId, expectedMarkRevision: String(expectedMarkRevision), requestedStatus: form.get('requestedStatus'), reason: form.get('reason'),
     });
     if (!value.success) return invalid('Choose a different status and enter a plain-text reason of up to 400 characters.');
+    attempted = true;
     await proposeCorrection(auth.token, auth.scope, value.data);
     refresh(auth.scope);
     return { kind: 'success', message: 'Correction requested. The official attendance mark did not change.' };
-  } catch (cause) { return failure(cause); }
+  } catch (cause) { return failure(cause, attempted); }
 }
 export async function resolveCorrection(scope: CorrectionScope, rawId: string, expectedRevision: number, form: FormData): Promise<CorrectionReply> {
+  let attempted = false;
   try {
     const auth = await authorize(scope, CORRECTIONS_DECIDE);
     if (auth.error) return auth.error;
@@ -62,9 +65,10 @@ export async function resolveCorrection(scope: CorrectionScope, rawId: string, e
     });
     if (!id.success || !value.success || form.get('confirm') !== 'on')
       return invalid('Review the proposed change, enter a plain-text decision reason, and confirm.');
+    attempted = true;
     await decideCorrection(auth.token, auth.scope, id.data, value.data);
     refresh(auth.scope);
     return { kind: 'success', message: value.data.decision === 'APPROVE' ?
       'Correction approved and applied to the official attendance mark.' : 'Correction rejected. The official attendance mark did not change.' };
-  } catch (cause) { return failure(cause); }
+  } catch (cause) { return failure(cause, attempted); }
 }

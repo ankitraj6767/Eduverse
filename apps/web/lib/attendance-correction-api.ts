@@ -47,13 +47,14 @@ export async function proposeCorrection(token: string, scope: CorrectionScope, b
   const result = await response(path(scope), token, body, 'POST');
   const row = correctionView.parse(await result.json());
   if (result.status !== 201 || row.studentId !== body.studentId || row.requestedStatus !== body.requestedStatus ||
-      row.originalRevision !== body.expectedMarkRevision || row.state !== 'PENDING' || row.canDecide)
+      row.originalRevision !== body.expectedMarkRevision || row.reason !== body.reason || row.state !== 'PENDING' || row.canDecide)
     throw new Error('Unexpected attendance request identity');
   return row;
 }
 export async function decideCorrection(token: string, scope: CorrectionScope, id: string, body: CorrectionDecision) {
   const row = correctionView.parse(await (await response(path(scope) + '/' + z.uuid().parse(id) + '/decision', token, body, 'PUT')).json());
-  if (row.id !== id || row.state !== (body.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED') || row.revision !== 1 || row.canDecide)
+  if (row.id !== id || row.state !== (body.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED') || row.revision !== 1 ||
+      row.decisionReason !== body.reason || row.canDecide)
     throw new Error('Unexpected attendance correction decision');
   return row;
 }

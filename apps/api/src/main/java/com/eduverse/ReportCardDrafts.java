@@ -187,7 +187,8 @@ class ReportCardDraftService {
         UUID salt=UUID.randomUUID();
         var source=key("""
             with released as (
-                select e.id as "examId",v.version as "markVersion",e.title as "examTitle",u.label as "subjectLabel",
+                select e.exam_on as sort_exam_on,e.starts_minute as sort_start_minute,
+                    e.id as "examId",v.version as "markVersion",e.title as "examTitle",u.label as "subjectLabel",
                     v.mark_status as status,v.points,p.maximum_points as "maximumPoints",(
                         select b.grade_label from exam_grading_band b where b.school_id=m.school_id and b.scale_id=p.grading_scale_id
                             and v.mark_status='SCORED' and v.points*100>=p.maximum_points*b.minimum_percent
@@ -209,8 +210,11 @@ class ReportCardDraftService {
             ), counted as (
                 select status,count(*) as "recordedDays" from attendance_rows group by status order by status
             )
-            select jsonb_build_object('exams',coalesce((select jsonb_agg(to_jsonb(released)) from released),'[]'::jsonb),
-                'attendance',coalesce((select jsonb_agg(to_jsonb(counted)) from counted),'[]'::jsonb))::text as content,
+            select jsonb_build_object('exams',coalesce((
+                    select jsonb_agg(to_jsonb(released)-array['sort_exam_on','sort_start_minute']
+                        order by sort_exam_on,sort_start_minute,"examId") from released),'[]'::jsonb),
+                'attendance',coalesce((
+                    select jsonb_agg(to_jsonb(counted) order by status) from counted),'[]'::jsonb))::text as content,
                 case when :evidence then
             """+ReportAttendanceEvidenceFormat.DIGEST+"""
                 end as evidence_digest,
