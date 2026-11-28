@@ -93,6 +93,7 @@ class PlatformProvisioningService {
         } catch(IllformedLocaleException error) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
+        String displayName=SchoolService.schoolDisplayName(body.displayName());
         UUID school=UUID.randomUUID(), role=UUID.randomUUID();
         schools.scope(school);
         db.sql("select set_config('eduverse.platform_school_id',:school,true)").param("school",school.toString())
@@ -102,7 +103,7 @@ class PlatformProvisioningService {
         db.sql("""
             insert into school(id,slug,display_name,brand_color,timezone,locale)
             values(:id,:slug,:name,:color,:zone,:locale)
-            """).param("id",school).param("slug",body.slug()).param("name",body.displayName().strip())
+            """).param("id",school).param("slug",body.slug()).param("name",displayName)
             .param("color",body.brandColor().toUpperCase(Locale.ROOT)).param("zone",body.timezone())
             .param("locale",locale).update();
         db.sql("insert into school_role(school_id,id,label) values(:school,:role,'School owner')")
@@ -116,7 +117,7 @@ class PlatformProvisioningService {
             insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
             values(:audit,:school,:actor,'platform.school.provisioned',:school,:role)
             """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor).param("role",role).update();
-        return new ProvisionedSchool(school,body.slug(),body.displayName().strip(),false,invite);
+        return new ProvisionedSchool(school,body.slug(),displayName,false,invite);
     }
 
     String requireOperator(Jwt jwt) {

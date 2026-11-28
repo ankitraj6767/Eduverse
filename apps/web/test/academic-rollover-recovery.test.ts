@@ -198,3 +198,29 @@ test('malformed contracts or nonmatching exact IDs are never retryable outage fa
   await assert.rejects(fixture({statuses:{[years]:503},body:{[preview]:{...summary,target:{...summary.target,classId:id(42)}}}})
     .render(),/Unexpected exact source and target combinations/);
 });
+
+test('exact rollover rejects affirmative next-year replies for overlapping or equal boundary dates',async()=>{
+  for(const startsOn of ['2026-12-30','2026-12-31']){
+    const f=fixture({body:{[preview]:{...summary,target:{...summary.target,startsOn}}}});
+    await assert.rejects(f.render(),{name:'ZodError'});
+    assert.deepEqual(f.paths(),[memberApi,cap,years,sourceClasses,targetClasses,preview]);
+    assert.deepEqual(f.calls.at(-1),exactRequest);
+  }
+});
+
+test('rollover accepts a strictly later positive reply and preserves server-negative early and late replies',async()=>{
+  const good=fixture();
+  assert.match(await good.render(),/The target starts at the earliest configured date after the source year ends/);
+  assert.deepEqual(good.calls.at(-1),exactRequest);
+  const negativeCounts={...summary.counts,readyNewPlacement:0,targetNotNextYear:1};
+  for(const startsOn of ['2026-12-30','2026-12-31','2027-04-01']){
+    const f=fixture({body:{[preview]:{...summary,target:{...summary.target,startsOn},
+      targetIsNextYear:false,counts:negativeCounts}}});
+    const html=await f.render();
+    assert.match(html,/The target is not a configured next year/);
+    assert.doesNotMatch(html,/The target starts at the earliest configured date/);
+    assert.match(html,/<dt>Target year is not the next eligible year<\/dt><dd>1<\/dd>/);
+    assert.deepEqual(f.paths(),[memberApi,cap,years,sourceClasses,targetClasses,preview]);
+    assert.deepEqual(f.calls.at(-1),exactRequest);
+  }
+});

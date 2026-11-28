@@ -22,11 +22,13 @@ export const ROLLOVER_REASON_KEYS=['readyNewPlacement','readyExistingTargetPlace
 export const rolloverCounts=z.object({total:count,readyNewPlacement:count,readyExistingTargetPlacement:count,alreadyPromoted:count,
   otherPromotion:count,targetClassConflict:count,targetNotNextYear:count})
   .refine(row=>ROLLOVER_REASON_KEYS.reduce((sum,key)=>sum+row[key],0)===row.total);
+// The pair proves the strict date boundary, but only the server knows all configured year starts.
 export const rolloverPreview=z.object({
   source:rolloverOffering,target:rolloverOffering,schoolToday:calendarDay,policy:z.literal('manual-next-year-v1'),
   targetIsNextYear:z.boolean(),snapshot:rolloverSnapshot,counts:rolloverCounts,
-}).refine(row=>row.targetIsNextYear?row.counts.targetNotNextYear===0:
-  row.counts.readyNewPlacement===0&&row.counts.readyExistingTargetPlacement===0&&row.counts.targetClassConflict===0);
+}).refine(row=>row.targetIsNextYear
+  ? row.target.startsOn>row.source.endsOn&&row.counts.targetNotNextYear===0
+  : row.counts.readyNewPlacement===0&&row.counts.readyExistingTargetPlacement===0&&row.counts.targetClassConflict===0);
 export const rolloverReason=z.enum(['READY_NEW_PLACEMENT','READY_EXISTING_TARGET_PLACEMENT','ALREADY_PROMOTED','OTHER_PROMOTION',
   'TARGET_CLASS_CONFLICT','TARGET_NOT_NEXT_YEAR']);
 export const rolloverExactReason=z.object({reason:rolloverReason,canUseManualPromotion:z.boolean(),snapshot:rolloverSnapshot})

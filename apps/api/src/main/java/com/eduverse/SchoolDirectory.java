@@ -174,13 +174,14 @@ class SchoolService {
         if (!ZoneId.getAvailableZoneIds().contains(body.timezone())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid timezone");
         }
+        String displayName=schoolDisplayName(body.displayName());
         scope(school);
         var changed = db.sql("""
             update school set display_name=:name,brand_color=:color,timezone=:zone,locale=:locale,
                 public_enabled=:published,brand_revision=brand_revision+1
             where id=:school and active and brand_revision=:revision
             returning slug,display_name,brand_color,timezone,locale,public_enabled,brand_revision
-            """).param("name",body.displayName().strip()).param("color",body.brandColor())
+            """).param("name",displayName).param("color",body.brandColor())
             .param("zone",body.timezone()).param("locale",locale).param("published",body.publicEnabled())
             .param("school",school).param("revision",body.expectedRevision())
             .query(BrandConfiguration.class).optional()
@@ -190,6 +191,14 @@ class SchoolService {
             values(:id,:school,:actor,'school.branding.updated',:school)
             """).param("id",UUID.randomUUID()).param("school",school).param("actor",subject).update();
         return changed;
+    }
+
+    static String schoolDisplayName(String value) {
+        String name=value.strip();
+        // PostgreSQL text rejects NUL; JDBC replaces malformed UTF-16 before storing it.
+        if(name.codePoints().anyMatch(codePoint->codePoint==0||Character.getType(codePoint)==Character.SURROGATE))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid school display name");
+        return name;
     }
 
     void scope(UUID school) {
