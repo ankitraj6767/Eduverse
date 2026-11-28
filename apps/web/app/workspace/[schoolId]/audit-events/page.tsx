@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { readSchoolAudit } from '../../../../lib/school-audit-api';
 import {
-  AUDIT_EVENTS_READ, AUDIT_EVENT_PAGE, auditPrefixes, auditTimeLabel, auditWindowParams, auditWindowSchema, defaultAuditBounds,
+  AUDIT_EVENTS_READ, AUDIT_EVENT_PAGE, auditPrefixes, auditTimeLabel, auditWindowParams, auditWindowPresets, auditWindowSchema, defaultAuditBounds,
 } from '../../../../lib/school-audit-contracts';
 import { HomeworkFrame } from '../homework/frame';
 import styles from '../homework/homework.module.css';
@@ -18,8 +18,10 @@ export default async function SchoolAuditTimeline({params, searchParams}: {
 }) {
   const {school, token} = await signedSchool((await params).schoolId);
   if (!school.permissions.includes(AUDIT_EVENTS_READ)) notFound();
-  const defaults = defaultAuditBounds(new Date());
+  const now = new Date();
+  const defaults = defaultAuditBounds(now);
   const query = await searchParams;
+  const presets = auditWindowPresets(now, query.prefix);
   const submitted = Object.keys(query).length > 0;
   const window = auditWindowSchema.safeParse(query);
   const result = window.success ? await academicView(readSchoolAudit(token, school.id, window.data)) : undefined;
@@ -31,7 +33,12 @@ export default async function SchoolAuditTimeline({params, searchParams}: {
     <p className="lead">A minimal, read-only view of recorded school actions. It does not show people, records or other identifiers. It is not a complete activity history or proof that records are tamper-evident.</p>
     <section className={'panel ' + styles.panel} aria-labelledby="audit-window">
       <h2 id="audit-window">Time window</h2>
-      <p className="hint" id="audit-bound-help">Enter an ISO timestamp with Z (UTC) or an explicit offset, such as 2026-11-26T14:00:00+05:30. The first moment is included, the last is excluded, and the window cannot exceed 31 days.</p>
+      <p className="hint" id="audit-bound-help">For a custom range, enter an ISO timestamp with Z (UTC) or an explicit offset, such as 2026-11-26T14:00:00+05:30. The first moment is included, the last is excluded, and the window cannot exceed 31 days.</p>
+      <p className="hint" id="audit-window-presets-help">Quick ranges use UTC and start at the first page. They keep the current action category if valid.</p>
+      <nav aria-label="Quick audit time windows" aria-describedby="audit-window-presets-help" className="pagination">
+        {presets.map(({label, window: preset}) => <Link key={label} className="button secondary" prefetch={false}
+          href={base + '?' + auditWindowParams(preset)}>{label}</Link>)}
+      </nav>
       <form className={styles.form} action={base} method="get" aria-label="Filter school audit events">
         <label>From (inclusive)<input name="from" type="text" required maxLength={25} autoComplete="off" spellCheck={false}
           defaultValue={typeof query.from === 'string' && query.from.length <= 25 ? query.from : defaults.from} aria-describedby="audit-bound-help" /></label>

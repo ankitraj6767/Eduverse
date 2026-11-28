@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+import { auditWindowSchema } from '../lib/school-audit-contracts.ts';
+
+type Query = Record<string, string | string[] | undefined>;
+const web = fileURLToPath(new URL('../', import.meta.url));
+const requireExternal = createRequire(import.meta.url);
+const school = {id: '96e0be19-f7e2-4bf8-bbb3-0a546a100001', slug: 'synthetic-school', displayName: 'Synthetic school'};
+const page = '/workspace/' + school.id + '/audit-events';
+const auditApi = '/api/v1/schools/' + school.id + '/audit-events';
+const membershipsApi = '/api/v1/me/schools';
+const routePath = resolve(web, 'app/workspace/[schoolId]/audit-events/page.tsx');
+const notFound = new Error('Exact school unavailable'), signIn = new Error('Sign-in needed');
+const fixed = '2026-11-01T06:01:00.123Z';
+class RequestDate extends Date { constructor() { super(fixed); } }
+
+function fixture({granted = true, signedIn = true, auditStatus = 200} = {}) {
+  const modules = new Map<string, Record<string, unknown>>();
+  const calls: {path:string; query:Record<string,string>}[] = [];
+  const links: {href:string; prefetch?:boolean}[] = [];
+  const data = [{cursor:'inert-cursor', action:'fees.plan.published', occurredAt:'2026-11-01T06:00:00Z', actorSubject:'do-not-render'}];
+  const fetchFixture: typeof fetch = async (url, options) => {
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin, 'http://127.0.0.1:8080');
+    assert.equal(options?.method, 'GET');
+    assert.equal(options?.cache, 'no-store');
+    assert.equal(options?.body, undefined);
+    assert.equal(new Headers(options?.headers).get('Authorization'), 'Bearer synthetic-only');
+    calls.push({path:url.pathname, query:Object.fromEntries(url.searchParams)});
+    if (url.pathname === membershipsApi)
+      return Response.json([{...school, permissions:granted ? ['audit.events.read'] : []}]);
+    assert.equal(url.pathname, auditApi);
+    return auditStatus === 200 ? Response.json(data) : new Response(null, {status:auditStatus});
+  };
+  function load(file: string): Record<string, unknown> {
+    const cached = modules.get(file);
+    if (cached) return cached;
+    const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {fileName:file, reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS, jsx:ts.JsxEmit.ReactJSX, target:ts.ScriptTarget.ES2022, esModuleInterop:true, ignoreDeprecations:'6.0'}});
+    assert.deepEqual(compiled.diagnostics, []);
+    const module = {exports:{}};
+    modules.set(file, module.exports);
+    const importPath = (name: string): unknown => {
+      if (name === 'server-only') return {};
+      if (name === 'next/navigation') return {notFound:()=>{throw notFound;}, redirect:(where:string)=>{assert.equal(where,'/workspace'); throw signIn;}};
+      if (name === 'next/link') return ({children,href,prefetch,className}:{children?:ReactNode; href:string; prefetch?:boolean; className?:string}) => {
+        links.push({href,prefetch});
+        return createElement('a', {href,className}, children);
+      };
+      if (name.endsWith('.module.css')) return {panel:'panel', form:'form', items:'items', item:'item'};
+      if (!name.startsWith('.')) return requireExternal(name);
+      const path = resolve(dirname(file), name);
+      if (path === resolve(web, 'lib/auth')) return {sessionToken:async()=>signedIn ? 'synthetic-only' : null};
+      return load([path, path+'.ts', path+'.tsx'].find(existsSync) ?? path);
+    };
+    compileFunction(compiled.outputText, ['require','module','exports','fetch','process','Date'], {filename:file})(
+      importPath, module, module.exports, fetchFixture, {env:{EDUVERSE_API_ORIGIN:'http://127.0.0.1:8080'}}, file === routePath ? RequestDate : Date);
+    return module.exports;
+  }
+  const route = load(routePath) as {default:(args:{params:Promise<{schoolId:string}>; searchParams:Promise<Query>})=>Promise<ReactNode>};
+  return {calls, links, async render(query:Query = {}, schoolId=school.id) {
+    return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId}), searchParams:Promise.resolve(query)}));
+  }};
+}
+
+function quickLinks(html: string) {
+  const nav = html.match(/<nav aria-label="Quick audit time windows"[^>]*>(.*?)<\/nav>/)?.[1];
+  assert.ok(nav);
+  return [...nav.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)].map(([, raw, label]) => {
+    const url = new URL(raw.replaceAll('&amp;', '&'), 'https://fixture.example.test');
+    assert.equal(url.origin, 'https://fixture.example.test');
+    assert.equal(url.pathname, page);
+    return {href:url.pathname + url.search, label, query:Object.fromEntries(url.searchParams)};
+  });
+}
+
+test('opening the audit screen offers exact UTC quick ranges without an audit read or Link prefetch', async () => {
+  const f = fixture();
+  const choices = quickLinks(await f.render());
+  assert.deepEqual(choices.map(({label})=>label), ['Last 24 hours','Last 7 days','Last 31 days']);
+  const ends = '2026-11-01T06:01:01Z';
+  assert.deepEqual(choices.map(({query})=>query), ['2026-10-31T06:01:01Z','2026-10-25T06:01:01Z','2026-10-01T06:01:01Z']
+    .map((from)=>({from,to:ends})));
+  assert.ok(choices.every(({query})=>auditWindowSchema.safeParse(query).success));
+  assert.ok(choices.every(({href})=>f.links.some((entry)=>entry.href===href && entry.prefetch===false)));
+  assert.deepEqual(f.calls, [{path:membershipsApi,query:{}}]);
+});
+
+test('following a quick range changes only the private GET window/category and starts at the first page', async () => {
+  const f = fixture();
+  const original = {from:'2026-10-30T10:00:00+05:30', to:'2026-10-31T10:00:00+05:30', prefix:'fees.', after:'opaque-old-page'};
+  const choices = quickLinks(await f.render(original));
+  assert.ok(choices.every(({query})=>query.prefix==='fees.' && !('after' in query)));
+  f.calls.length = 0;
+  const content = await f.render(choices[0].query);
+  assert.deepEqual(f.calls, [{path:membershipsApi,query:{}}, {path:auditApi,query:{...choices[0].query,limit:'25'}}]);
+  assert.match(content, /fees\.plan\.published/);
+  assert.doesNotMatch(content, /do-not-render|synthetic-only|opaque-old-page/);
+});
+
+test('invalid filters do not fetch a timeline; an allowed category can be carried to a valid recovery range', async () => {
+  const f = fixture();
+  for (const prefix of [['fees.','calendar.'], 'private.', undefined]) {
+    const html = await f.render({from:'bad-date', prefix, after:['malformed']});
+    assert.match(html, /Choose a known action category/);
+    assert.ok(quickLinks(html).every(({query})=>!('prefix' in query) && !('after' in query)));
+  }
+  const html = await f.render({from:'bad-date', prefix:'calendar.', after:['malformed']});
+  assert.ok(quickLinks(html).every(({query})=>query.prefix==='calendar.' && !('after' in query)));
+  assert.deepEqual(f.calls, Array.from({length:4},()=>({path:membershipsApi,query:{}})));
+});
+
+test('a quick-range URL still requires the exact current school and audit-read grant', async () => {
+  const query = quickLinks(await fixture().render())[0].query;
+  const ungranted = fixture({granted:false}), foreign = fixture(), anonymous = fixture({signedIn:false});
+  await assert.rejects(ungranted.render(query), (error)=>error===notFound);
+  await assert.rejects(foreign.render(query,'96e0be19-f7e2-4bf8-bbb3-0a546a100002'), (error)=>error===notFound);
+  await assert.rejects(anonymous.render(query), (error)=>error===signIn);
+  assert.deepEqual(ungranted.calls, [{path:membershipsApi,query:{}}]);
+  assert.deepEqual(foreign.calls, [{path:membershipsApi,query:{}}]);
+  assert.deepEqual(anonymous.calls, []);
+  await assert.rejects(fixture({auditStatus:403}).render(query), (error)=>error===notFound);
+});

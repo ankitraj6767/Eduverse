@@ -2,7 +2,8 @@ import { z } from 'zod';
 
 export const AUDIT_EVENTS_READ = 'audit.events.read';
 export const AUDIT_EVENT_PAGE = 24;
-const MAX_WINDOW = 31 * 86_400_000;
+const DAY_MS = 86_400_000;
+const MAX_WINDOW = 31 * DAY_MS;
 export const auditPrefixes = [
   {value: 'academic.', label: 'Academics and classroom activity'},
   {value: 'admissions.', label: 'Admissions'},
@@ -45,10 +46,28 @@ export function auditWindowParams(view: AuditWindow) {
     from: view.from, to: view.to, ...(view.prefix ? {prefix: view.prefix} : {}), ...(view.after ? {after: view.after} : {}),
   });
 }
-export function defaultAuditBounds(now: Date) {
+const auditPresets = [
+  {days: 1, label: 'Last 24 hours'},
+  {days: 7, label: 'Last 7 days'},
+  {days: 31, label: 'Last 31 days'},
+] as const;
+
+function auditBounds(now: Date, days: 1 | 7 | 31) {
   const end = Math.ceil(now.getTime() / 1000) * 1000;
   const utc = (time: number) => new Date(time).toISOString().replace('.000Z', 'Z');
-  return {from: utc(end - 7 * 86_400_000), to: utc(end)};
+  return {from: utc(end - days * DAY_MS), to: utc(end)};
+}
+
+export function defaultAuditBounds(now: Date) {
+  return auditBounds(now, 7);
+}
+
+export function auditWindowPresets(now: Date, category: unknown) {
+  const prefix = knownPrefixes.safeParse(category).data;
+  return auditPresets.map(({days, label}) => ({
+    label,
+    window: {...auditBounds(now, days), ...(prefix ? {prefix} : {})} satisfies AuditWindow,
+  }));
 }
 export function auditTimeLabel(occurredAt: string) {
   // Spring supplies UTC. Preserve sub-second precision when it does.
