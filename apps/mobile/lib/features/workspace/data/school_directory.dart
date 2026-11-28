@@ -11,6 +11,7 @@ import 'fee_currency.dart';
 
 part 'workspace_appearance.dart';
 part 'academic_rollover_preview.dart';
+part 'academic_catalogue.dart';
 part 'curriculum_objectives.dart';
 part 'subject_groups.dart';
 part 'admissions_cases.dart';

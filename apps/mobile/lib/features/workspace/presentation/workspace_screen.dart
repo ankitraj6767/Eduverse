@@ -11,6 +11,7 @@ import '../data/workspace_providers.dart';
 
 part 'workspace_appearance_view.dart';
 part 'academic_browse.dart';
+part 'academic_catalogue_view.dart';
 part 'admissions_view.dart';
 part 'staff_admission_pipelines_view.dart';
 part 'assigned_classes_view.dart';
@@ -198,6 +199,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   _WorkspaceArea? _area;
   AcademicYear? _year;
   SubjectGroupYear? _subjectGroupYear;
+  _AcademicCatalogueArea? _academicCatalogueArea;
   final _subjectGroups = GlobalKey<_SubjectGroupsViewState>();
   AcademicClass? _course;
   StaffClassAgendaAccess? _classAgenda;
@@ -478,6 +480,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_subjectGroupYear != null) {
         if (_subjectGroups.currentState?._back() ?? false) return;
         _subjectGroupYear = null;
+      } else if (_academicCatalogueArea != null) {
+        _academicCatalogueArea = null;
       } else if (_year != null) {
         _year = null;
       } else if (_area != null) {
@@ -1443,6 +1447,16 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       };
     }
     if (year != null) {
+      final catalogueArea = _academicCatalogueArea;
+      if (catalogueArea != null) {
+        return _AcademicCatalogueView(
+          key: ValueKey((catalogueArea, school, year)),
+          school: school,
+          year: year,
+          runtime: runtime,
+          area: catalogueArea,
+        );
+      }
       final groupYear = _subjectGroupYear;
       if (groupYear != null) {
         return _SubjectGroupsView(
@@ -1461,10 +1475,26 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         content: (labels) => _AcademicBrowse<AcademicClass>(
           key: ValueKey(('classes', school.id, year.id)),
           title: year.label,
-          headerAction: school.canReadSubjectGroups
-              ? Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: OutlinedButton(
+          headerAction: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton(
+                  onPressed: () => setState(() {
+                    _academicCatalogueArea = _AcademicCatalogueArea.terms;
+                  }),
+                  child: const Text('View academic terms'),
+                ),
+                OutlinedButton(
+                  onPressed: () => setState(() {
+                    _academicCatalogueArea = _AcademicCatalogueArea.subjects;
+                  }),
+                  child: const Text('View academic subjects'),
+                ),
+                if (school.canReadSubjectGroups)
+                  OutlinedButton(
                     onPressed: () => setState(() {
                       _subjectGroupYear = runtime.directory.subjectGroupYear(
                         school,
@@ -1473,8 +1503,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     }),
                     child: const Text('View subject groups'),
                   ),
-                )
-              : null,
+              ],
+            ),
+          ),
           subtitle:
               '${labels.classPlural} and ${labels.sectionPlural.toLowerCase()}',
           empty:

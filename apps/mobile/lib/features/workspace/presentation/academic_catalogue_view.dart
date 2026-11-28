@@ -1,0 +1,65 @@
+part of 'workspace_screen.dart';
+
+enum _AcademicCatalogueArea { terms, subjects }
+
+class _AcademicCatalogueView extends StatelessWidget {
+  const _AcademicCatalogueView({
+    required this.school,
+    required this.year,
+    required this.runtime,
+    required this.area,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final AcademicYear year;
+  final WorkspaceRuntime runtime;
+  final _AcademicCatalogueArea area;
+
+  @override
+  Widget build(BuildContext context) => switch (area) {
+    _AcademicCatalogueArea.terms => _AcademicBrowse<AcademicCatalogueTerm>(
+      title: 'Academic terms',
+      subtitle: '${year.label} · Read only · School dates',
+      empty: 'No academic terms were found for this academic year.',
+      refreshLabel: 'Refresh academic terms',
+      load: (cancel) => runtime.directory.academicCatalogueTerms(
+        school,
+        year,
+        cancel: cancel,
+      ),
+      signOut: runtime.session.signOut,
+      row: (context, term) {
+        final labels = MaterialLocalizations.of(context);
+        return Card(
+          child: ListTile(
+            title: Text(term.label),
+            subtitle: Text(
+              '${labels.formatFullDate(term.startsOn)} to '
+              '${labels.formatFullDate(term.endsOn)}',
+            ),
+          ),
+        );
+      },
+    ),
+    _AcademicCatalogueArea.subjects =>
+      _AcademicBrowse<AcademicCatalogueSubject>(
+        title: 'Academic subjects',
+        subtitle: '${year.label} · Read only · Not class assignments',
+        empty: 'No academic subjects were found for this academic year.',
+        refreshLabel: 'Refresh academic subjects',
+        load: (cancel) => runtime.directory.academicCatalogueSubjects(
+          school,
+          year,
+          cancel: cancel,
+        ),
+        signOut: runtime.session.signOut,
+        row: (_, subject) => Card(
+          child: ListTile(
+            title: Text(subject.label),
+            subtitle: Text('Code: ${subject.code}'),
+          ),
+        ),
+      ),
+  };
+}
