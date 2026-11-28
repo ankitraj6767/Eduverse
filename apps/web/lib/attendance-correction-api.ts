@@ -20,6 +20,19 @@ export async function maybeAttendanceCorrectionCapabilities(token: string, scope
     throw error;
   }
 }
+// The roster itself has already passed its authorizing read. A transient failure
+// of the optional policy lookup must neither blank it nor imply edits are safe.
+export async function attendanceCorrectionOptions(token: string, scope: CorrectionScope) {
+  try {
+    return { kind: 'available', capabilities: await maybeAttendanceCorrectionCapabilities(token, scope) } as const;
+  } catch (error) {
+    if ((error instanceof ApiError && error.status >= 500 && error.status < 600) ||
+        (error instanceof DOMException && error.name === 'TimeoutError')) {
+      return { kind: 'temporarily-unavailable' } as const;
+    }
+    throw error;
+  }
+}
 export async function attendanceCorrectionSourceMarks(token: string, scope: CorrectionScope, after?: string) {
   const query = new URLSearchParams({ limit: String(CORRECTION_PAGE + 1), ...(after ? { after: z.uuid().parse(after) } : {}) });
   return z.array(sourceMark).max(CORRECTION_PAGE + 1)

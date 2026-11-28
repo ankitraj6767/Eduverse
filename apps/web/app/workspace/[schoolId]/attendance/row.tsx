@@ -4,8 +4,9 @@ import { useActionState, useState } from 'react';
 import { attendanceStatusLabels, type AttendanceMark } from '../../../../lib/attendance-contracts';
 import { saveMark, type AttendanceContext, type MarkState } from './actions';
 
-export function MarkEditor({ context, studentName, current }: {
+export function MarkEditor({ context, studentName, current, initialOnly = false }: {
   context: AttendanceContext; studentName: string; current?: AttendanceMark;
+  initialOnly?: boolean;
 }) {
   const [status, setStatus] = useState<string>(current?.status ?? '');
   const [revision, setRevision] = useState(current?.revision ?? 0);
@@ -18,16 +19,17 @@ export function MarkEditor({ context, studentName, current }: {
     return result;
   }, { kind: 'idle' });
 
+  const blocked = pending || state.kind === 'conflict' || (initialOnly && revision !== 0);
   return <form className="attendance-editor" action={action} onReset={(event) => event.preventDefault()} aria-label={'Mark attendance for ' + studentName}>
     <input type="hidden" name="expectedRevision" value={revision} />
     <div className="attendance-controls">
       <label className="sr-only" htmlFor={'attendance-' + context.studentId}>Attendance status for {studentName}</label>
       <select id={'attendance-' + context.studentId} name="status" value={status} onChange={(e) => setStatus(e.target.value)}
-        required disabled={pending || state.kind === 'conflict'}>
+        required disabled={blocked}>
         <option value="" disabled>Choose status</option>
         {Object.entries(attendanceStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select>
-      <button type="submit" className="button" disabled={pending || state.kind === 'conflict'}>{pending ? 'Saving…' : 'Save mark'}</button>
+      <button type="submit" className="button" disabled={blocked}>{pending ? 'Saving…' : 'Save mark'}</button>
       {state.kind === 'conflict' && <button type="button" className="button secondary" onClick={() => window.location.reload()}>Reload marks</button>}
     </div>
     {state.message && <p className={state.kind === 'success' ? 'success' : 'alert'} role={state.kind === 'success' ? 'status' : 'alert'}>{state.message}</p>}

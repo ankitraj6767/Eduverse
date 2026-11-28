@@ -8,8 +8,9 @@ const subscribe = () => () => {};
 const hydratedSnapshot = () => true;
 const serverSnapshot = () => false;
 
-export function AssignedMarkForm({ context, studentName, current }: {
+export function AssignedMarkForm({ context, studentName, current, initialOnly = false }: {
   context: AssignedMarkContext; studentName: string; current?: AttendanceMark;
+  initialOnly?: boolean;
 }) {
   const hydrated = useSyncExternalStore(subscribe, hydratedSnapshot, serverSnapshot);
   const [status, setStatus] = useState<string>(current?.status ?? '');
@@ -22,7 +23,7 @@ export function AssignedMarkForm({ context, studentName, current }: {
     }
     return result;
   }, { kind: 'idle' });
-  const blocked = !hydrated || pending || state.kind === 'conflict';
+  const blocked = !hydrated || pending || state.kind === 'conflict' || (initialOnly && revision !== 0);
   return <form className="attendance-editor" action={action} onReset={(event) => event.preventDefault()} aria-label={'Mark attendance for ' + studentName}>
     <input type="hidden" name="expectedRevision" value={revision} />
     <div className="attendance-controls">

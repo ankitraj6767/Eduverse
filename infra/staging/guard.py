@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import os
 import re
 import ssl
 import stat
@@ -26,6 +27,7 @@ IMAGE = re.compile(r"(?P<registry>[a-z0-9.-]+)(?:[:][0-9]{1,5})?/"
                    r"[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*@sha256:(?P<hash>[0-9a-f]{64})")
 LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 CHECKOUT = Path(__file__).resolve().parents[2]
+MAX_MOUNT_BYTES = 131072
 
 
 class ConfigurationError(ValueError):
@@ -70,28 +72,51 @@ def https_url(key, value, allow_path):
     return parsed.netloc
 
 
+def open_mount(path):
+    # Open each directory relative to its checked parent, without following
+    # symlinks. O_PATH on Linux does not require directory read permission.
+    directory = (getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY
+                 | os.O_NOFOLLOW | os.O_CLOEXEC)
+    parent = os.open("/", directory)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, directory, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        return os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                       dir_fd=parent)
+    finally:
+        os.close(parent)
+
+
+def mount_version(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def checked_file(key, value, uid):
     path = Path(value)
+    if (path.anchor != "/" or str(path) != value or ".." in path.parts or not path.name
+            or path.is_relative_to(CHECKOUT)):
+        fail(key, "use a canonical absolute non-symlink path outside the checkout")
     try:
-        if (not path.is_absolute() or path.resolve(strict=True) != path
-                or path.is_relative_to(CHECKOUT)):
-            fail(key, "use a canonical absolute non-symlink path outside the checkout")
-        info = path.stat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid
-                or stat.S_IMODE(info.st_mode) != 0o400 or info.st_nlink != 1):
-            fail(key, f"expected a regular mode-0400 file owned by container UID {uid} (unmapped Linux host)")
-        if not 0 < info.st_size <= 131072:
-            fail(key, "unexpected file size")
-        return path, (info.st_dev, info.st_ino)
-    except (OSError, RuntimeError):
-        fail(key, "cannot inspect mounted file")
-
-
-def read_credential(key, file):
-    try:
-        data = file.read_bytes().removesuffix(b"\n")
+        with os.fdopen(open_mount(path), "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid
+                    or stat.S_IMODE(info.st_mode) != 0o400 or info.st_nlink != 1):
+                fail(key, f"expected a regular mode-0400 file owned by container UID {uid} (unmapped Linux host)")
+            if not 0 < info.st_size <= MAX_MOUNT_BYTES:
+                fail(key, "unexpected file size")
+            data = handle.read(MAX_MOUNT_BYTES + 1)
+            if len(data) != info.st_size or mount_version(os.fstat(handle.fileno())) != mount_version(info):
+                fail(key, "mounted file changed during inspection")
     except OSError:
-        fail(key, "cannot read mounted file (run preflight with appropriate host access)")
+        fail(key, "cannot inspect non-symlink mounted file (check path and host access)")
+    return data, (info.st_dev, info.st_ino)
+
+
+def check_credential(key, payload):
+    data = payload.removesuffix(b"\n")
     if key == "STAGE_SESSION_KEY_FILE":
         if (not re.fullmatch(rb"[A-Za-z0-9_-]{43}", data)
                 or base64.urlsafe_b64encode(base64.urlsafe_b64decode(data + b"=")).rstrip(b"=") != data
@@ -128,13 +153,12 @@ def validate(path):
     files = {key: checked_file(key, env[key], uid) for key, uid in FILES.items()}
     if len({inode for _, inode in files.values()}) != len(FILES):
         fail("secret files", "each mount needs its own file")
-    credentials = [read_credential(key, file)
-                   for key, (file, _) in files.items() if key != "STAGE_DB_CA_FILE"]
+    credentials = [check_credential(key, payload)
+                   for key, (payload, _) in files.items() if key != "STAGE_DB_CA_FILE"]
     if len(set(credentials)) != len(credentials):
         fail("secret files", "credentials must not be reused")
     try:
-        cafile = files["STAGE_DB_CA_FILE"][0]
-        pem = cafile.read_bytes()
+        pem = files["STAGE_DB_CA_FILE"][0]
         if not re.fullmatch(rb"(?:\s*-----BEGIN CERTIFICATE-----\r?\n"
                             rb"[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*)+", pem):
             fail("STAGE_DB_CA_FILE", "expected a PEM bundle containing certificates only")

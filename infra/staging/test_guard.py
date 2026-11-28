@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import os
 import re
 import ssl
 import tempfile
@@ -68,7 +69,9 @@ class GuardTests(unittest.TestCase):
             self.validate()
 
     def test_valid_literal_configuration(self):
-        self.validate()
+        # All mount contents must come from the already checked descriptors.
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("path reread")):
+            self.validate()
 
     def test_refuses_live_scope(self):
         self.env["STAGE_SCOPE"] = "production"
@@ -103,6 +106,69 @@ class GuardTests(unittest.TestCase):
         link.symlink_to(self.env["STAGE_SESSION_KEY_FILE"])
         self.env["STAGE_SESSION_KEY_FILE"] = str(link)
         self.rejected("non-symlink")
+
+    def test_symlinked_parent_refused(self):
+        target = self.path / "mounts"
+        target.mkdir()
+        file = Path(self.env["STAGE_SESSION_KEY_FILE"])
+        file = file.rename(target / file.name)
+        link = self.path / "mount-link"
+        link.symlink_to(target, target_is_directory=True)
+        self.env["STAGE_SESSION_KEY_FILE"] = str(link / file.name)
+        self.rejected("non-symlink")
+
+    @unittest.skipUnless(hasattr(os, "O_PATH"), "Linux descriptor walk")
+    def test_execute_only_parent_can_hold_a_regular_mount(self):
+        private = self.path / "private"
+        private.mkdir()
+        key = "STAGE_SESSION_KEY_FILE"
+        file = Path(self.env[key])
+        self.env[key] = str(file.rename(private / file.name))
+        private.chmod(0o100)
+        try:
+            self.validate()
+        finally:
+            private.chmod(0o700)
+
+    def test_checkout_containment_and_noncanonical_parent_refused(self):
+        with patch.object(guard, "CHECKOUT", self.path):
+            self.rejected("outside the checkout")
+        self.env["STAGE_SESSION_KEY_FILE"] = str(
+            self.path / ".." / self.path.name / "STAGE_SESSION_KEY_FILE"
+        )
+        self.rejected("canonical absolute")
+
+    def test_hardlinked_mount_refused(self):
+        path = Path(self.env["STAGE_SESSION_KEY_FILE"])
+        (self.path / "second-link").hardlink_to(path)
+        self.rejected("expected a regular mode-0400 file")
+
+    def test_nonregular_descriptor_open_is_nonblocking(self):
+        key = "STAGE_SESSION_KEY_FILE"
+        fifo = self.path / "fixture-fifo"
+        os.mkfifo(fifo, 0o400)
+        self.env[key] = str(fifo)
+        real_open = os.open
+
+        # The mock stops a blocking regression before calling real open.
+        def nonblocking_final(path, flags, *args, **kwargs):
+            if path == fifo.name:
+                self.assertTrue(flags & os.O_NONBLOCK)
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(guard.os, "open", side_effect=nonblocking_final):
+            self.rejected("expected a regular mode-0400 file")
+
+    def test_empty_and_oversized_mounts_refused(self):
+        key = "STAGE_SESSION_KEY_FILE"
+        for count in (0, guard.MAX_MOUNT_BYTES + 1):
+            with self.subTest(count=count):
+                self.replace_payload(key, b"x" * count)
+                self.rejected("unexpected file size")
+
+    def test_changed_descriptor_metadata_refused(self):
+        with patch.object(guard, "mount_version", side_effect=["first", "second"]):
+            self.rejected("mounted file changed during inspection")
 
     def test_insecure_key_refused(self):
         self.replace_payload("STAGE_SESSION_KEY_FILE", b"A" * 43)

@@ -89,7 +89,11 @@ not resolve Compose settings, start services, or prove network enforcement.
 Use a local reviewed config file outside source control and the exact
 manifest, no development overlays. The Python guard requires appropriate
 host read access for the secret files, never prints secret values, and
-does not use the network or run containers:
+does not use the network or run containers. It rejects symlinks in the
+mount path, checks the opened file descriptor, and reads bounded bytes
+from that same descriptor. This is a point-in-time input check, not a
+guarantee about a later Compose mount. Keep the approved files and parent
+directories protected and stable; reverify after any change:
 
 ```sh
 python3 infra/staging/guard.py --env-file /approved/path/eduverse.stage.env

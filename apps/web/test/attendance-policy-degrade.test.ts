@@ -1,0 +1,228 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { test } from 'node:test';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+import * as marks from '../lib/attendance-contracts.ts';
+import * as corrections from '../lib/attendance-correction-contracts.ts';
+import * as batch from '../lib/attendance-batch-contracts.ts';
+import * as homework from '../lib/homework-contracts.ts';
+import { cursorSchema, schoolIdSchema } from '../lib/contracts.ts';
+
+const external = createRequire(import.meta.url);
+function load<T>(path: string, dependencies: Record<string, unknown>) {
+  const source = new URL(path, import.meta.url);
+  const {outputText, diagnostics} = ts.transpileModule(readFileSync(source, 'utf8'), {
+    fileName: source.pathname, reportDiagnostics: true,
+    compilerOptions: {module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, esModuleInterop: true},
+  });
+  assert.deepEqual(diagnostics, []);
+  const exports = {} as T;
+  compileFunction(outputText, ['require', 'exports'])((id: string) => {
+    assert.ok(Object.hasOwn(dependencies, id), 'Unexpected dependency: ' + id);
+    return dependencies[id];
+  }, exports);
+  return exports;
+}
+
+const root = '../app/workspace/[schoolId]/';
+const routes = ['attendance', 'my-classes'] as const;
+type Route = typeof routes[number];
+const schoolId = '8eca3aac-9850-4a0f-a905-623427775c4c', yearId = '8eca3aac-9850-4a0f-a905-623427775c4d';
+const classId = '8eca3aac-9850-4a0f-a905-623427775c4e', date = '2026-11-24', cursor = 'PAGE-01';
+const recordedId = '8eca3aac-9850-4a0f-a905-623427775c4f', newId = '8eca3aac-9850-4a0f-a905-623427775c50';
+const scope = {schoolId, yearId, classId, date};
+const params = Promise.resolve({schoolId});
+const query = {year: yearId, class: classId, date, after: cursor};
+const origin = 'https://eduverse.example';
+const token = 'fixture-session';
+
+class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number) {super('Synthetic API error'); this.status = status;}
+}
+const year = {id: yearId, startsOn: '2026-08-01', endsOn: '2027-06-01', label: 'Academic year'};
+const group = {yearId, classId, startsOn: year.startsOn, endsOn: year.endsOn, yearLabel: year.label,
+  label: 'Grade seven', section: 'A', attendanceAvailable: true, canMarkAttendance: true};
+const roster = [
+  marks.attendanceRosterRowSchema.parse({studentId: recordedId, studentNumber: 'S-021', displayName: 'Synthetic recorded', status: 'PRESENT', revision: 4}),
+  marks.attendanceRosterRowSchema.parse({studentId: newId, studentNumber: 'S-022', displayName: 'Synthetic initial', status: null, revision: null}),
+];
+const capability = (requiresApprovalForExisting: boolean) =>
+  ({canRequest: true, canDecide: false, requiresApprovalForExisting, classLabel: group.label, section: group.section, yearLabel: year.label});
+
+type Options = { policy?: unknown; policyError?: Error; rosterError?: Error; eligible?: boolean; mark?: boolean; session?: boolean; assigned?: boolean };
+
+function fixture(route: Route, options: Options = {}) {
+  const calls: unknown[][] = [], writes: unknown[][] = [];
+  const permissions = ['attendance.read', 'academics.read', 'students.read',
+    ...(options.mark === false ? [] : ['attendance.manage']),
+    ...(options.eligible === false ? [] : [corrections.CORRECTIONS_REQUEST])];
+  const assigned = {...group, canMarkAttendance: options.mark !== false};
+  const api = {
+    ApiError, DIRECTORY_LIMIT: 24,
+    memberships: async (key: string) => {
+      calls.push(['membership', key]);
+      return [{id: schoolId, displayName: 'Synthetic school', permissions}];
+    },
+    academicYears: async () => [year], academicClasses: async () => [{id: classId, yearId, label: group.label, section: group.section}],
+    attendanceRoster: async (...args: unknown[]) => {
+      calls.push(['roster', ...args]);
+      if (options.rosterError) throw options.rosterError;
+      return roster;
+    },
+    markAttendance: async (...args: unknown[]) => {
+      writes.push(args);
+      throw new ApiError(409); // Simulates a different operator inserting the mark after the roster read.
+    },
+    classRoster: async () => assert.fail('Unexpected non-attendance roster'),
+    response: async (path: string, key: string) => {
+      calls.push(['correction policy', path, key]);
+      if (options.policyError) throw options.policyError;
+      return {json: async () => options.policy ?? capability(false)};
+    },
+  };
+  const correctionApi = load('../lib/attendance-correction-api.ts', {
+    'server-only': {}, zod: external('zod'), './api': api, './attendance-correction-contracts': corrections,
+  });
+  const deps: Record<string, unknown> = {
+    'next/navigation': {notFound: () => {throw new Error('fixture-not-found');}, redirect: (path: string) => {throw new Error('fixture-redirect ' + path);}},
+    'next/link': ({children, prefetch: _prefetch, ...props}: {children: ReactNode; href: string; prefetch?: boolean}) => createElement('a', props, children),
+    'next/headers': {headers: async () => new Headers({origin})},
+    'next/cache': {revalidatePath: () => assert.fail('Unexpected revalidation after rejected write')},
+    'react/jsx-runtime': external('react/jsx-runtime'),
+    '../../../../lib/api': api, '../../../../lib/attendance-contracts': marks,
+    '../../../../lib/auth': {appOrigin: () => origin, sessionToken: async () => options.session === false ? null : token},
+    '../../../../lib/contracts': {cursorSchema, schoolIdSchema},
+    '../../../../lib/attendance-correction-api': correctionApi,
+    '../../../../lib/attendance-correction-contracts': corrections,
+    '../../../../lib/attendance-batch-contracts': batch,
+    '../../../../lib/assigned-class-api': {assignedClasses: async () => options.assigned === false ? [] : [assigned]},
+    '../../../../lib/homework-contracts': homework,
+    '../homework/homework.module.css': {},
+    '../../../mark': {EduverseMark: () => null},
+  };
+  const actions = load<
+    typeof import('../app/workspace/[schoolId]/attendance/actions.ts') &
+    typeof import('../app/workspace/[schoolId]/my-classes/actions.ts')
+  >(root + route + '/actions.ts', deps);
+  const editor = load(root + route + (route === 'attendance' ? '/row.tsx' : '/mark-form.tsx'), {
+    ...deps, react: external('react'), './actions': actions,
+  });
+  const page = load<{default: (input: {params: typeof params; searchParams: Promise<typeof query>}) => Promise<ReactNode>}>(
+    root + route + '/page.tsx', {...deps, './row': editor, './mark-form': editor},
+  );
+  return {
+    calls, writes, actions,
+    async page(changes: Partial<typeof query> = {}) {
+      return renderToStaticMarkup(await page.default({params, searchParams: Promise.resolve({...query, ...changes})}));
+    },
+  };
+}
+
+const policyRequest = '/api/v1/schools/' + schoolId + '/academic-years/' + yearId + '/classes/' + classId + '/attendance/' + date + '/corrections/capabilities';
+const retryPath = (route: Route) => '/workspace/' + schoolId + '/' + route + '?' + new URLSearchParams(query).toString().replaceAll('&', '&amp;');
+
+test('optional denial is not treated as transient; known 5xx and typed transport timeouts degrade within exact roster scope', async () => {
+  for (const route of routes) {
+    for (const policyError of [new ApiError(500), new ApiError(503), new DOMException('Fixture timeout', 'TimeoutError')]) {
+      const f = fixture(route, {policyError});
+      const html = await f.page();
+      assert.match(html, /Synthetic recorded/);
+      assert.match(html, /Present/);
+      assert.match(html, /Synthetic initial/);
+      assert.doesNotMatch(html, /Mark attendance for Synthetic recorded|Batch attendance|>Attendance corrections</);
+      assert.match(html, /aria-label="Mark attendance for Synthetic initial/);
+      assert.match(html, /name="expectedRevision" value="0"/);
+      assert.ok(html.includes('href="' + retryPath(route) + '">Reload attendance</a>'));
+      assert.deepEqual(f.calls.filter(([kind]) => kind !== 'membership'), [
+        ['roster', token, schoolId, yearId, classId, date, cursor], ['correction policy', policyRequest, token],
+      ]);
+      assert.deepEqual(f.writes, []);
+    }
+    for (const status of [400, 403, 404]) {
+      const denied = await fixture(route, {policyError: new ApiError(status)}).page();
+      assert.match(denied, /Mark attendance for Synthetic recorded/);
+      assert.doesNotMatch(denied, /Reload attendance|>Attendance corrections</);
+    }
+  }
+});
+
+test('approval restrictions, no optional permission, read-only users and exact-scope conditions keep existing semantics', async () => {
+  for (const route of routes) {
+    const pendingApproval = await fixture(route, {policy: capability(true)}).page();
+    assert.match(pendingApproval, />Attendance corrections</);
+    assert.match(pendingApproval, /Batch attendance/);
+    assert.doesNotMatch(pendingApproval, /Mark attendance for Synthetic recorded|Reload attendance/);
+    assert.match(await fixture(route).page(), /Mark attendance for Synthetic recorded/);
+    const noGrant = fixture(route, {eligible: false, policyError: new ApiError(503)});
+    assert.match(await noGrant.page(), /Mark attendance for Synthetic recorded/);
+    assert.ok(noGrant.calls.every(([kind]) => kind !== 'correction policy'));
+    const noDate = fixture(route, {policyError: new ApiError(503)});
+    assert.doesNotMatch(await noDate.page({date:'2028-01-01'}), /Synthetic recorded|Reload attendance/);
+    assert.ok(noDate.calls.every(([kind]) => kind === 'membership'));
+    const viewOnly = await fixture(route, {mark: false, policyError: new ApiError(503)}).page();
+    assert.match(viewOnly, /Synthetic recorded/);
+    assert.doesNotMatch(viewOnly, /Mark attendance for Synthetic|Batch attendance/);
+  }
+});
+
+test('a primary auth or roster failure is never degraded, and invalid optional replies are not swallowed', async () => {
+  for (const route of routes) {
+    await assert.rejects(fixture(route, {session:false}).page, /fixture-redirect \/workspace/);
+    await assert.rejects(fixture(route, {policyError:new ApiError(401)}).page, /fixture-redirect \/workspace/);
+    for (const status of [403,404]) {
+      const denied = fixture(route, {rosterError:new ApiError(status)});
+      await assert.rejects(denied.page, /fixture-not-found/);
+      assert.ok(denied.calls.every(([kind]) => kind !== 'correction policy'));
+    }
+    await assert.rejects(fixture(route, {rosterError:new ApiError(503)}).page, ApiError);
+    await assert.rejects(fixture(route, {policyError:new TypeError('fixture unexpected failure')}).page, /fixture unexpected failure/);
+    await assert.rejects(fixture(route, {policy:{bad:'shape'}}).page, /Invalid input/);
+  }
+  await assert.rejects(fixture('my-classes', {assigned:false}).page, /fixture-not-found/);
+});
+
+test('initial marking passes exact scope and zero expected revision to original actions and a collision is a conflict', async () => {
+  for (const route of routes) {
+    const f = fixture(route, {policyError:new ApiError(503)});
+    const html = await f.page();
+    assert.match(html, /name="expectedRevision" value="0"/);
+    const form = new FormData();
+    form.set('expectedRevision', '0');
+    form.set('status', 'PRESENT');
+    const context = {...scope, studentId:newId};
+    const response = route === 'attendance' ? await f.actions.saveMark(context, form) : await f.actions.saveAssignedMark(context, form);
+    assert.equal(response.kind, 'conflict');
+    assert.deepEqual(f.writes, [[token,schoolId,yearId,classId,date,newId,{status:'PRESENT',expectedRevision:0}]]);
+  }
+});
+
+test('an initially empty editor disables local edits as soon as its initial save advances the revision', () => {
+  for (const route of routes) for (const initialOnly of [false,true]) {
+    let stateCall = 0;
+    const filename = route === 'attendance' ? 'row.tsx' : 'mark-form.tsx';
+    const deps = {
+      react: {
+        useState: () => [stateCall++ === 0 ? 'PRESENT' : 1, () => {}],
+        useSyncExternalStore: () => true,
+        useActionState: () => [{kind:'success',message:'Attendance saved.'}, () => {}, false],
+      },
+      'react/jsx-runtime': external('react/jsx-runtime'),
+      '../../../../lib/attendance-contracts': marks,
+      './actions': {},
+    };
+    const props = {context:{...scope, studentId:newId}, studentName:'Synthetic initial', initialOnly};
+    const render = route === 'attendance'
+      ? load<typeof import('../app/workspace/[schoolId]/attendance/row.tsx')>(root + route + '/' + filename, deps).MarkEditor
+      : load<typeof import('../app/workspace/[schoolId]/my-classes/mark-form.tsx')>(root + route + '/' + filename, deps).AssignedMarkForm;
+    const html = renderToStaticMarkup(render(props));
+    assert.match(html, /name="expectedRevision" value="1"/);
+    assert.match(html, /role="status"[^>]*>Attendance saved/);
+    assert.equal(/<button(?=[^>]*type="submit")(?=[^>]*disabled="")[^>]*>/.test(html), initialOnly);
+    assert.equal(/<select[^>]*disabled=""/.test(html), initialOnly);
+  }
+});
