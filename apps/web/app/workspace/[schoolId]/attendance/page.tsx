@@ -3,7 +3,9 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { academicClasses, academicYears, ApiError, attendanceRoster, DIRECTORY_LIMIT, memberships } from '../../../../lib/api';
 import { ATTENDANCE_MANAGE, attendanceDateSchema, attendanceStatusLabels, canAccessAttendance } from '../../../../lib/attendance-contracts';
-import { sessionToken } from '../../../../lib/auth';
+import { attendancePlacementReturnToken, openAttendancePlacementReturn } from '../../../../lib/attendance-placement-return';
+import { canOpenAcademicPlacement } from '../../../../lib/academic-placement-entry';
+import { key, sessionToken } from '../../../../lib/auth';
 import { cursorSchema, schoolIdSchema } from '../../../../lib/contracts';
 import { attendanceCorrectionOptions } from '../../../../lib/attendance-correction-api';
 import { CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionsUrl } from '../../../../lib/attendance-correction-contracts';
@@ -11,7 +13,7 @@ import { attendanceBatchUrl } from '../../../../lib/attendance-batch-contracts';
 import { EduverseMark } from '../../../mark';
 import { MarkEditor } from './row';
 
-export const metadata: Metadata = { title: 'Class attendance', robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: 'Class attendance', robots: { index: false, follow: false }, referrer: 'no-referrer' };
 
 async function checked<T>(request: Promise<T>) {
   try {
@@ -25,7 +27,7 @@ async function checked<T>(request: Promise<T>) {
 
 export default async function ClassAttendance({ params, searchParams }: {
   params: Promise<{ schoolId: string }>;
-  searchParams: Promise<{ year?: string; class?: string; date?: string; after?: string }>;
+  searchParams: Promise<{ year?: string; class?: string; date?: string; after?: string; fromPlacement?: string }>;
 }) {
   const id = schoolIdSchema.safeParse((await params).schoolId);
   const query = await searchParams;
@@ -58,9 +60,16 @@ export default async function ClassAttendance({ params, searchParams }: {
   const canMark = school.permissions.includes(ATTENDANCE_MANAGE);
   const classQuery = { year: year.id, class: classRecord.id };
   const workspace = '/workspace/' + school.id;
-  const classPath = workspace + '/academics?' + new URLSearchParams(classQuery);
+  const rawReturn = attendancePlacementReturnToken.safeParse(query.fromPlacement);
+  const placement = rawReturn.success && canOpenAcademicPlacement(school.permissions)
+    ? await openAttendancePlacementReturn(key(), token, {school:school.id, year:year.id, classId:classRecord.id}, rawReturn.data)
+    : null;
+  const usingPlacement = placement && rawReturn.success ? rawReturn.data : null;
+  const classPath = workspace + '/academics?' + new URLSearchParams({ ...classQuery, ...(placement ? { placement } : {}) });
   const attendancePath = workspace + '/attendance';
-  const pageUrl = (date: string, after?: string) => attendancePath + '?' + new URLSearchParams({ ...classQuery, date, ...(after ? { after } : {}) });
+  const pageUrl = (date: string, after?: string) => attendancePath + '?' + new URLSearchParams({
+    ...classQuery, date, ...(after ? { after } : {}), ...(usingPlacement ? { fromPlacement: usingPlacement } : {}),
+  });
 
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
@@ -68,12 +77,13 @@ export default async function ClassAttendance({ params, searchParams }: {
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link>
         <span aria-hidden="true">/</span><Link href={workspace}>{school.displayName}</Link>
-        <span aria-hidden="true">/</span><Link href={classPath}>{classRecord.label} · {classRecord.section}</Link>
+        <span aria-hidden="true">/</span><Link href={classPath} prefetch={placement ? false : undefined}>{classRecord.label} · {classRecord.section}</Link>
       </nav>
       <p className="eyebrow">{year.label} · {classRecord.label} · Section {classRecord.section}</p>
       <h1>Class attendance</h1>
       <form className="panel attendance-date" action={attendancePath} method="get" aria-label="Choose attendance date">
         <input type="hidden" name="year" value={year.id} /><input type="hidden" name="class" value={classRecord.id} />
+        {usingPlacement && <input type="hidden" name="fromPlacement" value={usingPlacement} />}
         <div><label htmlFor="attendance-date">Attendance date</label>
           <input id="attendance-date" name="date" type="date" min={year.startsOn} max={year.endsOn} defaultValue={date ?? ''} required />
           <p className="hint">Academic year: {year.startsOn} to {year.endsOn}. Future dates cannot be marked in the school’s time zone.</p>

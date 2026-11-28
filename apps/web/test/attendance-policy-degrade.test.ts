@@ -107,6 +107,11 @@ function fixture(route: Route, options: Options = {}) {
     '../../../../lib/attendance-correction-api': correctionApi,
     '../../../../lib/attendance-correction-contracts': corrections,
     '../../../../lib/attendance-batch-contracts': batch,
+    '../../../../lib/academic-placement-entry': {canOpenAcademicPlacement: () => assert.fail('No placement return token in this fixture')},
+    '../../../../lib/attendance-placement-return': {
+      attendancePlacementReturnToken: {safeParse: (value: unknown) => {assert.equal(value,undefined); return {success:false};}},
+      openAttendancePlacementReturn: () => assert.fail('No placement return token in this fixture'),
+    },
     '../../../../lib/assigned-class-api': {assignedClasses: async () => options.assigned === false ? [] : [assigned]},
     '../../../../lib/homework-contracts': homework,
     '../homework/homework.module.css': {},

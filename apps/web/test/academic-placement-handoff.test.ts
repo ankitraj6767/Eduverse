@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {EncryptJWT} from 'jose';
 import {existsSync,readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
@@ -26,6 +28,10 @@ const years=root+'/academic-years',classes=years+'/'+year.id+'/classes',students
 const placements=detail+'/placements';
 const roster=classes+'/'+classroom.id+'/students',apply=years+'/'+year.id+'/students/'+student.id+'/placement';
 const directory='/workspace/'+school.id,profile=directory+'/students/'+student.id,academics=directory+'/academics';
+const attendance=directory+'/attendance', attendanceDay='2026-11-27';
+const attendanceRows=Array.from({length:25},(_,i)=>({studentId:id(300+i),studentNumber:'AT-'+String(i).padStart(3,'0'),
+  displayName:'Synthetic attendance record '+i,status:null,revision:null}));
+
 const origin='http://127.0.0.1:8080',originalToken='synthetic-registrar',secret=new Uint8Array(32).fill(16);
 const denied=new Error('Synthetic unavailable');
 const full=['academics.read','academics.manage','students.read','attendance.read'];
@@ -55,6 +61,10 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
     if(path===detail)return studentStatus===200?Response.json(readStudent):new Response(null,{status:studentStatus});
     if(path===placements)return placementStatus===200?Response.json(existingPlacements):new Response(null,{status:placementStatus});
     if(path===roster||path===classes+'/'+assignedElsewhere.id+'/students')return Response.json([other]);
+    if(path.endsWith('/attendance/'+attendanceDay+'/roster')) {
+      assert.ok([classroom.id,assignedElsewhere.id].some(classId=>path===classes+'/'+classId+'/attendance/'+attendanceDay+'/roster'));
+      return Response.json(url.searchParams.get('after') ? [] : attendanceRows);
+    }
     assert.equal(path,students);
     return Response.json([{id:student.id,studentNumber:student.studentNumber,displayName:student.displayName},other]);
   };
@@ -98,6 +108,7 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       searchParams:Promise.resolve(query)}));
   };
   return {calls,revalidated,prepared,paths:()=>calls.map(({path})=>path),student:()=>page('students/[studentId]'),academics:(query:Query)=>page('academics',query),
+    attendance:(query:Query)=>page('attendance',query),
     async submit(change:Change,studentId=student.id){
       const {saveAcademic}=load(resolve(web,'app/workspace/[schoolId]/academics/actions.ts')) as {
         saveAcademic:(school:string,change:Change,form:FormData)=>Promise<{kind:string;message?:string}>;
@@ -271,4 +282,89 @@ test('an existing 409 race leaves the placement untouched and reload locates the
   assert.match(reload,/already placed in Grade 5 · Section B/);
   assert.doesNotMatch(reload,/data-kind="placement"/);
   assert.equal(f.calls.filter(({method})=>method==='PUT').length,1);
+});
+
+const attendanceScope={year:year.id,class:classroom.id};
+const fromClass=(html:string)=>extract(html,'Class attendance');
+const backToClass=(html:string)=>extract(html,'Grade 5 · A');
+test('the exact placed student can return from the date picker and roster paging without searching again',async()=>{
+  const placement=await exactPlacement();
+  const f=fixture({existingPlacements:[placed()]});
+  const source=fromClass(await f.academics({...attendanceScope,placement}));
+  assert.equal(source.path,attendance);
+  assert.deepEqual(Object.keys(source.query),['year','class','fromPlacement']);
+  assert.equal(source.query.year,year.id);
+  assert.equal(source.query.class,classroom.id);
+  for (const value of [student.id,student.studentNumber,student.displayName,placement]) assert.ok(!source.query.fromPlacement.includes(value));
+  const datePicker=await f.attendance(source.query);
+  const hidden=datePicker.match(/name="fromPlacement"[^>]*value="([^"]+)"/)?.[1] ??
+    datePicker.match(/value="([^"]+)"[^>]*name="fromPlacement"/)?.[1];
+  assert.equal(hidden,source.query.fromPlacement);
+  assert.deepEqual(backToClass(datePicker),{path:academics,query:{...attendanceScope,placement}});
+  assert.doesNotMatch(datePicker,/S-ENROLLED|Synthetic enrolled learner/);
+  const dated=await f.attendance({...source.query,date:attendanceDay});
+  const next=extract(dated,'Next roster page');
+  assert.deepEqual(next,{path:attendance,query:{...attendanceScope,date:attendanceDay,after:attendanceRows[23].studentNumber,
+    fromPlacement:source.query.fromPlacement}});
+  const nextPage=await f.attendance(next.query);
+  assert.deepEqual(backToClass(nextPage),{path:academics,query:{...attendanceScope,placement}});
+  const first=extract(nextPage,'First roster page');
+  assert.deepEqual(first,{path:attendance,query:{...attendanceScope,date:attendanceDay,fromPlacement:source.query.fromPlacement}});
+  const returned=await f.academics(backToClass(nextPage).query);
+  assert.match(returned,/already placed in Grade 5 · Section A/);
+  assert.doesNotMatch(returned,/data-kind="placement"/);
+  assert.ok(f.calls.every(({method,query})=>method==='GET'&&!('fromPlacement' in query)));
+  assert.deepEqual(f.prepared,[]);
+});
+test('ordinary, unplaced and different-recorded-class journeys do not carry or mint a return context',async()=>{
+  const placement=await exactPlacement();
+  for(const [f,query] of [
+    [fixture(),attendanceScope],
+    [fixture(),{...attendanceScope,placement}],
+    [fixture({classOptions:[classroom,assignedElsewhere],existingPlacements:[placed(assignedElsewhere)]}),{...attendanceScope,placement}],
+  ] as const) {
+    assert.deepEqual(fromClass(await f.academics(query)),{path:attendance,query:attendanceScope});
+  }
+});
+const hashed=createHash('sha256').update(originalToken).digest('hex');
+function expiredEntry(audience:string,payload:Record<string,string>,expired=true){
+  const now=Math.floor(Date.now()/1000);
+  return new EncryptJWT(payload).setProtectedHeader({alg:'dir',enc:'A256GCM'}).setIssuer('eduverse-web').setAudience(audience)
+    .setIssuedAt(now-(expired? 600:0)).setExpirationTime(now+(expired?-1:600)).encrypt(secret);
+}
+test('expired, substituted and wrongly scoped context degrades to normal dated attendance without broadening access',async()=>{
+  const placement=await exactPlacement(),source=fixture({existingPlacements:[placed()]});
+  const valid=fromClass(await source.academics({...attendanceScope,placement})).query.fromPlacement;
+  assert.ok(valid);
+  const entry={school:school.id,year:year.id,classId:classroom.id,placement,binding:hashed};
+  const old=await expiredEntry('eduverse-attendance-placement-return',entry);
+  const oldNested=await expiredEntry('eduverse-academic-placement-entry',{school:school.id,student:student.id,binding:hashed});
+  const oldPair=await expiredEntry('eduverse-attendance-placement-return',{...entry,placement:oldNested},false);
+  const wrongSchool=await expiredEntry('eduverse-attendance-placement-return',{...entry,school:id(25)},false);
+  const wrongYear=await expiredEntry('eduverse-attendance-placement-return',{...entry,year:id(25)},false);
+  const picker=fixture();
+  await picker.academics({...attendanceScope,placement});
+  const confirmed=picker.prepared.at(-1)?.placement;
+  assert.ok(confirmed);
+  const wrappedConfirmation=await expiredEntry('eduverse-attendance-placement-return',{...entry,placement:confirmed},false);
+  for (const raw of ['not-a-ticket',[valid,valid],old,oldPair,wrongSchool,wrongYear,placement,wrappedConfirmation]) {
+    const f=fixture();
+    const html=await f.attendance({...attendanceScope,date:attendanceDay,fromPlacement:raw});
+    assert.deepEqual(backToClass(html),{path:academics,query:attendanceScope});
+    assert.doesNotMatch(html,/name="fromPlacement"|fromPlacement=/);
+    assert.match(html,/Attendance for <time/);
+  }
+  for(const f of [fixture({token:'synthetic other registrar'}),fixture({permissions:full.filter(value=>value!=='academics.manage')})]){
+    const html=await f.attendance({...attendanceScope,fromPlacement:valid});
+    assert.deepEqual(backToClass(html),{path:academics,query:attendanceScope});
+    assert.doesNotMatch(html,/name="fromPlacement"|placement=/);
+    assert.deepEqual(f.paths(),[member,years,classes]);
+  }
+  const wrongClassFixture=fixture({classOptions:[classroom,assignedElsewhere]});
+  const mismatch=await wrongClassFixture.attendance({year:year.id,class:assignedElsewhere.id,fromPlacement:valid});
+  assert.deepEqual(extract(mismatch,'Grade 5 · B'),{path:academics,query:{year:year.id,class:assignedElsewhere.id}});
+  assert.doesNotMatch(mismatch,/name="fromPlacement"|placement=/);
+  const deniedFixture=fixture({permissions:full.filter(value=>value!=='attendance.read')});
+  await assert.rejects(deniedFixture.attendance({...attendanceScope,fromPlacement:valid}),denied);
+  assert.deepEqual(deniedFixture.paths(),[member]);
 });

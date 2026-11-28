@@ -8,6 +8,7 @@ import { exactYearPlacement } from '../../../../lib/academic-placement-api';
 import { studentRecord } from '../../../../lib/student-record-api';
 import { classAgendaPath } from '../../../../lib/class-agenda-contracts';
 import { sealClassAgenda } from '../../../../lib/class-agenda-ticket';
+import { sealAttendancePlacementReturn } from '../../../../lib/attendance-placement-return';
 import { canAccessAttendance } from '../../../../lib/attendance-contracts';
 import { canReadPlacementProvenance, placementProvenancePath } from '../../../../lib/placement-provenance-contracts';
 import { sealPlacementProvenance } from '../../../../lib/placement-provenance-ticket';
@@ -103,6 +104,10 @@ export default async function AcademicSetup({ params, searchParams }: {
   const url = (values: Record<string, string>) => base + '?' + new URLSearchParams({ ...values, ...(placement ? { placement } : {}) });
   const yearQuery = year ? { year: year.id } : null;
   const classQuery = year && selectedClass ? { year: year.id, class: selectedClass.id } : null;
+  const canViewAttendance = classQuery && canAccessAttendance(school.permissions);
+  const attendanceReturn = canViewAttendance && classQuery && placement && currentClass?.classId === classQuery.class
+    ? await sealAttendancePlacementReturn(key(), token, {school:school.id, year:classQuery.year, classId:classQuery.class}, placement)
+    : null;
 
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
@@ -120,8 +125,11 @@ export default async function AcademicSetup({ params, searchParams }: {
         <p>Choose an existing academic year and class, then confirm the placement. Nothing is changed by choosing a class.</p>
         <Link className="text-link" prefetch={false} href={'/workspace/' + school.id + '/students/' + placementStudent.id}>Back to this student record</Link>
       </section>}
-      {classQuery && (selectedAgendaLink || canAccessAttendance(school.permissions)) && <nav className="workspace-tools" aria-label="Class tools">
-        {canAccessAttendance(school.permissions) && <Link className="button secondary" href={'/workspace/' + school.id + '/attendance?' + new URLSearchParams(classQuery)}>Class attendance <span aria-hidden="true">→</span></Link>}
+      {classQuery && (selectedAgendaLink || canViewAttendance) && <nav className="workspace-tools" aria-label="Class tools">
+        {canViewAttendance && <Link className="button secondary" prefetch={attendanceReturn ? false : undefined}
+          href={'/workspace/' + school.id + '/attendance?' + new URLSearchParams({
+            ...classQuery, ...(attendanceReturn ? { fromPlacement: attendanceReturn } : {}),
+          })}>Class attendance <span aria-hidden="true">→</span></Link>}
         {selectedAgendaLink && <a className="button secondary" href={selectedAgendaLink}>Class agenda <span aria-hidden="true">→</span></a>}
       </nav>}
       {!year && <div className="academic-layout">

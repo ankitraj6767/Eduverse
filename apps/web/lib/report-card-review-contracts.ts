@@ -26,6 +26,24 @@ export type ReportReviewInput = z.output<typeof reportReviewInput>;
 export type ReviewedReport = z.output<typeof reviewedReportSchema>;
 export type ReviewStatus = z.output<typeof status>;
 
+export const reportReviewUnconfirmedMessage = 'We could not confirm the change. Reload the review status before trying again.';
+
+export function reportReviewReceiptMatches(previous: ReviewedReport, input: ReportReviewInput, received: ReviewedReport) {
+  if (received.current.id !== previous.current.id ||
+      previous.review.reviewRevision !== input.expectedReviewRevision ||
+      received.review.reviewRevision !== input.expectedReviewRevision + 1) return false;
+  if (input.action === 'WITHDRAW') {
+    // A new private draft may have appeared; withdrawal still targets only
+    // the confirmed released version and cannot change an approval pointer.
+    return previous.review.releasedVersion === input.version && received.review.releasedVersion === null &&
+      received.review.approvedVersion === previous.review.approvedVersion;
+  }
+  if (previous.current.version !== input.version || received.current.version !== input.version ||
+      received.current.templateId !== previous.current.templateId || received.review.approvedVersion !== input.version) return false;
+  return input.action === 'APPROVE' ? received.review.releasedVersion === previous.review.releasedVersion :
+    previous.review.approvedVersion === input.version && received.review.releasedVersion === input.version;
+}
+
 export function availableReviewActions(review: ReviewStatus, currentVersion: number, grants: readonly string[]) {
   if (review.reviewRevision >= max) return [];
   const options: { action: ReportReviewAction; version: number }[] = [];

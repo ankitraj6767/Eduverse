@@ -2,7 +2,7 @@
 
 import { useActionState, useState, useSyncExternalStore } from 'react';
 import { REPORT_CARD_APPROVE, type ReportCardScope } from '../../../../../../../../lib/report-card-draft-contracts';
-import { availableReviewActions, REPORT_CARD_PUBLISH, reportCardReviewUrl, type ReportReviewAction, type ReviewedReport } from '../../../../../../../../lib/report-card-review-contracts';
+import { availableReviewActions, REPORT_CARD_PUBLISH, reportCardReviewUrl, reportReviewUnconfirmedMessage, type ReportReviewAction, type ReviewedReport } from '../../../../../../../../lib/report-card-review-contracts';
 import { saveReportReview, type ReviewSaveState } from './actions';
 import styles from '../draft.module.css';
 
@@ -10,6 +10,7 @@ const subscribe = () => () => {};
 const clientSnapshot = () => true;
 const serverSnapshot = () => false;
 const titles = { APPROVE: 'Approve', RELEASE: 'Release', WITHDRAW: 'Withdraw' };
+const needsReload = (kind: ReviewSaveState['kind']) => kind === 'conflict' || kind === 'unconfirmed';
 
 export function ReportReviewForm({ scope, report, canApprove, canPublish }: {
   scope: ReportCardScope; report: ReviewedReport; canApprove: boolean; canPublish: boolean;
@@ -18,8 +19,14 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish }: {
   const [selected, setSelected] = useState<ReportReviewAction | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [outdatedVersion, setOutdatedVersion] = useState<number>();
-  const [state, action, pending] = useActionState<ReviewSaveState, FormData>(async (_previous, form) => {
-    const result = await saveReportReview(scope, form);
+  const [state, action, pending] = useActionState<ReviewSaveState, FormData>(async (previous, form) => {
+    if (needsReload(previous.kind)) return previous;
+    let result: ReviewSaveState;
+    try {
+      result = await saveReportReview(scope, form);
+    } catch {
+      result = { kind: 'unconfirmed', message: reportReviewUnconfirmedMessage };
+    }
     if (result.kind === 'outdated') setOutdatedVersion(report.current.version);
     if (result.kind !== 'error') {
       setSelected(null);
@@ -32,10 +39,11 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish }: {
   const options = availableReviewActions(report.review, report.current.version, grants)
     .filter(({ action: value }) => !outdated || value === 'WITHDRAW');
   const current = options.find((item) => item.action === selected);
-  const locked = !hydrated || pending || state.kind === 'conflict';
+  const locked = !hydrated || pending || needsReload(state.kind);
 
   return <form className={'panel ' + styles.panel + ' ' + styles.form} action={action}
-    onReset={(event) => event.preventDefault()} aria-labelledby="report-review-action-title">
+    onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (locked) event.preventDefault(); }}
+    aria-labelledby="report-review-action-title">
     <h2 id="report-review-action-title">Review actions</h2>
     <p className="hint">Approval does not reveal a report. Release shares only the selected approved version with the verified student and linked guardians. No notifications are sent.</p>
     {outdated && state.kind !== 'outdated' && <p className="hint">A fresh draft is needed to approve or release.</p>}
@@ -63,7 +71,7 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish }: {
       {!!options.length && <button type="submit" className="button" disabled={locked || !current || !confirmed}>
         {pending ? 'Applying…' : current ? titles[current.action] + ' version ' + current.version : 'Apply selected action'}
       </button>}
-      {state.kind === 'conflict' && <a className="button secondary" href={reportCardReviewUrl(scope)}>Reload review status</a>}
+      {needsReload(state.kind) && <a className="button secondary" href={reportCardReviewUrl(scope)}>Reload review status</a>}
     </div>
     {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'}
       className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
