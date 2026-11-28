@@ -90,9 +90,13 @@ done
 [[ ${seen[1]+present} && ${seen[41]+present} ]] || die 'synthetic inventory lacks V1 or V41'
 relative=()
 for source in "${sources[@]}" "${ordered[@]}"; do relative+=("${source#"$repo/"}"); done
-digest=$(cd -- "$repo" && LC_ALL=C sha256sum -- "${relative[@]}" | sha256sum) ||
-  die 'cannot hash exact synthetic SQL inventory'
-inventory=${digest%% *}
+inventory_digest() (
+  cd -- "$1" || exit
+  local digest
+  digest=$(LC_ALL=C sha256sum -- "${relative[@]}" | sha256sum) || exit
+  printf '%s\n' "${digest%% *}"
+)
+inventory=$(inventory_digest "$repo") || die 'cannot hash exact synthetic SQL inventory'
 [[ $inventory =~ ^[0-9a-f]{64}$ ]] || die 'invalid synthetic SQL inventory digest'
 if ((apply)) && [[ $reviewed_inventory != "$inventory" ]]; then
   die 'reviewed synthetic SQL inventory differs from the current checkout'
@@ -106,8 +110,6 @@ fi
 
 printf 'Synthetic SQL inventory SHA-256 %s.\n' "$inventory"
 work=$(mktemp -d /tmp/eduverse-recovery.XXXXXXXX)
-mkdir -m 700 -- "$work/socket"
-cd -- "$work"
 started=0
 clean() {
   code=$?
@@ -125,6 +127,24 @@ clean() {
 trap clean EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# A reviewed inventory must describe the bytes the database will actually read.
+# Keep a private copy before starting PostgreSQL and reject changes while copying.
+snapshot="$work/reviewed-sql"
+mkdir -m 700 -- "$snapshot" "$work/socket"
+for path in "${relative[@]}"; do
+  safe_source "$repo/$path"
+  mkdir -p -- "$snapshot/${path%/*}"
+  timeout -k 2s 5s cp --no-dereference -T -- "$repo/$path" "$snapshot/$path" ||
+    die 'could not freeze synthetic SQL source'
+  safe_source "$snapshot/$path"
+  chmod 0400 -- "$snapshot/$path"
+done
+frozen_inventory=$(inventory_digest "$snapshot") || die 'cannot hash frozen synthetic SQL inventory'
+[[ $frozen_inventory == "$inventory" ]] || die 'synthetic SQL changed while freezing the reviewed inventory'
+fixtures="$snapshot/infra/postgres/recovery"
+cd -- "$work"
+
 safe=(env -i PATH="$PATH" HOME="$work" LC_ALL=C PGCONNECT_TIMEOUT=5 PGTZ=UTC)
 conn=(--host="$work/socket" --port=5432 --username=drill_admin --no-password)
 sql() { timeout -k 2s 45s "${safe[@]}" "$psql" "${conn[@]}" -X -q -v ON_ERROR_STOP=1 --dbname="$1" "${@:2}"; }
@@ -148,10 +168,10 @@ db drill_current
 # Migrate only the new source DB; the restored copies get their schema/ACLs
 # exclusively from this run's dump. Flyway history itself is not exercised.
 for migration in "${ordered[@]}"; do
-  sql drill_source --single-transaction -f "$migration" >/dev/null || die "migration failed: ${migration##*/}"
+  sql drill_source --single-transaction -f "$snapshot/${migration#"$repo/"}" >/dev/null || die "migration failed: ${migration##*/}"
 done
-sql drill_source -v registrar_subject=qa-restore-registrar -f "$repo/infra/postgres/demo-school.sql"
-sql drill_source -v registrar_subject=qa-restore-registrar -v reviewer_subject=qa-restore-reviewer   -v publisher_subject=qa-restore-publisher -v guardian_subject=qa-restore-guardian   -v student_subject=qa-restore-student -f "$repo/infra/postgres/live-report-card.sql"
+sql drill_source -v registrar_subject=qa-restore-registrar -f "$snapshot/infra/postgres/demo-school.sql"
+sql drill_source -v registrar_subject=qa-restore-registrar -v reviewer_subject=qa-restore-reviewer   -v publisher_subject=qa-restore-publisher -v guardian_subject=qa-restore-guardian   -v student_subject=qa-restore-student -f "$snapshot/infra/postgres/live-report-card.sql"
 sql drill_source -f "$fixtures/before.sql"
 sql drill_source -v expected_guardian=t -v expected_clean=t -v expected_willow=f -v expected_history=t -f "$fixtures/assert.sql"
 echo "Synthetic backup point: $(sql drill_source -At -c 'select clock_timestamp()')"
