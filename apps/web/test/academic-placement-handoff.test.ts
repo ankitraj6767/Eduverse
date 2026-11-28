@@ -21,11 +21,18 @@ const other={id:id(3),studentNumber:'S-OTHER',displayName:'Synthetic other learn
 const year={id:id(4),label:'Academic year 2026',startsOn:'2026-01-01',endsOn:'2026-12-31'};
 const classroom={id:id(5),yearId:year.id,label:'Grade 5',section:'A'};
 const assignedElsewhere={...classroom,id:id(6),section:'B'};
+const admission={id:id(8),pipelineId:id(9),reference:'CASE-PLACEMENT',applicantName:'Synthetic admitted applicant',revision:3,
+  stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED'};
+const admissionTime='2026-11-27T10:20:00Z';
+const admissionGrants=['admissions.read',...['academics.read','academics.manage','students.read']];
+
 const placed=(room=classroom)=>({classId:room.id,yearId:room.yearId,classLabel:room.label,section:room.section});
 
 const member='/api/v1/me/schools',root='/api/v1/schools/'+school.id;
 const years=root+'/academic-years',classes=years+'/'+year.id+'/classes',students=root+'/students',detail=students+'/'+student.id;
 const placements=detail+'/placements';
+const caseApi=root+'/admission-cases/'+admission.id,pipelineApi=root+'/admission-pipelines/'+admission.pipelineId;
+
 const roster=classes+'/'+classroom.id+'/students',apply=years+'/'+year.id+'/students/'+student.id+'/placement';
 const directory='/workspace/'+school.id,profile=directory+'/students/'+student.id,academics=directory+'/academics';
 const attendance=directory+'/attendance', attendanceDay='2026-11-27';
@@ -36,9 +43,10 @@ const origin='http://127.0.0.1:8080',originalToken='synthetic-registrar',secret=
 const denied=new Error('Synthetic unavailable');
 const full=['academics.read','academics.manage','students.read','attendance.read'];
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
-function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200}:{
+function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
   classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number;writeStatus?:number;
+  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;
 }={}){
   const calls:{path:string;query:Record<string,string>;method:string;body?:string}[]=[],revalidated:string[]=[],prepared:Change[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -56,6 +64,16 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
     assert.equal(options?.method,'GET');
     assert.equal(options?.body,undefined);
     if(path===member)return Response.json([{...school,permissions}]);
+    if(path===caseApi)return caseStatus===200?Response.json({...admission,outcome:caseOutcome,
+      stageKey:caseOutcome==='ADMITTED'?'approved':'intake'}):new Response(null,{status:caseStatus});
+    if(path===caseApi+'/enrollment')return enrollmentStatus===200?Response.json({
+      caseId:receiptCase,studentId:student.id,studentNumber:student.studentNumber,enrolledAt:admissionTime,
+    }):new Response(null,{status:enrollmentStatus});
+    if(path===caseApi+'/history')return Response.json([]);
+    if(path===caseApi+'/form-answers')return new Response(null,{status:404});
+    if(path===pipelineApi)return Response.json({id:admission.pipelineId,label:'Synthetic pipeline',createdAt:admissionTime,
+      stages:[{key:'intake',label:'Intake',entryPoint:true,outcome:'OPEN'},{key:'approved',label:'Approved',entryPoint:false,outcome:'ADMITTED'}],
+      transitions:[{fromStage:'intake',toStage:'approved'}]});
     if(path===years)return Response.json([year]);
     if(path===classes)return Response.json(classOptions??[readClass]);
     if(path===detail)return studentStatus===200?Response.json(readStudent):new Response(null,{status:studentStatus});
@@ -88,6 +106,8 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {key:()=>secret,sessionToken:async()=>token,appOrigin:()=>origin};
+      if(path===resolve(web,'app/workspace/[schoolId]/admissions/forms'))return {
+        AdmissionUpdateForm:()=>assert.fail('Fixture must not display a case write'),};
       if(path===resolve(web,'app/workspace/[schoolId]/academics/form'))return {
         AcademicForm:({children,change}:{children?:ReactNode;change:Change})=>{
           if(change.kind==='placement')prepared.push(change);
@@ -102,13 +122,13 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
   }
   const page=async(filepath:string,query:Query={})=>{
     const route=load(resolve(web,'app/workspace/[schoolId]',filepath,'page.tsx')) as {
-      default:(props:{params:Promise<{schoolId:string;studentId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
+      default:(props:{params:Promise<{schoolId:string;studentId:string;caseId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
     };
-    return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school.id,studentId:student.id}),
+    return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school.id,studentId:student.id,caseId:admission.id}),
       searchParams:Promise.resolve(query)}));
   };
   return {calls,revalidated,prepared,paths:()=>calls.map(({path})=>path),student:()=>page('students/[studentId]'),academics:(query:Query)=>page('academics',query),
-    attendance:(query:Query)=>page('attendance',query),
+    attendance:(query:Query)=>page('attendance',query),admission:()=>page('admissions/[caseId]'),
     async submit(change:Change,studentId=student.id){
       const {saveAcademic}=load(resolve(web,'app/workspace/[schoolId]/academics/actions.ts')) as {
         saveAcademic:(school:string,change:Change,form:FormData)=>Promise<{kind:string;message?:string}>;
@@ -367,4 +387,51 @@ test('expired, substituted and wrongly scoped context degrades to normal dated a
   const deniedFixture=fixture({permissions:full.filter(value=>value!=='attendance.read')});
   await assert.rejects(deniedFixture.attendance({...attendanceScope,fromPlacement:valid}),denied);
   assert.deepEqual(deniedFixture.paths(),[member]);
+});
+
+test('only the exact enrolled case hands off to the same learner’s existing private placement picker',async()=>{
+  const f=fixture({permissions:admissionGrants,existingPlacements:[placed()]});
+  const html=await f.admission();
+  assert.match(html,/Enrolled as/);
+  assert.match(html,new RegExp('href="'+profile+'">S-ENROLLED'));
+  const next=extract(html,'Continue to class placement');
+  assert.match(html,/<a[^>]+data-prefetch="off">Continue to class placement<\/a>/);
+  assert.equal(next.path,academics);
+  assert.deepEqual(Object.keys(next.query),['placement']);
+  for(const privateValue of [student.id,student.displayName,student.studentNumber,admission.id,admission.reference]){
+    assert.ok(!next.query.placement.includes(privateValue));
+  }
+  assert.deepEqual([...f.paths()].sort(),[member,caseApi,pipelineApi,caseApi+'/history',caseApi+'/enrollment',caseApi+'/form-answers'].sort());
+  const picker=await f.academics(next.query);
+  assert.match(picker,/Placing:<\/strong> Synthetic enrolled learner \(S-ENROLLED\)/);
+  assert.doesNotMatch(picker,/Synthetic other learner|name="studentId"/);
+  const yearLink=extract(picker,'View classes');
+  const classLink=extract(await f.academics(yearLink.query),'Choose class for placement');
+  const recorded=await f.academics(classLink.query);
+  assert.match(recorded,/already placed in Grade 5 · Section A/);
+  assert.doesNotMatch(recorded,/data-kind="placement"/);
+  assert.deepEqual(f.prepared,[]);
+  assert.ok(f.calls.every(({method})=>method==='GET'));
+  assert.ok(!f.paths().includes(students));
+  const differentSession=fixture({permissions:admissionGrants,token:'synthetic other registrar'});
+  await assert.rejects(differentSession.academics(next.query),denied);
+  assert.deepEqual(differentSession.paths(),[member]);
+});
+test('unconfirmed enrollment, wrong case, and permissions never produce a placement link',async()=>{
+  for(const options of [{enrollmentStatus:404},{caseOutcome:'OPEN'},
+    ...['students.read','academics.manage','academics.read'].map(grant=>({permissions:admissionGrants.filter(role=>role!==grant)}))]){
+    const f=fixture({permissions:admissionGrants,...options});
+    const html=await f.admission();
+    assert.doesNotMatch(html,/Continue to class placement|[?&]placement=/);
+    assert.ok(!f.paths().includes(placements));
+    assert.ok(f.calls.every(({method})=>method==='GET'));
+  }
+  const role=fixture({permissions:admissionGrants.filter(key=>key!=='admissions.read')});
+  await assert.rejects(role.admission(),denied);
+  assert.deepEqual(role.paths(),[member]);
+  const mismatched=fixture({permissions:admissionGrants,receiptCase:id(81)});
+  await assert.rejects(mismatched.admission(),/Unexpected enrollment/);
+  const unavailable=fixture({permissions:admissionGrants,caseStatus:403});
+  await assert.rejects(unavailable.admission(),denied);
+  assert.deepEqual(unavailable.paths(),[member,caseApi]);
 });

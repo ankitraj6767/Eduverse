@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { compileFunction } from 'node:vm';
-import { createElement } from 'react';
+import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import * as draftContracts from '../lib/report-card-draft-contracts.ts';
@@ -77,6 +77,8 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
   const requests:unknown[][]=[], revalidations:string[]=[], clientUpdates:unknown[]=[];
   let dispatch: ((state:Reply,form:FormData)=>Promise<Reply>)|undefined;
   let clientCalls=0;
+  let hookIndex=0;
+  const hookState:unknown[]=[];
   const api = {
     ApiError:FixtureApiError,
     memberships:async (active:string)=>{
@@ -109,12 +111,20 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
   const forms=load<typeof import('../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/review/form.tsx')>(fileRoot+'form.tsx',name=>{
     if(name==='./actions')return opts.lostClient?{saveReportReview:async()=>{clientCalls++;throw new Error('Synthetic response lost');}}:actions;
     if(name==='react')return {useActionState:(fn:typeof dispatch)=>{dispatch=fn;return [opts.renderState??{kind:'idle'},()=>{},false];},
-      useState:(value?:unknown)=>[value,(e:unknown)=>clientUpdates.push(e)],useSyncExternalStore:()=>true};
+      useState:(value?:unknown)=>{
+        const index=hookIndex++;
+        if(!(index in hookState))hookState[index]=value;
+        return [hookState[index],(next:unknown)=>{hookState[index]=next;clientUpdates.push(next);}];
+      },useSyncExternalStore:()=>true};
     return shared(name);
   });
-  return {actions,requests,revalidations,clientUpdates,clientCalls:()=>clientCalls, dispatch:(state:Reply,f:FormData)=>{
+  const view=(report=previous,scope=reportScope)=>{
+    hookIndex=0;
+    return forms.ReportReviewForm({scope,report,canApprove:true,canPublish:true});
+  };
+  return {actions,requests,revalidations,clientUpdates,view,clientCalls:()=>clientCalls, dispatch:(state:Reply,f:FormData)=>{
     assert.ok(dispatch);return dispatch(state,f);
-  },html:()=>renderToStaticMarkup(createElement(forms.ReportReviewForm,{scope:reportScope,report:previous,canApprove:true,canPublish:true}))};
+  },html:()=>renderToStaticMarkup(view())};
 }
 
 function confirm(action:reviewContracts.ReportReviewAction,version:number){
@@ -171,7 +181,7 @@ test('review uncertainty blocks queued duplicate requests and shows a link to re
   assert.equal(await lost.dispatch(unconfirmed,confirm('RELEASE',2)),unconfirmed);
   assert.equal(lost.clientCalls(),1);
   assert.deepEqual(lost.requests,[]);
-  assert.deepEqual(lost.clientUpdates,[null,false]);
+  assert.deepEqual(lost.clientUpdates,[null,null]);
 });
 
 test('report review retains a definite error before a write and source-outdated behavior after 409',async()=>{
@@ -183,4 +193,57 @@ test('report review retains a definite error before a write and source-outdated 
   assert.equal((await stale.actions.saveReportReview(reportScope,form)).kind,'outdated');
   assert.deepEqual(stale.requests,[['GET',null],['PUT',{action:'RELEASE',version:2,expectedReviewRevision:4}],['GET',null]]);
   assert.deepEqual(stale.revalidations,[]);
+});
+
+type FormElementProps = {name?:string;value?:unknown;checked?:boolean;disabled?:boolean;children?:ReactNode;
+  onChange?:(event:{target:{checked:boolean}})=>void;onSubmit?:(event:{preventDefault:()=>void})=>void};
+function element(tree:ReactNode, type:string, predicate:(props:FormElementProps)=>boolean=()=>true):ReactElement<FormElementProps> {
+  function search(node:ReactNode):ReactElement<FormElementProps>|undefined {
+    if(Array.isArray(node))return node.map(search).find(Boolean);
+    if(!isValidElement<FormElementProps>(node))return undefined;
+    return node.type===type && predicate(node.props) ? node : search(node.props.children);
+  }
+  const found=search(tree);
+  assert.ok(found, 'Missing rendered '+type);
+  return found;
+}
+
+test('a server refresh cannot carry exact review confirmation onto another target',()=>{
+  const next={...approved,current:{...approved.current,version:3,cardRevision:3},review:{...state,reviewRevision:5,approvedVersion:3}};
+  const controls=(tree:ReactNode,version:number,revision:number,confirmed:boolean)=>{
+    assert.equal(element(tree,'input',(p)=>p.name==='version').props.value,version);
+    assert.equal(element(tree,'input',(p)=>p.name==='expectedReviewRevision').props.value,revision);
+    assert.equal(element(tree,'input',(p)=>p.name==='confirm').props.checked,confirmed);
+    assert.equal(element(tree,'button').props.disabled,!confirmed);
+    let blocked=false;
+    element(tree,'form').props.onSubmit?.({preventDefault:()=>{blocked=true;}});
+    assert.equal(blocked,!confirmed);
+  };
+  for(const [changed,scope,version,revision] of [
+    [next,reportScope,3,5],
+    [{...approved,review:{...approved.review,reviewRevision:5}},reportScope,2,5],
+    [{...approved,current:{...approved.current,id:id(7)}},reportScope,2,4],
+    [approved,{...reportScope,studentId:id(8)},2,4],
+  ] as const){
+    const fixture=wire(approved,afterRelease);
+    element(fixture.view(),'input',(p)=>p.name==='reviewAction'&&p.value==='RELEASE').props.onChange?.({target:{checked:true}});
+    element(fixture.view(),'input',(p)=>p.name==='confirm').props.onChange?.({target:{checked:true}});
+    controls(fixture.view(),2,4,true);
+    controls(fixture.view(changed,scope),version,revision,false);
+    element(fixture.view(changed,scope),'input',(p)=>p.name==='confirm').props.onChange?.({target:{checked:true}});
+    controls(fixture.view(changed,scope),version,revision,true);
+    assert.deepEqual(fixture.requests,[]);
+  }
+});
+
+test('an unchanged released version preserves withdrawal confirmation across a private draft update',()=>{
+  const fixture=wire(approved,afterWithdrawal);
+  element(fixture.view(),'input',(p)=>p.name==='reviewAction'&&p.value==='WITHDRAW').props.onChange?.({target:{checked:true}});
+  element(fixture.view(),'input',(p)=>p.name==='confirm').props.onChange?.({target:{checked:true}});
+  const newer={...approved,current:{...approved.current,version:3,cardRevision:3,templateId:id(21)}};
+  const tree=fixture.view(newer);
+  assert.equal(element(tree,'input',(p)=>p.name==='version').props.value,1);
+  assert.equal(element(tree,'input',(p)=>p.name==='confirm').props.checked,true);
+  assert.equal(element(tree,'button').props.disabled,false);
+  assert.deepEqual(fixture.requests,[]);
 });

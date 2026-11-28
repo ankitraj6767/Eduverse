@@ -5,7 +5,7 @@ import {dirname,resolve} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {compileFunction} from 'node:vm';
-import {createElement,type ReactNode} from 'react';
+import {createElement,isValidElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 
@@ -30,8 +30,8 @@ const detailFor=(row=subject,version=row.version)=>({
 const detailApi=schoolApi+'/academic-years/'+subject.yearId+'/terms/'+subject.termId+'/my-report-card';
 
 
-function fixture({rows=[subject,alternative],linked=true,detail=detailFor(),membership=true}:{
-  rows?:ReturnType<typeof report>[];linked?:boolean;detail?:ReturnType<typeof detailFor>|number;membership?:boolean;
+function fixture({rows=[subject,alternative],linked=true,detail=detailFor(),membership=true,availability=false}:{
+  rows?:ReturnType<typeof report>[];linked?:boolean;detail?:ReturnType<typeof detailFor>|number;membership?:boolean;availability?:boolean;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -67,8 +67,9 @@ function fixture({rows=[subject,alternative],linked=true,detail=detailFor(),memb
       if(name.endsWith('.module.css'))return {};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
-      if(path===resolve(web,'lib/family-report-availability-session'))return {reportAvailabilitySession:async()=>null};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,key:()=>new Uint8Array(32)};
+      if(path===resolve(web,'lib/family-report-availability-session'))
+        return {reportAvailabilitySession:async()=>availability?{token,binding:'a'.repeat(64)}:null};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
     compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
@@ -78,9 +79,10 @@ function fixture({rows=[subject,alternative],linked=true,detail=detailFor(),memb
   const entry=load(resolve(web,'app/workspace/[schoolId]/my-report-cards/page.tsx')) as {
     default:(request:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
   };
-  return {calls,paths:()=>calls.map(({path})=>path),async render(query:Query={mode:'student'}){
-    return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id}),
-      searchParams:Promise.resolve(query)}));
+  const tree=(query:Query={mode:'student'})=>entry.default({params:Promise.resolve({schoolId:school.id}),
+    searchParams:Promise.resolve(query)});
+  return {calls,paths:()=>calls.map(({path})=>path),tree,async render(query?:Query){
+    return renderToStaticMarkup(await tree(query));
   }};
 }
 function reportLinks(html:string){
@@ -193,4 +195,24 @@ test('current exact report still renders details, print and PDF and the original
   assert.doesNotMatch(html,/A newer report version/);
   const expected=app+'?'+new URLSearchParams(listQuery);
   assert.ok(html.includes('href="'+expected.replaceAll('&','&amp;')+'">Back to released reports'));
+});
+
+test('a fresh authorized report-list render resets the earlier availability action state',async()=>{
+  const f=fixture({availability:true});
+  function notice(node:ReactNode):{key:string|null;ticket:string}|undefined{
+    if(Array.isArray(node)){
+      for(const child of node){const found=notice(child);if(found)return found;}
+    }else if(isValidElement<{ticket?:string;children?:ReactNode}>(node)){
+      if(typeof node.props.ticket==='string')return {key:node.key,ticket:node.props.ticket};
+      return notice(node.props.children);
+    }
+  }
+  const query={mode:'children',child:child.studentId};
+  const original=notice(await f.tree(query)),refreshed=notice(await f.tree(query));
+  assert.ok(original&&refreshed);
+  assert.notEqual(original.ticket,refreshed.ticket);
+  assert.notEqual(original.key,refreshed.key,'an earlier result must not carry over to the fresh ticket');
+  assert.equal(original.ticket.includes(child.studentId),false);
+  assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId,
+    member,linkedApi,reportsApi+'/children/'+child.studentId]);
 });

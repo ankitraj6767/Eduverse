@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
+import { academicPlacementPath, canOpenAcademicPlacement, sealAcademicPlacement } from '../../../../../lib/academic-placement-entry';
+import { key } from '../../../../../lib/auth';
 import { hasSyntheticDocuments } from '../../../../../lib/admission-document-content-api';
 import { CASE_PAGE, enrollment, history, loadCase, pipeline } from '../../../../../lib/admissions';
 import { admissionStageAnchor, outcomeLabels } from '../../../../../lib/admission-contracts';
@@ -32,6 +34,9 @@ export default async function AdmissionCasePage({params, searchParams}: {
     staffFormAnswers(token, school.id, record.id),
     user.has('admissions.documents.manage') ? hasSyntheticDocuments(token, school.id, record.id).catch(() => false) : false,
   ]).catch(onAdmissionError);
+  const placementLink = enrolled && canOpenAcademicPlacement(school.permissions)
+    ? academicPlacementPath(school.id, await sealAcademicPlacement(key(), token, school.id, enrolled.studentId))
+    : null;
   const {stages, moveStatus, enrollmentStatus} = admissionNextSteps(record, workflow, user, enrolled !== null);
   const labels = new Map(workflow.stages.map((stage) => [stage.key, stage.label]));
   const rows = events.slice(0, CASE_PAGE);
@@ -52,6 +57,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
           <p>Pipeline: <Link href={workflowHref} prefetch={false}>{workflow.label}</Link></p>
           {syntheticDocumentsEnabled && <p><Link href={href + '/test-documents'} prefetch={false}>Synthetic document testing</Link></p>}
           {enrolled && <p>Enrolled as <Link href={'/workspace/' + school.id + '/students/' + enrolled.studentId}>{enrolled.studentNumber}</Link>.</p>}
+          {placementLink && <p><Link className="button secondary" href={placementLink} prefetch={false}>Continue to class placement</Link></p>}
           {moveStatus === 'no-moves' && record.outcome === 'OPEN' && <p className="hint">No next stage is configured for this case.</p>}
           {moveStatus === 'read-only' && <p className="hint">You can review this case, but your role cannot move it to another stage.</p>}
           {moveStatus === 'decision-restricted' && <p className="hint">Only staff with decision permission can select a final outcome.</p>}

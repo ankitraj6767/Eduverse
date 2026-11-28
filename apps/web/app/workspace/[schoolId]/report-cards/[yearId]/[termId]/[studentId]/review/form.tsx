@@ -17,7 +17,7 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish }: {
 }) {
   const hydrated = useSyncExternalStore(subscribe, clientSnapshot, serverSnapshot);
   const [selected, setSelected] = useState<ReportReviewAction | null>(null);
-  const [confirmed, setConfirmed] = useState(false);
+  const [confirmedTarget, setConfirmedTarget] = useState<string | null>(null);
   const [outdatedVersion, setOutdatedVersion] = useState<number>();
   const [state, action, pending] = useActionState<ReviewSaveState, FormData>(async (previous, form) => {
     if (needsReload(previous.kind)) return previous;
@@ -30,7 +30,7 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish }: {
     if (result.kind === 'outdated') setOutdatedVersion(report.current.version);
     if (result.kind !== 'error') {
       setSelected(null);
-      setConfirmed(false);
+      setConfirmedTarget(null);
     }
     return result;
   }, { kind: 'idle' });
@@ -39,10 +39,15 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish }: {
   const options = availableReviewActions(report.review, report.current.version, grants)
     .filter(({ action: value }) => !outdated || value === 'WITHDRAW');
   const current = options.find((item) => item.action === selected);
+  // A streamed refresh can keep this client component mounted while replacing the report.
+  // Consent belongs to the exact visible action, not just the selected radio's action name.
+  const target = current ? JSON.stringify([scope.schoolId, scope.yearId, scope.termId, scope.studentId,
+    report.current.id, report.review.reviewRevision, current.action, current.version]) : null;
+  const confirmed = target !== null && confirmedTarget === target;
   const locked = !hydrated || pending || needsReload(state.kind);
 
   return <form className={'panel ' + styles.panel + ' ' + styles.form} action={action}
-    onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (locked) event.preventDefault(); }}
+    onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (locked || !confirmed) event.preventDefault(); }}
     aria-labelledby="report-review-action-title">
     <h2 id="report-review-action-title">Review actions</h2>
     <p className="hint">Approval does not reveal a report. Release shares only the selected approved version with the verified student and linked guardians. No notifications are sent.</p>
@@ -53,14 +58,14 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish }: {
         {options.map(({ action: value, version }) => <label className={'role-checkbox ' + styles.check} key={value}>
           <input type="radio" name="reviewAction" value={value} checked={selected === value} required onChange={() => {
             setSelected(value);
-            setConfirmed(false);
+            setConfirmedTarget(null);
           }} />{titles[value]} version {version}
         </label>)}
         <input type="hidden" name="expectedReviewRevision" value={report.review.reviewRevision} />
         {current && <>
           <input type="hidden" name="version" value={current.version} />
           <label className={'role-checkbox ' + styles.check}><input type="checkbox" name="confirm" required checked={confirmed}
-            onChange={(event) => setConfirmed(event.target.checked)} />
+            onChange={(event) => setConfirmedTarget(event.target.checked ? target : null)} />
             {current.action === 'APPROVE' ? 'I confirm that I reviewed this exact draft.' :
               current.action === 'RELEASE' ? 'I confirm that verified students and linked guardians may see this exact version.' :
                 'I confirm that the currently released version will no longer be visible to students or guardians.'}

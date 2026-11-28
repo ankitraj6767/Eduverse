@@ -176,6 +176,8 @@ final class OfflineAttendanceDraftState {
   OfflineAttendanceReady? _ready;
   OfflineAttendanceJournalWork? _journal;
   OfflineAttendanceCommand? _activeCommand;
+  // This instance admits at most one send. Once issued, do not rearm it.
+  bool _sendPayloadIssued = false;
   OfflineAttendanceHistoricalReceipt? _receipt;
   OfflineAttendancePhase _phase = OfflineAttendancePhase.editing;
 
@@ -418,15 +420,23 @@ final class OfflineAttendanceDraftState {
     return _currentPayload(context, work._proofStartedAt);
   }
 
-  /// Obtain the exact payload at the current send/verify boundary. A future
-  /// trusted adapter still owns authorization and one-shot execution; this
-  /// method only guards disclosure by the headless model.
+  /// Obtain the exact payload at the current send/verify boundary. Only the
+  /// first eligible send read returns it; subsequent reads can observe loss
+  /// of context but cannot yield another write payload. This cannot prevent
+  /// replay of bytes an adapter already holds or attest a real dispatch.
   OfflineAttendancePayload? payloadForCommand(
     OfflineAttendanceContext context,
     OfflineAttendanceCommand command,
   ) {
     if (!identical(command, _activeCommand)) return null;
-    return _currentPayload(context, command._proofStartedAt);
+    final sending = command is OfflineAttendanceSendCommand;
+    if (sending && _sendPayloadIssued) {
+      _live(context);
+      return null;
+    }
+    final payload = _currentPayload(context, command._proofStartedAt);
+    if (sending && payload != null) _sendPayloadIssued = true;
+    return payload;
   }
 
   OfflineAttendancePayload? _currentPayload(
@@ -542,7 +552,8 @@ final class OfflineAttendanceDraftState {
     if (!identical(command, _activeCommand) || !_live(context)) {
       return false;
     }
-    if (context.tick - command._startedAt >= _proofLifetime ||
+    if ((command is OfflineAttendanceSendCommand && !_sendPayloadIssued) ||
+        context.tick - command._startedAt >= _proofLifetime ||
         receipt == null ||
         receipt.operationId != _operation ||
         receipt.appliedCount != _review.length) {

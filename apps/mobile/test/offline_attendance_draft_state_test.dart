@@ -385,6 +385,39 @@ void main() {
     expect(sending.payloadForCommand(f.at(64), send), isNull);
   });
 
+  test('the exact send command can disclose its payload only once', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    final send = f.dispatch(draft);
+    final foreign = f.dispatch(f.reviewed());
+    expect(draft.payloadForCommand(f.at(6), foreign), isNull);
+    final payload = draft.payloadForCommand(f.at(6), send);
+    expect(payload?.operationId, _operation);
+    expect(draft.payloadForCommand(f.at(6), send), isNull);
+    expect(draft.payloadForCommand(f.at(7), send), isNull);
+    expect(draft.phase, OfflineAttendancePhase.dispatchRecorded);
+    expect(draft.resolveReceipt(f.at(8), send, receipt), isTrue);
+    expect(draft.readHistoricalReceipt(f.at(8)), receipt);
+    expect(draft.payloadForCommand(f.at(8), send), isNull);
+  });
+
+  test('an unacquired send cannot confirm; only fresh verify remains', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    final send = f.dispatch(draft);
+    expect(draft.resolveReceipt(f.at(7), send, receipt), isFalse);
+    expect(draft.phase, OfflineAttendancePhase.verifyOnly);
+    expect(draft.payloadForCommand(f.at(7), send), isNull);
+    expect(draft.readHistoricalReceipt(f.at(7)), isNull);
+    final verification = f.verify(draft, 8);
+    expect(
+      draft.payloadForCommand(f.at(9), verification)?.operationId,
+      _operation,
+    );
+    expect(draft.resolveReceipt(f.at(10), verification, receipt), isTrue);
+    expect(draft.readHistoricalReceipt(f.at(10)), receipt);
+  });
+
   test('loss of current authority before journal acknowledgement closes', () {
     final f = _Fixture();
     final draft = f.reviewed();
@@ -645,6 +678,7 @@ void main() {
       expect(draft.review(f.at(2)), isTrue);
       final send = f.dispatch(draft);
       expect(draft.readHistoricalReceipt(f.at(6)), isNull);
+      expect(draft.payloadForCommand(f.at(6), send), isNotNull);
       expect(draft.resolveReceipt(f.at(7), send, receipt), isTrue);
       expect(draft.readHistoricalReceipt(f.at(9)), receipt);
       expect(draft.readHistoricalReceipt(f.at(10)), isNull);
@@ -665,6 +699,7 @@ void main() {
     ]) {
       final draft = f.reviewed();
       final send = f.dispatch(draft);
+      expect(draft.payloadForCommand(f.at(6), send), isNotNull);
       expect(draft.resolveReceipt(f.at(7), send, receipt), isTrue);
       expect(draft.readHistoricalReceipt(context), isNull);
       expect(draft.phase, OfflineAttendancePhase.closed);
@@ -701,12 +736,14 @@ void main() {
       ]) {
         final draft = f.reviewed();
         final send = f.dispatch(draft);
+        expect(draft.payloadForCommand(f.at(6), send), isNotNull);
         expect(draft.resolveReceipt(candidate.$1, send, candidate.$2), isFalse);
         expect(draft.phase, OfflineAttendancePhase.verifyOnly);
         expect(draft.readHistoricalReceipt(candidate.$1), isNull);
       }
       final draft = f.reviewed();
       final send = f.dispatch(draft);
+      expect(draft.payloadForCommand(f.at(6), send), isNotNull);
       expect(draft.resolveReceipt(f.at(7), send, receipt), isTrue);
       expect(draft.readHistoricalReceipt(f.at(7)), receipt);
     },

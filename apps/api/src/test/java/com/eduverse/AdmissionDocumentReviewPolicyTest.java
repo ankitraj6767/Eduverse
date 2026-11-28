@@ -3,9 +3,12 @@ package com.eduverse;
 import static com.eduverse.AdmissionDocumentReviewPolicy.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
 final class AdmissionDocumentReviewPolicyTest {
@@ -71,6 +74,34 @@ final class AdmissionDocumentReviewPolicyTest {
         assertEquals(Status.INCONSISTENT, assess(CHECKLIST, List.of(approved(id(10), FIRST))));
         assertEquals(Status.INCONSISTENT, assess(CHECKLIST, List.of(new Selected(CASE, IDENTITY, FIRST, Scan.CLEAN,
                 new Review(CASE, TRANSCRIPT, FIRST, Decision.VERIFIED)))));
+    }
+
+    @Test void publishedRequirementsAreAnImmutableSnapshotOfTheReviewScope() {
+        var configured = new LinkedHashSet<>(Set.of(IDENTITY, TRANSCRIPT));
+        var checklist = new Checklist(CASE, configured);
+        var reviewed = List.of(approved(IDENTITY, FIRST), approved(TRANSCRIPT, SECOND));
+        configured.remove(TRANSCRIPT);
+        configured.add(id(10));
+
+        assertEquals(Set.of(IDENTITY, TRANSCRIPT), checklist.requirements());
+        assertThrows(UnsupportedOperationException.class, () -> checklist.requirements().remove(TRANSCRIPT));
+        assertEquals(Status.INCOMPLETE, assess(checklist, reviewed.subList(0, 1)));
+        assertEquals(Status.COMPLETE, assess(checklist, reviewed));
+    }
+
+    @Test void largestPublishedChecklistRequiresEveryExactReviewAndRejectsAnExtraRequirement() {
+        var configured = new LinkedHashSet<UUID>();
+        IntStream.range(0, 50).forEach(i -> configured.add(id(100 + i)));
+        var checklist = new Checklist(CASE, configured);
+        var reviewed = IntStream.range(0, 50)
+                .mapToObj(i -> approved(id(100 + i),
+                        new DocumentVersion(id(200 + i), "v1", "a".repeat(62) + HexFormat.of().toHexDigits((byte) i))))
+                .toList();
+
+        assertEquals(Status.INCOMPLETE, assess(checklist, reviewed.subList(0, 49)));
+        assertEquals(Status.COMPLETE, assess(checklist, reviewed));
+        configured.add(id(150));
+        assertThrows(IllegalArgumentException.class, () -> new Checklist(CASE, configured));
     }
 
     @Test void invalidSnapshotsDoNotGetDefaultPermissiveValues() {

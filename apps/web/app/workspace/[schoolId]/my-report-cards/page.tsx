@@ -129,7 +129,8 @@ export default async function MyReportCardsPage({ params, searchParams }: {
           </a>
         </div>
         <h2>Released reports</h2>
-        {availabilityTicket && <ReportAvailabilityCheck key={mode+':'+(child??'')+':'+(after??'')} ticket={availabilityTicket} />}
+        {/* A fresh authorized list has a new ticket, so any previous notice must be checked again. */}
+        {availabilityTicket && <ReportAvailabilityCheck key={availabilityTicket} ticket={availabilityTicket} />}
         {page.length ? <ul className="academic-list">{page.map((row,index) => <li key={row.cursor}>
           <div><strong>{row.termLabel}</strong><p className="hint">{row.templateLabel} · Released version {row.version}</p></div>
           <a className="button secondary"
