@@ -23,6 +23,7 @@ export default async function AdmissionsPage({params, searchParams}: {
     pipelines(token, school.id), canRead ? cases(token, school.id, cursor?.data ?? null) : [],
   ]).catch(onAdmissionError);
   const page = rows.slice(0, CASE_PAGE);
+  const caseListReturn = cursor ? '?' + new URLSearchParams({caseListAfter: cursor.data}) : '';
   const pipelineNames = new Map(workflows.map(({id, label}) => [id, label]));
 
   return <div className="page-shell">
@@ -45,7 +46,7 @@ export default async function AdmissionsPage({params, searchParams}: {
               <tbody>{page.map((item) => {
                 const pipelineLabel = pipelineNames.get(item.pipelineId);
                 return <tr key={item.id}>
-                  <td><Link href={url + '/' + item.id}>{item.reference}</Link></td><td>{item.applicantName}</td>
+                  <td><Link href={url + '/' + item.id + caseListReturn}>{item.reference}</Link></td><td>{item.applicantName}</td>
                   <td>{pipelineLabel ? <Link prefetch={false} href={url + '/pipelines/' + item.pipelineId + '#' + admissionStageAnchor(item.stageKey)}
                     aria-label={pipelineLabel + ' pipeline, stage: ' + item.stageLabel}>{pipelineLabel}</Link> : 'Pipeline not listed'}</td>
                   <td>{item.stageLabel}</td><td>{outcomeLabels[item.outcome]}</td>

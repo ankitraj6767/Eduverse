@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import * as discoveryContracts from '../lib/report-card-discovery-contracts.ts';
 import * as draftContracts from '../lib/report-card-draft-contracts.ts';
+import * as examResultContracts from '../lib/personal-exam-result-contracts.ts';
 import { reportCardContextSchema, reportCardDraftInputSchema, reportCardDraftQuery, reportCardDraftSchema, reportCardDraftUrl } from '../lib/report-card-draft-contracts.ts';
 
 const id = '34f5f2c8-2150-4499-ac5d-13715ae96e2f';
@@ -190,4 +191,35 @@ test('opening an exact saved draft or reloading an unconfirmed save keeps the ve
   const expected=(url:string)=>discoveryContracts.withDraftRosterSource(url,rosterSource).replaceAll('&','&amp;');
   assert.ok(normal.includes('href="'+expected(reportCardDraftUrl(scope,{version:2}))+'">View saved draft version 2</a>'));
   assert.ok(lost.includes('href="'+expected(draftUrl)+'">Open latest draft</a>'));
+});
+
+test('staff snapshots distinguish equal-score exam results by the exact captured mark revision',()=>{
+  const {ReportDraftSnapshot}=compile<typeof import('../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/snapshot.tsx')>(
+    draftRoot+'snapshot.tsx',name=>{
+      if(name.endsWith('/personal-exam-result-contracts'))return examResultContracts;
+      if(name.endsWith('.module.css'))return {};
+      return external(name);
+    });
+  const captured=(markVersion:number,status:'SCORED'|'ABSENT'|'EXEMPT'='SCORED')=>{
+    const exam={...content.exams[0],markVersion,status,points:status==='SCORED'?9.05:null,
+      gradeLabel:status==='SCORED'?'A':null};
+    const draft=reportCardDraftSchema.parse({...draftBefore,content:{...content,exams:[exam]}});
+    return renderToStaticMarkup(createElement(ReportDraftSnapshot,{draft}));
+  };
+  for(const version of [2,3]){
+    const html=captured(version);
+    assert.match(html,/Science exam/);
+    assert.match(html,/9[.]05 out of 10.*Grade:.*A/);
+    assert.ok(html.includes('Captured mark version '+version));
+    assert.ok(!html.includes('Captured mark version '+(version===2?3:2)));
+  }
+  for(const [status,label] of [['ABSENT','Absent'],['EXEMPT','Exempt']] as const){
+    const html=captured(4,status);
+    assert.ok(html.includes('Captured mark version 4'));
+    assert.ok(html.includes('>'+label+'</p>'));
+  }
+  const empty=reportCardDraftSchema.parse({...draftBefore,content:{...content,exams:[]}});
+  const html=renderToStaticMarkup(createElement(ReportDraftSnapshot,{draft:empty}));
+  assert.match(html,/No released exam results were available in this snapshot/);
+  assert.doesNotMatch(html,/Captured mark version/);
 });

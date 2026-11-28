@@ -18,7 +18,7 @@ const createdAt='2026-11-20T12:00:00Z',pipelineA={id:id(11),label:'Synthetic tra
   pipelineB={id:id(12),label:'Synthetic first intake',createdAt};
 const row=(n:number,pipelineId:string,stageKey:string)=>({id:id(n),reference:'REF-'+n,pipelineId,stageKey,
   stageLabel:'Review',applicantName:'Synthetic applicant '+n,outcome:'OPEN',revision:0});
-const first=row(21,pipelineA.id,'transfer-review'),second=row(22,pipelineB.id,'intake-review'),unlisted=row(23,id(13),'unknown-review');
+const first=row(21,pipelineA.id,'transfer-review'),second=row(200,pipelineB.id,'intake-review'),unlisted=row(23,id(13),'unknown-review');
 const stages=(current:string)=>[
   {key:current,label:'Review',entryPoint:true,outcome:'OPEN'},
   {key:'approved',label:'Approved',entryPoint:false,outcome:'ADMITTED'},
@@ -29,11 +29,14 @@ const root='/workspace/'+school.id+'/admissions',stagePath=(pipeline:string,stag
 const queuePage='app/workspace/[schoolId]/admissions/page.tsx',
   casePage='app/workspace/[schoolId]/admissions/[caseId]/page.tsx',
   pipelinePage='app/workspace/[schoolId]/admissions/pipelines/[pipelineId]/page.tsx';
+type Query=Record<string,string|string[]>;
+const firstBatch=Array.from({length:24},(_,index)=>row(100+index,pipelineB.id,second.stageKey));
+const priorCursor=firstBatch.at(-1)!.id;
 const missing=new Error('Synthetic not found');
 
-function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=false,stageUnlisted=false,approved=false,enrollmentResult=404,showEnrollmentForm=false}:{
+function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=false,stageUnlisted=false,approved=false,enrollmentResult=404,showEnrollmentForm=false,paged=false}:{
   permissions?:string[];caseError?:number;wrongPipeline?:boolean;stageUnlisted?:boolean;
-  approved?:boolean;enrollmentResult?:number|object;showEnrollmentForm?:boolean;
+  approved?:boolean;enrollmentResult?:number|object;showEnrollmentForm?:boolean;paged?:boolean;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -48,12 +51,18 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===member)return Response.json([{...school,permissions}]);
     if(path===summaryApi)return Response.json([pipelineB,pipelineA]);
-    if(path===caseApi)return Response.json([first,second,unlisted]);
+    if(path===caseApi)return Response.json(paged
+      ? url.searchParams.get('after')===priorCursor ? [second] : [...firstBatch,second]
+      : [first,second,unlisted]);
     if(path===caseApi+'/'+second.id)return caseError?new Response(null,{status:caseError}):
-      Response.json(approved?{...second,stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED',revision:2}:second);
+      Response.json(approved?{...second,stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED',revision:2}:paged?{...second,revision:24}:second);
     if(path===caseApi+'/'+second.id+'/enrollment')return typeof enrollmentResult==='number'?new Response(null,{status:enrollmentResult}):Response.json(enrollmentResult);
     if(path===caseApi+'/'+second.id+'/form-answers')return new Response(null,{status:404});
-    if(path===caseApi+'/'+second.id+'/history')return Response.json([]);
+    if(path===caseApi+'/'+second.id+'/history') {
+      if (!paged) return Response.json([]);
+      const events=Array.from({length:25},(_,revision)=>({revision,previousStage:null,nextStage:second.stageKey,occurredAt:createdAt}));
+      return Response.json(events.filter(event=>event.revision>Number(url.searchParams.get('after'))));
+    }
     const workflow=path===summaryApi+'/'+pipelineA.id?pipelineA:path===summaryApi+'/'+pipelineB.id?pipelineB:null;
     assert.ok(workflow,path);
     const key=stageUnlisted?'different-stage':workflow===pipelineA?first.stageKey:second.stageKey;
@@ -89,14 +98,14 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
       importPath,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
     return module.exports;
   }
-  const page=async(file:string,params:Record<string,string>,query:Record<string,string>={})=>{
+  const page=async(file:string,params:Record<string,string>,query:Query={})=>{
     const entry=load(resolve(web,file)) as {default:(request:{
-      params:Promise<Record<string,string>>;searchParams:Promise<Record<string,string>>;
+      params:Promise<Record<string,string>>;searchParams:Promise<Query>;
     })=>Promise<ReactNode>};
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id,...params}),searchParams:Promise.resolve(query)}));
   };
-  return {calls,paths:()=>calls.map(({path})=>path),queue:(query?:Record<string,string>)=>page(queuePage,{},query),
-    detail:()=>page(casePage,{caseId:second.id}),pipeline:(pipelineId:string)=>page(pipelinePage,{pipelineId})};
+  return {calls,paths:()=>calls.map(({path})=>path),queue:(query?:Query)=>page(queuePage,{},query),
+    detail:(query?:Query)=>page(casePage,{caseId:second.id},query),pipeline:(pipelineId:string)=>page(pipelinePage,{pipelineId})};
 }
 
 test('admissions queue disambiguates identical stages with exact authorized pipeline links on the same page',async()=>{
@@ -168,4 +177,53 @@ test('a refreshed staff case shows only the exact authorized enrolled student, n
   await assert.rejects(wrong.detail(),/Unexpected enrollment/);
   const prior=fixture({permissions,approved:true,showEnrollmentForm:true});
   assert.match(await prior.detail(),/Synthetic enrollment form/);
+});
+
+
+function renderedLink(html:string,label:string){
+  const rendered=Array.from(html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>([^<]*)<[/]a>/g));
+  const href=rendered.find(match=>match[2]===label)?.[1];
+  assert.ok(href,'Missing link '+label);
+  const url=new URL(href.replaceAll('&amp;','&'),origin);
+  return {path:url.pathname,query:Object.fromEntries(url.searchParams)};
+}
+
+test('a genuine second queue page survives exact case review and both history directions',async()=>{
+  const f=fixture({paged:true});
+  const firstPage=await f.queue();
+  const next=renderedLink(firstPage,'Next case page');
+  assert.deepEqual(next,{path:root,query:{after:priorCursor}});
+  const queuePage=await f.queue(next.query);
+  assert.doesNotMatch(queuePage,/REF-100/);
+  const opened=renderedLink(queuePage,second.reference);
+  assert.deepEqual(opened,{path:root+'/'+second.id,query:{caseListAfter:priorCursor}});
+
+  const detail=await f.detail(opened.query);
+  const nextHistory=renderedLink(detail,'Next history page');
+  assert.deepEqual(nextHistory,{path:opened.path,query:{caseListAfter:priorCursor,revisionAfter:'23'}});
+  const later=await f.detail(nextHistory.query);
+  assert.deepEqual(renderedLink(later,'First history page'),opened);
+  const back=renderedLink(later,'Admissions');
+  assert.deepEqual(back,next);
+  assert.deepEqual(renderedLink(await f.queue(back.query),second.reference),opened);
+  const authorizedReads=f.calls.filter(({path})=>path===caseApi||path.endsWith('/history'));
+  assert.deepEqual(authorizedReads,[
+    {path:caseApi,query:{limit:'25'}},
+    {path:caseApi,query:{limit:'25',after:priorCursor}},
+    {path:caseApi+'/'+second.id+'/history',query:{limit:'25',after:'-1'}},
+    {path:caseApi+'/'+second.id+'/history',query:{limit:'25',after:'23'}},
+    {path:caseApi,query:{limit:'25',after:priorCursor}},
+  ]);
+});
+
+test('direct and malformed return hints never redirect or control case, history or admission permissions',async()=>{
+  for(const query of [{},{caseListAfter:['dev.invalid',priorCursor]},{caseListAfter:'https://foreign.invalid/a'}] as Query[]){
+    const f=fixture({paged:true}),html=await f.detail(query);
+    assert.deepEqual(renderedLink(html,'Admissions'),{path:root,query:{}});
+    assert.deepEqual(renderedLink(html,'Next history page'),{path:root+'/'+second.id,query:{revisionAfter:'23'}});
+    assert.deepEqual(f.paths(),[member,caseApi+'/'+second.id,summaryApi+'/'+pipelineB.id,caseApi+'/'+second.id+'/history',caseApi+'/'+second.id+'/form-answers']);
+  }
+  const forbidden=fixture({caseError:403});
+  await assert.rejects(forbidden.detail({caseListAfter:priorCursor}),missing);
+  assert.deepEqual(forbidden.paths(),[member,caseApi+'/'+second.id]);
 });

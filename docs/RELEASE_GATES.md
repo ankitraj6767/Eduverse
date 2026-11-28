@@ -62,9 +62,13 @@ toolchain, run `bash scripts/test-recovery.sh`. Preview is the default.
 
 1. Run `bash scripts/test-recovery.sh --preflight-only` to record the exact
    synthetic SQL inventory SHA-256 without starting PostgreSQL.
-2. Run the default preview in an isolated disposable cluster. It checks the
-   complete expected synthetic tuple in a read-only snapshot before exporting
-   the private CSV. Review that preview separately before any deliberate apply.
+2. Review the exact expected tuple in `infra/postgres/recovery/preview.sql`
+   and the matching scope in `infra/postgres/recovery/apply.sql`. Run the
+   default preview in an isolated disposable cluster and check that its
+   printed SQL inventory matches preflight. Require the
+   `Verified synthetic preview: Cedar report-card history, revision 1 only.`
+   receipt. The runner checks the tuple in a read-only snapshot and removes
+   the private CSV when it cleans up; there is no CSV to inspect after exit.
 3. On a separate disposable rehearsal, supply the reviewed digest using
    `--apply-reviewed-synthetic SHA256`. The previously unpinned flag is
    rejected. Keep the checkout read-only and review a fresh preview whenever
@@ -91,13 +95,15 @@ Run these offline checks from the repository root:
 ```sh
 bash scripts/test-recovery-preflight.sh
 python3 -I scripts/test-recovery-snapshot.py
+bash scripts/test-recovery-snapshot.sh
 ```
 
-Both use inert substitutes for all PostgreSQL commands. The snapshot checks
+These use inert substitutes for all PostgreSQL commands. The snapshot checks
 cover rejection before startup and frozen-file consumption in mocked preview
-and apply. The separate seven-tool PostgreSQL 17.12 preflight above passed:
-it checks tool versions and inventories SQL, but still starts no database
-server. None of these checks creates or restores a PostgreSQL backup.
+and apply; the shell snapshot also checks rejection of a wrong archive header
+and changed archive bytes. The separate seven-tool PostgreSQL 17.12 preflight
+checks tool versions and inventories SQL but starts no database server. None
+of these offline checks creates or restores a PostgreSQL backup.
 
 A genuine dump, restore, preview and reviewed apply remain open on an eligible
 isolated runner. This local rehearsal does not establish production recovery

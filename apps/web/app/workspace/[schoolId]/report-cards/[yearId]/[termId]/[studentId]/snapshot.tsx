@@ -14,7 +14,7 @@ export function ReportDraftSnapshot({ draft }: { draft: ReportCardDraft }) {
       <h3>{heading}</h3>
       {kind === 'EXAM_RESULTS' && (content.exams.length ? <ul className={styles.list}>
         {content.exams.map((exam) => <li key={exam.examId} className={styles.item}>
-          <strong>{exam.examTitle}</strong><p className="hint">{exam.subjectLabel}</p>
+          <strong>{exam.examTitle}</strong><p className="hint">{exam.subjectLabel} · Captured mark version {exam.markVersion}</p>
           <p>{exam.points === null ? (exam.status === 'ABSENT' ? 'Absent' : 'Exempt')
             : pointsText(exam.points) + ' out of ' + pointsText(exam.maximumPoints)}
           {exam.gradeLabel && <> · Grade: {exam.gradeLabel}</>}</p>

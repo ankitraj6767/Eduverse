@@ -17,11 +17,12 @@ export const metadata: Metadata = {title: 'Admission case', robots: {index: fals
 const date = (value: string) => new Intl.DateTimeFormat('en-IN', {dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC'}).format(new Date(value)) + ' UTC';
 
 export default async function AdmissionCasePage({params, searchParams}: {
-  params: Promise<{schoolId: string; caseId: string}>; searchParams: Promise<{revisionAfter?: string}>;
+  params: Promise<{schoolId: string; caseId: string}>; searchParams: Promise<{revisionAfter?: string; caseListAfter?: string | string[]}>;
 }) {
   const routing = await params;
   const id = schoolIdSchema.safeParse(routing.caseId);
-  const raw = (await searchParams).revisionAfter;
+  const {revisionAfter: raw, caseListAfter} = await searchParams;
+  const returnCursor = schoolIdSchema.safeParse(caseListAfter);
   const after = raw === undefined ? -1 : (/^(0|[1-9]\d{0,15})$/.test(raw) ? Number(raw) : NaN);
   if (!id.success || !Number.isSafeInteger(after)) notFound();
   const {token, school, url} = await schoolForAdmissions(routing.schoolId);
@@ -41,6 +42,13 @@ export default async function AdmissionCasePage({params, searchParams}: {
   const labels = new Map(workflow.stages.map((stage) => [stage.key, stage.label]));
   const rows = events.slice(0, CASE_PAGE);
   const href = url + '/' + record.id;
+  const returnToCases = returnCursor.success ? url + '?' + new URLSearchParams({after: returnCursor.data}) : url;
+  function historyUrl(revisionAfter?: number) {
+    const params = new URLSearchParams();
+    if (returnCursor.success) params.set('caseListAfter', returnCursor.data);
+    if (revisionAfter !== undefined) params.set('revisionAfter', String(revisionAfter));
+    return params.size ? href + '?' + params : href;
+  }
   const workflowHref = url + '/pipelines/' + workflow.id + (labels.has(record.stageKey) ? '#' + admissionStageAnchor(record.stageKey) : '');
 
   return <div className="page-shell">
@@ -48,7 +56,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
       <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form>
     </header>
     <main id="content" tabIndex={-1} className="workspace-main">
-      <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={url}>Admissions</Link></nav>
+      <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={returnToCases}>Admissions</Link></nav>
       <p className="eyebrow">Case {record.reference}</p>
       <h1>{record.applicantName}</h1>
       <div className="academic-layout">
@@ -85,8 +93,8 @@ export default async function AdmissionCasePage({params, searchParams}: {
             <p className="hint"><time dateTime={event.occurredAt}>{date(event.occurredAt)}</time></p></div>
         </li>)}</ol> : <p>There are no events on this page.</p>}
         {(after >= 0 || events.length > CASE_PAGE) && <nav className="workspace-tools academic-pages" aria-label="History pages">
-          {after >= 0 && <Link className="button secondary" href={href}>First history page</Link>}
-          {events.length > CASE_PAGE && <Link className="button secondary" href={href + '?revisionAfter=' + rows.at(-1)!.revision}>Next history page</Link>}
+          {after >= 0 && <Link className="button secondary" href={historyUrl()}>First history page</Link>}
+          {events.length > CASE_PAGE && <Link className="button secondary" href={historyUrl(rows.at(-1)!.revision)}>Next history page</Link>}
         </nav>}
       </section>
     </main>
