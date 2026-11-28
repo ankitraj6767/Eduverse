@@ -59,12 +59,20 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   const records = canList ? await academicView(releasedReportSummaries(token, school.id, child, after)) : [];
   const page = records.slice(0, FAMILY_REPORT_PAGE);
   const selected = report ? page.find(({ cursor }) => cursor === report) : undefined;
-  if (report && (!selected || selected.version !== version)) notFound();
-  const details = selected ? await academicView(releasedReport(token, school.id, selected, child)) : null;
-  if (details && selected && !matchesReleasedSummary(selected, details)) notFound();
+  if (report && (!selected || version === undefined || version > selected.version)) notFound();
+  let releaseChanged = !!selected && version !== undefined && version < selected.version;
+  let details = selected && !releaseChanged ? await academicView(releasedReport(token, school.id, selected, child)) : null;
+  if (details && selected && !matchesReleasedSummary(selected, details)) {
+    // A new revision may release between the authorized list and exact detail reads.
+    // Never render either payload as this requested revision.
+    if (details.version <= selected.version ||
+      !matchesReleasedSummary({ ...selected, version: details.version }, details)) notFound();
+    releaseChanged = true;
+    details = null;
+  }
 
   // Mint from only the existing authorized list view; no signal API is called on page load.
-  const availabilityScope: ReportAvailabilityScope | null = details ? null
+  const availabilityScope: ReportAvailabilityScope | null = details || releaseChanged ? null
     : mode === 'student' ? {schoolId:school.id,mode}
     : mode === 'children' && selectedChild ? {schoolId:school.id,mode,child:selectedChild.studentId}
     : null;
@@ -109,7 +117,12 @@ export default async function MyReportCardsPage({ params, searchParams }: {
         <Pagination label="Linked children pages" first={childAfter && route({ mode })} next={childPage && childPage.length > CHILD_PAGE_SIZE && lastChild ?
           route({ mode, childAfter: lastChild.studentId }) : undefined} />
       </section>}
-      {canList && !details && <section className={'panel ' + styles.panel}>
+      {releaseChanged && <section className={'panel ' + styles.panel} aria-labelledby="report-release-changed">
+        <h2 id="report-release-changed">A newer report version is available</h2>
+        <p role="status">This link does not open the current released version. Return to the list to choose it.</p>
+        <a className="button secondary" href={route(reportPage)}>Back to released reports</a>
+      </section>}
+      {canList && !details && !releaseChanged && <section className={'panel ' + styles.panel}>
         <div className={styles.controls}>
           <a className="button secondary" href={mode === 'children' ? route({ mode, childAfter }) : base}>
             {mode === 'children' ? 'Choose another linked child' : 'Back to report choices'}

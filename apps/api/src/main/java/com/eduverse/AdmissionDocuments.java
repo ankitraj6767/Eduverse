@@ -114,6 +114,7 @@ class AdmissionDocumentService {
     @Transactional
     void bind(Jwt jwt,UUID school,UUID doc,BindDocument object) {
         String actor=machine(jwt,ingest,"eduverse-document-ingest");
+        requireRepresentableVersion(object.objectVersion());
         var row=locked(school,doc);
         if(!row.objectKey().equals(object.objectKey())) throw new ResponseStatusException(HttpStatus.CONFLICT);
         if(row.objectVersion()!=null) {
@@ -134,6 +135,7 @@ class AdmissionDocumentService {
     @Transactional
     void result(Jwt jwt,UUID school,UUID doc,ScanResult event) {
         String actor=machine(jwt,scanners,"eduverse-document-scanner");
+        requireRepresentableVersion(event.objectVersion());
         var row=locked(school,doc);
         if(row.objectVersion()==null||!row.objectKey().equals(event.objectKey())
           ||!row.objectVersion().equals(event.objectVersion())||!row.sha256().equals(event.sha256()))
@@ -169,6 +171,12 @@ class AdmissionDocumentService {
             update admission_document set state=:state where school_id=:school and id=:doc and state<>:state
             """).param("school",school).param("doc",doc).param("state",state).update();
         if(changed!=0) audit(actor,school,doc,state.equals("CLEAN")?"admissions.document.clean":"admissions.document.quarantined");
+    }
+
+    private static void requireRepresentableVersion(String version) {
+        // Provider versions are opaque, but must survive the UTF-8 database binding unmodified.
+        if(version==null||version.codePoints().anyMatch(cp->cp==0||Character.getType(cp)==Character.SURROGATE))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid document object version");
     }
 
     private BoundDocument locked(UUID school,UUID doc) {

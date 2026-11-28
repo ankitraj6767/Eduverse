@@ -4,13 +4,13 @@ import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
 import { ApiError, markAttendance, memberships } from '../../../../lib/api';
 import { assignedClasses } from '../../../../lib/assigned-class-api';
-import { attendanceDateSchema, attendanceInputSchema, type AttendanceMark } from '../../../../lib/attendance-contracts';
+import { attendanceDateSchema, attendanceInputSchema, attendanceMarkUnconfirmed, type AttendanceMarkState } from '../../../../lib/attendance-contracts';
 import { CORRECTIONS_REQUEST } from '../../../../lib/attendance-correction-contracts';
 import { appOrigin, sessionToken } from '../../../../lib/auth';
 import { schoolIdSchema } from '../../../../lib/contracts';
 
 export type AssignedMarkContext = { schoolId: string; yearId: string; classId: string; date: string; studentId: string };
-export type AssignedMarkState = { kind: 'idle' | 'success' | 'error' | 'conflict'; message?: string; saved?: AttendanceMark };
+export type AssignedMarkState = AttendanceMarkState;
 const fail = (message: string): AssignedMarkState => ({ kind: 'error', message });
 
 export async function saveAssignedMark(context: AssignedMarkContext, form: FormData): Promise<AssignedMarkState> {
@@ -23,6 +23,7 @@ export async function saveAssignedMark(context: AssignedMarkContext, form: FormD
   const token = await sessionToken();
   if (!token) return fail('Sign in again before saving a mark.');
   let canRequestCorrection = false;
+  let markAttempted = false;
   try {
     const school = (await memberships(token)).find(({ id }) => id === schoolId);
     if (!school) return fail('School workspace not available.');
@@ -31,6 +32,7 @@ export async function saveAssignedMark(context: AssignedMarkContext, form: FormD
     if (!group?.attendanceAvailable || !group.canMarkAttendance) return fail('You do not have permission to mark attendance for this class.');
     if (date < group.startsOn || date > group.endsOn) return fail('Choose a date within this academic year.');
 
+    markAttempted = true;
     const saved = await markAttendance(token, schoolId, yearId, classId, date, studentId, input.data);
     if (saved.studentId !== studentId || saved.status !== input.data.status || saved.revision !== input.data.expectedRevision + 1)
       throw new Error('Unexpected attendance response');
@@ -47,6 +49,6 @@ export async function saveAssignedMark(context: AssignedMarkContext, form: FormD
         (canRequestCorrection ? 'Use Attendance corrections.' : 'Ask an administrator for correction access.'));
       if (error.status === 409) return { kind: 'conflict', message: 'Another editor changed this mark. Your selection was not saved. Reload before trying again.' };
     }
-    return fail('We could not confirm the mark. Reload attendance before trying again.');
+    return markAttempted ? attendanceMarkUnconfirmed() : fail('Attendance access could not be checked. Try again.');
   }
 }

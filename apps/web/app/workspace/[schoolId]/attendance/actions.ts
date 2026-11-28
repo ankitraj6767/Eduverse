@@ -3,13 +3,13 @@
 import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
 import { ApiError, markAttendance, memberships } from '../../../../lib/api';
-import { ATTENDANCE_MANAGE, attendanceDateSchema, attendanceInputSchema, canAccessAttendance, type AttendanceMark } from '../../../../lib/attendance-contracts';
+import { ATTENDANCE_MANAGE, attendanceDateSchema, attendanceInputSchema, canAccessAttendance, attendanceMarkUnconfirmed, type AttendanceMarkState } from '../../../../lib/attendance-contracts';
 import { CORRECTIONS_REQUEST } from '../../../../lib/attendance-correction-contracts';
 import { appOrigin, sessionToken } from '../../../../lib/auth';
 import { schoolIdSchema } from '../../../../lib/contracts';
 
 export type AttendanceContext = { schoolId: string; yearId: string; classId: string; date: string; studentId: string };
-export type MarkState = { kind: 'idle' | 'success' | 'error' | 'conflict'; message?: string; saved?: AttendanceMark };
+export type MarkState = AttendanceMarkState;
 const fail = (message: string): MarkState => ({ kind: 'error', message });
 
 export async function saveMark(context: AttendanceContext, form: FormData): Promise<MarkState> {
@@ -22,12 +22,14 @@ export async function saveMark(context: AttendanceContext, form: FormData): Prom
   const token = await sessionToken();
   if (!token) return fail('Sign in again before saving a mark.');
   let canRequestCorrection = false;
+  let markAttempted = false;
   try {
     const school = (await memberships(token)).find(({ id }) => id === schoolId);
     if (!school || !canAccessAttendance(school.permissions) || !school.permissions.includes(ATTENDANCE_MANAGE)) {
       return fail('You do not have permission to save attendance.');
     }
     canRequestCorrection = school.permissions.includes(CORRECTIONS_REQUEST);
+    markAttempted = true;
     const saved = await markAttendance(token, schoolId, yearId, classId, date, studentId, input.data);
     if (saved.studentId !== studentId || saved.status !== input.data.status || saved.revision !== input.data.expectedRevision + 1) {
       throw new Error('Unexpected attendance response');
@@ -47,6 +49,6 @@ export async function saveMark(context: AttendanceContext, form: FormData): Prom
         kind: 'conflict', message: 'Another editor changed this mark. Your selection was not saved. Reload the current mark before trying again.',
       };
     }
-    return fail('We could not confirm the mark. Reload attendance before trying again.');
+    return markAttempted ? attendanceMarkUnconfirmed() : fail('Attendance access could not be checked. Try again.');
   }
 }

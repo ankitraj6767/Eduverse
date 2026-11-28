@@ -30,3 +30,17 @@ export const attendanceRosterRowSchema = z.union([
 export function canAccessAttendance(permissions: string[]) {
   return [ATTENDANCE_READ, 'academics.read', 'students.read'].every((key) => permissions.includes(key));
 }
+
+export type AttendanceMarkState = {
+  kind: 'idle' | 'success' | 'error' | 'conflict' | 'unconfirmed';
+  message?: string;
+  saved?: AttendanceMark;
+};
+
+export function attendanceMarkNeedsReload(kind: AttendanceMarkState['kind']): boolean {
+  return kind === 'conflict' || kind === 'unconfirmed';
+}
+
+export function attendanceMarkUnconfirmed(): AttendanceMarkState {
+  return { kind: 'unconfirmed', message: 'We could not confirm the mark. Reload attendance to check the current mark before trying again.' };
+}

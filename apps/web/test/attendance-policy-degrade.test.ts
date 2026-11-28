@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { compileFunction } from 'node:vm';
-import { createElement, type ReactNode } from 'react';
+import { createElement, type ComponentType, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import * as marks from '../lib/attendance-contracts.ts';
@@ -54,10 +54,14 @@ const roster = [
 const capability = (requiresApprovalForExisting: boolean) =>
   ({canRequest: true, canDecide: false, requiresApprovalForExisting, classLabel: group.label, section: group.section, yearLabel: year.label});
 
-type Options = { policy?: unknown; policyError?: Error; rosterError?: Error; eligible?: boolean; mark?: boolean; session?: boolean; assigned?: boolean };
+type Options = { policy?: unknown; policyError?: Error; rosterError?: Error; eligible?: boolean; mark?: boolean; session?: boolean; assigned?: boolean;
+  markBody?: marks.AttendanceMark; markError?: Error; membershipError?: Error;
+  editorState?: marks.AttendanceMarkState; clientTransportError?: Error; };
 
 function fixture(route: Route, options: Options = {}) {
-  const calls: unknown[][] = [], writes: unknown[][] = [];
+  const calls: unknown[][] = [], writes: unknown[][] = [], revalidations: string[] = [], updates: unknown[] = [];
+  let dispatch: ((prior: marks.AttendanceMarkState, form: FormData) => Promise<marks.AttendanceMarkState>) | undefined;
+  let clientCalls = 0;
   const permissions = ['attendance.read', 'academics.read', 'students.read',
     ...(options.mark === false ? [] : ['attendance.manage']),
     ...(options.eligible === false ? [] : [corrections.CORRECTIONS_REQUEST])];
@@ -66,6 +70,7 @@ function fixture(route: Route, options: Options = {}) {
     ApiError, DIRECTORY_LIMIT: 24,
     memberships: async (key: string) => {
       calls.push(['membership', key]);
+      if (options.membershipError) throw options.membershipError;
       return [{id: schoolId, displayName: 'Synthetic school', permissions}];
     },
     academicYears: async () => [year], academicClasses: async () => [{id: classId, yearId, label: group.label, section: group.section}],
@@ -76,6 +81,8 @@ function fixture(route: Route, options: Options = {}) {
     },
     markAttendance: async (...args: unknown[]) => {
       writes.push(args);
+      if (options.markError) throw options.markError;
+      if (options.markBody) return options.markBody;
       throw new ApiError(409); // Simulates a different operator inserting the mark after the roster read.
     },
     classRoster: async () => assert.fail('Unexpected non-attendance roster'),
@@ -92,7 +99,7 @@ function fixture(route: Route, options: Options = {}) {
     'next/navigation': {notFound: () => {throw new Error('fixture-not-found');}, redirect: (path: string) => {throw new Error('fixture-redirect ' + path);}},
     'next/link': ({children, prefetch: _prefetch, ...props}: {children: ReactNode; href: string; prefetch?: boolean}) => createElement('a', props, children),
     'next/headers': {headers: async () => new Headers({origin})},
-    'next/cache': {revalidatePath: () => assert.fail('Unexpected revalidation after rejected write')},
+    'next/cache': {revalidatePath: (path: string) => revalidations.push(path)},
     'react/jsx-runtime': external('react/jsx-runtime'),
     '../../../../lib/api': api, '../../../../lib/attendance-contracts': marks,
     '../../../../lib/auth': {appOrigin: () => origin, sessionToken: async () => options.session === false ? null : token},
@@ -109,14 +116,34 @@ function fixture(route: Route, options: Options = {}) {
     typeof import('../app/workspace/[schoolId]/attendance/actions.ts') &
     typeof import('../app/workspace/[schoolId]/my-classes/actions.ts')
   >(root + route + '/actions.ts', deps);
-  const editor = load(root + route + (route === 'attendance' ? '/row.tsx' : '/mark-form.tsx'), {
-    ...deps, react: external('react'), './actions': actions,
+  type EditorProps = {context: typeof scope & {studentId: string}; studentName: string; current?: marks.AttendanceMark; initialOnly?: boolean};
+  const markAction = route === 'attendance' ? 'saveMark' : 'saveAssignedMark';
+  const clientActions = options.clientTransportError ? {...actions, [markAction]: async () => {
+    clientCalls++;
+    throw options.clientTransportError;
+  }} : actions;
+  const editor = load<Record<string, ComponentType<EditorProps>>>(root + route + (route === 'attendance' ? '/row.tsx' : '/mark-form.tsx'), {
+    ...deps, './actions': clientActions,
+    react: options.editorState ? {
+      useActionState: (fn: typeof dispatch) => {dispatch = fn; return [options.editorState, () => {}, false];},
+      useState: (state: unknown) => [state, (value: unknown) => updates.push(value)],
+      useSyncExternalStore: () => true,
+    } : external('react'),
   });
   const page = load<{default: (input: {params: typeof params; searchParams: Promise<typeof query>}) => Promise<ReactNode>}>(
     root + route + '/page.tsx', {...deps, './row': editor, './mark-form': editor},
   );
   return {
-    calls, writes, actions,
+    calls, writes, actions, revalidations, updates, clientCalls: () => clientCalls,
+    editorMarkup() {
+      return renderToStaticMarkup(createElement(editor[route === 'attendance' ? 'MarkEditor' : 'AssignedMarkForm'], {
+        context: {...scope, studentId: newId}, studentName: 'Synthetic initial',
+      }));
+    },
+    dispatch(prior: marks.AttendanceMarkState, form: FormData) {
+      assert.ok(dispatch, 'Render the actual editor before calling its captured action');
+      return dispatch(prior, form);
+    },
     async page(changes: Partial<typeof query> = {}) {
       return renderToStaticMarkup(await page.default({params, searchParams: Promise.resolve({...query, ...changes})}));
     },
@@ -224,5 +251,75 @@ test('an initially empty editor disables local edits as soon as its initial save
     assert.match(html, /role="status"[^>]*>Attendance saved/);
     assert.equal(/<button(?=[^>]*type="submit")(?=[^>]*disabled="")[^>]*>/.test(html), initialOnly);
     assert.equal(/<select[^>]*disabled=""/.test(html), initialOnly);
+  }
+});
+
+const postedContext = {...scope, studentId: newId};
+const exactReceipt: marks.AttendanceMark = {studentId: newId, status: 'PRESENT', revision: 1};
+function firstMark() {
+  const form = new FormData();
+  form.set('expectedRevision', '0');
+  form.set('status', 'PRESENT');
+  return form;
+}
+
+test('both individual attendance actions distinguish unconfirmed writes from known denials and exact receipts', async () => {
+  for (const route of routes) {
+    for (const options of [
+      {markError: new ApiError(503)}, {markError: new DOMException('Fixture timeout', 'TimeoutError')},
+      {markBody: {...exactReceipt, studentId: recordedId}}, {markBody: {...exactReceipt, revision: 2}},
+      {markBody: {...exactReceipt, status: 'ABSENT' as const}},
+    ]) {
+      const f = fixture(route, options);
+      const result = await (route === 'attendance' ? f.actions.saveMark : f.actions.saveAssignedMark)(postedContext, firstMark());
+      assert.deepEqual(result, marks.attendanceMarkUnconfirmed());
+      assert.deepEqual(f.writes, [[token, schoolId, yearId, classId, date, newId, {status: 'PRESENT', expectedRevision: 0}]]);
+      assert.deepEqual(f.revalidations, []);
+    }
+    for (const [options, attempted] of [
+      [{markError: new ApiError(403)}, 1], [{markError: new ApiError(422)}, 1],
+      [{membershipError: new Error('Fixture before write')}, 0],
+    ] as const) {
+      const f = fixture(route, options);
+      assert.equal((await (route === 'attendance' ? f.actions.saveMark : f.actions.saveAssignedMark)(postedContext, firstMark())).kind, 'error');
+      assert.equal(f.writes.length, attempted);
+      assert.deepEqual(f.revalidations, []);
+    }
+    const f = fixture(route, {markBody: exactReceipt});
+    const result = await (route === 'attendance' ? f.actions.saveMark : f.actions.saveAssignedMark)(postedContext, firstMark());
+    assert.equal(result.kind, 'success');
+    assert.deepEqual(result.saved, exactReceipt);
+    assert.deepEqual(f.revalidations, ['/workspace/' + schoolId + '/' + route]);
+  }
+});
+
+test('both editors stop queued resubmission after an uncertain response and offer explicit reload', async () => {
+  for (const route of routes) {
+    const unconfirmed = marks.attendanceMarkUnconfirmed();
+    const f = fixture(route, {editorState: unconfirmed, markBody: exactReceipt});
+    const html = f.editorMarkup();
+    assert.match(html, /<select[^>]* disabled=""/);
+    assert.match(html, /<button type="submit"[^>]* disabled="">Save mark|<button[^>]*type="submit" disabled="">Save mark/);
+    assert.match(html, />Reload marks<\/button>/);
+    assert.match(html, /role="alert"[^>]*>We could not confirm the mark/);
+    assert.equal(await f.dispatch(unconfirmed, firstMark()), unconfirmed);
+    const conflict = {kind: 'conflict' as const, message: 'A conflicting revision exists'};
+    assert.equal(await f.dispatch(conflict, firstMark()), conflict);
+    assert.deepEqual(f.writes, []);
+    assert.deepEqual(f.updates, []);
+    assert.deepEqual(f.revalidations, []);
+  }
+});
+
+test('client transport loss locks the same editor without updating its known mark', async () => {
+  for (const route of routes) {
+    const f = fixture(route, {editorState: {kind: 'idle'}, clientTransportError: new Error('Synthetic reply lost')});
+    f.editorMarkup();
+    const unconfirmed = await f.dispatch({kind: 'idle'}, firstMark());
+    assert.deepEqual(unconfirmed, marks.attendanceMarkUnconfirmed());
+    assert.equal(await f.dispatch(unconfirmed, firstMark()), unconfirmed);
+    assert.equal(f.clientCalls(), 1);
+    assert.deepEqual(f.updates, []);
+    assert.deepEqual(f.writes, []);
   }
 });
