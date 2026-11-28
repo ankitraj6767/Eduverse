@@ -90,7 +90,7 @@ import { REPORT_CARD_REVIEW_READ } from '../../../lib/report-card-review-contrac
 import { EduverseMark } from '../../mark';
 import { NewStudent } from './new-student';
 
-export const metadata: Metadata = { title: 'Student directory', robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: 'School workspace', robots: { index: false, follow: false } };
 
 export default async function Directory({ params, searchParams }: {
   params: Promise<{ schoolId: string }>;
@@ -219,7 +219,7 @@ export default async function Directory({ params, searchParams }: {
       <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link><span aria-hidden="true">/</span><span>{school.displayName}</span></nav>
-      <p className="eyebrow">{school.displayName}</p><h1>{(hasAssignedClasses || hasChildren || hasOwnStudent) && !currentRows ? 'School workspace' : 'Student directory'}</h1>
+      <p className="eyebrow">{school.displayName}</p><h1>{currentRows === undefined ? 'School workspace' : 'Student directory'}</h1>
       {school.permissions.includes(WORKSPACE_QUICK_LINKS_READ) && <Suspense fallback={null}>
         <PinnedWorkspaceLinks school={school.id} permissions={school.permissions}/>
       </Suspense>}

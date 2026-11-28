@@ -30,6 +30,8 @@ test('OIDC callback establishes an HttpOnly session and honors school permission
   expect(cookie?.sameSite).toBe('Lax');
   expect(cookie?.value).not.toContain('synthetic-fixture-bearer');
   await page.getByRole('link', { name: /Orchard Learning School/ }).click();
+  await expect(page.getByRole('heading', { name: 'Student directory', level: 1, exact: true })).toBeVisible();
+  await expect(page).toHaveTitle('School workspace · Eduverse');
   await expect(page.getByRole('cell', { name: 'Synthetic Learner' })).toBeVisible();
   await page.getByText('Add student', { exact: true }).click();
   await page.getByLabel('Student number').fill('CASE-2');
@@ -38,6 +40,10 @@ test('OIDC callback establishes an HttpOnly session and honors school permission
   await expect(page.getByRole('cell', { name: 'Second Synthetic Learner' })).toBeVisible();
   await page.getByRole('link', { name: 'School workspaces' }).click();
   await page.getByRole('link', { name: /Summit Academy/ }).click();
+  await expect(page.getByRole('heading', { name: 'School workspace', level: 1, exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Student directory', level: 1, exact: true })).toHaveCount(0);
+  await expect(page).toHaveTitle('School workspace · Eduverse');
+  await expect(page.getByRole('table')).toHaveCount(0);
   await expect(page.getByText('Directory access isn’t enabled for your account')).toBeVisible();
   await expect(page.getByText('Add student', { exact: true })).toHaveCount(0);
   await expect(page.getByText('Synthetic Learner')).toHaveCount(0);
