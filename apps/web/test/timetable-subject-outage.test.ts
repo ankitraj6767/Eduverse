@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+
+const web = fileURLToPath(new URL('../',import.meta.url)), external = createRequire(import.meta.url);
+const id = (n: number) => '142c13e0-4cbb-43a5-af49-' + String(n).padStart(12,'0');
+const school = id(1), year = id(2), group = id(3), term = id(4), subject = id(5);
+const assignment = {yearId:year,yearLabel:'2025–26',classId:group,label:'Grade 4',section:'A'};
+const path = '/api/v1/schools/' + school + '/academic-years';
+const terms = path + '/' + year + '/classes/' + group + '/timetable-terms';
+const periods = path + '/' + year + '/classes/' + group + '/terms/' + term + '/timetable';
+const subjects = path + '/' + year + '/subjects';
+const actor = 'synthetic-authorized-session';
+const noAccess = new Error('Synthetic not-found'), signIn = new Error('Synthetic sign-in redirect');
+const notice = /Scheduling unavailable: subject options could not be loaded/;
+
+function fixture({ mode='manage', subjectResult, periodStatus=200 }: {
+  mode?: 'manage' | 'read' | 'assigned',
+  subjectResult?: number | object[] | Error,
+  periodStatus?: number,
+} = {}) {
+  const calls: string[] = [];
+  const modules = new Map<string,Record<string,unknown>>();
+  const unexpected = () => {throw Error('Unexpected capability, token or link');};
+  function responder(payload: object){ return Response.json(payload); }
+  const fetchFixture:typeof fetch=async(input,init)=>{
+    assert.ok(input instanceof URL); assert.equal(input.origin,'http://127.0.0.1:8080');
+    assert.equal(init?.cache,'no-store'); assert.equal(init?.method,'GET');
+    assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+actor);
+    const url=input.pathname; calls.push(url);
+    if(url==='/api/v1/me/schools')return responder([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
+      permissions:mode==='manage'?['academics.read','academics.manage']:mode==='read'?['academics.read']:[]}]);
+    if(url===path)return responder([{id:year,label:'2025–26',startsOn:'2025-07-01',endsOn:'2026-06-30'}]);
+    if(url===path+'/'+year+'/classes')return responder([{id:group,yearId:year,label:'Grade 4',section:'A'}]);
+    if(url===terms)return responder([{id:term,label:'Autumn term',startsOn:'2025-07-01',endsOn:'2025-10-01'}]);
+    if(url===periods)return periodStatus!==200 ? new Response(null,{status:periodStatus}) : responder([
+      {id:id(6),subjectId:subject,subjectCode:'MATH',subjectLabel:'Mathematics',weekday:2,startsAt:'08:00',endsAt:'09:00',room:'Room 4'},
+    ]);
+    assert.equal(url,subjects);assert.equal(mode,'manage');
+    if(subjectResult instanceof Error)throw subjectResult;
+    if(typeof subjectResult==='number')return new Response(null,{status:subjectResult});
+    return responder(subjectResult??[{id:subject,code:'MATH',label:'Mathematics'}]);
+  };
+
+  // Actual page and exact protected read pipeline; Next request/session and
+  // independent optional workflow components are test stand-ins.
+  function load(file:string):Record<string,unknown> {
+    const cached=modules.get(file);if(cached)return cached;
+    const compiled=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,
+        esModuleInterop:true,ignoreDeprecations:'6.0'}});
+    assert.deepEqual(compiled.diagnostics,[]);
+    const module={exports:{}}; modules.set(file,module.exports);
+    const importer=(name:string):unknown=>{
+      if(name==='server-only')return {};
+      if(name==='next/navigation')return {notFound:()=>{throw noAccess;},redirect:(to:string)=>{assert.equal(to,'/workspace');throw signIn;}};
+      if(name==='next/link')return ({children,href,className}: {children?:ReactNode;href:string;className?:string})=>createElement('a',{href,className},children);
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor,key:unexpected};
+      if(path===resolve(web,'lib/assigned-class-api'))return {assignedClasses:async(token:string,tenant:string)=>{
+        assert.equal(token,actor);assert.equal(tenant,school);assert.equal(mode,'assigned');return [assignment];
+      }};
+      if(path===resolve(web,'lib/teacher-substitution-capability-api'))return {getTeacherSubstitutionCapabilities:unexpected};
+      if(path===resolve(web,'lib/staff-substitution-contracts'))return {staffSubstitutionPath:unexpected};
+      if(path===resolve(web,'lib/dated-lesson-plan-contracts'))return {canDiscoverLessonPlan:()=>false,lessonPlanPath:unexpected};
+      if(path===resolve(web,'lib/dated-lesson-plan-ticket'))return {sealLessonSelection:unexpected};
+      if(path===resolve(web,'app/workspace/[schoolId]/timetable/form'))return {
+        PeriodForm:()=>createElement('form',{'aria-label':'Synthetic period editor'}),
+      };
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(compiled.outputText,['require','module','exports','fetch','process'],{filename:file})(
+      importer,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:'http://127.0.0.1:8080'}});
+    return module.exports;
+  }
+  const page=load(resolve(web,'app/workspace/[schoolId]/timetable/page.tsx')) as {
+    default:(props:{params:Promise<{schoolId:string}>;searchParams:Promise<{year:string;class:string;term:string}>})=>Promise<ReactNode>;
+  };
+  return { calls, async render(tenant=school) {
+    return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:tenant}),
+      searchParams:Promise.resolve({year,class:group,term})}));
+  }};
+}
+
+test('typed scheduling subject outage preserves the exact weekly timetable and shows one notice without the editor',async()=>{
+  const f=fixture({subjectResult:503});
+  const html=await f.render();
+  assert.match(html,/Periods for Autumn term/);
+  assert.match(html,/Mathematics/);assert.match(html,/Room 4/);
+  assert.equal((html.match(/role="status">Scheduling unavailable:/g)??[]).length,1);
+  assert.match(html,notice);
+  assert.doesNotMatch(html,/Synthetic period editor|No subjects to schedule/);
+  for(const read of [subjects,periods])assert.equal(f.calls.filter(url=>url===read).length,1);
+});
+
+test('successful subject lists retain the existing enabled and known-empty scheduling states',async()=>{
+  assert.match(await fixture().render(),/Synthetic period editor/);
+  const empty=await fixture({subjectResult:[]}).render();
+  assert.match(empty,/No subjects to schedule/);
+  assert.doesNotMatch(empty,notice);
+});
+
+test('read-only academic and assigned views never fetch editor subjects',async()=>{
+  for(const mode of ['read','assigned'] as const){
+    const f=fixture({mode,subjectResult:503});
+    const html=await f.render();
+    assert.match(html,/Mathematics/);
+    assert.doesNotMatch(html,/Synthetic period editor|Scheduling unavailable/);
+    assert.ok(!f.calls.includes(subjects));
+  }
+});
+
+test('scope, auth, malformed subjects and period failures are not downgraded',async()=>{
+  const foreign=fixture({subjectResult:503});
+  await assert.rejects(foreign.render(id(99)),(error)=>error===noAccess);
+  assert.deepEqual(foreign.calls,['/api/v1/me/schools']);
+  for(const status of [401,403,404,429]){
+    await assert.rejects(fixture({subjectResult:status}).render(),
+      (error)=>status===401?error===signIn:[403,404].includes(status)?error===noAccess:(error as {status?:number}).status===status);
+  }
+  const fault=new Error('Unknown subject adapter error');
+  await assert.rejects(fixture({subjectResult:fault}).render(),(error)=>error===fault);
+  await assert.rejects(fixture({subjectResult:[{id:'bad'}]}).render(),{name:'ZodError'});
+  await assert.rejects(fixture({periodStatus:503,subjectResult:503}).render(),{status:503});
+});

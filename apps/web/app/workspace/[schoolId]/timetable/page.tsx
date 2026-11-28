@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { academicClasses, academicYears } from '../../../../lib/api';
+import { academicClasses, academicYears, ApiError } from '../../../../lib/api';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { assignedClasses } from '../../../../lib/assigned-class-api';
 import { ACADEMICS_MANAGE, ACADEMICS_READ, schoolIdSchema } from '../../../../lib/contracts';
@@ -43,7 +43,10 @@ export default async function TimetablePage({ params, searchParams }: {
   if (query.term && !term) notFound();
   const [periods, yearSubjects] = group && term ? await academicView(Promise.all([
     timetablePeriods(token, school.id, group.yearId, group.classId, term.id),
-    canManage ? subjects(token, school.id, group.yearId) : [],
+    canManage ? subjects(token, school.id, group.yearId).catch((error: unknown) => {
+      if (error instanceof ApiError && error.status >= 500 && error.status < 600) return null;
+      throw error;
+    }) : [],
   ])) : [[], []];
   const canOpenSubstitutions = periods.length > 0 && [SUBSTITUTIONS_DRAFT, SUBSTITUTIONS_READ].some(grant => school.permissions.includes(grant)) &&
     await getTeacherSubstitutionCapabilities(token, school.id).then(caps => {
@@ -110,7 +113,10 @@ export default async function TimetablePage({ params, searchParams }: {
           </div> : <p className="hint">No weekly periods have been scheduled.</p>}
           {periods.length === 500 && <p className="hint">Showing the first 500 periods for this term.</p>}
         </section>
-        {canManage && (yearSubjects.length ? <PeriodForm key={group.classId + ':' + term.id} subjects={yearSubjects}
+        {canManage && (yearSubjects === null ?
+          <section className="panel"><h2>Schedule a period</h2>
+            <p role="status">Scheduling unavailable: subject options could not be loaded. The timetable remains visible.</p></section> :
+          yearSubjects.length ? <PeriodForm key={group.classId + ':' + term.id} subjects={yearSubjects}
           context={{ schoolId: school.id, yearId: group.yearId, classId: group.classId, termId: term.id }} /> :
           <section className="panel"><h2>No subjects to schedule</h2><p className="hint">Add a subject in <Link
             href={workspace + '/curriculum?' + new URLSearchParams({ year: group.yearId })}>Curriculum</Link> first.</p></section>)}
