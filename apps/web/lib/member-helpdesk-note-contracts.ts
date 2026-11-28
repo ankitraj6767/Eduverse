@@ -29,7 +29,8 @@ export function helpdeskNoteUrl(school: string, selection: string, sequence?: nu
 export function orderedHelpdeskNotes(rows: HelpdeskNote[], after = 0) {
   const ids = new Set<string>();
   return rows.every(({ id, sequence }) => {
-    if (sequence <= after || ids.has(id)) return false;
+    // Exact member history includes all notes; a numbered gap is not a valid page.
+    if (sequence !== after + 1 || ids.has(id)) return false;
     after = sequence;
     ids.add(id);
     return true;

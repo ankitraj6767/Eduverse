@@ -1,10 +1,16 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import java.io.IOException;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -47,9 +53,17 @@ class HomeworkFeedbacks {
 record HomeworkFeedback(long submissionRevision,int score,int maxScore,String comment,boolean published,long revision,OffsetDateTime gradedAt) {}
 record GradeHomework(@NotNull @Min(1) @Max(9007199254740991L) Long submissionRevision,
                      @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision,
-                     @NotNull @Min(0) @Max(1000) Integer score,
-                     @NotNull @Min(1) @Max(1000) Integer maxScore,@NotNull @Size(max=2000) String comment) {}
+                     @JsonDeserialize(using=HomeworkWholePointsToken.class) @NotNull @Min(0) @Max(1000) Integer score,
+                     @JsonDeserialize(using=HomeworkWholePointsToken.class) @NotNull @Min(1) @Max(1000) Integer maxScore,@NotNull @Size(max=2000) String comment) {}
 record ReleaseFeedback(@NotNull Boolean published,@NotNull @Min(1) @Max(9007199254740990L) Long expectedRevision) {}
+
+final class HomeworkWholePointsToken extends JsonDeserializer<Integer> {
+    @Override public Integer deserialize(JsonParser parser,DeserializationContext context)throws IOException {
+        if(!parser.hasToken(JsonToken.VALUE_NUMBER_INT))
+            return context.reportInputMismatch(Integer.class,"Expected whole homework points");
+        return parser.getIntValue();
+    }
+}
 
 @Service
 class HomeworkFeedbackService {

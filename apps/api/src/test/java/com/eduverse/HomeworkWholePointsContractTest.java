@@ -1,0 +1,165 @@
+package com.eduverse;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.lang.reflect.Proxy;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.server.ResponseStatusException;
+
+final class HomeworkWholePointsContractTest {
+    private static final String ACTOR="synthetic-homework-grader";
+    private static final UUID SCHOOL=new UUID(0,1), YEAR=new UUID(0,2), CLS=new UUID(0,3),
+        HOMEWORK=new UUID(0,4), STUDENT=new UUID(0,5);
+    private static final String PATH="/api/v1/schools/"+SCHOOL+"/academic-years/"+YEAR+"/classes/"+CLS+
+        "/homework/"+HOMEWORK+"/submissions/"+STUDENT+"/feedback";
+    private static final List<String> ACCESS=List.of("academics.submissions.read","academics.submissions.grade","class","submission");
+
+    @Test void rawNonIntegerGradeTokensCannotBeTurnedIntoDifferentScores() {
+        assertAll(
+            () -> bad("9.7","9.4"),
+            () -> bad("8","9.5"),
+            () -> bad("8.1","9"),
+            () -> bad("8e0","9"),
+            () -> bad("\"8\"","9"),
+            () -> bad("8","\"9\""));
+    }
+
+    @Test void wholeScoresAtBothAcceptedBoundsRetainExactGradingWrites() throws Exception {
+        var insert=new Fixture();
+        insert.request("0","1",2,0).andExpect(status().isOk());
+        assertEquals(List.of("academics.submissions.read","academics.submissions.grade","class","submission","insert","audit","view"),insert.calls);
+        assertEquals(Map.of("school",SCHOOL,"id",HOMEWORK,"student",STUDENT,"submission",2L,"score",0,"max",1,"comment","Nice work"),insert.scoreBind);
+        var interior=new Fixture();
+        interior.request("8","9",2,0).andExpect(status().isOk());
+        assertEquals(8,interior.scoreBind.get("score"));
+        assertEquals(9,interior.scoreBind.get("max"));
+        var update=new Fixture();
+        update.request("1000","1000",2,4).andExpect(status().isOk());
+        assertEquals(List.of("academics.submissions.read","academics.submissions.grade","class","submission","update","audit","view"),update.calls);
+        assertEquals(Map.of("school",SCHOOL,"id",HOMEWORK,"student",STUDENT,"submission",2L,"score",1000,
+            "max",1000,"comment","Nice work","expected",4L),update.scoreBind);
+    }
+
+    @Test void priorBeanBoundsPermissionSubmissionAndScoreChecksStillHold() throws Exception {
+        assertAll(
+            () -> bad("null","9"),
+            () -> bad("2","null"),
+            () -> bad("-1","9"),
+            () -> bad("3","1001"),
+            () -> bad("3","0"),
+            () -> bad("2147483648","9"));
+        var excessive=new Fixture();
+        excessive.request("10","9",2,0).andExpect(status().isBadRequest());
+        assertEquals(ACCESS,excessive.calls);
+        var stale=new Fixture();
+        stale.request("8","9",1,0).andExpect(status().isConflict());
+        assertEquals(ACCESS,stale.calls);
+        var denied=new Fixture();
+        denied.mayGrade=false;
+        denied.request("8","9",2,0).andExpect(status().isForbidden());
+        assertEquals(List.of("academics.submissions.read","academics.submissions.grade"),denied.calls);
+    }
+
+    private static void bad(String score,String maximum) throws Exception {
+        var fixture=new Fixture();
+        var result=fixture.request(score,maximum,2,0).andReturn().getResponse();
+        assertEquals(400,result.getStatus(),result.getContentAsString());
+        assertEquals(List.of(),fixture.calls);
+    }
+
+    private static final class Fixture {
+        final List<String> calls=new ArrayList<>();
+        final MockMvc mvc;
+        Map<String,Object> scoreBind;
+        boolean mayGrade=true;
+
+        Fixture() {
+            JdbcClient db=this::statement;
+            var schools=new SchoolService(db) {
+                @Override void require(String actor,UUID school,String permission) {
+                    assertEquals(List.of(ACTOR,SCHOOL),List.of(actor,school));
+                    calls.add(permission);
+                    if(!mayGrade&&permission.equals("academics.submissions.grade"))throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+                }
+            };
+            var homework=new HomeworkService(db,schools,null) {
+                @Override boolean access(String actor,UUID school,UUID year,UUID cls,boolean write) {
+                    assertEquals(List.of(ACTOR,SCHOOL,YEAR,CLS,false),List.of(actor,school,year,cls,write));
+                    calls.add("class");
+                    return false;
+                }
+            };
+            mvc=MockMvcBuilders.standaloneSetup(new HomeworkFeedbacks(new HomeworkFeedbackService(db,schools,homework)))
+                .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver()).build();
+        }
+
+        ResultActions request(String score,String maximum,int submission,int revision) throws Exception {
+            var jwt=Jwt.withTokenValue("synthetic-not-a-credential").header("alg","none").subject(ACTOR).build();
+            SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt));
+            try {
+                return mvc.perform(put(PATH).contentType(MediaType.APPLICATION_JSON).content("""
+                    {"score":%s,"maxScore":%s,"submissionRevision":%d,"expectedRevision":%d,"comment":"  Nice work  "}
+                    """.formatted(score,maximum,submission,revision)));
+            } finally { SecurityContextHolder.clearContext(); }
+        }
+
+        JdbcClient.StatementSpec statement(String sql) {
+            var bound=new HashMap<String,Object>();
+            var statement=sql.stripLeading();
+            final String kind;
+            if(statement.startsWith("select w.revision"))kind="submission";
+            else if(statement.startsWith("insert into homework_feedback"))kind="insert";
+            else if(statement.startsWith("update homework_feedback"))kind="update";
+            else if(statement.startsWith("insert into audit_event"))kind="audit";
+            else if(statement.startsWith("select submission_revision,score,max_score"))kind="view";
+            else throw new AssertionError("Unexpected SQL: "+sql);
+            return JdbcClient.StatementSpec.class.cast(Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{JdbcClient.StatementSpec.class}, (proxy,method,args)->switch(method.getName()) {
+                    case "param" -> { bound.put((String)args[0],args[1]); yield proxy; }
+                    case "update" -> {
+                        calls.add(kind);
+                        if(kind.equals("insert")||kind.equals("update"))scoreBind=Map.copyOf(bound);
+                        yield 1;
+                    }
+                    case "query" -> {
+                        calls.add(kind);
+                        if(kind.equals("submission"))
+                            assertEquals(Map.of("school",SCHOOL,"id",HOMEWORK,"student",STUDENT,"year",YEAR,"class",CLS),bound);
+                        yield query(kind);
+                    }
+                    default -> throw new AssertionError("Unexpected grade JDBC operation: "+method.getName());
+                }));
+        }
+
+        Object query(String kind) {
+            return Proxy.newProxyInstance(getClass().getClassLoader(),new Class<?>[]{JdbcClient.MappedQuerySpec.class},
+                (proxy,method,args)->switch(kind+"/"+method.getName()) {
+                    case "submission/optional" -> Optional.of(2L);
+                    case "view/optional" -> Optional.of(new HomeworkFeedback(2L,(Integer)scoreBind.get("score"),(Integer)scoreBind.get("max"),
+                        (String)scoreBind.get("comment"),false,(Long)scoreBind.getOrDefault("expected",0L)+1,
+                        OffsetDateTime.parse("2027-01-01T09:30:00Z")));
+                    default -> throw new AssertionError("Unexpected grade query: "+kind+"/"+method.getName());
+                });
+        }
+    }
+}
