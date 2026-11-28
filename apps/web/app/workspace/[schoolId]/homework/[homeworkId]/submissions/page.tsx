@@ -32,6 +32,7 @@ export default async function ReviewPage({ params, searchParams }: {
   const last = pageRows.at(-1);
   const feedback = picked ? await academicView(reviewFeedback(token, scope.data, picked.studentId)) : null;
   const isCurrent = picked?.revision === feedback?.submissionRevision;
+  const feedbackAhead = picked && feedback && feedback.submissionRevision > picked.revision;
   const mayGrade = school.permissions.includes(SUBMISSIONS_GRADE);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Review homework submissions" caption={school.displayName}>
     <p className="lead">Private staff review. Select a student’s submission to view their answer and feedback.</p>
@@ -47,7 +48,12 @@ export default async function ReviewPage({ params, searchParams }: {
         </li>)}</ul> : <p className="hint">No answers are available on this page.</p>}
         <HomeworkPager first={after && reviewUrl(scope.data)} next={rows.length > REVIEW_PAGE && last ? reviewUrl(scope.data, last.studentId) : undefined} />
       </section>
-      {picked && <section className={'panel ' + styles.panel + ' ' + review.fields} aria-labelledby="student-answer">
+      {picked && feedbackAhead && <section className={'panel ' + styles.panel} aria-labelledby="submission-changed">
+        <h2 id="submission-changed">Submission review needs a reload</h2>
+        <p role="alert">The answer and feedback could not be verified together. Reload this submission before grading or releasing feedback.</p>
+        <a className="button secondary" href={reviewUrl(scope.data, after, picked.studentId)}>Reload this submission</a>
+      </section>}
+      {picked && !feedbackAhead && <section className={'panel ' + styles.panel + ' ' + review.fields} aria-labelledby="student-answer">
         <h2 id="student-answer">{picked.studentName}’s submission</h2>
         <div><p className="hint">Answer version {picked.revision} · Submitted <time dateTime={picked.submittedAt}>{picked.submittedAt}</time></p>
           <p className={review.answer}>{picked.answer}</p></div>

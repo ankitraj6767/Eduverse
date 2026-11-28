@@ -415,6 +415,7 @@ class _ConferenceScheduleCard extends StatelessWidget {
             Text(
               '${schedule.localStart} to ${schedule.localEnd} · ${schedule.timezone}',
             ),
+            Text(schedule.utcOffsetLabel),
             ?action,
           ],
         ),

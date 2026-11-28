@@ -121,9 +121,12 @@ def plan_for(platform, commit, source_receipt, blobs):
             item.update(result)
         plan["recipes"][component] = item
     if not plan["blockers"]:
+        # Keep local aliases for different reviewed revisions and platforms
+        # distinct. These tags are not registry digests or provenance.
+        local_suffix = f"local-{platform.replace('/', '-')}-{commit}"
         plan["proposed_build_argvs"] = {
             c: ["docker", "build", "--platform", platform, "-f", f"apps/{c}/Dockerfile",
-                "-t", f"eduverse-{c}:local", f"apps/{c}"]
+                "-t", f"eduverse-{c}:{local_suffix}", f"apps/{c}"]
             for c in ("api", "web")
         }
     return plan

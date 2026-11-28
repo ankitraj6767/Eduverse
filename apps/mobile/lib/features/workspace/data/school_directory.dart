@@ -9,6 +9,7 @@ import '../../schools/domain/school_brand.dart';
 import '../auth/workspace_session.dart';
 import 'applicant_status_wire.dart';
 import 'bounded_utf8_body.dart';
+import 'conference_wall_clock.dart';
 import 'fee_currency.dart';
 import 'released_report_selection.dart';
 

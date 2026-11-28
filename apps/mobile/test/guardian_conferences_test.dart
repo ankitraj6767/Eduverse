@@ -539,6 +539,45 @@ void main() {
     },
   );
 
+  test(
+    'same-hour overlap shows both offsets; impossible labels fail closed',
+    () async {
+      var slot = {
+        ..._slot(1),
+        'startsAt': '2028-11-05T05:45:00Z',
+        'endsAt': '2028-11-05T06:15:00Z',
+        'serviceOn': '2028-11-05',
+        'localStart': '01:45',
+        'localEnd': '01:15',
+        'timezone': 'America/New_York',
+      };
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _slots(1) ? (200, [slot]) : _standard(r),
+      );
+      final (access, child) = await authorized(adapter);
+      final page = await directory.guardianConferencePage(
+        school,
+        access,
+        child,
+        ConferenceLane.slots,
+      );
+      expect(
+        page.choices.single.schedule.utcOffsetLabel,
+        'School time offsets: UTC-04:00 at start, UTC-05:00 at end',
+      );
+      slot = {...slot, 'serviceOn': '2028-11-09'};
+      await expectLater(
+        directory.guardianConferencePage(
+          school,
+          access,
+          child,
+          ConferenceLane.slots,
+        ),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+    },
+  );
+
   testWidgets('default-off exposes no child chooser or listing', (
     tester,
   ) async {

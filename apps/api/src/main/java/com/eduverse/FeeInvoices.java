@@ -135,6 +135,8 @@ class FeeInvoiceService {
         var before=view(school,id);
         if(before.invoice().revision()!=expected || !before.invoice().state().equals("DRAFT"))
             throw new ResponseStatusException(HttpStatus.CONFLICT);
+        if(before.lines().isEmpty())
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"A fee invoice needs at least one line before issue");
         int changed=db.sql("""
             update fee_invoice set state='ISSUED',issued_at=now(),revision=revision+1
             where school_id=:school and id=:id and state='DRAFT' and revision=:expected

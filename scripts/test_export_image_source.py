@@ -174,6 +174,13 @@ class ExportTest(unittest.TestCase):
         for name, cmd in plan["proposed_build_argvs"].items():
             self.assertEqual(cmd[:4], ["docker", "build", "--platform", "linux/arm64"])
             self.assertEqual(cmd[-1], f"apps/{name}")
+            self.assertEqual(cmd[cmd.index("-t") + 1],
+                             f"eduverse-{name}:local-linux-arm64-{self.commit}")
+        other = self.run_export(verify=True, platform="linux/amd64")
+        self.assertEqual(other.returncode, 0, other.stderr)
+        for name, cmd in json.loads(other.stdout)["proposed_build_argvs"].items():
+            self.assertEqual(cmd[cmd.index("-t") + 1],
+                             f"eduverse-{name}:local-linux-amd64-{self.commit}")
 
     def test_floating_frontend_plan_fails_closed(self):
         self.frozen_recipes(frontend="floating")

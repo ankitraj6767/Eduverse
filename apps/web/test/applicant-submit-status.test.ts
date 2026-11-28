@@ -28,7 +28,7 @@ const input=()=>{
 };
 type Reducer=(previous:ApplicationState,fields:FormData)=>ApplicationState|Promise<ApplicationState>;
 type Options={ready?:boolean; pending?:boolean; state?:ApplicationState};
-function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false,writeCode=200,readback=404}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean;writeCode?:number;readback?:number|object}={}){
+function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false,writeCode=200,readback=404,publicDefinition=formView}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean;writeCode?:number;readback?:number|object;publicDefinition?:object}={}){
   const writes:unknown[][]=[], invalidations:string[]=[], reads:Array<[string,string|null]>=[];
   let options:Options={}, reducer:Reducer|undefined, clientCalls=0;
   const modules=new Map<string,Record<string,unknown>>();
@@ -42,7 +42,7 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
       reads.push([url.pathname,authorization]);
       if (url.pathname===formApi) {
         assert.equal(authorization,null);
-        return Response.json(formView);
+        return Response.json(publicDefinition);
       }
       assert.equal(authorization,'Bearer '+token);
       if (url.pathname===mine+'/cancellation') return new Response(null,{status:404});
@@ -227,4 +227,30 @@ test('non-200 success envelopes cannot confirm submission; only the later exact 
   assert.doesNotMatch(readback,/Application received|Application reference|APP-[A-Z0-9]+/);
   assert.deepEqual(absent.reads,[[formApi,null],[mine,'Bearer '+token]]);
   assert.equal(absent.writes.length,1);
+});
+
+
+const requiredExactChoice={key:'attendance',label:'Requested grade',required:true,options:['Grade  5','Grade 6 & 7']};
+
+test('a required application choice renders its exact configured value, including interior spaces',async()=>{
+  const f=fixture(exactReceipt,{publicDefinition:{...formView,questions:[requiredExactChoice]}});
+  const html=await f.renderFreshStatus();
+  assert.match(html,/<label for="q-attendance">Requested grade \(required\)<[/]label>/);
+  assert.match(html,/<select(?=[^>]*name="q:attendance")(?=[^>]*required="")[^>]*>/);
+  assert.match(html,/<option value="" selected="">Select an option<[/]option>/);
+  assert.match(html,/<option value="Grade  5">Grade  5<[/]option>/);
+  assert.match(html,/<option value="Grade 6 &amp; 7">Grade 6 &amp; 7<[/]option>/);
+  const fields=input();
+  fields.set('q:attendance',requiredExactChoice.options[0]);
+  assert.equal((await f.apply(fields)).kind,'success');
+  assert.deepEqual(f.writes,[[upstream,JSON.stringify({applicantName:'Synthetic applicant',answers:{attendance:'Grade  5'}})]]);
+});
+
+test('a corrupted public definition cannot render multiple controls for the same required answer',async()=>{
+  const f=fixture(exactReceipt,{publicDefinition:{...formView,questions:[
+    requiredExactChoice,{...requiredExactChoice,label:'Duplicate requested grade'},
+  ]}});
+  await assert.rejects(f.renderFreshStatus(),{name:'ZodError'});
+  assert.deepEqual(f.writes,[]);
+  assert.deepEqual(f.invalidations,[]);
 });

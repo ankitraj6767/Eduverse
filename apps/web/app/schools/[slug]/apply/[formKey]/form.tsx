@@ -30,7 +30,7 @@ export function ApplicantForm({slug, formKey, questions}: {slug:string;formKey:s
       {questions.map(({key,label,required,options})=><div key={key}>
         <label htmlFor={'q-'+key}>{label}{required?' (required)':''}</label>
         <select id={'q-'+key} name={'q:'+key} required={required} defaultValue="">
-          <option value="">Select an option</option>{options.map((value)=><option key={value}>{value}</option>)}
+          <option value="">Select an option</option>{options.map((value)=><option key={value} value={value}>{value}</option>)}
         </select></div>)}
       <div><label><input type="checkbox" name="reviewed" value="yes" required /> I’ve reviewed these details and want to submit this application.</label></div>
     </fieldset>

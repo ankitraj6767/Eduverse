@@ -66,6 +66,7 @@ class ConferenceSchedule {
     this.localStart,
     this.localEnd,
     this.timezone,
+    this.utcOffsetLabel,
     this._starts,
     this._ends,
   );
@@ -76,6 +77,7 @@ class ConferenceSchedule {
   final String localStart;
   final String localEnd;
   final String timezone;
+  final String utcOffsetLabel;
   final DateTime _starts;
   final DateTime _ends;
 
@@ -87,12 +89,15 @@ class ConferenceSchedule {
     final to = _field(row, 'localEnd', 5);
     final start = _directoryInstant(row, 'startsAt');
     final end = _directoryInstant(row, 'endsAt');
+    final day = _date(row, 'serviceOn');
+    final startOffset = conferenceUtcOffsetMinutes(day, from, start);
+    final endOffset = conferenceUtcOffsetMinutes(day, to, end);
     final duration = end.difference(start);
     if (_conferenceLabelControls.hasMatch(label) ||
         _conferenceLabelControls.hasMatch(facilitator) ||
         _transportZoneLabel.stringMatch(zone) != zone ||
-        _transportClock.stringMatch(from) != from ||
-        _transportClock.stringMatch(to) != to ||
+        startOffset == null ||
+        endOffset == null ||
         duration < const Duration(minutes: 10) ||
         duration > const Duration(minutes: 60)) {
       throw _invalid;
@@ -100,10 +105,11 @@ class ConferenceSchedule {
     return ConferenceSchedule._(
       label,
       facilitator,
-      _date(row, 'serviceOn'),
+      day,
       from,
       to,
       zone,
+      conferenceUtcOffsetLabel(startOffset, endOffset),
       start,
       end,
     );

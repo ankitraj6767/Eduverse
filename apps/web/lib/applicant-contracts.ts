@@ -11,7 +11,7 @@ export const publicFormSchema = publicFormSummary.extend({
   questions: z.array(z.object({
     key: questionKey, label: title, required: z.boolean(),
     options: z.array(z.string().min(1).max(60)).min(2).max(10),
-  })).max(8),
+  })).max(8).refine((questions) => new Set(questions.map(({key}) => key)).size === questions.length),
 });
 export const applicationSchema = z.object({
   applicantName: z.string().trim().min(1).max(160),
