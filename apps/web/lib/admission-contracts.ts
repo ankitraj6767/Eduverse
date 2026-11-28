@@ -13,6 +13,9 @@ export const pipelineView = pipelineSummary.extend({
   stages: z.array(z.object({key: stageKey, label, entryPoint: z.boolean(), outcome})).min(2).max(24),
   transitions: z.array(z.object({fromStage: stageKey, toStage: stageKey})).min(1).max(96),
 });
+export function admissionStageAnchor(key: string) {
+  return 'admission-stage-' + stageKey.parse(key);
+}
 export const intake = z.object({pipelineId: id, reference, applicantName: z.string().trim().min(1).max(160)});
 export const admissionCaseSchema = intake.extend({id, stageKey, stageLabel: label, outcome, revision: z.number().int().nonnegative()});
 const revision = z.string().regex(/^(0|[1-9]\d{0,15})$/).transform(Number)

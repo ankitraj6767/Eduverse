@@ -3,7 +3,7 @@ import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { hasSyntheticDocuments } from '../../../../../lib/admission-document-content-api';
 import { CASE_PAGE, enrollment, history, loadCase, pipeline } from '../../../../../lib/admissions';
-import { outcomeLabels } from '../../../../../lib/admission-contracts';
+import { admissionStageAnchor, outcomeLabels } from '../../../../../lib/admission-contracts';
 import { admissionNextSteps } from '../../../../../lib/admission-next-steps';
 import { schoolIdSchema } from '../../../../../lib/contracts';
 import { staffFormAnswers } from '../../../../../lib/managed-admission-forms';
@@ -36,6 +36,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
   const labels = new Map(workflow.stages.map((stage) => [stage.key, stage.label]));
   const rows = events.slice(0, CASE_PAGE);
   const href = url + '/' + record.id;
+  const workflowHref = url + '/pipelines/' + workflow.id + (labels.has(record.stageKey) ? '#' + admissionStageAnchor(record.stageKey) : '');
 
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
@@ -48,7 +49,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
       <div className="academic-layout">
         <section className="panel" aria-labelledby="case-stage">
           <h2 id="case-stage">Current stage</h2><p><strong>{record.stageLabel}</strong> · {outcomeLabels[record.outcome]}</p>
-          <p>Pipeline: <Link href={url + '/pipelines/' + workflow.id}>{workflow.label}</Link></p>
+          <p>Pipeline: <Link href={workflowHref} prefetch={false}>{workflow.label}</Link></p>
           {syntheticDocumentsEnabled && <p><Link href={href + '/test-documents'} prefetch={false}>Synthetic document testing</Link></p>}
           {enrolled && <p>Enrolled as <Link href={'/workspace/' + school.id + '/students/' + enrolled.studentId}>{enrolled.studentNumber}</Link>.</p>}
           {moveStatus === 'no-moves' && record.outcome === 'OPEN' && <p className="hint">No next stage is configured for this case.</p>}

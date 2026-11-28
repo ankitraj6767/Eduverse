@@ -200,21 +200,31 @@ class ReportCardPdf {
     }
     private static void block(StringBuilder out,String text,String properties) {
         out.append("<fo:block ").append(properties).append('>');
-        boolean indic=false;
+        String activeFont=null;
         for(int ch:text.codePoints().toArray()) {
             if(!(ch==9||ch==10||ch==13||ch>=32&&ch!=0xfffe&&ch!=0xffff&&!(ch>=0xd800&&ch<=0xdfff))) continue;
-            boolean inDevanagari=Character.UnicodeScript.of(ch)==Character.UnicodeScript.DEVANAGARI ||
-                indic&&(ch==0x200c||ch==0x200d||Character.getType(ch)==Character.NON_SPACING_MARK);
-            if(inDevanagari!=indic) {
-                out.append(inDevanagari?"<fo:inline font-family=\"EduDevanagari\" language=\"hi\" baseline-shift=\"-0.19em\">":"</fo:inline>");
-                indic=inDevanagari;
+            String font=TrustedPrintFonts.alias(ch);
+            int type=Character.getType(ch);
+            // Keep inherited marks and join controls with their preceding script run.
+            if(font==null&&activeFont!=null&&(ch==0x200c||ch==0x200d||
+                type==Character.NON_SPACING_MARK||type==Character.COMBINING_SPACING_MARK||type==Character.ENCLOSING_MARK))
+                font=activeFont;
+            if(!java.util.Objects.equals(font,activeFont)) {
+                if(activeFont!=null) out.append("</fo:inline>");
+                if(font!=null) {
+                    out.append("<fo:inline font-family=\"").append(font).append("\"");
+                    if(font.equals("EduDevanagari")) out.append(" language=\"hi\" baseline-shift=\"-0.19em\"");
+                    else out.append(" dominant-baseline=\"alphabetic\" alignment-baseline=\"baseline\"");
+                    out.append('>');
+                }
+                activeFont=font;
             }
             if(ch=='&') out.append("&amp;");
             else if(ch=='<') out.append("&lt;");
             else if(ch=='>') out.append("&gt;");
             else out.appendCodePoint(ch);
         }
-        if(indic) out.append("</fo:inline>");
+        if(activeFont!=null) out.append("</fo:inline>");
         out.append("</fo:block>");
     }
 }

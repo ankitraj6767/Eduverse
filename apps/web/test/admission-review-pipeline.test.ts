@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+import {existsSync,readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {compileFunction} from 'node:vm';
+import {createElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+import {admissionStageAnchor} from '../lib/admission-contracts.ts';
+
+const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
+const id=(n:number)=>'52966702-0fbd-4b86-a534-'+String(n).padStart(12,'0');
+const school={id:id(1),slug:'synthetic-school',displayName:'Synthetic school'};
+const origin='http://127.0.0.1:8080',token='synthetic-session';
+const createdAt='2026-11-20T12:00:00Z',pipelineA={id:id(11),label:'Synthetic transfer',createdAt},
+  pipelineB={id:id(12),label:'Synthetic first intake',createdAt};
+const row=(n:number,pipelineId:string,stageKey:string)=>({id:id(n),reference:'REF-'+n,pipelineId,stageKey,
+  stageLabel:'Review',applicantName:'Synthetic applicant '+n,outcome:'OPEN',revision:0});
+const first=row(21,pipelineA.id,'transfer-review'),second=row(22,pipelineB.id,'intake-review'),unlisted=row(23,id(13),'unknown-review');
+const stages=(current:string)=>[
+  {key:current,label:'Review',entryPoint:true,outcome:'OPEN'},
+  {key:'approved',label:'Approved',entryPoint:false,outcome:'ADMITTED'},
+];
+const summaryApi='/api/v1/schools/'+school.id+'/admission-pipelines';
+const caseApi='/api/v1/schools/'+school.id+'/admission-cases',member='/api/v1/me/schools';
+const root='/workspace/'+school.id+'/admissions',stagePath=(pipeline:string,stage:string)=>root+'/pipelines/'+pipeline+'#admission-stage-'+stage;
+const queuePage='app/workspace/[schoolId]/admissions/page.tsx',
+  casePage='app/workspace/[schoolId]/admissions/[caseId]/page.tsx',
+  pipelinePage='app/workspace/[schoolId]/admissions/pipelines/[pipelineId]/page.tsx';
+const missing=new Error('Synthetic not found');
+
+function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=false,stageUnlisted=false}:{
+  permissions?:string[];caseError?:number;wrongPipeline?:boolean;stageUnlisted?:boolean;
+}={}){
+  const calls:{path:string;query:Record<string,string>}[]=[];
+  const cache=new Map<string,Record<string,unknown>>();
+  const fetchFixture:typeof fetch=async(url,options)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,origin);
+    assert.equal(options?.method,'GET');
+    assert.equal(options?.cache,'no-store');
+    assert.equal(options?.body,undefined);
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
+    const path=url.pathname;
+    calls.push({path,query:Object.fromEntries(url.searchParams)});
+    if(path===member)return Response.json([{...school,permissions}]);
+    if(path===summaryApi)return Response.json([pipelineB,pipelineA]);
+    if(path===caseApi)return Response.json([first,second,unlisted]);
+    if(path===caseApi+'/'+second.id)return caseError?new Response(null,{status:caseError}):Response.json(second);
+    if(path===caseApi+'/'+second.id+'/form-answers')return new Response(null,{status:404});
+    if(path===caseApi+'/'+second.id+'/history')return Response.json([]);
+    const workflow=path===summaryApi+'/'+pipelineA.id?pipelineA:path===summaryApi+'/'+pipelineB.id?pipelineB:null;
+    assert.ok(workflow,path);
+    const key=stageUnlisted?'different-stage':workflow===pipelineA?first.stageKey:second.stageKey;
+    return Response.json({...workflow,id:wrongPipeline?pipelineA.id:workflow.id,stages:stages(key),
+      transitions:[{fromStage:key,toStage:'approved'}]});
+  };
+  function load(file:string):Record<string,unknown>{
+    const cached=cache.get(file);
+    if(cached)return cached;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,ignoreDeprecations:'6.0'}});
+    assert.deepEqual(diagnostics,[]);
+    const module={exports:{}};
+    cache.set(file,module.exports);
+    const importPath=(name:string):unknown=>{
+      if(name==='server-only')return {};
+      if(name==='next/navigation')return {notFound:()=>{throw missing;},redirect:()=>{throw missing;}};
+      if(name==='next/link')return ({children,prefetch,...props}:{children?:ReactNode;prefetch?:boolean;href:string})=>
+        createElement('a',{...props,'data-prefetch':prefetch===false?'off':undefined},children);
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
+      if(path===resolve(web,'app/workspace/[schoolId]/admissions/forms'))return {
+        AdmissionIntakeForm:()=>assert.fail('Reviewer must not see intake'),
+        AdmissionUpdateForm:()=>assert.fail('Reviewer must not see mutations'),
+      };
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      importPath,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
+    return module.exports;
+  }
+  const page=async(file:string,params:Record<string,string>,query:Record<string,string>={})=>{
+    const entry=load(resolve(web,file)) as {default:(request:{
+      params:Promise<Record<string,string>>;searchParams:Promise<Record<string,string>>;
+    })=>Promise<ReactNode>};
+    return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id,...params}),searchParams:Promise.resolve(query)}));
+  };
+  return {calls,paths:()=>calls.map(({path})=>path),queue:(query?:Record<string,string>)=>page(queuePage,{},query),
+    detail:()=>page(casePage,{caseId:second.id}),pipeline:(pipelineId:string)=>page(pipelinePage,{pipelineId})};
+}
+
+test('admissions queue disambiguates identical stages with exact authorized pipeline links on the same page',async()=>{
+  const f=fixture(),after=id(20),html=await f.queue({after});
+  assert.match(html,/<th scope="col">Pipeline<\/th>/);
+  for(const [item,workflow] of [[first,pipelineA],[second,pipelineB]] as const){
+    const rowHtml=html.match(new RegExp('<tr>(?:(?!<\\/tr>).)*>'+item.reference+'<(?:(?!<\\/tr>).)*<\\/tr>'))?.[0];
+    assert.ok(rowHtml,html);
+    assert.ok(rowHtml.includes('href="'+stagePath(workflow.id,item.stageKey)+'"'),rowHtml);
+    assert.ok(rowHtml.includes('aria-label="'+workflow.label+' pipeline, stage: Review"'),rowHtml);
+    assert.ok(rowHtml.includes('data-prefetch="off"'),rowHtml);
+  }
+  assert.doesNotMatch(html,new RegExp('/pipelines/'+unlisted.pipelineId));
+  assert.match(html,/<td>Pipeline not listed<\/td>/);
+  assert.deepEqual(f.calls,[{path:member,query:{}},{path:summaryApi,query:{}},{path:caseApi,query:{limit:'25',after}}]);
+});
+
+test('following a known pipeline points to the matching exact stage in the authorized definition, not another pipeline',async()=>{
+  const f=fixture(),html=await f.pipeline(pipelineB.id);
+  assert.match(html,/<h1>Synthetic first intake<\/h1>/);
+  assert.match(html,/<li id="admission-stage-intake-review" tabindex="-1"><strong>Review<\/strong>/);
+  assert.doesNotMatch(html,/admission-stage-transfer-review/);
+  assert.deepEqual(f.paths(),[member,summaryApi+'/'+pipelineB.id]);
+  assert.throws(()=>admissionStageAnchor('a#fragment'));
+  const mismatched=fixture({wrongPipeline:true});
+  await assert.rejects(mismatched.pipeline(pipelineB.id),/Unexpected admission pipeline/);
+});
+
+test('case detail reuses its already-loaded exact pipeline and falls back to the definition without a guessed stage',async()=>{
+  const f=fixture(),html=await f.detail();
+  assert.ok(html.includes('href="'+stagePath(pipelineB.id,second.stageKey)+'" data-prefetch="off">Synthetic first intake</a>'));
+  assert.deepEqual(f.paths(),[member,caseApi+'/'+second.id,summaryApi+'/'+pipelineB.id,caseApi+'/'+second.id+'/history',caseApi+'/'+second.id+'/form-answers']);
+  const unknown=await fixture({stageUnlisted:true}).detail();
+  assert.ok(unknown.includes('href="'+root+'/pipelines/'+pipelineB.id+'" data-prefetch="off">Synthetic first intake</a>'));
+  assert.doesNotMatch(unknown,/#admission-stage-intake-review/);
+});
+
+test('definition-only and denied viewers do not gain access to cases from navigation changes',async()=>{
+  const definitions=fixture({permissions:['admissions.configure']});
+  const html=await definitions.queue();
+  assert.match(html,/Admission pipelines/);
+  assert.doesNotMatch(html,/Admission cases|Synthetic applicant/);
+  assert.deepEqual(definitions.paths(),[member,summaryApi]);
+  await assert.rejects(definitions.detail(),missing);
+  const denied=fixture({permissions:['students.read']});
+  await assert.rejects(denied.queue(),missing);
+  await assert.rejects(denied.pipeline(pipelineB.id),missing);
+  await assert.rejects(denied.detail(),missing);
+  assert.ok(denied.paths().every(path=>path===member));
+  const forbidden=fixture({caseError:403});
+  await assert.rejects(forbidden.detail(),missing);
+  assert.deepEqual(forbidden.paths(),[member,caseApi+'/'+second.id]);
+});

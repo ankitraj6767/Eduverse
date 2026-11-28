@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { pipeline } from '../../../../../../lib/admissions';
-import { outcomeLabels } from '../../../../../../lib/admission-contracts';
+import { admissionStageAnchor, outcomeLabels } from '../../../../../../lib/admission-contracts';
 import { schoolIdSchema } from '../../../../../../lib/contracts';
 import { EduverseMark } from '../../../../../mark';
 import { onAdmissionError, schoolForAdmissions } from '../../access';
@@ -24,7 +24,7 @@ export default async function AdmissionPipelinePage({params}: {params: Promise<{
       <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={url}>Admissions</Link></nav>
       <p className="eyebrow">Admission pipeline</p><h1>{workflow.label}</h1>
       <div className="academic-layout">
-        <section className="panel"><h2>Stages</h2><ol className="academic-list">{workflow.stages.map((item) => <li key={item.key}>
+        <section className="panel"><h2>Stages</h2><ol className="academic-list">{workflow.stages.map((item) => <li key={item.key} id={admissionStageAnchor(item.key)} tabIndex={-1}>
           <strong>{item.label}</strong><span>{item.entryPoint ? 'Entry stage' : outcomeLabels[item.outcome]}</span>
         </li>)}</ol></section>
         <section className="panel"><h2>Allowed transitions</h2><ul className="academic-list">{workflow.transitions.map((edge) => (

@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { CASE_PAGE, cases, pipelines } from '../../../../lib/admissions';
-import { outcomeLabels } from '../../../../lib/admission-contracts';
+import { admissionStageAnchor, outcomeLabels } from '../../../../lib/admission-contracts';
 import { schoolIdSchema } from '../../../../lib/contracts';
 import { EduverseMark } from '../../../mark';
 import { onAdmissionError, schoolForAdmissions } from './access';
@@ -23,6 +23,7 @@ export default async function AdmissionsPage({params, searchParams}: {
     pipelines(token, school.id), canRead ? cases(token, school.id, cursor?.data ?? null) : [],
   ]).catch(onAdmissionError);
   const page = rows.slice(0, CASE_PAGE);
+  const pipelineNames = new Map(workflows.map(({id, label}) => [id, label]));
 
   return <div className="page-shell">
     <header className="masthead">
@@ -40,11 +41,16 @@ export default async function AdmissionsPage({params, searchParams}: {
         {canRead && <section className="panel" aria-labelledby="admission-cases">
           <h2 id="admission-cases">Admission cases</h2>
           {page.length ? <div className="table-scroll academic-table" role="region" aria-label="Admission cases table" tabIndex={0}>
-            <table><thead><tr><th scope="col">Reference</th><th scope="col">Applicant</th><th scope="col">Stage</th><th scope="col">Status</th></tr></thead>
-              <tbody>{page.map((item) => <tr key={item.id}>
-                <td><Link href={url + '/' + item.id}>{item.reference}</Link></td><td>{item.applicantName}</td>
-                <td>{item.stageLabel}</td><td>{outcomeLabels[item.outcome]}</td>
-              </tr>)}</tbody>
+            <table><thead><tr><th scope="col">Reference</th><th scope="col">Applicant</th><th scope="col">Pipeline</th><th scope="col">Stage</th><th scope="col">Status</th></tr></thead>
+              <tbody>{page.map((item) => {
+                const pipelineLabel = pipelineNames.get(item.pipelineId);
+                return <tr key={item.id}>
+                  <td><Link href={url + '/' + item.id}>{item.reference}</Link></td><td>{item.applicantName}</td>
+                  <td>{pipelineLabel ? <Link prefetch={false} href={url + '/pipelines/' + item.pipelineId + '#' + admissionStageAnchor(item.stageKey)}
+                    aria-label={pipelineLabel + ' pipeline, stage: ' + item.stageLabel}>{pipelineLabel}</Link> : 'Pipeline not listed'}</td>
+                  <td>{item.stageLabel}</td><td>{outcomeLabels[item.outcome]}</td>
+                </tr>;
+              })}</tbody>
             </table>
           </div> : <p>No admission cases are listed on this page.</p>}
           {(cursor || rows.length > CASE_PAGE) && <nav className="workspace-tools academic-pages" aria-label="Admission case pages">
