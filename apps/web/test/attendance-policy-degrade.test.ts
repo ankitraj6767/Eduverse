@@ -55,7 +55,7 @@ const capability = (requiresApprovalForExisting: boolean) =>
   ({canRequest: true, canDecide: false, requiresApprovalForExisting, classLabel: group.label, section: group.section, yearLabel: year.label});
 
 type Options = { policy?: unknown; policyError?: Error; rosterError?: Error; eligible?: boolean; mark?: boolean; session?: boolean; assigned?: boolean;
-  markBody?: marks.AttendanceMark; markError?: Error; membershipError?: Error;
+  markBody?: marks.AttendanceMark; markError?: Error; membershipError?: Error; rosterResponse?: unknown;
   editorState?: marks.AttendanceMarkState; clientTransportError?: Error; };
 
 function fixture(route: Route, options: Options = {}) {
@@ -77,7 +77,7 @@ function fixture(route: Route, options: Options = {}) {
     attendanceRoster: async (...args: unknown[]) => {
       calls.push(['roster', ...args]);
       if (options.rosterError) throw options.rosterError;
-      return roster;
+      return options.rosterResponse !== undefined ? marks.verifiedAttendanceRoster(options.rosterResponse, String(args[5]), 25) : roster;
     },
     markAttendance: async (...args: unknown[]) => {
       writes.push(args);
@@ -326,5 +326,42 @@ test('client transport loss locks the same editor without updating its known mar
     assert.equal(f.clientCalls(), 1);
     assert.deepEqual(f.updates, []);
     assert.deepEqual(f.writes, []);
+  }
+});
+
+test('dated roster verification rejects duplicate learners, repeated page boundaries, and malformed IDs before rendering marks',async()=>{
+  const recorded=roster[0], initial=roster[1];
+  const id=(n:number)=>'8eca3aac-9850-4a0f-a905-'+String(n).padStart(12,'0');
+  const maxRows=Array.from({length:25},(_, index)=>({...initial,studentId:id(index+50),studentNumber:'S-'+String(index+100)}));
+  const overLimit=[...maxRows,{...initial,studentId:id(99),studentNumber:'S-999'}];
+  const duplicateLookahead=[...maxRows.slice(0,24),{...maxRows[0],studentNumber:'S-999'}];
+  for (const route of routes) for (const rosterResponse of [
+    {invalid:'shape'}, [recorded,{...initial,studentId:recorded.studentId.toUpperCase()}],
+    [recorded,{...initial,studentNumber:recorded.studentNumber}], [{...recorded,studentNumber:cursor}],
+    [{...initial,studentNumber:'Unsafe number!'}], [{...recorded,revision:null}], overLimit, duplicateLookahead,
+  ]) {
+    const f=fixture(route,{rosterResponse});
+    const html=await f.page();
+    assert.match(html,/Attendance roster could not be verified/);
+    assert.ok(html.includes('href="'+retryPath(route)+'">Reload attendance</a>'));
+    assert.doesNotMatch(html,/Synthetic recorded|Synthetic initial|Mark attendance for|Batch attendance|Attendance corrections|No students are listed|Next (roster )?page/);
+    assert.deepEqual(f.calls.filter(([kind])=>kind!=='membership'),[['roster',token,schoolId,yearId,classId,date,cursor]]);
+    assert.deepEqual(f.writes,[]);
+  }
+});
+
+test('distinct roster records and verified empty results keep their original read and edit behavior',async()=>{
+  for (const route of routes) {
+    const valid=fixture(route,{rosterResponse:roster});
+    const html=await valid.page();
+    assert.match(html,/Synthetic recorded/);
+    assert.match(html,/Mark attendance for Synthetic initial/);
+    assert.doesNotMatch(html,/Attendance roster could not be verified/);
+    const empty=fixture(route,{rosterResponse:[]});
+    const emptyPage=await empty.page();
+    assert.match(emptyPage,/No students are listed/);
+    assert.doesNotMatch(emptyPage,/Attendance roster could not be verified|Synthetic recorded/);
+    assert.deepEqual(valid.writes,[]);
+    assert.deepEqual(empty.writes,[]);
   }
 });

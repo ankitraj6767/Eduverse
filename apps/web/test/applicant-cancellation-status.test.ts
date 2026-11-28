@@ -1,0 +1,164 @@
+import assert from 'node:assert/strict';
+import {existsSync,readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {compileFunction} from 'node:vm';
+import {createElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+
+const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
+const base='app/schools/[slug]/apply/[formKey]/';
+const slug='cedar-school',formKey='synthetic-cycle',owner='synthetic-owner';
+const app='/schools/'+slug+'/apply/'+formKey;
+const upstream='/api/v1/public/schools/'+slug+'/admission-forms/'+formKey;
+const status=upstream+'/my-application',cancellation=status+'/cancellation';
+const origin='http://127.0.0.1:8080',secret=new Uint8Array(32).fill(19);
+const notFound=new Error('Synthetic notFound');
+const reference='APP-'+'B'.repeat(32);
+const initial={outcome:'OPEN',revision:2,canCancel:true};
+const withdrawn={outcome:'WITHDRAWN',revision:3,canCancel:false};
+type Mode='acknowledged'|'uncertain'|'conflict';
+type Context={outcome:string;revision:number;canCancel:boolean};
+function fixture({token=owner,context=initial,reply=200,mode='uncertain',replaced=false}:{
+  token?:string|null;context?:Context;reply?:number;mode?:Mode;replaced?:boolean;
+}={}){
+  const modules=new Map<string,Record<string,unknown>>();
+  const issued:string[]=[];
+  const calls:Array<{path:string;method:string;body?:string;bearer:string|null}>=[];
+  let active=context;
+  let keyReads=0;
+  const fetchFixture:typeof fetch=async(url,init)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,origin);
+    assert.equal(init?.cache,'no-store');
+    assert.equal(init?.redirect,'error');
+    const bearer=new Headers(init?.headers).get('Authorization');
+    const path=url.pathname,method=init!.method!;
+    calls.push({path,method,body:init?.body as string|undefined,bearer});
+    if(path===upstream){
+      assert.equal(bearer,null);
+      return new Response(null,{status:404}); // exact published form is already closed
+    }
+    assert.ok(path===cancellation||path===status,path);
+    assert.equal(bearer,'Bearer '+token);
+    if(token!==owner||replaced)return new Response(null,{status:404});
+    if(path===status)return Response.json({reference,outcome:active.outcome,submittedAt:'2026-11-20T12:30:00Z'});
+    if(method==='GET')return reply===200?Response.json(active):new Response('Private upstream denial',{status:reply});
+    assert.equal(method,'PUT');
+    assert.equal(init?.body,JSON.stringify({expectedRevision:2}));
+    if(mode==='conflict'){
+      active={outcome:'REJECTED',revision:3,canCancel:false};
+      return new Response(null,{status:409});
+    }
+    active=withdrawn;
+    if(mode==='uncertain')throw new DOMException('Private response deadline','TimeoutError');
+    return Response.json({outcome:withdrawn.outcome,revision:withdrawn.revision});
+  };
+  function load(file:string):Record<string,unknown>{
+    const prior=modules.get(file);
+    if(prior)return prior;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{
+      fileName:file, reportDiagnostics:true,compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,
+        target:ts.ScriptTarget.ES2022,esModuleInterop:true,ignoreDeprecations:'6.0'},
+    });
+    assert.deepEqual(diagnostics,[]);
+    const module={exports:{}};
+    modules.set(file,module.exports);
+    const from=(name:string):unknown=>{
+      if(name==='server-only')return {};
+      if(name==='next/navigation')return {notFound:()=>{throw notFound;}};
+      if(name==='next/headers')return {headers:async()=>new Headers({origin})};
+      if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {appOrigin:()=>origin,sessionToken:async()=>token,key:()=>{keyReads++;return secret;}};
+      if(path===resolve(web,base+'cancel/form'))return {ApplicantCancellationForm:({review}:{review:string})=>{
+        issued.push(review);
+        return createElement('form',null,createElement('button',{type:'submit'},'Confirm application cancellation'));
+      }};
+      if(path===resolve(web,base+'form'))return {ApplicantForm:()=>createElement('span',null,'Unexpected intake form')};
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      from,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
+    return module.exports;
+  }
+  const render=async(path:string,params:{slug:string;formKey:string}={slug,formKey})=>{
+    const page=load(resolve(web,base+path+'page.tsx')) as {default(p:{params:Promise<typeof params>}):Promise<ReactNode>};
+    return renderToStaticMarkup(await page.default({params:Promise.resolve(params)}));
+  };
+  return {issued,calls,keyReads:()=>keyReads,review:(params?:{slug:string;formKey:string})=>render('cancel/',params),status:()=>render(''),
+    async submit(ticket:string){
+      const {cancelApplication}=load(resolve(web,base+'cancel/actions.ts')) as typeof import('../app/schools/[slug]/apply/[formKey]/cancel/actions.ts');
+      const data=new FormData();data.set('reviewed','yes');
+      return cancelApplication(ticket,{kind:'idle'},data);
+    },
+  };
+}
+const returnLink='href="'+app+'">Return to application status</a>';
+test('an acknowledged or uncertain commit is withdrawn only after the fresh exact cancellation and receipt read',async()=>{
+  for(const mode of ['uncertain','acknowledged'] as const){
+    const f=fixture({mode});
+    assert.match(await f.review(),/Confirm application cancellation/);
+    const reviewed=f.issued.at(-1);
+    assert.ok(reviewed);
+    const result=await f.submit(reviewed);
+    assert.equal(result.kind,mode==='uncertain'?'error':'success');
+    assert.match(result.message??'',mode==='uncertain'?/Could not confirm cancellation/:/Application cancelled/);
+    assert.doesNotMatch(result.message??'',/Private response deadline/);
+    const before=f.keyReads();
+    const recovered=await f.review();
+    assert.match(recovered,/<h1>Application cancellation status<\/h1>/);
+    assert.match(recovered,/role="status">This application is marked withdrawn/);
+    assert.ok(recovered.includes(returnLink));
+    assert.doesNotMatch(recovered,/Confirm application cancellation|<form|APP-[B]+|synthetic-owner/);
+    assert.equal(f.issued.length,1);
+    assert.equal(f.keyReads(),before);
+    const receipt=await f.status();
+    assert.match(receipt,/>Withdrawn</);
+    assert.ok(receipt.includes(reference));
+    assert.doesNotMatch(receipt,/Review application cancellation/);
+    assert.equal(f.calls.filter(({method})=>method==='PUT').length,1);
+  }
+});
+test('a concurrent 409 or an existing non-actionable context is never treated as a withdrawal',async()=>{
+  const f=fixture({mode:'conflict'});
+  assert.match(await f.review(),/Confirm application cancellation/);
+  const ticket=f.issued.at(-1);
+  assert.ok(ticket);
+  const result=await f.submit(ticket);
+  assert.equal(result.kind,'error');
+  assert.match(result.message??'',/Cancellation was not confirmed/);
+  const html=await f.review();
+  assert.match(html,/Cancellation is not available here/);
+  assert.ok(html.includes(returnLink));
+  assert.doesNotMatch(html,/marked withdrawn|Confirm application cancellation/);
+  assert.match(await f.status(),/>Not approved</);
+  for(const outcome of ['ADMITTED','REJECTED','OPEN']){
+    const prior=fixture({context:{outcome,revision:3,canCancel:false}});
+    const past=await prior.review();
+    assert.match(past,/Cancellation is not available here/);
+    assert.ok(past.includes(returnLink));
+    assert.doesNotMatch(past,/marked withdrawn|Confirm application cancellation/);
+    assert.deepEqual(prior.issued,[]);
+    assert.equal(prior.keyReads(),0);
+  }
+});
+test('no authenticated positive context means the cancellation route remains not found',async()=>{
+  for(const f of [
+    fixture({token:null}),fixture({token:'synthetic-other',context:withdrawn}),fixture({reply:401}),
+    fixture({reply:403}),fixture({reply:404}),fixture({reply:503}),fixture({replaced:true,context:withdrawn}),
+    fixture({context:{...withdrawn,canCancel:true}}),fixture({context:{...withdrawn,revision:-1}}),
+  ]){
+    await assert.rejects(f.review(),notFound);
+    assert.deepEqual(f.issued,[]);
+    assert.equal(f.keyReads(),0);
+    assert.ok(f.calls.every(({method})=>method==='GET'));
+  }
+  const invalid=fixture({context:withdrawn});
+  await assert.rejects(invalid.review({slug,formKey:'bad/path'}),notFound);
+  assert.deepEqual(invalid.calls,[]);
+});

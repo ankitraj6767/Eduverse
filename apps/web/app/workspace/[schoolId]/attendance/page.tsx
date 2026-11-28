@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { academicClasses, academicYears, ApiError, attendanceRoster, DIRECTORY_LIMIT, memberships } from '../../../../lib/api';
-import { ATTENDANCE_MANAGE, attendanceDateSchema, attendanceStatusLabels, canAccessAttendance } from '../../../../lib/attendance-contracts';
+import { ATTENDANCE_MANAGE, AttendanceRosterResponseError, attendanceDateSchema, attendanceStatusLabels, canAccessAttendance } from '../../../../lib/attendance-contracts';
 import { attendancePlacementReturnToken, openAttendancePlacementReturn } from '../../../../lib/attendance-placement-return';
 import { canOpenAcademicPlacement } from '../../../../lib/academic-placement-entry';
 import { key, sessionToken } from '../../../../lib/auth';
@@ -49,14 +49,17 @@ export default async function ClassAttendance({ params, searchParams }: {
   const parsed = attendanceDateSchema.safeParse(query.date);
   const inYear = parsed.success && parsed.data >= year.startsOn && parsed.data <= year.endsOn;
   const date = inYear ? parsed.data : null;
-  const roster = date ? await checked(attendanceRoster(token, school.id, year.id, classRecord.id, date, cursor.data)) : [];
+  const roster = date ? await checked(attendanceRoster(token, school.id, year.id, classRecord.id, date, cursor.data)).catch((error: unknown) => {
+    if (error instanceof AttendanceRosterResponseError) return null;
+    throw error;
+  }) : null;
   const scope = date ? { schoolId: school.id, yearId: year.id, classId: classRecord.id, date } : null;
-  const correctionPolicy = scope && [CORRECTIONS_REQUEST, CORRECTIONS_DECIDE].some((key) => school.permissions.includes(key)) ?
+  const correctionPolicy = scope && roster && [CORRECTIONS_REQUEST, CORRECTIONS_DECIDE].some((key) => school.permissions.includes(key)) ?
     await checked(attendanceCorrectionOptions(token, scope)) : null;
   const correctionOptions = correctionPolicy?.kind === 'available' ? correctionPolicy.capabilities : null;
   const correctionPolicyUnavailable = correctionPolicy?.kind === 'temporarily-unavailable';
   const canEditRecorded = !correctionPolicyUnavailable && !correctionOptions?.requiresApprovalForExisting;
-  const pageRows = roster.slice(0, DIRECTORY_LIMIT);
+  const pageRows = (roster ?? []).slice(0, DIRECTORY_LIMIT);
   const canMark = school.permissions.includes(ATTENDANCE_MANAGE);
   const classQuery = { year: year.id, class: classRecord.id };
   const workspace = '/workspace/' + school.id;
@@ -92,7 +95,12 @@ export default async function ClassAttendance({ params, searchParams }: {
         {query.date !== undefined && !date && <p className="alert" role="alert">Choose a valid date within this academic year.</p>}
       </form>
 
-      {date && <section className="panel attendance-roster" aria-labelledby="attendance-heading">
+      {date && !roster && <section className="panel" aria-labelledby="unverified-attendance">
+        <h2 id="unverified-attendance">Attendance roster could not be verified</h2>
+        <p role="status">No marks are shown or editable until the roster is verified.</p>
+        <a className="button secondary" href={pageUrl(date, cursor.data)}>Reload attendance</a>
+      </section>}
+      {date && roster && <section className="panel attendance-roster" aria-labelledby="attendance-heading">
         <h2 id="attendance-heading">Attendance for <time dateTime={date}>{date}</time></h2>
         {scope && canMark && !correctionPolicyUnavailable && <p><a className="button secondary" href={attendanceBatchUrl(scope, 'school')}>Batch attendance</a></p>}
         {scope && correctionOptions && <p><a className="button secondary" href={correctionsUrl(scope)}>Attendance corrections</a></p>}

@@ -1,7 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { MEMBER_PAGE_SIZE, schoolMemberSchema } from './member-contracts';
-import { attendanceMarkSchema, attendanceRosterRowSchema, type attendanceInputSchema } from './attendance-contracts';
+import { attendanceMarkSchema, AttendanceRosterResponseError, verifiedAttendanceRoster, type attendanceInputSchema } from './attendance-contracts';
 import { academicClassSchema, academicYearSchema, brandConfigurationSchema, brandSchema, membershipSchema, roleSchema, studentPlacementSchema, studentSchema } from './contracts';
 
 export class ApiError extends Error {
@@ -103,10 +103,12 @@ export async function classRoster(token: string, schoolId: string, yearId: strin
 const attendancePath = (schoolId: string, yearId: string, classId: string, date: string) =>
   academicClassesPath(schoolId, yearId) + '/' + classId + '/attendance/' + date;
 export async function attendanceRoster(token: string, schoolId: string, yearId: string, classId: string, date: string, cursor: string) {
-  return z.array(attendanceRosterRowSchema).max(DIRECTORY_LIMIT + 1).parse(await request(
-    attendancePath(schoolId, yearId, classId, date) + '/roster?' +
-    new URLSearchParams({ after: cursor, limit: String(DIRECTORY_LIMIT + 1) }), token,
-  ));
+  const result = await response(attendancePath(schoolId, yearId, classId, date) + '/roster?' +
+    new URLSearchParams({ after: cursor, limit: String(DIRECTORY_LIMIT + 1) }), token);
+  let body: unknown;
+  try { body = await result.json(); }
+  catch { throw new AttendanceRosterResponseError(); }
+  return verifiedAttendanceRoster(body, cursor, DIRECTORY_LIMIT + 1);
 }
 
 export async function markAttendance(token: string, schoolId: string, yearId: string, classId: string, date: string, studentId: string,

@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { ApiError, attendanceRoster, classRoster, DIRECTORY_LIMIT, memberships } from '../../../../lib/api';
 import { assignedClasses } from '../../../../lib/assigned-class-api';
-import { attendanceDateSchema, attendanceStatusLabels } from '../../../../lib/attendance-contracts';
+import { AttendanceRosterResponseError, attendanceDateSchema, attendanceStatusLabels } from '../../../../lib/attendance-contracts';
 import { sessionToken } from '../../../../lib/auth';
 import { cursorSchema, schoolIdSchema } from '../../../../lib/contracts';
 import { HOMEWORK_MANAGE, HOMEWORK_READ, homeworkUrl } from '../../../../lib/homework-contracts';
@@ -48,9 +48,12 @@ export default async function MyClasses({ params, searchParams }: {
   const day = attendanceDateSchema.safeParse(query.date);
   const date = group && day.success && day.data >= group.startsOn && day.data <= group.endsOn ? day.data : null;
   const roster = group && query.date === undefined ? await checked(classRoster(token, school.id, group.yearId, group.classId, cursor.data)) : null;
-  const marks = group && date ? await checked(attendanceRoster(token, school.id, group.yearId, group.classId, date, cursor.data)) : null;
+  const marks = group && date ? await checked(attendanceRoster(token, school.id, group.yearId, group.classId, date, cursor.data)).catch((error: unknown) => {
+    if (error instanceof AttendanceRosterResponseError) return null;
+    throw error;
+  }) : null;
   const scope = group && date ? { schoolId: school.id, yearId: group.yearId, classId: group.classId, date } : null;
-  const correctionPolicy = scope && [CORRECTIONS_REQUEST, CORRECTIONS_DECIDE].some((key) => school.permissions.includes(key)) ?
+  const correctionPolicy = scope && marks && [CORRECTIONS_REQUEST, CORRECTIONS_DECIDE].some((key) => school.permissions.includes(key)) ?
     await checked(attendanceCorrectionOptions(token, scope)) : null;
   const correctionOptions = correctionPolicy?.kind === 'available' ? correctionPolicy.capabilities : null;
   const correctionPolicyUnavailable = correctionPolicy?.kind === 'temporarily-unavailable';
@@ -98,6 +101,11 @@ export default async function MyClasses({ params, searchParams }: {
           <table><thead><tr><th scope="col">Student number</th><th scope="col">Name</th></tr></thead><tbody>
             {roster.slice(0, DIRECTORY_LIMIT).map((row) => <tr key={row.id}><td>{row.studentNumber}</td><td>{row.displayName}</td></tr>)}
           </tbody></table></div> : <p className="hint">No students are listed on this page.</p>}
+      </section>}
+      {group && date && !marks && <section className="panel" aria-labelledby="unverified-assigned-attendance">
+        <h2 id="unverified-assigned-attendance">Attendance roster could not be verified</h2>
+        <p role="status">No marks are shown or editable until the roster is verified.</p>
+        <a className="button secondary" href={classUrl(group.yearId, group.classId, date, cursor.data)}>Reload attendance</a>
       </section>}
       {group && date && marks && <section className="panel attendance-roster" aria-labelledby="assigned-attendance">
         <h2 id="assigned-attendance">Attendance for <time dateTime={date}>{date}</time></h2>

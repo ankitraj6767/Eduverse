@@ -27,6 +27,27 @@ export const attendanceRosterRowSchema = z.union([
   rosterFields.extend({ status: attendanceMarkSchema.shape.status, revision: attendanceMarkSchema.shape.revision }),
 ]);
 
+export class AttendanceRosterResponseError extends Error {
+  constructor() { super('The dated attendance response could not be verified'); }
+}
+
+export function verifiedAttendanceRoster(value: unknown, cursor: string, maximum: number) {
+  const parsed = z.array(attendanceRosterRowSchema).max(maximum).safeParse(value);
+  if (!parsed.success) throw new AttendanceRosterResponseError();
+  const ids = new Set<string>();
+  const numbers = new Set<string>();
+  for (const row of parsed.data) {
+    const id = row.studentId.toLowerCase();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(row.studentNumber) ||
+        row.studentNumber === cursor || ids.has(id) || numbers.has(row.studentNumber)) {
+      throw new AttendanceRosterResponseError();
+    }
+    ids.add(id);
+    numbers.add(row.studentNumber);
+  }
+  return parsed.data;
+}
+
 export function canAccessAttendance(permissions: string[]) {
   return [ATTENDANCE_READ, 'academics.read', 'students.read'].every((key) => permissions.includes(key));
 }
