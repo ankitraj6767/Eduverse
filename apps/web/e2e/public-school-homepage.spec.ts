@@ -28,6 +28,14 @@ test('anonymous published homepage preserves reviewed block order and only inclu
     const link=page.getByRole('link',{name:'Primary school application'});
     await expect(link).toHaveCount(1);
     await expect(link).toHaveAttribute('href',root+'/apply/primary-intake');
+    const shortcut=main.getByRole('link',{name:'View open applications',exact:true});
+    await expect(shortcut).toHaveAttribute('href','#school-open-applications');
+    await shortcut.focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/#school-open-applications$/);
+    const applicationList=main.getByRole('list',{name:'Open applications',exact:true});
+    await expect(applicationList).toBeFocused();
+    await expect(applicationList.getByRole('link',{name:'Primary school application'})).toHaveCount(1);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(360);
     const calls: {resource:string,credential:boolean}[] = await (await request.get(fixture)).json();
     expect(calls).toContainEqual({resource:'homepage',credential:false});
@@ -37,11 +45,15 @@ test('anonymous published homepage preserves reviewed block order and only inclu
     await page.reload();
     await expect(page.getByRole('region',{name:'Joining this school'})).toContainText('No online application forms are currently open.');
     await expect(link).toHaveCount(0);
+    await expect(shortcut).toHaveCount(0);
+    await expect(applicationList).toHaveCount(0);
 
     expect((await set('withdrawn')).ok()).toBe(true);
     await page.reload();
     await expect(main.getByRole('heading',{name:'Questions from families'})).toHaveCount(0);
     await expect(main.getByRole('heading',{name:'Open applications'})).toBeVisible();
+    await expect(shortcut).toHaveCount(1);
+    await expect(applicationList).toHaveCount(1);
     await expect(link).toHaveCount(1);
   } finally {
     await set('published');

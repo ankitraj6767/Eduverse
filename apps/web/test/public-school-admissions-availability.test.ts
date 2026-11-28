@@ -19,6 +19,8 @@ const about = { kind:'ABOUT', heading:'About Orchard', body:'A fictional local s
 const admissions = { kind:'ADMISSIONS', heading:'Joining Orchard', body:'Contact reception for general guidance.' };
 const faq = { kind:'FAQ', heading:'Common questions', entries:[{question:'When can we visit?',answer:'Contact reception.'}] };
 const notice = '<p class="note" role="status">Online applications are temporarily unavailable.</p>';
+const shortcut = 'href="#school-open-applications"';
+const target = 'id="school-open-applications"';
 const notFound = new Error('Synthetic notFound boundary');
 
 function fixture(options: { admission?: number | Error | unknown[]; homepage?: number | unknown[]; brand?: number | object } = {}) {
@@ -88,6 +90,11 @@ test('public route links to the exact school’s open forms once', async () => {
   const html = await render();
   assert.equal(html.split('href="/schools/orchard-school/apply/first-grade"').length - 1,1);
   assert.match(html,/Grade one application/);
+  assert.equal(html.split(shortcut).length - 1,1);
+  assert.equal(html.split(target).length - 1,1);
+  assert.match(html,/<ul id="school-open-applications" class="applications" aria-label="Open applications" role="list" tabindex="-1">/);
+  assert.ok(html.indexOf(shortcut)<html.indexOf(target));
+  assert.ok(html.indexOf(shortcut)<html.indexOf('Open school workspace'));
   assert.ok(!html.includes(notice));
   assert.deepEqual(received,[schoolPath,schoolPath + '/admission-forms',schoolPath + '/homepage']);
 });
@@ -98,9 +105,11 @@ test('successful empty list and its established 404 handling remain known empty'
     const html = await render();
     assert.match(html,/No online application forms are currently open/);
     assert.doesNotMatch(html,/\/apply\/|temporarily unavailable/);
+    assert.ok(!html.includes(shortcut) && !html.includes(target));
   }
   const html = await fixture({admission:[],homepage:[about]}).render();
   assert.doesNotMatch(html,/Open applications|Online applications|temporarily unavailable/);
+  assert.ok(!html.includes(shortcut) && !html.includes(target));
 });
 
 test('a 5xx forms outage shows one accessible status alongside published guidance', async () => {
@@ -113,6 +122,7 @@ test('a 5xx forms outage shows one accessible status alongside published guidanc
   assert.match(html,/Asia\/Kolkata/);
   assert.match(html,/Contact reception for general guidance\./);
   assert.equal(html.split(notice).length - 1,1);
+  assert.ok(!html.includes(shortcut) && !html.includes(target));
   assert.doesNotMatch(html,/\/apply\/|No online application forms|Upstream response text/);
   assert.equal(received.filter(path => path.endsWith('/admission-forms')).length,1);
 });
@@ -122,6 +132,7 @@ test('without a published admissions block, 5xx uses the accessible fallback sec
   assert.match(html,/<section class="school-information" aria-labelledby="school-admissions">/);
   assert.match(html,/<h2 id="school-admissions">Online applications<\/h2>/);
   assert.equal(html.split(notice).length - 1,1);
+  assert.ok(!html.includes(shortcut) && !html.includes(target));
   assert.doesNotMatch(html,/\/apply\/|No online application forms/);
 });
 
@@ -129,10 +140,13 @@ test('the independent CMS outage fallback keeps valid forms and handles a double
   const valid = await fixture({homepage:503}).render();
   assert.match(valid,/School website content is temporarily unavailable/);
   assert.match(valid,/href="\/schools\/orchard-school\/apply\/first-grade"/);
+  assert.equal(valid.split(shortcut).length - 1,1);
+  assert.equal(valid.split(target).length - 1,1);
   const both = await fixture({homepage:503,admission:502}).render();
   assert.match(both,/School website content is temporarily unavailable/);
   assert.equal(both.split(notice).length - 1,1);
   assert.doesNotMatch(both,/\/apply\/|No online application forms/);
+  assert.ok(!both.includes(shortcut) && !both.includes(target));
 });
 
 test('non-5xx upstream errors and unexpected exceptions do not masquerade as degraded results', async () => {
@@ -152,4 +166,12 @@ test('a forms 5xx does not widen school visibility or hide a homepage visibility
   await assert.rejects(mismatch.render(),/Brand identifier mismatch/);
   assert.deepEqual(mismatch.received,[schoolPath]);
   await assert.rejects(fixture({homepage:404,admission:503}).render(),(error) => error === notFound);
+});
+
+test('the same jump target exists once when the school relies on the default section', async () => {
+  const html = await fixture({homepage:[about,faq]}).render();
+  assert.equal(html.split(shortcut).length - 1,1);
+  assert.equal(html.split(target).length - 1,1);
+  assert.match(html,/<h2 id="school-admissions">Open applications<\/h2>/);
+  assert.match(html,/href="\/schools\/orchard-school\/apply\/first-grade"/);
 });

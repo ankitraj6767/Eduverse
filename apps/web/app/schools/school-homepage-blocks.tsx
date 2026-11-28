@@ -7,6 +7,7 @@ import type { z } from 'zod';
 // Null means the live form list is unavailable, not known empty.
 type Admissions = { slug: string; forms: readonly z.output<typeof publicFormSummary>[] | null };
 const sectionNames = { ABOUT: 'About', ADMISSIONS: 'Admissions', FAQ: 'Frequently asked questions' } as const;
+export const SCHOOL_ADMISSION_LIST_ID = 'school-open-applications';
 
 export function SchoolHomepageBlocks({ blocks, admissions, preview = false }: {
   blocks: readonly SchoolHomepageBlock[];
@@ -45,7 +46,7 @@ export function SchoolAdmissionLinks({slug,forms,showEmpty = false}: Admissions 
     if (parsed.success && !exactForms.has(parsed.data.formKey)) exactForms.set(parsed.data.formKey, parsed.data);
   }
   if (!exactForms.size) return showEmpty ? <p className={styles.note}>No online application forms are currently open.</p> : null;
-  return <ul className={styles.applications} aria-label="Open applications">
+  return <ul id={SCHOOL_ADMISSION_LIST_ID} className={styles.applications} aria-label="Open applications" role="list" tabIndex={-1}>
     {[...exactForms.values()].map(({formKey, title}) => <li key={formKey}>
       <a href={'/schools/' + encodeURIComponent(school.data) + '/apply/' + encodeURIComponent(formKey)}>{title}</a>
     </li>)}

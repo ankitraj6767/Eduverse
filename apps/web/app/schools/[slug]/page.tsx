@@ -6,7 +6,7 @@ import { notFound } from 'next/navigation';
 import { ApiError, schoolBrand } from '../../../lib/api';
 import { publishedForms } from '../../../lib/applicant-api';
 import { publishedHomepage } from '../../../lib/school-homepage-api';
-import { SchoolAdmissionLinks, SchoolHomepageBlocks } from '../school-homepage-blocks';
+import { SCHOOL_ADMISSION_LIST_ID, SchoolAdmissionLinks, SchoolHomepageBlocks } from '../school-homepage-blocks';
 import { publicSchoolReadableAccent, slugSchema } from '../../../lib/contracts';
 import { EduverseMark, OrbitArtwork } from '../../mark';
 
@@ -41,6 +41,7 @@ export default async function SchoolPage({ params }: Props) {
     }),
   ]);
   const hasAdmissionsBlock = homepage?.some((block) => block.kind === 'ADMISSIONS');
+  const hasOpenApplications = (admissions?.length ?? 0) > 0;
   const brand = publicSchoolReadableAccent(school.brandColor);
   const initials = school.displayName.split(/\s+/u).slice(0, 2).map((word) => [...word][0]).join('').toLocaleUpperCase();
   return <div className="page-shell" style={{ '--brand': brand, '--school-color': school.brandColor } as CSSProperties}>
@@ -54,7 +55,10 @@ export default async function SchoolPage({ params }: Props) {
           <p className="eyebrow">Official school page</p>
           <h1 id="school-title">{school.displayName}</h1>
           <p className="lead">Welcome to our school’s home on Eduverse. Staff and families with school access can sign in to the workspace.</p>
-          <Link href="/workspace" className="button">Open school workspace <span aria-hidden="true">→</span></Link>
+          <nav className="workspace-tools" aria-label="School actions">
+            {hasOpenApplications ? <a href={'#' + SCHOOL_ADMISSION_LIST_ID} className="button">View open applications <span aria-hidden="true">↓</span></a> : null}
+            <Link href="/workspace" className={hasOpenApplications ? 'button secondary' : 'button'}>Open school workspace <span aria-hidden="true">→</span></Link>
+          </nav>
         </div>
         <div className="art-panel school-art"><OrbitArtwork /><span className="art-label">{school.displayName}</span></div>
       </section>
