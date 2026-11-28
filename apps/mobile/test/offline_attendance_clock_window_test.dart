@@ -79,6 +79,30 @@ void main() {
     expect(age.allows(sample(341, 299)), isFalse);
   });
 
+  test('remaining budget is the smaller exact amount of both clocks', () {
+    final age = window();
+    expect(age.remainingAt(sample(42, 0)), _budget);
+    expect(age.remainingAt(sample(100, 60)), const Duration(seconds: 240));
+    expect(age.remainingAt(sample(249, 61)), const Duration(seconds: 93));
+    expect(age.remainingAt(sample(249, 61)), const Duration(seconds: 93));
+    expect(age.remainingAt(sample(341, 299)), const Duration(seconds: 1));
+    expect(age.remainingAt(sample(342, 299)), isNull);
+    expect(age.remainingAt(sample(341, 299)), isNull);
+  });
+
+  test('remaining budget never leaves an invalid boot or clock open', () {
+    final jump = window();
+    expect(jump.remainingAt(sample(43, 299)), const Duration(seconds: 1));
+    expect(jump.allows(sample(44, 298)), isFalse);
+    expect(jump.remainingAt(sample(45, 299)), isNull);
+    final another = window();
+    expect(
+      another.remainingAt(sample(43, 1, marker: OfflineAttendanceBootMarker())),
+      isNull,
+    );
+    expect(another.remainingAt(sample(43, 1)), isNull);
+  });
+
   test('wall-clock lag cannot extend the monotonic deadline', () {
     final age = window();
     expect(age.allows(sample(341, 0)), isTrue);

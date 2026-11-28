@@ -68,14 +68,21 @@ elif args == ["--version"]:
     print(tool+" (PostgreSQL) 17.12 (Mock only)")
 else:
     trace("runtime boundary", tool)
-    require(config["mode"] == "after-freeze")
+    mode = config["mode"]
+    invalid_setting = {
+        "unexpected-listener": ("select current_setting('listen_addresses')", "localhost"),
+        "unexpected-data-dir": ("select current_setting('data_directory')", str(work/"other-pg")),
+        "unexpected-socket-dir": ("select current_setting('unix_socket_directories')", str(work/"other-socket")),
+    }.get(mode)
+    require(mode == "after-freeze" or invalid_setting is not None)
     if tool == "initdb":
         require(args[:2] == ["-D", str(work/"pg")])
         require(all((frozen/name).read_text() == content for name, content in values.items()))
-        # Drift only this mock's owned checkout after the complete digest check.
-        for relative in values:
-            (checkout/relative).write_text("changed after complete private copy\n")
-        trace("checkout changed after freeze")
+        if mode == "after-freeze":
+            # Drift only this mock's owned checkout after the complete digest check.
+            for relative in values:
+                (checkout/relative).write_text("changed after complete private copy\n")
+            trace("checkout changed after freeze")
     elif tool == "pg_ctl":
         require(("--pgdata="+str(work/"pg")) in args)
         require(("start" in args) != ("stop" in args))
@@ -105,7 +112,11 @@ else:
                     "select current_setting('unix_socket_directories')": str(work/"socket"),
                     "select clock_timestamp()": "2000-01-01 00:00:00+00",
                 }
-                if sql in checks:
+                if invalid_setting is not None:
+                    require(sql in tuple(checks)[:3])
+                    trace("isolation probe mocked", sql)
+                    print(invalid_setting[1] if sql == invalid_setting[0] else checks[sql])
+                elif sql in checks:
                     print(checks[sql])
                 else:
                     require(sql == "create role edu_app login nosuperuser nobypassrls")
@@ -183,6 +194,26 @@ class SnapshotBoundary(unittest.TestCase):
 
     def test_reviewed_snapshot_rejects_copy_failure_before_initdb(self):
         self.assert_no_start("copy-refusal", "could not freeze synthetic SQL source")
+
+    def test_private_cluster_mismatch_stops_before_any_restore_work(self):
+        reviewed = self.reviewed()
+        for mode in ("unexpected-listener", "unexpected-data-dir", "unexpected-socket-dir"):
+            with self.subTest(mode=mode):
+                result, events = self.run_fixture(mode, "--apply-reviewed-synthetic", reviewed)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr.strip(), "Recovery drill: unexpected listener or cluster paths")
+                self.assertEqual([row[1] for row in events if row[0] == "isolation probe mocked"], [
+                    "select current_setting('listen_addresses')",
+                    "select current_setting('data_directory')",
+                    "select current_setting('unix_socket_directories')",
+                ])
+                self.assertEqual([row[1] for row in events if row[0] == "runtime boundary"],
+                                 ["initdb", "pg_ctl", "psql", "psql", "psql", "pg_ctl"])
+                self.assertEqual([row[1] for row in events if row[0] == "cluster operation mocked"],
+                                 ["start", "stop"])
+                self.assertNotIn("Verified synthetic preview:", result.stdout)
+                self.assertNotIn("Reviewed repair verified:", result.stdout)
+                self.assertFalse((self.root / "private work").exists())
 
     def assert_frozen_reads(self, apply):
         arguments = ("--apply-reviewed-synthetic", self.reviewed()) if apply else ()

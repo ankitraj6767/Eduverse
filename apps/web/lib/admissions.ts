@@ -43,8 +43,12 @@ export async function createCase(token: string, school: string, input: z.output<
   return admissionCaseSchema.parse(await (await response(base(school) + '/admission-cases', token, input, 'POST')).json());
 }
 export async function moveCase(token: string, school: string, id: string, input: z.output<typeof moveInput>) {
-  const result = admissionCaseSchema.parse(await (await response(item(school, id) + '/moves', token, input, 'POST')).json());
-  if (result.id !== id) throw new Error('Unexpected admission case');
+  const receipt = await response(item(school, id) + '/moves', token, input, 'POST');
+  if (receipt.status !== 200) throw new ApiError(receipt.status);
+  const result = admissionCaseSchema.parse(await receipt.json());
+  // The transaction acknowledges exactly this stage and one revision increment, not a generic case snapshot.
+  if (result.id !== id || result.stageKey !== input.targetStage || result.revision !== input.expectedRevision + 1)
+    throw new Error('Unexpected admission move receipt');
   return result;
 }
 export async function enrollCase(token: string, school: string, id: string, input: z.output<typeof enrollmentInput>) {

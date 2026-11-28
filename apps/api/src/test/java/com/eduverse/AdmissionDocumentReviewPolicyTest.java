@@ -57,6 +57,20 @@ final class AdmissionDocumentReviewPolicyTest {
         }
     }
 
+    @Test void opaqueVersionPaddingIsPreservedAndOnlyTheExactSpellingCanCompleteReview() {
+        // This same ordinary opaque identifier is accepted by the custody binding contract.
+        var text = "  Case:A+/=% विद्यालय🏫  ";
+        var selected = new DocumentVersion(FIRST.document(), text, FIRST.digest());
+        var unpadded = new DocumentVersion(FIRST.document(), text.strip(), FIRST.digest());
+        var other = approved(TRANSCRIPT, SECOND);
+        assertEquals(text, selected.version());
+
+        assertEquals(Status.INCOMPLETE, assess(CHECKLIST, List.of(
+                new Selected(CASE, IDENTITY, selected, Scan.CLEAN, new Review(CASE, IDENTITY, unpadded, Decision.VERIFIED)), other)));
+        assertEquals(Status.COMPLETE, assess(CHECKLIST, List.of(approved(IDENTITY, selected), other)));
+        assertThrows(IllegalArgumentException.class, () -> new DocumentVersion(FIRST.document(), "  ", FIRST.digest()));
+    }
+
     @Test void staleOrDifferentCasePolicyReviewIsNotEligibleEvidence() {
         for (Scope other : List.of(new Scope(id(9), CASE.admissionCase(), CASE.pipeline(), 1),
                 new Scope(CASE.school(), id(9), CASE.pipeline(), 1),

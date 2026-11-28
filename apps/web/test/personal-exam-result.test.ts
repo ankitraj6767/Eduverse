@@ -1,5 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {compileFunction} from 'node:vm';
+import {createElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+import * as contracts from '../lib/contracts.ts';
+import * as resultContracts from '../lib/personal-exam-result-contracts.ts';
+import * as examContracts from '../lib/personal-exam-contracts.ts';
+import * as guardianContracts from '../lib/guardian-contracts.ts';
 import { personalExamResultUrl, pointsText, releasedExamResultSchema, resultQuerySchema } from '../lib/personal-exam-result-contracts.ts';
 
 const scored = { version: 2, status: 'SCORED', points: 8.1, maximumPoints: 10 };
@@ -26,4 +36,97 @@ test('result URLs use explicit scoped modes and validate both paging cursors', (
   assert.equal(resultQuerySchema.safeParse({ view: 'family', childAfter: '../private' }).success, false);
   const query = resultQuerySchema.parse({ view: 'family', after: id, child });
   assert.equal(personalExamResultUrl(id, id, query), '/workspace/' + id + '/my-exams/' + id + '/result?view=family&after=' + id + '&child=' + child);
+});
+
+const after='983aed1a-cc15-42e8-975d-c3cadcbd6b2d';
+const childAfter='f71ba0d3-2085-4b68-b873-3c22dd87c623';
+const examTitle='Synthetic exact exam title';
+const learnerName='Synthetic selected child';
+const examDate='2027-05-03';
+const lib='../../../../../../lib/';
+const token='synthetic-linked-result';
+const requireModule=createRequire(import.meta.url);
+function load<T>(path:string,dependencies:Record<string,unknown>):T {
+  const file=new URL(path,import.meta.url);
+  const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{
+    fileName:file.pathname,reportDiagnostics:true,
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
+  });
+  assert.deepEqual(diagnostics,[]);
+  const exports={} as T;
+  compileFunction(outputText,['require','exports'])((name:string)=>{
+    if(Object.hasOwn(dependencies,name))return dependencies[name];
+    return requireModule(name);
+  },exports);
+  return exports;
+}
+class FixtureApiError extends Error {
+  readonly status:number;
+  constructor(status:number){super('Synthetic endpoint result');this.status=status;}
+}
+async function renderResult(view:'family'|'self',selected:boolean,available:boolean){
+  const calls:unknown[][]=[];
+  const source='../app/workspace/[schoolId]/my-exams/[examId]/result/page.tsx';
+  const resultApi=load<typeof import('../lib/personal-exam-result-api.ts')>('../lib/personal-exam-result-api.ts',{
+    'server-only':{},'./personal-exam-result-contracts':resultContracts,
+    './api':{ApiError:FixtureApiError,response:async(path:string,key:string)=>{
+      calls.push(['result',path,key]);
+      if(!available)throw new FixtureApiError(404);
+      return Response.json({...scored,gradeLabel:'Fixture grade'});
+    }},
+  });
+  const page=load<typeof import('../app/workspace/[schoolId]/my-exams/[examId]/result/page.tsx')>(source,{
+    'next/navigation':{notFound:()=>{throw new Error('Unexpected missing fixture page');}},
+    [lib+'academic-view']:{academicView:(r:Promise<unknown>)=>r,signedSchool:async(school:string)=>{
+      assert.equal(school,id);return {school:{id,displayName:'Fixture school'},token};
+    }},
+    [lib+'contracts']:contracts,
+    [lib+'guardian-api']:{linkedChildren:async(key:string,school:string,cursor:string)=>{
+      calls.push(['children',key,school,cursor]);return [{studentId:child,displayName:learnerName}];
+    }},
+    [lib+'guardian-contracts']:guardianContracts,
+    [lib+'personal-exam-api']:{personalExams:async(key:string,school:string,cursor:string)=>{
+      calls.push(['calendar',key,school,cursor]);
+      return [{id,title:examTitle,subjectLabel:'Synthetic exam subject',examOn:examDate}];
+    }},
+    [lib+'personal-exam-contracts']:examContracts,
+    [lib+'personal-exam-result-api']:resultApi,
+    [lib+'personal-exam-result-contracts']:resultContracts,
+    [lib+'student-homework-api']:{ownStudent:async(key:string,school:string)=>{
+      calls.push(['student',key,school]);return {studentId:child,displayName:'Synthetic own learner'};
+    }},
+    '../../../homework/frame':{HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)},
+    '../../../homework/homework.module.css':{},
+  });
+  const rendered=await page.default({
+    params:Promise.resolve({schoolId:id,examId:id}),
+    searchParams:Promise.resolve({view,after,...(view==='family'?{childAfter,...(selected?{child}:{})}: {})}),
+  });
+  return {html:renderToStaticMarkup(rendered),calls};
+}
+const resultBase='/api/v1/schools/'+id+'/my-exams/'+id;
+test('an unavailable selected guardian result renders no prior learner or exam context and keeps exact recovery links',async()=>{
+  const unavailable=await renderResult('family',true,false);
+  assert.deepEqual(unavailable.calls,[['children',token,id,childAfter],['calendar',token,id,after],
+    ['result',resultBase+'/children/'+child+'/result',token]]);
+  assert.match(unavailable.html,/No released result is available/);
+  for(const prior of [learnerName,examTitle,examDate,'Synthetic exam subject','Fixture grade'])
+    assert.ok(!unavailable.html.includes(prior),'Unexpected earlier context in unavailable result: '+prior);
+  const choice=personalExamResultUrl(id,id,{view:'family',after,childAfter}).replaceAll('&','&amp;');
+  assert.ok(unavailable.html.includes('href="'+choice+'">Choose a different child</a>'));
+  assert.ok(unavailable.html.includes('href="/workspace/'+id+'/my-exams?after='+after+'">Back to exam calendar</a>'));
+});
+test('available selected guardian results and the exact chooser and own-result views are unchanged',async()=>{
+  const available=await renderResult('family',true,true);
+  for(const expected of [learnerName,examTitle,examDate,'8.10 out of 10.00','Fixture grade'])assert.ok(available.html.includes(expected));
+  assert.deepEqual(available.calls,[['children',token,id,childAfter],['calendar',token,id,after],
+    ['result',resultBase+'/children/'+child+'/result',token]]);
+  const chooser=await renderResult('family',false,false);
+  assert.ok(chooser.html.includes('View result for '+learnerName));
+  assert.ok(chooser.html.includes(examTitle));
+  assert.deepEqual(chooser.calls,[['children',token,id,childAfter],['calendar',token,id,after]]);
+  const own=await renderResult('self',false,false);
+  assert.ok(own.html.includes('Synthetic own learner'));
+  assert.ok(own.html.includes(examTitle));
+  assert.deepEqual(own.calls,[['student',token,id],['calendar',token,id,after],['result',resultBase+'/result',token]]);
 });

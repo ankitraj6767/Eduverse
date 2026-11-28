@@ -47,8 +47,9 @@ final class AdmissionDocumentReviewPolicy {
     record DocumentVersion(UUID document, String version, String digest) {
         DocumentVersion {
             requireId(document);
+            // An opaque version may contain spaces. Preserve exactly what custody recorded.
             if (version == null || version.isBlank() || version.length() > 256
-                    || !version.equals(version.strip()) || version.codePoints().anyMatch(Character::isISOControl)
+                    || version.codePoints().anyMatch(Character::isISOControl)
                     || digest == null || !DIGEST.matcher(digest).matches()) {
                 throw new IllegalArgumentException("Exact immutable document version required");
             }

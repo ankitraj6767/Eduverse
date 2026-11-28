@@ -46,13 +46,13 @@ class ApiError extends Error {
   constructor(status: number) {super('Synthetic API error'); this.status = status;}
 }
 
-function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean} = {}) {
+function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; moveStatus?: number} = {}) {
   const writes: unknown[][] = [];
   const revalidations: string[] = [];
   const api = {ApiError, async response(path: string, token: string, input: unknown, method: string) {
     writes.push([path, token, input, method]);
     const lane = path.endsWith('/moves') ? 'move' : 'enroll';
-    return {json: async () => reply(lane)};
+    return {status: lane === 'move' ? options.moveStatus ?? 200 : 200, json: async () => reply(lane)};
   }};
   const admissions = load('../lib/admissions.ts', {
     'server-only': {}, zod: external('zod'), './api': api, './admission-contracts': contracts, './contracts': {schoolIdSchema},
@@ -194,5 +194,31 @@ test('verified saves, session/validation failures, and pending readiness keep ex
     const invalid = fixture(success);
     assert.equal((await invalid.update(lane, 'invalid')).kind, 'error');
     assert.deepEqual(invalid.writes, []);
+  }
+});
+
+
+test('a synchronous same-case move must confirm the exact chosen stage and next revision', async () => {
+  const mismatches = [
+    {stageKey: 'other-stage'},
+    {revision: 7},
+    {revision: 9},
+  ];
+  for (const f of [
+    ...mismatches.map((wrong) => fixture((lane) => ({...success(lane), ...wrong}))),
+    fixture(success, {moveStatus: 202}),
+  ]) {
+    const state = await f.update('move');
+    assert.equal(state.kind, 'unconfirmed');
+    assert.match(state.message ?? '', /Reload the case and check the current status/);
+    assert.doesNotMatch(state.message ?? '', /other-stage|202|Unexpected|Admission case updated/);
+    assert.equal(f.writes.length, 1);
+    assert.deepEqual(f.revalidations, []);
+    const rendered = renderedForm('move', state);
+    assert.match(rendered.html, disabledWrite);
+    assert.equal(rendered.button?.props.children, 'Reload case');
+    rendered.button?.props.onClick();
+    assert.equal(rendered.reloads(), 1);
+    assert.equal(f.writes.length, 1);
   }
 });

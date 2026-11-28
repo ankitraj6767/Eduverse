@@ -46,15 +46,17 @@ export default async function LinkedExamResult({ params, searchParams }: {
   });
   const student = profile ?? child;
   const result = student ? await academicView(releasedExamResult(token, school.id, session.id, child?.studentId)) : null;
+  // An unavailable exact child result does not reprove the earlier calendar or learner context.
+  const selectedResultUnavailable = child !== undefined && result === null;
   const lastChild = visibleChildren.at(-1);
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private exam results" title="Released exam result">
     <p><a className="text-link" href={back}>Back to exam calendar</a></p>
     <section className={'panel ' + styles.panel} aria-labelledby="released-exam-title">
-      <h2 id="released-exam-title">{session.title}</h2>
-      <p className="hint">{session.subjectLabel} · <time dateTime={session.examOn}>{session.examOn}</time></p>
+      <h2 id="released-exam-title">{selectedResultUnavailable ? 'Result unavailable' : session.title}</h2>
+      {!selectedResultUnavailable && <p className="hint">{session.subjectLabel} · <time dateTime={session.examOn}>{session.examOn}</time></p>}
       {student ? <>
-        <p>Result for <strong>{student.displayName}</strong></p>
+        {!selectedResultUnavailable && <p>Result for <strong>{student.displayName}</strong></p>}
         {result ? <dl>
           <dt className="hint">Status</dt>
           <dd>{result.status === 'SCORED' ? 'Scored' : result.status === 'ABSENT' ? 'Absent' : 'Exempt'}</dd>

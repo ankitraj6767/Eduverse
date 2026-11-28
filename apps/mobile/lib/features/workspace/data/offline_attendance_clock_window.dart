@@ -39,7 +39,7 @@ final class OfflineAttendanceClockWindow {
   OfflineAttendanceClockSample _last;
   bool _closed = false;
 
-  bool _utcAgeExceeded(DateTime now) {
+  Duration? _remainingFromUtc(DateTime now) {
     final start = _anchor.utc;
     // Opposite DateTime endpoints can differ by more than the native signed
     // microsecond range. Millisecond subtraction is safe across that range.
@@ -47,31 +47,49 @@ final class OfflineAttendanceClockWindow {
     // so accepted values still use the exact microsecond boundary below.
     if (now.millisecondsSinceEpoch - start.millisecondsSinceEpoch >
         Duration.millisecondsPerDay * 2) {
-      return true;
+      return null;
     }
-    return now.difference(start) >= _maximumAge;
+    final age = now.difference(start);
+    return age >= _maximumAge ? null : _maximumAge - age;
   }
 
   static bool _valid(OfflineAttendanceClockSample sample) =>
       !sample.elapsed.isNegative && sample.utc.isUtc;
 
-  /// Invalid, regressed, changed-boot, or expired observations permanently
-  /// close this window. UTC can shorten the monotonic budget, never extend
-  /// it. Expiry at the upper bound is exclusive; repeated identical samples
-  /// are allowed. This cannot detect rollback between observations.
-  bool allows(OfflineAttendanceClockSample? sample) {
-    if (_closed) return false;
+  /// Whether this observation still permits the window. It uses the same
+  /// consuming observation as [remainingAt].
+  bool allows(OfflineAttendanceClockSample? sample) =>
+      remainingAt(sample) != null;
+
+  /// The smaller remaining budget of the two clocks in this observation.
+  /// This is an upper bound for a future adapter, not proof of a trusted
+  /// clock, expiry policy, or authorization. Sample again at each boundary.
+  /// Use it only to shorten an existing deadline, never to renew or extend it.
+  ///
+  /// Invalid, regressed, changed-boot, or expired samples permanently close
+  /// the window. Expiry is exclusive; repeated identical samples are allowed.
+  /// This cannot detect rollback between observations.
+  Duration? remainingAt(OfflineAttendanceClockSample? sample) {
+    if (_closed) return null;
     if (sample == null ||
         !_valid(sample) ||
         !identical(sample.boot, _anchor.boot) ||
         sample.elapsed < _last.elapsed ||
-        sample.utc.isBefore(_last.utc) ||
-        sample.elapsed - _anchor.elapsed >= _maximumAge ||
-        _utcAgeExceeded(sample.utc)) {
-      _closed = true;
-      return false;
+        sample.utc.isBefore(_last.utc)) {
+      return _close();
     }
+    final elapsedAge = sample.elapsed - _anchor.elapsed;
+    if (elapsedAge >= _maximumAge) return _close();
+    final utcRemaining = _remainingFromUtc(sample.utc);
+    if (utcRemaining == null) return _close();
+
     _last = sample;
-    return true;
+    final elapsedRemaining = _maximumAge - elapsedAge;
+    return utcRemaining < elapsedRemaining ? utcRemaining : elapsedRemaining;
+  }
+
+  Duration? _close() {
+    _closed = true;
+    return null;
   }
 }
