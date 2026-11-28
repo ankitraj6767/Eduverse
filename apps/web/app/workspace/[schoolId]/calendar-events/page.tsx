@@ -37,7 +37,7 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
   const from = calendarDay.safeParse(query.from);
   const to = calendarDay.safeParse(query.to);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="School calendar" title="School calendar events">
-    <p className="lead">View school events and closures by school-local date. A published closure can block attendance marking, exam creation, and exam publication for its dates and audience. It does not rewrite existing records.</p>
+    <p className="lead">View school events and closures by school-local date. A closure affects only its academic year, audience, and listed dates. Existing records stay unchanged.</p>
     {canManage && <p><Link className="button" href={base + '/new'} prefetch={false}>Create a calendar draft</Link></p>}
     <section className={'panel ' + styles.panel} aria-labelledby="calendar-filter-heading">
       <h2 id="calendar-filter-heading">Date window</h2>
@@ -56,6 +56,14 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
         {event.yearLabel && <p className="hint">Academic year: {event.yearLabel}</p>}
         <p><time dateTime={event.startsOn}>{event.startsOn}</time>
           {event.startsOn !== event.endsOn && <> to <time dateTime={event.endsOn}>{event.endsOn}</time></>}</p>
+        {event.kind === 'CLOSURE' && <p><strong>Closure impact:</strong>{' '}
+          {event.state === 'PUBLISHED'
+            ? <>This published closure can block direct attendance marking, exam creation, and exam publication for its academic year and the audience above.{' '}
+              {event.startsOn === event.endsOn ? 'The listed date is included.' : 'Both listed dates are included.'}</>
+            : event.state === 'DRAFT'
+              ? 'This draft does not block work unless published. Other closures may still apply.'
+              : 'This cancelled closure does not block work. Other closures may still apply.'}
+        </p>}
         {hasEventCapacity && event.state === 'PUBLISHED' && event.kind === 'EVENT' &&
           <p><a className="button secondary" href={eventCapacityPath(school.id, event.id)}>Seat capacity for {event.title}</a></p>}
         {canManage && <CalendarStateForm schoolId={school.id} event={event} view={view} />}
