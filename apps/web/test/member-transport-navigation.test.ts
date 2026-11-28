@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { test } from 'node:test';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { EncryptJWT, jwtDecrypt } from 'jose';
+import ts from 'typescript';
+import * as calendar from '../lib/calendar-event-contracts.ts';
+import { schoolIdSchema } from '../lib/contracts.ts';
+import { CHILD_PAGE_SIZE } from '../lib/guardian-contracts.ts';
+import * as stop from '../lib/member-transport-contracts.ts';
+import * as stopTicket from '../lib/member-transport-ticket.ts';
+import * as trips from '../lib/member-transport-trip-contracts.ts';
+import * as tripTicket from '../lib/member-transport-trip-ticket.ts';
+
+const external = createRequire(import.meta.url);
+function load<T>(path: string, dependencies: Record<string, unknown>) {
+  const source = new URL(path, import.meta.url);
+  const {outputText, diagnostics} = ts.transpileModule(readFileSync(source, 'utf8'), {
+    fileName: source.pathname, reportDiagnostics: true,
+    compilerOptions: {module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022},
+  });
+  assert.deepEqual(diagnostics, []);
+  const exports = {} as T;
+  compileFunction(outputText, ['require', 'exports'])((id: string) => {
+    assert.ok(Object.hasOwn(dependencies, id), 'Unexpected dependency: ' + id);
+    return dependencies[id];
+  }, exports);
+  return exports;
+}
+
+const root = '../app/workspace/[schoolId]/my-transport/';
+const schoolId = '9eca3aac-9850-4a0f-a905-623427775c4c', otherSchool = '9eca3aac-9850-4a0f-a905-623427775c4d';
+const selectedId = '9eca3aac-9850-4a0f-a905-623427775c4e', cursor = '9eca3aac-9850-4a0f-a905-623427775c4f';
+const otherChild = '9eca3aac-9850-4a0f-a905-623427775c50';
+const child = {studentId:selectedId,displayName:'Synthetic linked child'};
+const peer = {studentId:otherChild,displayName:'Synthetic peer child'};
+const origin = 'https://eduverse.example';
+const session = 'synthetic-session-one';
+const key = Buffer.alloc(32, 197);
+const day = '2024-02-28';
+const exact = {kind:'child',studentId:selectedId,after:cursor} as const;
+type Route = 'stop'|'trips';
+type Query = Record<string, string | string[] | undefined>;
+class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number) {super('Synthetic upstream error'); this.status = status;}
+}
+type Options = {session?: string | null; school?: string; enabled?: boolean; linked?: boolean; self?: boolean;
+  absentCurrent?: boolean; tripStatus?: 403|404};
+function fixture(options: Options={}) {
+  const calls: unknown[][]=[];
+  const userSession = options.session === undefined ? session : options.session;
+  const tenant=options.school ?? schoolId;
+  const api = {
+    ApiError,
+    memberships: async (token: string) => {
+      calls.push(['membership',token]);
+      return [{id:tenant,displayName:'Synthetic school'}];
+    },
+    async response(path:string, token:string) {
+      calls.push(['api',path,token]);
+      let body: object;
+      if (path.endsWith('/capabilities')) body={enabled:options.enabled ?? true};
+      else if (path.endsWith('/assignment')) {
+        if (options.absentCurrent) throw new ApiError(404);
+        body={routeLabel:'Current route',stopLabel:'Current stop',pickup:'08:00',dropOff:null,timezone:'Asia/Kolkata'};
+      } else if (path.endsWith('/trip-window')) body={schoolToday:'2024-03-02',earliestDay:'2024-01-31',timezone:'Asia/Kolkata'};
+      else if (path.endsWith('/trips?day='+day)) {
+        if (options.tripStatus) throw new ApiError(options.tripStatus);
+        body=[{serviceOn:day,routeLabel:'Past route',stopLabel:'Past stop',direction:'PICKUP',
+          state:'ENDED',attendance:'BOARDED',scheduledTime:'07:45',timezone:'Asia/Kolkata'}];
+      } else return assert.fail('Unexpected exact transport path: '+path);
+      return {json:async()=>body};
+    },
+  };
+  const auth={key:()=>key,sessionToken:async()=>userSession};
+  const navigation = {notFound:()=>{throw new Error('fixture-not-found');},redirect:(path:string)=>{throw new Error('fixture-redirect '+path);}};
+  const academic = load('../lib/academic-view.ts',{'next/navigation':navigation,'server-only':{},'./api':api,'./auth':auth,'./contracts':{schoolIdSchema}});
+  const stopApi = load('../lib/member-transport-api.ts', {'server-only':{}, zod:external('zod'),'./api':api,'./member-transport-contracts':stop});
+  const tripApi = load('../lib/member-transport-trip-api.ts', {'server-only':{}, zod:external('zod'),'./api':api,
+    './calendar-event-contracts':calendar,'./member-transport-trip-contracts':trips});
+  const commonDeps = {
+    'academic-view':academic, api, auth,
+    'calendar-event-contracts':calendar,
+    'guardian-api':{linkedChildren:async (token:string,school:string,after:string|undefined,limit:number)=>{
+      calls.push(['links',token,school,after,limit]); return options.linked===false ? [] : [child,peer];
+    }},
+    'guardian-contracts':{CHILD_PAGE_SIZE},
+    'member-transport-api':stopApi,'member-transport-contracts':stop,'member-transport-ticket':stopTicket,
+    'member-transport-trip-api':tripApi,'member-transport-trip-contracts':trips,'member-transport-trip-ticket':tripTicket,
+    'student-homework-api':{ownStudent:async (token:string,school:string)=>{
+      calls.push(['own',token,school]);
+      if (!options.self) throw new ApiError(404);
+      return {studentId:selectedId};
+    }},
+  };
+  async function page(route:Route, query:Query) {
+    const prefix = route==='stop' ? '../../../../lib/' : '../../../../../lib/';
+    const nesting = route==='stop' ? '../' : '../../';
+    const deps:Record<string,unknown> = {
+      'next/navigation':navigation,'react/jsx-runtime':external('react/jsx-runtime'),
+      [nesting+'homework/frame']:{HomeworkFrame:({children,title}:{children:ReactNode;title:string})=>createElement('main',null,createElement('h1',null,title),children)},
+      [nesting+'my-report-cards/print-controls']:{RevalidatePrivatePage:()=>null},
+      './stop.module.css':{}, './trips.module.css':{},
+    };
+    for (const [name, dependency] of Object.entries(commonDeps)) deps[prefix+name]=dependency;
+    const pathname = root+(route==='stop' ? 'page.tsx' : 'trips/page.tsx');
+    const {default:Page} = load<{default:(input:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>}>(pathname,deps);
+    return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:tenant}),searchParams:Promise.resolve(query)}));
+  }
+  return {page,calls};
+}
+
+const fromHtml = (html:string,label:string) => {
+  const matches=[...html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/g)];
+  const href=matches.find(([, , text])=>text===label)?.[1];
+  assert.ok(href,'Expected safe navigation '+label);
+  return new URL(href.replaceAll('&amp;','&'),origin);
+};
+const queryOf = (url:URL):Query => Object.fromEntries(url.searchParams);
+const apiChoice = (f:ReturnType<typeof fixture>, tail:string) => f.calls.filter(row=>row[0]==='api' && (row[1] as string).endsWith(tail));
+
+test('a linked child with no current stop can visit their exact history without automatically querying a day',async()=>{
+  const source=fixture({absentCurrent:true});
+  const raw=await stopTicket.sealTransportSelection(key,session,schoolId,exact);
+  const html=await source.page('stop',{view:'children',selection:raw});
+  assert.match(html,/No current transport stop/);
+  assert.doesNotMatch(html,/Synthetic linked child|Past stop/);
+  const target=fromHtml(html,'Recorded transport trips');
+  assert.equal(target.pathname,trips.memberTransportTripUrl(schoolId));
+  assert.deepEqual([...target.searchParams.keys()],['view','selection']);
+  assert.doesNotMatch(target.href,new RegExp([selectedId,cursor,session].join('|')));
+  const ticket=target.searchParams.get('selection')!;
+  assert.deepEqual(await tripTicket.openTransportTripSelection(key,ticket,session,schoolId),exact);
+  assert.equal(await stopTicket.openTransportSelection(key,ticket,session,schoolId),null);
+  assert.deepEqual(apiChoice(source,'/assignment'),[['api','/api/v1/schools/'+schoolId+'/my-transport/children/'+selectedId+'/assignment',session]]);
+  assert.deepEqual(apiChoice(source,'/trip-window'),[]);
+  assert.deepEqual(source.calls.map(([kind])=>kind),['membership','api','links','api']);
+  const dest=fixture();
+  const rendered=await dest.page('trips',queryOf(target));
+  assert.match(rendered,/Trips for Synthetic linked child/);
+  assert.match(rendered,/Choose transport service date/);
+  assert.doesNotMatch(rendered,/Past stop|Current stop/);
+  assert.ok(dest.calls.some(row=>row[0]==='links'&&row[3]===cursor));
+  assert.deepEqual(apiChoice(dest,'/trips?day='+day),[]);
+  assert.deepEqual(dest.calls.map(([kind])=>kind),['membership','api','links','api']);
+});
+
+test('recorded and current stops stay distinct when returning to the exact selected child',async()=>{
+  const f=fixture();
+  const source=await tripTicket.sealTransportTripSelection(key,session,schoolId,exact);
+  const history=await f.page('trips',{view:'children',selection:source,day});
+  assert.match(history,/Past stop/);
+  assert.doesNotMatch(history,/Current stop/);
+  assert.deepEqual(apiChoice(f,'/trips?day='+day),[['api','/api/v1/schools/'+schoolId+'/my-transport/children/'+selectedId+'/trips?day='+day,session]]);
+  assert.deepEqual(apiChoice(f,'/assignment'),[]);
+  const back=fromHtml(history,'Current transport stop for this child');
+  assert.equal(back.pathname,stop.memberTransportUrl(schoolId));
+  assert.deepEqual([...back.searchParams.keys()],['view','selection']);
+  assert.doesNotMatch(back.href,new RegExp([selectedId,cursor,session].join('|')));
+  const ticket=back.searchParams.get('selection')!;
+  assert.equal(await tripTicket.openTransportTripSelection(key,ticket,session,schoolId),null);
+  assert.deepEqual(await stopTicket.openTransportSelection(key,ticket,session,schoolId),exact);
+  const present=await fixture().page('stop',queryOf(back));
+  assert.match(present,/Current stop/);
+  assert.doesNotMatch(present,/Past stop/);
+});
+
+test('self navigation persists only explicit own scope while an unselected chooser remains generic',async()=>{
+  const f=fixture({self:true});
+  const current=await f.page('stop',{view:'self'});
+  const toHistory=fromHtml(current,'Recorded transport trips');
+  assert.deepEqual(queryOf(toHistory),{view:'self'});
+  const historical=await f.page('trips',queryOf(toHistory));
+  assert.deepEqual(queryOf(fromHtml(historical,'Back to my transport stop')),{view:'self'});
+  const chooser=await f.page('stop',{view:'children'});
+  assert.deepEqual(queryOf(fromHtml(chooser,'Recorded transport trips')),{});
+  const tripsChooser=await f.page('trips',{view:'children'});
+  assert.deepEqual(queryOf(fromHtml(tripsChooser,'Back to my transport stop')),{});
+});
+
+test('navigation tickets fail closed on session, tenant, expiration, stale linkage or module denial',async()=>{
+  const raw=await stopTicket.sealTransportSelection(key,session,schoolId,exact);
+  const valid=await fixture().page('stop',{view:'children',selection:raw});
+  const data=queryOf(fromHtml(valid,'Recorded transport trips'));
+  assert.equal(typeof data.selection,'string');
+  const {payload}=await jwtDecrypt(data.selection as string,key);
+  const expired=await new EncryptJWT(payload).setProtectedHeader({alg:'dir',enc:'A256GCM'})
+    .setIssuedAt(Math.floor(Date.now()/1000)-601).setExpirationTime(Math.floor(Date.now()/1000)-1).encrypt(key);
+  for (const [options,query] of [
+    [{session:session+'-different'},data],[{school:otherSchool},data],[{linked:false},data],
+    [{enabled:false},data],[{},{...data,selection:expired}],
+  ] as const) {
+    const denial=fixture(options);
+    await assert.rejects(denial.page('trips',query),/fixture-not-found/);
+    assert.deepEqual(apiChoice(denial,'/trip-window'),[]);
+    assert.deepEqual(apiChoice(denial,'/trips?day='+day),[]);
+  }
+  await assert.rejects(fixture({session:null}).page('trips',data),/fixture-redirect \/workspace/);
+  await assert.rejects(fixture({tripStatus:404}).page('trips',{...data,day}),/fixture-not-found/);
+  const returned = queryOf(fromHtml(await fixture().page('trips',data),'Current transport stop for this child'));
+  for (const options of [{session:session+'-different'},{school:otherSchool},{linked:false}]) {
+    const denied=fixture(options);
+    await assert.rejects(denied.page('stop',returned),/fixture-not-found/);
+    assert.deepEqual(apiChoice(denied,'/assignment'),[]);
+  }
+});

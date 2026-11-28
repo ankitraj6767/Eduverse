@@ -10,6 +10,10 @@ import subprocess
 import sys
 import unicodedata
 
+# A reviewed checkout must not get a cache file from the offline planner.
+sys.dont_write_bytecode = True
+from image_build_plan import PLATFORMS, plan_for
+
 ROOTS = ("apps/api", "apps/web")
 REQUIRED = {f"{root}/{name}" for root in ROOTS for name in (".dockerignore", "Dockerfile")}
 REQUIRED |= {"apps/api/pom.xml", "apps/web/package.json", "apps/web/package-lock.json"}
@@ -160,6 +164,7 @@ def export(repo, commit, output, verify_only):
         (output / "SOURCE.json").write_bytes(source)
         (output / "SHA256SUMS").write_bytes(sums)
     inspect_output(output, blobs, source, sums)
+    return blobs, source
 
 
 def main():
@@ -168,19 +173,27 @@ def main():
     parser.add_argument("--commit", required=True, help="full approved local Git commit object ID")
     parser.add_argument("--output", type=Path, required=True, help="new private directory outside checkout")
     parser.add_argument("--verify", action="store_true", help="verify an existing export without writing")
+    parser.add_argument("--plan-for", choices=PLATFORMS,
+                        help="emit an offline image input plan for this platform (requires --verify)")
     args = parser.parse_args()
     if not OBJECT_ID.fullmatch(args.commit):
         parser.error("--commit must be a full lowercase Git object ID")
+    if args.plan_for and not args.verify:
+        parser.error("--plan-for requires --verify")
     try:
         repo = args.repo.resolve(strict=True)
         if args.output.name in {"", ".", ".."}:
             raise Refused("use a new named output directory")
         output = args.output.parent.resolve(strict=True) / args.output.name
-        export(repo, args.commit, output, args.verify)
+        blobs, source = export(repo, args.commit, output, args.verify)
     except (OSError, UnicodeError, Refused) as exc:
         why = str(exc) if isinstance(exc, Refused) else "cannot read inputs or create new output"
         print(f"Image source export refused: {why}", file=sys.stderr)
         return 1
+    if args.plan_for:
+        plan = plan_for(args.plan_for, args.commit, source, blobs)
+        print(json.dumps(plan, indent=2, sort_keys=True))
+        return 1 if plan["blockers"] else 0
     action = "Verified" if args.verify else "Exported and verified"
     print(f"{action} reviewed API and web Git source contexts. No image was built, signed or published.")
     return 0

@@ -8,6 +8,7 @@ import { linkedChildren } from '../../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../../lib/guardian-contracts';
 import { memberTransportEnabled } from '../../../../../lib/member-transport-api';
 import { memberTransportUrl } from '../../../../../lib/member-transport-contracts';
+import { sealTransportSelection } from '../../../../../lib/member-transport-ticket';
 import { readMemberTransportTrips, readMemberTripWindow } from '../../../../../lib/member-transport-trip-api';
 import { MEMBER_TRIP_LIMIT, memberTransportTripQuery, memberTransportTripUrl, withinMemberTripWindow } from '../../../../../lib/member-transport-trip-contracts';
 import { openTransportTripSelection, sealTransportTripSelection } from '../../../../../lib/member-transport-trip-ticket';
@@ -68,10 +69,14 @@ export default async function RecordedTransportTrips({ params, searchParams }: {
     : null;
   const root = memberTransportTripUrl(school.id);
   const chooser = memberTransportTripUrl(school.id, 'children');
+  const stopPath = selected
+    ? memberTransportUrl(school.id, 'children', await sealTransportSelection(key(), token, school.id,
+      { kind: 'child', studentId: selected.studentId, after: requested?.after }))
+    : memberTransportUrl(school.id, view === 'self' ? 'self' : undefined);
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="Recorded transport trips">
     <RevalidatePrivatePage />
-    <p><a href={memberTransportUrl(school.id)}>Back to my transport stop</a></p>
+    <p><a href={stopPath}>{selected ? 'Current transport stop for this child' : 'Back to my transport stop'}</a></p>
     <p className="lead">Review trips and rider marks recorded by the school. These records do not show live location, delays, or the current assigned stop.</p>
     {!view && <section className="panel" aria-labelledby="trip-owner">
       <h2 id="trip-owner">Choose whose trips to view</h2>

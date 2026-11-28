@@ -59,8 +59,10 @@ class ExportTest(unittest.TestCase):
         self.git("commit", "-qm", message)
         return self.git("rev-parse", "HEAD")
 
-    def run_export(self, *, commit=None, output=None, verify=False):
+    def run_export(self, *, commit=None, output=None, verify=False, platform=None):
         flags = ["--verify"] if verify else []
+        if platform is not None:
+            flags += ["--plan-for", platform]
         return subprocess.run(
             [sys.executable, SCRIPT, "--repo", self.repo, "--commit", commit or self.commit,
              "--output", output or self.out, *flags], text=True, capture_output=True, check=False,
@@ -142,6 +144,72 @@ class ExportTest(unittest.TestCase):
         run = self.run_export(verify=True)
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("bytes or mode", run.stderr)
+
+    def frozen_recipes(self, *, frontend="pinned", extra=""):
+        api = "docker.io/library/example-api:fixture@sha256:" + "a" * 64
+        web = "docker.io/library/example-web:fixture@sha256:" + "b" * 64
+        builder = "docker.io/docker/dockerfile:fixture@sha256:" + "c" * 64
+        directive = builder if frontend == "pinned" else "docker/dockerfile:1"
+        self.put("apps/api/Dockerfile", f"FROM {api} AS base\nFROM base AS runtime\n")
+        self.put("apps/web/Dockerfile", f"# syntax={directive}\nFROM {web} AS build\n"
+                 "FROM build AS runtime\nCOPY --from=build /fake /fake\n" + extra)
+        self.commit = self.save("reviewed synthetic Dockerfile references")
+        run = self.run_export()
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_plan_binds_source_platform_and_exact_external_refs(self):
+        self.frozen_recipes()
+        run = self.run_export(verify=True, platform="linux/arm64")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        plan = json.loads(run.stdout)
+        self.assertEqual(plan["commit"], self.commit)
+        self.assertEqual(plan["platform"], "linux/arm64")
+        self.assertEqual(plan["source_receipt_sha256"],
+                         hashlib.sha256((self.out / "SOURCE.json").read_bytes()).hexdigest())
+        self.assertEqual(plan["recipes"]["api"]["frontend"]["kind"], "builder-bundled")
+        self.assertTrue(plan["recipes"]["api"]["frontend"]["needs_reviewed_builder_identity"])
+        self.assertEqual(plan["recipes"]["web"]["frontend"]["kind"], "pinned-external")
+        self.assertEqual(plan["recipes"]["web"]["stages"][0]["source"].split("@")[1], "sha256:" + "b" * 64)
+        self.assertEqual(plan["recipes"]["web"]["stages"][1]["kind"], "local-stage")
+        for name, cmd in plan["proposed_build_argvs"].items():
+            self.assertEqual(cmd[:4], ["docker", "build", "--platform", "linux/arm64"])
+            self.assertEqual(cmd[-1], f"apps/{name}")
+
+    def test_floating_frontend_plan_fails_closed(self):
+        self.frozen_recipes(frontend="floating")
+        run = self.run_export(verify=True, platform="linux/amd64")
+        self.assertEqual(run.returncode, 1)
+        plan = json.loads(run.stdout)
+        self.assertEqual(plan["recipes"]["web"]["frontend"]["kind"], "unpinned-external")
+        self.assertIn("frontend", plan["blockers"][0])
+        self.assertNotIn("proposed_build_argvs", plan)
+
+    def test_external_copy_blocks_plan_even_for_a_pinned_frontend(self):
+        self.frozen_recipes(extra="COPY --from=docker.io/library/example:fixture /fake /fake\n")
+        run = self.run_export(verify=True, platform="linux/amd64")
+        self.assertEqual(run.returncode, 1)
+        plan = json.loads(run.stdout)
+        self.assertIn("COPY --from", plan["blockers"][0])
+        self.assertNotIn("proposed_build_argvs", plan)
+
+    def test_nonliteral_and_tabbed_unpinned_from_block_plan(self):
+        self.frozen_recipes(extra="FROM\t${BASE_VARIABLE}  AS final\n")
+        run = self.run_export(verify=True, platform="linux/amd64")
+        self.assertEqual(run.returncode, 1)
+        plan = json.loads(run.stdout)
+        self.assertIn("external FROM source", plan["blockers"][0])
+        self.assertNotIn("proposed_build_argvs", plan)
+
+    def test_planning_requires_an_unchanged_verified_export(self):
+        run = self.run_export(platform="linux/amd64")
+        self.assertEqual(run.returncode, 2)
+        self.assertFalse(self.out.exists())
+        self.frozen_recipes()
+        (self.out / "apps/web/Dockerfile").write_text("not the reviewed Dockerfile")
+        run = self.run_export(verify=True, platform="linux/amd64")
+        self.assertEqual(run.returncode, 1)
+        self.assertFalse(run.stdout)
+        self.assertIn("reviewed bytes or mode", run.stderr)
 
 
 if __name__ == "__main__":

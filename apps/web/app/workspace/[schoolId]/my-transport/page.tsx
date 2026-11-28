@@ -9,6 +9,7 @@ import { currentMemberStop, memberTransportEnabled } from '../../../../lib/membe
 import { memberTransportQuery, memberTransportUrl } from '../../../../lib/member-transport-contracts';
 import { openTransportSelection, sealTransportSelection } from '../../../../lib/member-transport-ticket';
 import { memberTransportTripUrl } from '../../../../lib/member-transport-trip-contracts';
+import { sealTransportTripSelection } from '../../../../lib/member-transport-trip-ticket';
 import { ownStudent } from '../../../../lib/student-homework-api';
 import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
@@ -57,10 +58,15 @@ export default async function MyTransportStop({ params, searchParams }: {
     ? memberTransportUrl(school.id, 'children', await sealTransportSelection(key(), token, school.id, { kind: 'page', after: lastChild.studentId })) : null;
   const root = memberTransportUrl(school.id);
   const chooser = memberTransportUrl(school.id, 'children');
+  // Re-select only the child confirmed in this request, using the history audience.
+  const tripsPath = selected
+    ? memberTransportTripUrl(school.id, 'children', await sealTransportTripSelection(key(), token, school.id,
+      { kind: 'child', studentId: selected.studentId, after: requested?.after }))
+    : memberTransportTripUrl(school.id, view === 'self' ? 'self' : undefined);
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="My transport stop">
     <RevalidatePrivatePage />
-    <p><a className="button secondary" href={memberTransportTripUrl(school.id)}>Recorded transport trips</a></p>
+    <p><a className="button secondary" href={tripsPath}>Recorded transport trips</a></p>
     <p className="lead">See the school’s scheduled pickup and drop-off for one assigned stop. This page does not show vehicle location or delays.</p>
     {!view && <section className="panel" aria-labelledby="transport-owner">
       <h2 id="transport-owner">Choose whose stop to view</h2>
