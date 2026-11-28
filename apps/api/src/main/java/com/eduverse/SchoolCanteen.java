@@ -120,8 +120,8 @@ record CanteenCategoryReceipt(UUID id,long revision) {}
 record CanteenMenuReceipt(UUID id,String state,long revision) {}
 record CanteenMenuRow(UUID id,String categoryLabel,LocalDate servingOn,String startsAt,String endsAt,String timezone,String foods,
     String state,long revision) {}
-record CanteenMenuState(String authorSubject,String editorSubject,String timezone,LocalDate servingOn,OffsetDateTime startsInstant,
-    String state,long revision) {}
+record CanteenMenuState(String authorSubject,String editorSubject,String timezone,LocalDate servingOn,
+    LocalTime startsAt,LocalTime endsAt,OffsetDateTime startsInstant,OffsetDateTime endsInstant,String state,long revision) {}
 record CanteenStaffMenu(UUID id,String categoryLabel,LocalDate servingOn,String startsAt,String endsAt,String timezone,List<String> foods,
     String state,long revision) {}
 record CanteenPublishedMenu(UUID id,String categoryLabel,LocalDate servingOn,String startsAt,String endsAt,String timezone,List<String> foods,
@@ -414,13 +414,21 @@ class SchoolCanteenService {
     }
     private CanteenMenuState state(UUID school,UUID category,UUID menu){return state(school,category,menu,true);}
     private CanteenMenuState state(UUID school,UUID category,UUID menu,boolean writing){
-        return exact(db.sql("select author_subject,editor_subject,timezone,serving_on,starts_instant,state,revision"+
+        return exact(db.sql("select author_subject,editor_subject,timezone,serving_on,starts_at,ends_at,starts_instant,ends_instant,state,revision"+
             MENUS+EXACT+(writing?" for update":" for share")),school,category,menu)
             .query(CanteenMenuState.class).optional().orElseThrow(SchoolCanteenService::notFound);
     }
     private static boolean canPublish(String actor,CanteenCategory parent,CanteenMenuState row,ZoneId zone,OffsetDateTime now){
-        return row.state().equals("DRAFT")&&parent.enabled()&&row.timezone().equals(zone.getId())&&row.startsInstant().isAfter(now)
-            &&!row.authorSubject().equals(actor)&&!row.editorSubject().equals(actor);
+        if(!row.state().equals("DRAFT")||!parent.enabled()||!row.timezone().equals(zone.getId())||!row.startsInstant().isAfter(now)
+            ||row.authorSubject().equals(actor)||row.editorSubject().equals(actor))return false;
+        // The same zone ID can resolve reviewed wall times differently after a rule update.
+        try {
+            var current=schedule(row.servingOn(),row.startsAt(),row.endsAt(),zone);
+            return current.start().isEqual(row.startsInstant())&&current.end().isEqual(row.endsInstant());
+        } catch(ResponseStatusException invalidSchedule) {
+            if(invalidSchedule.getStatusCode()!=HttpStatus.BAD_REQUEST)throw invalidSchedule;
+            return false;
+        }
     }
     private static boolean editableDate(LocalDate offer,OffsetDateTime now,ZoneId zone) {
         var local=now.atZoneSameInstant(zone);

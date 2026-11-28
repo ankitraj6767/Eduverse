@@ -77,6 +77,11 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   const inMode = { mode, child, childAfter };
   const reportPage = { ...inMode, after };
   const lastReport = page.at(-1);
+  const openReportText = 'Open report card';
+  const reportNames = page.map(({termLabel,templateLabel,version}) => openReportText + ' for ' + termLabel + ', ' + templateLabel + ', version ' + version);
+  const spokenReportNames = reportNames.map((name) => name.normalize('NFC').replace(/\s+/gu,' ').toLowerCase());
+  const equalReportNames = new Map<string,number>();
+  for (const name of spokenReportNames) equalReportNames.set(name,(equalReportNames.get(name)??0)+1);
   const lastChild = children.at(-1);
   return <div className={'page-shell ' + styles.frame}>
     <RevalidatePrivatePage />
@@ -112,10 +117,11 @@ export default async function MyReportCardsPage({ params, searchParams }: {
         </div>
         <h2>Released reports</h2>
         {availabilityTicket && <ReportAvailabilityCheck key={mode+':'+(child??'')+':'+(after??'')} ticket={availabilityTicket} />}
-        {page.length ? <ul className="academic-list">{page.map((row) => <li key={row.cursor}>
+        {page.length ? <ul className="academic-list">{page.map((row,index) => <li key={row.cursor}>
           <div><strong>{row.termLabel}</strong><p className="hint">{row.templateLabel} · Released version {row.version}</p></div>
-          <a className="button secondary" aria-label={'Open ' + row.termLabel + ' report card version ' + row.version}
-            href={route({ ...reportPage, report: row.cursor, version: row.version })}>Open report card</a>
+          <a className="button secondary"
+            aria-label={reportNames[index]! + ((equalReportNames.get(spokenReportNames[index]!)??0)>1 ? ', report ' + (index + 1) + ' on this page' : '')}
+            href={route({ ...reportPage, report: row.cursor, version: row.version })}>{openReportText}</a>
         </li>)}</ul> : <p>No released report cards are available on this page.</p>}
         <Pagination label="Report card pages" first={after && route(inMode)} next={records.length > FAMILY_REPORT_PAGE && lastReport ?
           route({ ...inMode, after: lastReport.cursor }) : undefined} />

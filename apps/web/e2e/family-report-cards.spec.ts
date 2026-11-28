@@ -36,9 +36,9 @@ test('guardian deliberately chooses child and release, with ordered text, print 
   await expect(page.getByText(mark)).toHaveCount(0);
   const lastPage = page.getByRole('navigation', { name: 'Report card pages' });
   await lastPage.getByRole('link', { name: 'Next page' }).click();
-  await expect(page.getByRole('link', { name: 'Open Report Term 21 report card version 2' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open report card for Report Term 21, Fixture Progress Summary, version 2' })).toBeVisible();
   await lastPage.getByRole('link', { name: 'First page' }).click();
-  const selected = page.getByRole('link', { name: 'Open Report Term 01 report card version 2' });
+  const selected = page.getByRole('link', { name: 'Open report card for Report Term 01, Fixture Progress Summary, version 2' });
   await expect(selected).toHaveAttribute('href', report(family));
   const raw = await page.goto(report(family));
   expect(raw?.headers()['cache-control']).toContain('no-store');
@@ -82,7 +82,7 @@ test('verified student can see own release, while an unlinked staff account cann
     await expect(ownPage.getByRole('link', { name: 'Choose a linked child' })).toHaveCount(0);
     await expect(ownPage.getByText('Fixture Student', { exact: true })).toHaveCount(0);
     await ownPage.getByRole('link', { name: 'View my report cards' }).click();
-    await ownPage.getByRole('link', { name: 'Open Report Term 01 report card version 2' }).click();
+    await ownPage.getByRole('link', { name: 'Open report card for Report Term 01, Fixture Progress Summary, version 2' }).click();
     await expect(ownPage.getByRole('article').getByText('Fixture Student', { exact: true })).toBeVisible();
     expect((await ownPage.goto(report(family)))?.status()).toBe(404);
     expect((await request.post(trace, { data: { released: false } })).ok()).toBeTruthy();

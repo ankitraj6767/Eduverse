@@ -31,7 +31,7 @@ test('selected exact linked child check is deliberate and only neutral state is 
     await expect(page.getByText('Synthetic Learner',{exact:true})).toHaveCount(0);
     await expect(page.getByText('Released version 91',{exact:false})).toHaveCount(0);
     expect(page.url()).not.toContain('fd070001');
-    await page.getByRole('link',{name:'Open Report Term 01 report card version 2'}).click();
+    await page.getByRole('link',{name:'Open report card for Report Term 01, Fixture Progress Summary, version 2'}).click();
     await expect(page.getByRole('article',{name:'Released report card'})).toBeVisible();
     await expect(check(page)).toHaveCount(0);
     expect(await calls(request)).toHaveLength(1);
@@ -59,6 +59,6 @@ test('own action is isolated from selected child, and denied or invalid response
       await expect(page.getByText('MUST NOT SHOW PRIVATE FIXTURE MARKER')).toHaveCount(0);
       expect(await calls(request)).toEqual([{scope:'self',method:'GET'}]);
     }
-    await expect(page.getByRole('link',{name:'Open Report Term 01 report card version 2'})).toBeVisible();
+    await expect(page.getByRole('link',{name:'Open report card for Report Term 01, Fixture Progress Summary, version 2'})).toBeVisible();
   }finally{await patch(request,'none',true);}
 });
