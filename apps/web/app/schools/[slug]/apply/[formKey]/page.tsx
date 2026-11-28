@@ -12,6 +12,7 @@ import { EduverseMark } from '../../../../mark';
 import { ApplicantForm } from './form';
 
 export const metadata: Metadata = {title: 'School application', robots: {index:false,follow:false}};
+const submittedAt = new Intl.DateTimeFormat('en-IN', {dateStyle:'medium',timeStyle:'medium',timeZone:'UTC'});
 const status = {OPEN:'Under review',ADMITTED:'Approved',REJECTED:'Not approved',WITHDRAWN:'Withdrawn'} as const;
 
 export default async function PublicApplicationPage({params}: {params:Promise<{slug:string;formKey:string}>}) {
@@ -49,7 +50,10 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
         <RevalidatePrivatePage/>
         <h2 id="submission-status">Application status</h2>
         <p className="lead">{status[receipt.outcome]}</p>
-        <dl><dt>Application reference</dt><dd><code>{receipt.reference}</code></dd></dl>
+        <dl>
+          <dt>Application reference</dt><dd><code>{receipt.reference}</code></dd>
+          <dt>Submitted at</dt><dd><time dateTime={receipt.submittedAt}>{submittedAt.format(new Date(receipt.submittedAt))} UTC</time></dd>
+        </dl>
         <p>Keep this reference. You can return here with the same account even after the form closes.</p>
         {cancellation?.canCancel&&<p><a className="text-link" href={applicantCancellationPath({slug,formKey},true)}>Review application cancellation</a></p>}
         {receipt.outcome==='ADMITTED'&&<p>Approval is not confirmation of enrollment. Contact the school for next steps.</p>}

@@ -269,3 +269,22 @@ test('only temporary enrollment receipt failures qualify for the read-only case 
   assert.match(absent,/Synthetic enrollment form/);
   assert.doesNotMatch(absent,/Check enrollment status/);
 });
+
+test('authorized registrar view records enrollment timing only from the exact enrolled receipt',async()=>{
+  const enrolledAt='2026-11-28T00:15:09+05:30';
+  const enrollmentResult={caseId:second.id,studentId:id(301),studentNumber:'ENR.901',enrolledAt};
+  const permissions=['admissions.read','students.read'];
+  const visible=fixture({permissions,approved:true,enrollmentResult});
+  const html=await visible.detail();
+  assert.ok(html.includes('Enrollment recorded at <time dateTime="'+enrolledAt+'">27 Nov 2026, 6:45:09 pm UTC</time>'));
+  assert.match(html,/ENR.901/);
+  assert.equal(visible.calls.filter(({path})=>path===caseApi+'/'+second.id+'/enrollment').length,1);
+  for(const f of [
+    fixture({permissions:['admissions.read'],approved:true,enrollmentResult}),
+    fixture({permissions,approved:false,enrollmentResult}),
+    fixture({permissions,approved:true,enrollmentResult:404}),
+    fixture({permissions,approved:true,enrollmentResult:503}),
+  ]){
+    assert.doesNotMatch(await f.detail(),/Enrollment recorded at|ENR\.901|2026-11-28/);
+  }
+});

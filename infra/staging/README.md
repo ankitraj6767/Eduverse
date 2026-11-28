@@ -48,8 +48,10 @@ production account, database, issuer, records, or credentials.
 5. **Approve a dedicated managed PostgreSQL instance and migration plan.**
    This template connects only as `edu_app` to
    `eduverse_synthetic_staging` with `sslmode=verify-full`, a verified
-   hostname and the provider's separately approved CA bundle. A trusted
-   one-off migration step must apply and validate versioned migrations on
+   hostname and the provider's separately approved CA-only bundle. Do not
+   add the database endpoint's leaf certificate or any private key to it.
+   The offline guard checks certificate type, not provider identity, expiry
+   or live TLS verification. A trusted one-off migration step must apply and validate versioned migrations on
    the disposable database before any application start. Independently
    verify the migration/schema owner is not `edu_app`, and that runtime
    has only the needed grants with no ownership, no superuser, no role

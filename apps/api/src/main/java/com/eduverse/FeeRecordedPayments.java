@@ -321,13 +321,15 @@ class FeeRecordedPaymentService {
         long invoiceMinor=key("""
             select coalesce(sum(amount_minor),0) from fee_invoice_line where school_id=:school and invoice_id=:invoice
             """,school,invoice).query(Long.class).single();
-        long paid=key("""
+        // PostgreSQL sums bigint receipts as numeric; bound the exact total before narrowing.
+        BigDecimal paid=key("""
             select coalesce(sum(p.amount_minor),0) from fee_recorded_payment p
             where p.school_id=:school and p.invoice_id=:invoice and not exists (
                 select 1 from fee_recorded_payment_reversal r where r.school_id=p.school_id and r.payment_id=p.id)
-            """,school,invoice).query(Long.class).single();
-        if(invoiceMinor<0||paid<0||paid>invoiceMinor) throw conflict();
-        return new RecordedFeeBalance(currency,invoiceMinor,paid,invoiceMinor-paid);
+            """,school,invoice).query(BigDecimal.class).single();
+        if(invoiceMinor<0||paid.signum()<0||paid.compareTo(BigDecimal.valueOf(invoiceMinor))>0) throw conflict();
+        long recorded=paid.longValueExact();
+        return new RecordedFeeBalance(currency,invoiceMinor,recorded,invoiceMinor-recorded);
     }
 
     private RecordedFeePayment find(UUID school,UUID invoice,UUID payment) {

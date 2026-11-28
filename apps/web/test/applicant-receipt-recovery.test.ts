@@ -196,3 +196,20 @@ test('genuine missing receipts and a newly valid original account still follow t
   assert.doesNotMatch(renewedPage,/couldn’t check your application status|TEST: applicant form/);
   assert.deepEqual(renewed.received,[[formPath,null],[mine,'Bearer fictional-fresh-owner']]);
 });
+
+test('a retained owner receipt documents when it was submitted, never a decision or enrollment date',async()=>{
+  const submittedAt='2026-11-28T00:15:09+05:30';
+  for(const outcome of ['ADMITTED','REJECTED','WITHDRAWN']){
+    const f=fixture({publicReply:404,ownReply:{...receipt,submittedAt,outcome}});
+    const html=await f.render();
+    assert.ok(html.includes('<dt>Submitted at</dt><dd><time dateTime="'+submittedAt+'">27 Nov 2026, 6:45:09 pm UTC</time></dd>'));
+    assert.ok(html.includes(reference));
+    assert.doesNotMatch(html,/Decision recorded at|Enrollment recorded at/);
+    if(outcome==='ADMITTED') assert.match(html,/Approval is not confirmation of enrollment/);
+    assert.deepEqual(f.received,ownReads);
+  }
+  for(const absence of [{session:null},{session:'alternate-account',ownReply:404},{session:token,ownReply:401}] as const){
+    const html=await fixture({publicReply:404,...absence}).render();
+    assert.doesNotMatch(html,/Submitted at|2026-11-28|Application reference/);
+  }
+});

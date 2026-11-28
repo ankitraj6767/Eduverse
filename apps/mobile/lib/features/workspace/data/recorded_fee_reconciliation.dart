@@ -14,3 +14,20 @@ bool recordedFeePageMatchesBalance({
   }
   return !completeFirstPage || active == recordedTotal;
 }
+
+/// Active receipts must carry an explicit null, while reversed receipts must
+/// carry the server event instant. The directory supplies its existing
+/// strict offset-aware decoder. Use UTC, not the device's calendar, for this
+/// instant; the separately reported received-on date is a school date.
+DateTime? recordedFeeReversalAt(
+  Map<String, Object?> row,
+  DateTime Function() readInstant,
+) {
+  final reversed = row['reversed'];
+  if (reversed is! bool ||
+      !row.containsKey('reversedAt') ||
+      reversed != (row['reversedAt'] != null)) {
+    throw const FormatException('Inconsistent recorded fee reversal');
+  }
+  return reversed ? readInstant().toUtc() : null;
+}

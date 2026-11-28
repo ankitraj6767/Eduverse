@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayDeque;
@@ -87,7 +88,7 @@ final class RecordedFeeOperationAuthorityContractTest {
         fixture.expect("sum(amount_minor),0) from fee_invoice_line", Map.of("school", SCHOOL, "invoice", INVOICE),
                 Long.class, "single", 100L);
         fixture.expect("sum(p.amount_minor),0) from fee_recorded_payment p", Map.of("school", SCHOOL, "invoice", INVOICE),
-                Long.class, "single", 0L);
+                BigDecimal.class, "single", BigDecimal.ZERO);
         var captured = new java.util.concurrent.atomic.AtomicReference<RecordedFeePayment>();
         fixture.write("insert into fee_recorded_payment(school_id,invoice_id,id,operation_id,receipt_reference,method,received_on,amount_minor)",
                 bindings -> {
@@ -151,6 +152,32 @@ final class RecordedFeeOperationAuthorityContractTest {
         fixture.done();
     }
 
+    @Test void standardLedgerRejectsAnExactActiveSumBeyondItsInvoiceBeforeLongConversion() {
+        var fixture=new Fixture();
+        fixture.ledgerReview();
+        var huge=BigDecimal.valueOf(9_007_199_254_740_991L).multiply(BigDecimal.valueOf(1025));
+        assertTrue(huge.compareTo(BigDecimal.valueOf(Long.MAX_VALUE))>0);
+        fixture.expect("p.school_id=:school and p.invoice_id=:invoice order by p.id limit :limit",
+            Map.of("school",SCHOOL,"invoice",INVOICE,"limit",10),null,"must not execute",null);
+        fixture.exactBalance(200_000_000_000L,huge);
+
+        var denied=assertThrows(ResponseStatusException.class,fixture::ledger);
+        assertEquals(HttpStatus.CONFLICT,denied.getStatusCode());
+        fixture.done();
+    }
+
+    @Test void standardLedgerStillProjectsAnExactPartialBalanceAndTheSameReceiptPage() {
+        var fixture=new Fixture();
+        fixture.ledgerReview();
+        var receipt=new RecordedFeePayment(RECEIPT,"RCPT-SYNTHETIC","CASH",RECEIVED,45,ISSUED,false,null);
+        fixture.expect("p.school_id=:school and p.invoice_id=:invoice order by p.id limit :limit",
+            Map.of("school",SCHOOL,"invoice",INVOICE,"limit",10),RecordedFeePayment.class,"list",List.of(receipt));
+        fixture.exactBalance(100L,BigDecimal.valueOf(45));
+
+        assertEquals(new RecordedFeeLedger(new RecordedFeeBalance("INR",100,45,55),List.of(receipt)),fixture.ledger());
+        fixture.done();
+    }
+
     private static String storageRoundTrip(String reason) throws IOException {
         var utf8=Encoding.getDatabaseEncoding("UTF8");
         return utf8.decode(utf8.encode(reason));
@@ -198,14 +225,36 @@ final class RecordedFeeOperationAuthorityContractTest {
                     "optional", Optional.of(new RecordedFeeInvoice("INR", ISSUED, "Asia/Kolkata")));
         }
 
+        RecordedFeeLedger ledger() { return service.list(ACTOR,SCHOOL,INVOICE,10,null); }
+
+        void ledgerReview() {
+            schoolScope();
+            permission(READ,true);
+            expect("f.school_id=:school and f.id=:invoice and f.state='ISSUED' for share of f",
+                Map.of("school",SCHOOL,"invoice",INVOICE),RecordedFeeInvoice.class,"optional",
+                Optional.of(new RecordedFeeInvoice("INR",ISSUED,"Asia/Kolkata")));
+        }
+
+        void exactBalance(long invoice,BigDecimal active) {
+            expect("sum(amount_minor),0) from fee_invoice_line",Map.of("school",SCHOOL,"invoice",INVOICE),
+                Long.class,"single",invoice);
+            expect("sum(p.amount_minor),0) from fee_recorded_payment p where p.school_id=:school and p.invoice_id=:invoice "
+                + "and not exists ( select 1 from fee_recorded_payment_reversal r where r.school_id=p.school_id and r.payment_id=p.id)",
+                Map.of("school",SCHOOL,"invoice",INVOICE),BigDecimal.class,"single",active);
+        }
+
         void operationLock() {
             expect("as fee_record_lock", Map.of("key", "eduverse:fee-record-operation:" + SCHOOL + ":" + OPERATION),
                     Integer.class, "single", 1);
         }
 
-        void authority(boolean canRead, boolean canRecord) {
+        void schoolScope() {
             expect("select set_config('eduverse.school_id', :school, true)",
-                    Map.of("school", SCHOOL.toString()), String.class, "single", SCHOOL.toString());
+                Map.of("school", SCHOOL.toString()), String.class, "single", SCHOOL.toString());
+        }
+
+        void authority(boolean canRead, boolean canRecord) {
+            schoolScope();
             permission(READ, canRead);
             if (canRead) permission(operation, canRecord);
         }

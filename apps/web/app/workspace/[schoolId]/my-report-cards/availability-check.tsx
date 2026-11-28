@@ -11,14 +11,14 @@ const messages={
   unavailable:'Report availability could not be checked. The released reports list is separate.',
 } as const;
 
-export function ReportAvailabilityCheck({ticket}:{ticket:string}){
+export function ReportAvailabilityCheck({ticket,selectionDescriptionId}:{ticket:string;selectionDescriptionId:string}){
   const ready=useSyncExternalStore(subscribe,()=>true,()=>false);
   const [state,action,pending]=useActionState<ReportAvailabilityState,FormData>(async(previous,fields)=>{
     try{return await viewReportAvailability(ticket,previous,fields);}
     catch{return {kind:'unavailable'};}
   },{kind:'idle'});
   return <form action={action}>
-    <button type="submit" className="button secondary" disabled={!ready||pending}>
+    <button type="submit" className="button secondary" aria-describedby={selectionDescriptionId} disabled={!ready||pending}>
       {pending?'Checking report availability…':'Check report availability'}
     </button>
     <p className="hint" role="status">{pending?'Checking…':state.kind==='idle'?'':messages[state.kind]}</p>

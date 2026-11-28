@@ -96,7 +96,7 @@ test('a lost availability response replaces earlier feedback with a neutral, man
     }};
     return external(name);
   },implementation);
-  const render=()=>renderToStaticMarkup(implementation.ReportAvailabilityCheck({ticket}));
+  const render=()=>renderToStaticMarkup(implementation.ReportAvailabilityCheck({ticket,selectionDescriptionId:'released-report-selection'}));
   assert.match(render(),/There is a report availability notice/);
   assert.deepEqual(calls,[]);
   pending=true;
@@ -110,7 +110,7 @@ test('a lost availability response replaces earlier feedback with a neutral, man
   const unavailable=render();
   assert.match(unavailable,/Report availability could not be checked. The released reports list is separate./);
   assert.doesNotMatch(unavailable,/There is a report availability notice|No report availability notice|Synthetic private/);
-  assert.match(unavailable,/<button type="submit" class="button secondary">Check report availability/);
+  assert.match(unavailable,/<button type="submit" class="button secondary" aria-describedby="released-report-selection">Check report availability/);
   assert.deepEqual(calls,[[ticket,{kind:'available'},fields]]);
   state=await check();
   assert.match(render(),/No report availability notice is available/);

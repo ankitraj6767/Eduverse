@@ -13,6 +13,22 @@ from unittest.mock import patch
 import guard
 
 
+# Inert public certificate with basicConstraints CA:FALSE. No key is retained
+# and the test does not perform TLS verification or open a connection.
+SYNTHETIC_LEAF = b"""-----BEGIN CERTIFICATE-----
+MIIBpTCCAUqgAwIBAgIUNDeZf9PGLqtWiBgg7jllfwVs7EgwCgYIKoZIzj0EAwIw
+KTEnMCUGA1UEAwweZWR1dmVyc2UtaW5lcnQtZml4dHVyZS5pbnZhbGlkMB4XDTI2
+MTEyODIzMjUxNVoXDTI2MTEyOTIzMjUxNVowKTEnMCUGA1UEAwweZWR1dmVyc2Ut
+aW5lcnQtZml4dHVyZS5pbnZhbGlkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE
+zANceejJT+bU+p6fbO/Umf97VfgPas4kdZyhI0GxMUf9moa4agRuBVe1R4RPkWak
+VJLzbE/kgzqtZxnODDZW26NQME4wHQYDVR0OBBYEFImgqFlZMb4FzOokHQNxWIkx
+bbrAMB8GA1UdIwQYMBaAFImgqFlZMb4FzOokHQNxWIkxbbrAMAwGA1UdEwEB/wQC
+MAAwCgYIKoZIzj0EAwIDSQAwRgIhAL24ckD6MwJnxLi6M2fs04Hm+lydzeRku3Bo
+SlJpN9KkAiEA0UxbfndrkOH5J9sSt7mF5jqtvxS8l5v1biqaVgLuKVw=
+-----END CERTIFICATE-----
+"""
+
+
 class GuardTests(unittest.TestCase):
     def setUp(self):
         working = tempfile.TemporaryDirectory()
@@ -216,6 +232,14 @@ class GuardTests(unittest.TestCase):
     def test_insecure_key_refused(self):
         self.replace_payload("STAGE_SESSION_KEY_FILE", b"A" * 43)
         self.rejected("32-byte key")
+
+    def test_endpoint_certificate_refused_alone_or_mixed_with_ca(self):
+        key = "STAGE_DB_CA_FILE"
+        ca = Path(self.env[key]).read_bytes()
+        for payload in (SYNTHETIC_LEAF, ca + SYNTHETIC_LEAF):
+            with self.subTest(mixed=payload != SYNTHETIC_LEAF):
+                self.replace_payload(key, payload)
+                self.rejected("expected CA certificates only")
 
     def test_mixed_ca_private_key_refused(self):
         key = "STAGE_DB_CA_FILE"

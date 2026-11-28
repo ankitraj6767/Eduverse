@@ -78,9 +78,16 @@ class _FamilyRecordedFeesView extends StatelessWidget {
           );
         }
         final receipt = data.receipts[index - 3];
-        final date = MaterialLocalizations.of(
-          context,
-        ).formatFullDate(receipt.receivedOn);
+        final locale = MaterialLocalizations.of(context);
+        final date = locale.formatFullDate(receipt.receivedOn);
+        String utcTimestamp(DateTime instant) {
+          final time = locale.formatTimeOfDay(
+            TimeOfDay.fromDateTime(instant),
+            alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+          );
+          return '${locale.formatFullDate(instant)} at $time UTC';
+        }
+
         return Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -95,6 +102,8 @@ class _FamilyRecordedFeesView extends StatelessWidget {
                 Text(
                   receipt.reversed ? 'Status: Reversed' : 'Status: Recorded',
                 ),
+                if (receipt.reversedAt case final at?)
+                  Text('Reversal recorded: ${utcTimestamp(at)}'),
               ],
             ),
           ),

@@ -96,6 +96,7 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   const reportPage = { ...inMode, after };
   const lastReport = page.at(-1);
   const openReportText = 'Open report card';
+  const selectionDescriptionId = 'released-report-selection';
   const reportNames = page.map(({termLabel,templateLabel,version}) => openReportText + ' for ' + termLabel + ', ' + templateLabel + ', version ' + version);
   const spokenReportNames = reportNames.map((name) => name.normalize('NFC').replace(/\s+/gu,' ').toLowerCase());
   const equalReportNames = new Map<string,number>();
@@ -137,15 +138,17 @@ export default async function MyReportCardsPage({ params, searchParams }: {
         <p role="alert">Reload the list for the same selection. No report or download was opened.</p>
         <a className="button secondary" href={route(reportPage)}>Reload released reports</a>
       </section>}
-      {records && canList && !details && !releaseChanged && <section className={'panel ' + styles.panel}>
+      {records && canList && !details && !releaseChanged && <section className={'panel ' + styles.panel}
+        aria-labelledby={'released-report-list-heading ' + selectionDescriptionId}>
         <div className={styles.controls}>
           <a className="button secondary" href={mode === 'children' ? route({ mode, childAfter }) : base}>
             {mode === 'children' ? 'Choose another linked child' : 'Back to report choices'}
           </a>
         </div>
-        <h2>Released reports</h2>
+        <h2 id="released-report-list-heading">Released reports</h2>
+        <p id={selectionDescriptionId} className="hint">{selectedChild ? <>Linked child: <strong>{selectedChild.displayName}</strong></> : 'Your own report cards'}</p>
         {/* A fresh authorized list has a new ticket, so any previous notice must be checked again. */}
-        {availabilityTicket && <ReportAvailabilityCheck key={availabilityTicket} ticket={availabilityTicket} />}
+        {availabilityTicket && <ReportAvailabilityCheck key={availabilityTicket} ticket={availabilityTicket} selectionDescriptionId={selectionDescriptionId} />}
         {page.length ? <ul className="academic-list">{page.map((row,index) => <li key={row.cursor}>
           <div><strong>{row.termLabel}</strong><p className="hint">{row.templateLabel} · Released version {row.version}</p></div>
           <a className="button secondary"

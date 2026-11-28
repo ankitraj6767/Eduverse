@@ -30,8 +30,8 @@ const detailFor=(row=subject,version=row.version)=>({
 const detailApi=schoolApi+'/academic-years/'+subject.yearId+'/terms/'+subject.termId+'/my-report-card';
 
 
-function fixture({rows=[subject,alternative],linked=true,detail=detailFor(),membership=true,availability=false,rawList,refreshedList}:{
-  rows?:ReturnType<typeof report>[];linked?:boolean;detail?:ReturnType<typeof detailFor>|number;membership?:boolean;availability?:boolean;rawList?:string;refreshedList?:ReturnType<typeof report>[]|number|string;
+function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],detail=detailFor(),membership=true,availability=false,rawList,refreshedList}:{
+  rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number;membership?:boolean;availability?:boolean;rawList?:string;refreshedList?:ReturnType<typeof report>[]|number|string;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   let reportLists=0;
@@ -46,11 +46,11 @@ function fixture({rows=[subject,alternative],linked=true,detail=detailFor(),memb
     const path=url.pathname;
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===member)return Response.json(membership?[{...school,permissions:[]}]:[]);
-    if(path===linkedApi)return Response.json(linked?[child]:[]);
+    if(path===linkedApi)return Response.json(linked?linkedChildren:[]);
     if(path===ownApi)return Response.json({displayName:child.displayName});
     if(path===detailApi||path===detailApi+'/children/'+child.studentId)
       return typeof detail==='number'?new Response('Internal body',{status:detail}):Response.json(detail);
-    assert.ok(path===reportsApi||path===reportsApi+'/children/'+child.studentId,path);
+    assert.ok(path===reportsApi||linkedChildren.some(row=>path===reportsApi+'/children/'+row.studentId),path);
     reportLists++;
     const list=reportLists>1&&refreshedList!==undefined?refreshedList:rawList??rows;
     if(typeof list==='number')return new Response('Synthetic private refusal',{status:list});
@@ -278,5 +278,37 @@ test('changed release labels cannot authorize recovery without a valid fresh exa
     await assert.rejects(f.render(childLink),denied);
     assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId,
       detailApi+'/children/'+child.studentId,reportsApi+'/children/'+child.studentId]);
+  }
+});
+
+test('the released list identifies the verified linked child and associates the notice with that exact context',async()=>{
+  const other={studentId:id(12),displayName:'Other linked student'};
+  const linkedChildren=[child,other];
+  for(const [current,unselected] of [[child,other],[other,child]] as const){
+    const f=fixture({rows:[subject],availability:true,linkedChildren});
+    const html=await f.render({mode:'children',child:current.studentId});
+    assert.match(html,/<section[^>]+aria-labelledby="released-report-list-heading released-report-selection"/);
+    assert.match(html,/<h2 id="released-report-list-heading">Released reports<\/h2>/);
+    assert.ok(html.includes('<p id="released-report-selection" class="hint">Linked child: <strong>'+current.displayName+'</strong></p>'));
+    assert.ok(!html.includes(unselected.displayName));
+    assert.match(html,/<button[^>]+aria-describedby="released-report-selection"[^>]*>Check report availability<\/button>/);
+    assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+current.studentId]);
+  }
+  const self=fixture({availability:true,linkedChildren});
+  const selfHtml=await self.render();
+  assert.match(selfHtml,/<p id="released-report-selection" class="hint">Your own report cards<\/p>/);
+  assert.doesNotMatch(selfHtml,/Linked child:|Other linked student/);
+  const empty=fixture({rows:[],linkedChildren});
+  const emptyHtml=await empty.render({mode:'children',child:other.studentId});
+  assert.ok(emptyHtml.includes('Linked child: <strong>'+other.displayName+'</strong>'));
+  assert.match(emptyHtml,/No released report cards/);
+  assert.doesNotMatch(emptyHtml,/Check report availability/);
+});
+
+test('an unverified list or superseded release does not expose selected child name or live notice controls',async()=>{
+  const malformed=fixture({rawList:'{"invalid":',availability:true});
+  const stale=fixture({rows:[{...subject,version:2}],availability:true});
+  for(const html of [await malformed.render(listQuery),await stale.render(childLink)]){
+    assert.doesNotMatch(html,/released-report-selection|Synthetic student|Check report availability/);
   }
 });

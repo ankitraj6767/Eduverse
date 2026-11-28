@@ -25,7 +25,7 @@ class FamilyFeeReceipt {
     this.method,
     this.receivedOn,
     this._amount,
-    this.reversed,
+    this.reversedAt,
   );
 
   final String _receiptId;
@@ -33,7 +33,12 @@ class FamilyFeeReceipt {
   final RecordedFeeMethod method;
   final DateTime receivedOn;
   final BigInt _amount;
-  final bool reversed;
+
+  /// The instant when the school recorded the reversal, not a refund or a
+  /// school calendar date. It never depends on the device time zone.
+  final DateTime? reversedAt;
+
+  bool get reversed => reversedAt != null;
 
   static final _receiptReference = RegExp(r'^RCPT-[A-F0-9]{32}$');
 
@@ -42,16 +47,14 @@ class FamilyFeeReceipt {
     BigInt invoiceTotal,
   ) {
     final reference = _field(row, 'receiptReference', 37);
-    final reversed = row['reversed'];
     final amount = _recordedMinor(row['amountMinor'], invoiceTotal);
-    if (!_receiptReference.hasMatch(reference) ||
-        amount <= BigInt.zero ||
-        reversed is! bool ||
-        !row.containsKey('reversedAt') ||
-        reversed != (row['reversedAt'] != null)) {
+    if (!_receiptReference.hasMatch(reference) || amount <= BigInt.zero) {
       throw _invalid;
     }
-    if (reversed) _directoryInstant(row, 'reversedAt');
+    final reversedAt = recordedFeeReversalAt(
+      row,
+      () => _directoryInstant(row, 'reversedAt'),
+    );
     return FamilyFeeReceipt._(
       _id(row),
       reference,
@@ -64,7 +67,7 @@ class FamilyFeeReceipt {
       },
       _date(row, 'receivedOn'),
       amount,
-      reversed,
+      reversedAt,
     );
   }
 }

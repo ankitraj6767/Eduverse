@@ -183,8 +183,9 @@ def validate(path):
             fail("STAGE_DB_CA_FILE", "expected a PEM bundle containing certificates only")
         trust = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         trust.load_verify_locations(cadata=pem.decode("ascii"))
-        if not trust.cert_store_stats()["x509_ca"]:
-            fail("STAGE_DB_CA_FILE", "expected at least one CA certificate")
+        stats = trust.cert_store_stats()
+        if not stats["x509_ca"] or stats["x509"] != stats["x509_ca"]:
+            fail("STAGE_DB_CA_FILE", "expected CA certificates only, not endpoint certificates")
     except (OSError, ssl.SSLError):
         fail("STAGE_DB_CA_FILE", "invalid CA bundle")
 

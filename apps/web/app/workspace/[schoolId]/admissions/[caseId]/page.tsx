@@ -15,7 +15,8 @@ import { onAdmissionError, schoolForAdmissions } from '../access';
 import { AdmissionUpdateForm } from '../forms';
 
 export const metadata: Metadata = {title: 'Admission case', robots: {index: false, follow: false}};
-const date = (value: string) => new Intl.DateTimeFormat('en-IN', {dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC'}).format(new Date(value)) + ' UTC';
+const date = (value: string, timeStyle: 'short' | 'medium' = 'short') =>
+  new Intl.DateTimeFormat('en-IN', {dateStyle: 'medium', timeStyle, timeZone: 'UTC'}).format(new Date(value)) + ' UTC';
 
 export default async function AdmissionCasePage({params, searchParams}: {
   params: Promise<{schoolId: string; caseId: string}>; searchParams: Promise<{revisionAfter?: string; caseListAfter?: string | string[]}>;
@@ -76,7 +77,10 @@ export default async function AdmissionCasePage({params, searchParams}: {
           <h2 id="case-stage">Current stage</h2><p><strong>{record.stageLabel}</strong> · {outcomeLabels[record.outcome]}</p>
           <p>Pipeline: <Link href={workflowHref} prefetch={false}>{workflow.label}</Link></p>
           {syntheticDocumentsEnabled && <p><Link href={href + '/test-documents'} prefetch={false}>Synthetic document testing</Link></p>}
-          {enrolled && <p>Enrolled as <Link href={'/workspace/' + school.id + '/students/' + enrolled.studentId}>{enrolled.studentNumber}</Link>.</p>}
+          {enrolled && <>
+            <p>Enrolled as <Link href={'/workspace/' + school.id + '/students/' + enrolled.studentId}>{enrolled.studentNumber}</Link>.</p>
+            <p className="hint">Enrollment recorded at <time dateTime={enrolled.enrolledAt}>{date(enrolled.enrolledAt, 'medium')}</time>.</p>
+          </>}
           {placementLink && <p><Link className="button secondary" href={placementLink} prefetch={false}>Continue to class placement</Link></p>}
           {moveStatus === 'no-moves' && record.outcome === 'OPEN' && <p className="hint">No next stage is configured for this case.</p>}
           {moveStatus === 'read-only' && <p className="hint">You can review this case, but your role cannot move it to another stage.</p>}

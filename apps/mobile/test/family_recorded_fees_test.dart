@@ -162,6 +162,10 @@ void main() {
       );
       expect(first.receipts.length, 50);
       expect(first.receipts.first.reversed, isTrue);
+      expect(
+        first.receipts.first.reversedAt,
+        DateTime.utc(2028, 2, 29, 18, 31),
+      );
       expect(first.formattedInvoiceTotal, 'KWD 10.001');
       expect(first.formattedRecordedTotal, 'KWD 9.999');
       expect(first.formattedRemaining, 'KWD 0.002');
@@ -175,6 +179,7 @@ void main() {
       expect(last.next, isNull);
       expect(last.receipts.single.receivedOn, DateTime.utc(2028, 2, 29));
       expect(last.receipts.single.method, RecordedFeeMethod.transfer);
+      expect(last.receipts.single.reversedAt, isNull);
       expect(adapter.requests.map((r) => r.path), [
         childrenPath,
         _invoices,
@@ -310,6 +315,13 @@ void main() {
         _page([
           {..._receipt(1), 'reversed': true},
         ]),
+        _page([
+          {..._receipt(1, reversed: true), 'reversedAt': '2028-03-01T00:01:00'},
+        ]),
+        _page([_receipt(1)..remove('reversedAt')]),
+        _page([
+          {..._receipt(1), 'reversedAt': '2028-03-01T00:01:00Z'},
+        ]),
         _page([_receipt(1), _receipt(1)]),
         _page([_receipt(2), _receipt(1)]),
       ]) {
@@ -412,7 +424,14 @@ void main() {
         120,
       );
       expect(find.text('Amount: KWD 0.001'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.textContaining('Reversal recorded:').hitTestable(),
+        120,
+      );
+      expect(find.textContaining('Reversal recorded:'), findsOneWidget);
       expect(find.textContaining('February 29, 2028'), findsWidgets);
+      expect(find.textContaining('UTC'), findsOneWidget);
+      expect(find.textContaining('March 1, 2028'), findsNothing);
       expect(find.text('Never render reason'), findsNothing);
       expect(find.text(_receipt(1)['id']! as String), findsNothing);
       expect(find.text('Pay now'), findsNothing);
