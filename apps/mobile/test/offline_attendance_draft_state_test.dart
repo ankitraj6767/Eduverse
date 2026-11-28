@@ -452,7 +452,7 @@ void main() {
       expect(draft.resolveReceipt(f.at(8), send, receipt), isFalse);
       final first = f.verify(draft, 9);
       expect(draft.resolveReceipt(f.at(11), first, null), isFalse);
-      expect(draft.historicalReceipt, isNull);
+      expect(draft.readHistoricalReceipt(f.at(11)), isNull);
       expect(draft.reopen(f.at(11)), isFalse);
       expect(draft.review(f.at(11)), isFalse);
       final second = f.verify(draft, 12);
@@ -460,12 +460,12 @@ void main() {
       expect(draft.payloadForCommand(f.at(13), second), submitted);
       expect(draft.resolveReceipt(f.at(14), first, receipt), isFalse);
       expect(draft.resolveReceipt(f.at(14), second, receipt), isTrue);
-      expect(draft.historicalReceipt, receipt);
+      expect(draft.readHistoricalReceipt(f.at(14)), receipt);
       expect(draft.phase, OfflineAttendancePhase.confirmedHistorically);
       expect(draft.selectedCount, 0);
       expect(draft.requestFreshProof(f.at(15)), isNull);
       draft.revoke();
-      expect(draft.historicalReceipt, isNull);
+      expect(draft.readHistoricalReceipt(f.at(15)), isNull);
     },
   );
 
@@ -637,6 +637,60 @@ void main() {
   );
 
   test(
+    'historical receipt is visible in the same live context, then purged at expiry',
+    () {
+      final f = _Fixture();
+      final draft = f.prepare(expiresAt: const Duration(seconds: 10))!;
+      expect(draft.edit(f.at(1), f.learner, _present), isTrue);
+      expect(draft.review(f.at(2)), isTrue);
+      final send = f.dispatch(draft);
+      expect(draft.readHistoricalReceipt(f.at(6)), isNull);
+      expect(draft.resolveReceipt(f.at(7), send, receipt), isTrue);
+      expect(draft.readHistoricalReceipt(f.at(9)), receipt);
+      expect(draft.readHistoricalReceipt(f.at(10)), isNull);
+      expect(draft.phase, OfflineAttendancePhase.closed);
+      expect(draft.readHistoricalReceipt(f.at(9)), isNull);
+    },
+  );
+
+  test('historical receipt cannot be read in stale or foreign scope', () {
+    final f = _Fixture();
+    final unknown = OfflineAttendanceHandle();
+    for (final context in [
+      f.at(6),
+      f.at(8, foreground: unknown),
+      f.at(8, scopeSchool: unknown),
+      f.at(8, scopeActor: unknown),
+      f.at(8, day: '2026-11-28'),
+    ]) {
+      final draft = f.reviewed();
+      final send = f.dispatch(draft);
+      expect(draft.resolveReceipt(f.at(7), send, receipt), isTrue);
+      expect(draft.readHistoricalReceipt(context), isNull);
+      expect(draft.phase, OfflineAttendancePhase.closed);
+      expect(draft.readHistoricalReceipt(f.at(8)), isNull);
+    }
+  });
+
+  test('confirmed verification keeps the new epoch only and never reopens', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    final send = f.dispatch(draft);
+    draft.interrupt();
+    final next = OfflineAttendanceHandle();
+    final verify = f.verify(draft, 8, foreground: next);
+    final current = f.at(10, foreground: next);
+    expect(draft.readHistoricalReceipt(current), isNull);
+    expect(draft.resolveReceipt(current, send, receipt), isFalse);
+    expect(draft.resolveReceipt(current, verify, receipt), isTrue);
+    expect(draft.readHistoricalReceipt(current), receipt);
+    draft.interrupt();
+    expect(draft.readHistoricalReceipt(f.at(11, foreground: next)), isNull);
+    expect(draft.readHistoricalReceipt(f.at(11)), isNull);
+    expect(draft.phase, OfflineAttendancePhase.closed);
+  });
+
+  test(
     'malformed or stale receipts do not affect official marks or allow sends',
     () {
       final f = _Fixture();
@@ -649,12 +703,12 @@ void main() {
         final send = f.dispatch(draft);
         expect(draft.resolveReceipt(candidate.$1, send, candidate.$2), isFalse);
         expect(draft.phase, OfflineAttendancePhase.verifyOnly);
-        expect(draft.historicalReceipt, isNull);
+        expect(draft.readHistoricalReceipt(candidate.$1), isNull);
       }
       final draft = f.reviewed();
       final send = f.dispatch(draft);
       expect(draft.resolveReceipt(f.at(7), send, receipt), isTrue);
-      expect(draft.historicalReceipt, receipt);
+      expect(draft.readHistoricalReceipt(f.at(7)), receipt);
     },
   );
 }

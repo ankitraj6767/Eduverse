@@ -4,6 +4,7 @@ import { notFound, redirect } from 'next/navigation';
 import { academicClasses, academicYears, ApiError, classRoster, DIRECTORY_LIMIT, memberships, students } from '../../../../lib/api';
 import { key, sessionToken } from '../../../../lib/auth';
 import { academicPlacementToken, canOpenAcademicPlacement, openAcademicPlacement, sealAcademicPlacement } from '../../../../lib/academic-placement-entry';
+import { exactYearPlacement } from '../../../../lib/academic-placement-api';
 import { studentRecord } from '../../../../lib/student-record-api';
 import { classAgendaPath } from '../../../../lib/class-agenda-contracts';
 import { sealClassAgenda } from '../../../../lib/class-agenda-ticket';
@@ -68,7 +69,11 @@ export default async function AcademicSetup({ params, searchParams }: {
   const classList = placementStudent ? returnedClasses.filter((row) => row.yearId === year?.id) : returnedClasses;
   const selectedClass = classList.find(({ id: classId }) => classId === query.class);
   if (query.class && !selectedClass) notFound();
-  const placementReview = placementStudent && year && selectedClass
+  const placementState = placementStudent && year && selectedClass
+    ? await authorized(exactYearPlacement(token, school.id, placementStudent.id, year.id)) : null;
+  const currentClass = placementState?.kind === 'placed' ? placementState.placement : null;
+  const currentClassChoice = currentClass && classList.find(({id}) => id === currentClass.classId);
+  const placementReview = placementStudent && year && selectedClass && placementState?.kind === 'empty'
     ? await sealAcademicPlacement(key(), token, school.id, placementStudent.id, {year:year.id,classId:selectedClass.id}) : undefined;
 
   const [roster, candidates] = year && selectedClass && canSeeStudents
@@ -177,7 +182,16 @@ export default async function AcademicSetup({ params, searchParams }: {
           </>}
         </section>
         {canManage && canSeeStudents && <div>
-          {candidates.length ? <AcademicForm key={selectedClass.id + ':' + (placementStudent?.id ?? studentAfter.data)} schoolId={school.id}
+          {currentClass ? <section className="panel" aria-labelledby="recorded-placement">
+            <h2 id="recorded-placement">Placement already recorded</h2>
+            <p role="status">This student is already placed in {currentClass.classLabel} · Section {currentClass.section} for {year.label}.
+              No new placement was made.</p>
+            {currentClassChoice && currentClassChoice.id !== selectedClass.id && <Link className="text-link" prefetch={false}
+              href={url({ ...yearQuery, class: currentClassChoice.id })}>Open the recorded class roster</Link>}
+          </section> : placementState?.kind === 'unverified' ? <section className="panel" aria-labelledby="placement-not-confirmed">
+            <h2 id="placement-not-confirmed">Placement could not be verified</h2>
+            <p role="status">The available records do not confirm whether this student has a placement for the selected year. No change was made.</p>
+          </section> : candidates.length ? <AcademicForm key={selectedClass.id + ':' + (placementStudent?.id ?? studentAfter.data)} schoolId={school.id}
             change={{ kind: 'placement', yearId: year.id, classId: selectedClass.id, placement: placementReview }}>
             <div><label htmlFor="placement-student">Student</label><select id="placement-student" name="studentId" required defaultValue={placementStudent?.id ?? ''}>
               <option disabled value="">Choose a student</option>

@@ -18,16 +18,21 @@ const student={id:id(2),studentNumber:'S-ENROLLED',displayName:'Synthetic enroll
 const other={id:id(3),studentNumber:'S-OTHER',displayName:'Synthetic other learner'};
 const year={id:id(4),label:'Academic year 2026',startsOn:'2026-01-01',endsOn:'2026-12-31'};
 const classroom={id:id(5),yearId:year.id,label:'Grade 5',section:'A'};
+const assignedElsewhere={...classroom,id:id(6),section:'B'};
+const placed=(room=classroom)=>({classId:room.id,yearId:room.yearId,classLabel:room.label,section:room.section});
+
 const member='/api/v1/me/schools',root='/api/v1/schools/'+school.id;
 const years=root+'/academic-years',classes=years+'/'+year.id+'/classes',students=root+'/students',detail=students+'/'+student.id;
+const placements=detail+'/placements';
 const roster=classes+'/'+classroom.id+'/students',apply=years+'/'+year.id+'/students/'+student.id+'/placement';
 const directory='/workspace/'+school.id,profile=directory+'/students/'+student.id,academics=directory+'/academics';
 const origin='http://127.0.0.1:8080',originalToken='synthetic-registrar',secret=new Uint8Array(32).fill(16);
 const denied=new Error('Synthetic unavailable');
 const full=['academics.read','academics.manage','students.read','attendance.read'];
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
-function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id}:{
+function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
+  classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number;writeStatus?:number;
 }={}){
   const calls:{path:string;query:Record<string,string>;method:string;body?:string}[]=[],revalidated:string[]=[],prepared:Change[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -40,15 +45,16 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
     calls.push({path,query:Object.fromEntries(url.searchParams),method:options!.method!,body:options?.body as string|undefined});
     if(options?.method==='PUT'){
       assert.equal(path,apply,'Only the exact enrolled student can be written in the synthetic reviewed test');
-      return Response.json({studentId:student.id,yearId:year.id,classId:receiptClass});
+      return writeStatus===200?Response.json({studentId:student.id,yearId:year.id,classId:receiptClass}):new Response(null,{status:writeStatus});
     }
     assert.equal(options?.method,'GET');
     assert.equal(options?.body,undefined);
     if(path===member)return Response.json([{...school,permissions}]);
     if(path===years)return Response.json([year]);
-    if(path===classes)return Response.json([readClass]);
+    if(path===classes)return Response.json(classOptions??[readClass]);
     if(path===detail)return studentStatus===200?Response.json(readStudent):new Response(null,{status:studentStatus});
-    if(path===roster)return Response.json([other]);
+    if(path===placements)return placementStatus===200?Response.json(existingPlacements):new Response(null,{status:placementStatus});
+    if(path===roster||path===classes+'/'+assignedElsewhere.id+'/students')return Response.json([other]);
     assert.equal(path,students);
     return Response.json([{id:student.id,studentNumber:student.studentNumber,displayName:student.displayName},other]);
   };
@@ -135,6 +141,7 @@ test('an exact enrolled student profile opens a private placement path through e
   assert.doesNotMatch(options,/S-OTHER/);
   assert.match(classroomHtml,/Class attendance/);
   assert.ok(!f.paths().includes(students));
+  assert.equal(f.paths().filter((path)=>path===placements).length,1);
   assert.ok(f.calls.every(({method})=>method==='GET'));
 });
 
@@ -144,6 +151,7 @@ test('ordinary academic setup keeps its candidate directory, and each original g
   assert.match(html,/data-exact="false"/);
   assert.match(html,/S-OTHER · Synthetic other learner/);
   assert.ok(normal.paths().includes(students));
+  assert.ok(!normal.paths().includes(placements));
   const placement=await exactPlacement();
   for(const missing of ['academics.read','academics.manage','students.read']){
     const deniedFixture=fixture({permissions:full.filter((value)=>value!==missing)});
@@ -191,4 +199,76 @@ test('the existing placement action reauthorizes the bound selection and sends o
   const changed=fixture({receiptClass:id(81)});
   assert.equal((await changed.submit(confirmation)).kind,'error');
   assert.deepEqual(changed.revalidated,[]);
+});
+
+test('an exact registrar reload shows a concurrent same-year placement and cannot submit a second one',async()=>{
+  const placement=await exactPlacement();
+  const selection={year:year.id,class:classroom.id,placement};
+  for (const record of [placed(),placed(assignedElsewhere)]) {
+    const f=fixture({classOptions:[classroom,assignedElsewhere],existingPlacements:[record]});
+    const html=await f.academics(selection);
+    assert.match(html,/Placement already recorded/);
+    assert.match(html,new RegExp('already placed in Grade 5 · Section '+record.section));
+    assert.doesNotMatch(html,/data-kind="placement"|name="studentId"/);
+    assert.deepEqual(f.prepared,[]);
+    assert.ok(f.calls.every(({method})=>method==='GET'));
+    assert.deepEqual(f.paths().filter((path)=>path.endsWith('/placements')),[placements]);
+    if (record.classId===classroom.id) assert.doesNotMatch(html,/Open the recorded class roster/);
+    else {
+      const href=extract(html,'Open the recorded class roster');
+      assert.deepEqual(href,{path:academics,query:{year:year.id,class:assignedElsewhere.id,placement}});
+      assert.match(await f.academics(href.query),/Placement already recorded/);
+      assert.ok(f.paths().includes(classes+'/'+assignedElsewhere.id+'/students'));
+      assert.deepEqual(f.prepared,[]);
+    }
+  }
+});
+test('missing recorded class choices, older-year records and bounded ambiguous results are handled honestly',async()=>{
+  const placement=await exactPlacement();
+  const query={year:year.id,class:classroom.id,placement};
+  const offList=fixture({existingPlacements:[placed(assignedElsewhere)]});
+  const offHtml=await offList.academics(query);
+  assert.match(offHtml,/already placed in Grade 5 · Section B/);
+  assert.doesNotMatch(offHtml,/Open the recorded class roster|data-kind="placement"/);
+  const older=fixture({existingPlacements:[{...placed(),yearId:id(10),classLabel:'Private older class canary'}]});
+  const olderHtml=await older.academics(query);
+  assert.match(olderHtml,/data-kind="placement" data-exact="true"/);
+  assert.doesNotMatch(olderHtml,/Private older class canary|Placement already recorded/);
+  const capped=fixture({existingPlacements:Array.from({length:100},(_,i)=>({...placed(),yearId:id(100+i)}))});
+  const cappedHtml=await capped.academics(query);
+  assert.match(cappedHtml,/Placement could not be verified/);
+  assert.doesNotMatch(cappedHtml,/data-kind="placement"|already placed/);
+  assert.deepEqual(capped.prepared,[]);
+});
+test('new exact lookup denies session outcomes or contradictory rows without producing a writable form',async()=>{
+  const placement=await exactPlacement();
+  const query={year:year.id,class:classroom.id,placement};
+  for (const placementStatus of [401,403,404,503]){
+    const f=fixture({placementStatus});
+    await assert.rejects(f.academics(query),placementStatus===503?{status:503}:denied);
+    assert.deepEqual(f.paths(),[member,detail,years,classes,placements]);
+    assert.deepEqual(f.prepared,[]);
+  }
+  const duplicate=fixture({existingPlacements:[placed(),placed(assignedElsewhere)]});
+  await assert.rejects(duplicate.academics(query),{name:'ZodError'});
+  assert.deepEqual(duplicate.prepared,[]);
+});
+
+test('an existing 409 race leaves the placement untouched and reload locates the winner',async()=>{
+  const placement=await exactPlacement();
+  const existingPlacements:Array<ReturnType<typeof placed>>=[];
+  const f=fixture({classOptions:[classroom,assignedElsewhere],existingPlacements,writeStatus:409});
+  const scope={year:year.id,class:classroom.id,placement};
+  assert.match(await f.academics(scope),/data-kind="placement" data-exact="true"/);
+  const confirmation=f.prepared.at(-1);
+  assert.ok(confirmation?.placement);
+  existingPlacements.push(placed(assignedElsewhere));
+  const conflict=await f.submit(confirmation);
+  assert.equal(conflict.kind,'error');
+  assert.match(conflict.message??'',/already placed in a different class.*placement was not changed/);
+  assert.deepEqual(f.revalidated,[]);
+  const reload=await f.academics(scope);
+  assert.match(reload,/already placed in Grade 5 · Section B/);
+  assert.doesNotMatch(reload,/data-kind="placement"/);
+  assert.equal(f.calls.filter(({method})=>method==='PUT').length,1);
 });

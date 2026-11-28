@@ -181,7 +181,15 @@ final class OfflineAttendanceDraftState {
 
   OfflineAttendancePhase get phase => _phase;
   int get selectedCount => _edits.length;
-  OfflineAttendanceHistoricalReceipt? get historicalReceipt => _receipt;
+
+  /// Read the confirmed historical outcome in the same live context only.
+  /// This never re-enters an interrupted foreground or unlocks a closed draft.
+  /// The adapter must supply a fresh observation, not a cached context.
+  OfflineAttendanceHistoricalReceipt? readHistoricalReceipt(
+    OfflineAttendanceContext context,
+  ) => _phase == OfflineAttendancePhase.confirmedHistorically && _live(context)
+      ? _receipt
+      : null;
 
   static bool _validDay(String value) {
     if (value.length != 10 || !_isoDay.hasMatch(value)) return false;
