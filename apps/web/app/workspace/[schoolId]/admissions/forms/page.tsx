@@ -30,6 +30,7 @@ export default async function AdmissionFormsPage({ params }: { params: Promise<{
           <p className="hint">Create a <Link href={url + '/pipelines/new'}>pipeline</Link> before setting up a form.</p></section>}
       <section className={'attendance-roster ' + styles.panel} aria-labelledby="managed-forms">
         <h2 id="managed-forms">Configured forms</h2>
+        {forms.length > 0 && <p className="hint">Use each applicant page link to share the exact form. New applications still require public school branding and open intake. Existing applicants can return to the same link and sign in with the account they used to apply.</p>}
         {forms.length ? <ul className={styles.fields}>{forms.map((item) => <li key={item.id} className="panel">
           <h3>{item.title}</h3><p className="hint">Form key: <code>{item.formKey}</code> · Pipeline: {pipelineNames.get(item.pipelineId) ?? 'Not shown'}</p>
           <details className={styles.status}><summary>Review form definition</summary>
@@ -39,6 +40,8 @@ export default async function AdmissionFormsPage({ params }: { params: Promise<{
                 {question.options.map((option) => <li key={option}>{option}</li>)}</ul>
             </li>)}</ol> : <p className="hint">No multiple-choice questions.</p>}
           </details>
+          <p><a className="text-link" href={'/schools/' + school.slug + '/apply/' + item.formKey}
+            referrerPolicy="no-referrer" aria-label={'Open applicant page for ' + item.title}>Open applicant page</a></p>
           <PublicationControl schoolId={school.id} item={item} />
         </li>)}</ul> : <p className="hint">No forms have been configured.</p>}
       </section>

@@ -115,7 +115,7 @@ extension AssignedLessonPlanDirectory on SchoolDirectory {
     final endpoint =
         '$path/terms/${term._entityId}/timetable/${slot._entityId}'
         '/lesson-plans/${_schoolDatePath(selection.day)}';
-    Future<({String zone, bool closed})> context() => _read(
+    Future<AssignedLessonContext> context() => _read(
       '$endpoint/context',
       query: _originalLessonScope,
       cancel: cancel,
@@ -141,21 +141,35 @@ extension AssignedLessonPlanDirectory on SchoolDirectory {
         );
       },
     );
-    await context();
-    if (scope != _timetableScope(school, assigned)) throw _forbidden;
-    final plan = await _read<AssignedLessonPlan?>(
-      endpoint,
-      query: _originalLessonScope,
-      cancel: cancel,
-      badRequest: _invalidDate,
-      onNotFound: () => null,
-      parse: (data) {
-        if (data is! Map<String, Object?>) throw _invalid;
-        return AssignedLessonPlan._parse(selection, data);
-      },
-    );
-    final latest = await context();
-    if (scope != _timetableScope(school, assigned)) throw _forbidden;
-    return AssignedLessonRead._(latest.zone, latest.closed, plan);
+    void ensureCurrent() {
+      if (scope != _timetableScope(school, assigned)) throw _forbidden;
+      if (cancel?.isCancelled ?? false) throw _unavailable;
+    }
+
+    try {
+      final verified = await readStableAssignedLesson<AssignedLessonPlan?>(
+        readContext: context,
+        ensureCurrent: ensureCurrent,
+        readPlan: () => _read<AssignedLessonPlan?>(
+          endpoint,
+          query: _originalLessonScope,
+          cancel: cancel,
+          badRequest: _invalidDate,
+          onNotFound: () => null,
+          parse: (data) {
+            if (data is! Map<String, Object?>) throw _invalid;
+            return AssignedLessonPlan._parse(selection, data);
+          },
+        ),
+      );
+      ensureCurrent();
+      return AssignedLessonRead._(
+        verified.context.zone,
+        verified.context.closed,
+        verified.plan,
+      );
+    } on AssignedLessonContextChanged {
+      throw _unavailable;
+    }
   }
 }

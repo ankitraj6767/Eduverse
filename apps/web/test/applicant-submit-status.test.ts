@@ -18,6 +18,13 @@ const formPage='/schools/'+slug+'/apply/'+formKey;
 const formApi='/api/v1/public/schools/'+slug+'/admission-forms/'+formKey;
 const upstream=formApi+'/applications', mine=formApi+'/my-application';
 const formView={formKey,title:'Grade Five Admission',guidance:'Fixture admissions form',questions:[]};
+const schoolId='37c941f3-cc20-4cf1-8031-000000000101';
+const pipeline={id:'37c941f3-cc20-4cf1-8031-000000000102',label:'Synthetic admissions',createdAt:'2026-01-01T00:00:00Z'};
+const managedApi='/api/v1/schools/'+schoolId+'/admission-forms';
+const pipelinesApi='/api/v1/schools/'+schoolId+'/admission-pipelines';
+const memberApi='/api/v1/me/schools';
+const managedPage='app/workspace/[schoolId]/admissions/forms/';
+const notFound=new Error('Synthetic not found');
 const exactReceipt={reference:'APP-'+'A'.repeat(32),outcome:'OPEN',submittedAt:'2026-01-01T00:00:00Z'};
 const input=()=>{
   const form=new FormData();
@@ -29,7 +36,7 @@ const input=()=>{
 type Reducer=(previous:ApplicationState,fields:FormData)=>ApplicationState|Promise<ApplicationState>;
 type Options={ready?:boolean; pending?:boolean; state?:ApplicationState};
 type ResetFixture={preventDefault:()=>void;currentTarget:{querySelector:(selector:string)=>{checked:boolean}}};
-function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false,writeCode=200,readback=404,publicDefinition=formView}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean;writeCode?:number;readback?:number|object;publicDefinition?:object}={}){
+function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false,writeCode=200,readback=404,publicDefinition=formView,grants=['admissions.configure']}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean;writeCode?:number;readback?:number|object;publicDefinition?:object|number;grants?:string[]}={}){
   const writes:unknown[][]=[], invalidations:string[]=[], reads:Array<[string,string|null]>=[];
   let options:Options={}, reducer:Reducer|undefined, clientCalls=0;
   const modules=new Map<string,Record<string,unknown>>();
@@ -43,9 +50,15 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
       reads.push([url.pathname,authorization]);
       if (url.pathname===formApi) {
         assert.equal(authorization,null);
-        return Response.json(publicDefinition);
+        return typeof publicDefinition==='number'?new Response(null,{status:publicDefinition}):Response.json(publicDefinition);
       }
       assert.equal(authorization,'Bearer '+token);
+      if (url.pathname===memberApi) return Response.json([{id:schoolId,slug,displayName:'Fictional school',permissions:grants}]);
+      if (url.pathname===pipelinesApi) return Response.json([pipeline]);
+      if (url.pathname===managedApi) return Response.json([
+        {...formView,id:'37c941f3-cc20-4cf1-8031-000000000103',pipelineId:pipeline.id,revision:8,enabled:false},
+        {...formView,id:'37c941f3-cc20-4cf1-8031-000000000104',pipelineId:pipeline.id,revision:4,enabled:true,formKey:'grade-six',title:'Grade Six Admission'},
+      ]);
       if (url.pathname===mine+'/cancellation') return new Response(null,{status:404});
       assert.equal(url.pathname,mine);
       return typeof readback==='number'?new Response(null,{status:readback}):Response.json(readback);
@@ -70,7 +83,8 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
     const module={exports:{}};
     modules.set(file,module.exports);
     const from=(name:string):unknown=>{
-      if(name==='server-only')return {};
+      if(name==='server-only'||name.endsWith('.module.css'))return {};
+      if(name==='next/navigation')return {notFound:()=>{throw notFound;}};
       if(name==='next/link')return ({children,href,className}:{children:ReactNode;href:string;className?:string}) =>
         createElement('a',{href,className},children);
       if(name==='next/cache')return {revalidatePath:(path:string)=>invalidations.push(path)};
@@ -88,6 +102,7 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
       if(loseBrowserReply&&path===resolve(web,source,'actions'))return {
         applyForSchool:async()=>{clientCalls++;throw new Error('Synthetic browser reply lost');},
       };
+      if(path===resolve(web,managedPage,'editor'))return {FormEditor:()=>null,PublicationControl:()=>null};
       if(path===resolve(web,'lib/auth'))return {appOrigin:()=>origin,sessionToken:async()=>signed?token:null};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
@@ -99,10 +114,14 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
   const {ApplicantForm}=load(resolve(web,source+'form.tsx')) as typeof import('../app/schools/[slug]/apply/[formKey]/form');
   return {
     writes,invalidations,reads,clientCalls:()=>clientCalls,
-    async renderFreshStatus(){
+    async renderManaged(){
+      const {default:Page}=load(resolve(web,managedPage+'page.tsx')) as typeof import('../app/workspace/[schoolId]/admissions/forms/page');
+      return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId})}));
+    },
+    async renderFreshStatus(applicationSlug=slug,applicationFormKey=formKey){
       options={ready:false};
       const {default:Page}=load(resolve(web,source+'page.tsx')) as typeof import('../app/schools/[slug]/apply/[formKey]/page');
-      return renderToStaticMarkup(await Page({params:Promise.resolve({slug,formKey})}));
+      return renderToStaticMarkup(await Page({params:Promise.resolve({slug:applicationSlug,formKey:applicationFormKey})}));
     },
     apply:(fields=input(),rawSchool=slug,rawForm=formKey)=>applyForSchool(rawSchool,rawForm,{kind:'idle'},fields),
     form(renderOpts:Options){
@@ -295,4 +314,41 @@ test('status-only outcomes replace draft field nodes without echoing the values 
     assert.doesNotMatch(status.html,/Synthetic applicant|APP-[A-Z0-9]+|checked=""/);
     assert.equal(f.writes.length,1);
   }
+});
+
+
+test('configured forms give staff a stable exact applicant link and a closed form still protects owner status',async()=>{
+  const staff=fixture();
+  const html=await staff.renderManaged();
+  const byLabel=Array.from(html.matchAll(/<a[^>]*href="([^"]+)"[^>]*referrerPolicy="no-referrer"[^>]*aria-label="Open applicant page for ([^"]+)"[^>]*>Open applicant page<[/]a>/g));
+  assert.deepEqual(byLabel.map((match)=>[match[1],match[2]]),[[formPage,'Grade Five Admission'],
+    ['/schools/'+slug+'/apply/grade-six','Grade Six Admission']]);
+  assert.match(html,/New applications still require public school branding and open intake/);
+  assert.deepEqual(staff.reads,[[memberApi,'Bearer '+token],[pipelinesApi,'Bearer '+token],[managedApi,'Bearer '+token]]);
+  assert.deepEqual(staff.writes,[]);
+  const destination=new URL(byLabel[0]![1]!,origin);
+  assert.equal(destination.origin,origin);
+  assert.equal(destination.search,'');
+  const [, , linkedSlug, , linkedKey]=destination.pathname.split('/');
+  const anonymous=fixture(exactReceipt,{publicDefinition:404,signed:false});
+  const publicView=await anonymous.renderFreshStatus(linkedSlug,linkedKey);
+  assert.match(publicView,/not currently accepting applications/);
+  assert.match(publicView,/Sign in to check application status/);
+  assert.doesNotMatch(publicView,/Application reference|APP-[A-Z0-9]+|Submit application/);
+  assert.deepEqual(anonymous.reads,[[formApi,null]]);
+
+  const owner=fixture(exactReceipt,{publicDefinition:404,readback:{...exactReceipt,outcome:'ADMITTED'}});
+  const signedView=await owner.renderFreshStatus(linkedSlug,linkedKey);
+  assert.match(signedView,/Application status/);
+  assert.match(signedView,new RegExp(exactReceipt.reference));
+  assert.doesNotMatch(signedView,/Submit application/);
+  assert.deepEqual(owner.reads,[[formApi,null],[mine,'Bearer '+token]]);
+  assert.deepEqual(owner.writes,[]);
+});
+
+test('staff cannot get configured form links without existing admissions configuration permission',async()=>{
+  const reviewer=fixture(exactReceipt,{grants:['admissions.read']});
+  await assert.rejects(reviewer.renderManaged(),notFound);
+  assert.deepEqual(reviewer.reads,[[memberApi,'Bearer '+token]]);
+  assert.deepEqual(reviewer.writes,[]);
 });

@@ -1,8 +1,14 @@
 package com.eduverse;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.LocalDate;
@@ -72,7 +78,16 @@ class FamilyRecordedFees {
 }
 
 record NewRecordedFeePayment(@NotNull UUID operationId,@NotBlank @Pattern(regexp="CASH|BANK_TRANSFER|CHEQUE|OTHER") String method,
-                             @NotNull @Min(1) @Max(9007199254740991L) Long amountMinor,@NotNull LocalDate receivedOn) {}
+                             @JsonDeserialize(using=NewRecordedFeePayment.AmountToken.class)
+                             @NotNull @Min(1) @Max(9007199254740991L) Long amountMinor,@NotNull LocalDate receivedOn) {
+    static final class AmountToken extends JsonDeserializer<Long> {
+        @Override public Long deserialize(JsonParser parser,DeserializationContext context) throws IOException {
+            if(!parser.hasToken(JsonToken.VALUE_NUMBER_INT))
+                return context.reportInputMismatch(Long.class,"Expected whole minor units as a JSON integer");
+            return parser.getLongValue();
+        }
+    }
+}
 record ReverseRecordedFeePayment(@NotBlank @Size(max=300) String reason) {}
 record RecordedFeePayment(UUID id,String receiptReference,String method,LocalDate receivedOn,long amountMinor,
                           OffsetDateTime createdAt,boolean reversed,OffsetDateTime reversedAt) {}

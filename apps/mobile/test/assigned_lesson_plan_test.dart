@@ -193,6 +193,44 @@ void main() {
   );
 
   test(
+    'context drift drops plan until a stable retry, including a closed day',
+    () async {
+      var before = _review();
+      var after = _review(closed: true);
+      var checks = 0;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path != _context) return _standard(r);
+        return (200, checks++ % 2 == 0 ? before : after);
+      });
+      await signIn(adapter);
+      final (assigned, terms, slot) = await basis(school);
+      final date = AssignedLessonDate.review(terms.first, slot, _day)!;
+
+      await expectLater(
+        directory.assignedLessonPlan(school, assigned, date),
+        failure(DirectoryFailureKind.unavailable),
+      );
+      after = {..._review(), 'timezone': 'Asia/Kathmandu'};
+      await expectLater(
+        directory.assignedLessonPlan(school, assigned, date),
+        failure(DirectoryFailureKind.unavailable),
+      );
+      before = _review(closed: true);
+      after = _review(closed: true);
+      final stable = await directory.assignedLessonPlan(school, assigned, date);
+      expect(stable.closed, isTrue);
+      expect(stable.plan?.plannedTimezone, 'Asia/Kathmandu');
+      expect(
+        adapter.requests.skip(3).map((r) => (r.method, r.path)),
+        List.generate(
+          3,
+          (_) => [('GET', _context), ('GET', _planPath), ('GET', _context)],
+        ).expand((round) => round),
+      );
+    },
+  );
+
+  test(
     'wrong day or term, different authority or epoch and absent assigned grant never call lesson path',
     () async {
       final adapter = DirectoryAdapter(_standard);

@@ -51,15 +51,32 @@ export function ReportPdfButton({ url }: { url: string }) {
       const encoding = response.headers.get('content-encoding');
       if (length !== null && (!/^\d{1,7}$/.test(length) || Number(length) < 16 || Number(length) > MAX_REPORT_PDF_BYTES))
         return update('error', fallback);
-      const blob = await response.blob();
-      // Keep a late response tied to the private report that initiated it.
+      const declared = length !== null && (!encoding || encoding.toLowerCase() === 'identity') ? Number(length) : null;
+      const reader = response.body?.getReader();
+      if (!reader) return update('error', fallback);
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        for (;;) {
+          const next = await reader.read();
+          // Keep late bytes tied to the private report that started the read.
+          if (!current()) return;
+          if (next.done) break;
+          total += next.value.byteLength;
+          if (total > MAX_REPORT_PDF_BYTES || (declared !== null && total > declared)) return update('error', fallback);
+          chunks.push(next.value);
+        }
+      } finally {
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
       if (!current()) return;
-      if (blob.size < 16 || blob.size > MAX_REPORT_PDF_BYTES ||
-          (length !== null && (!encoding || encoding.toLowerCase() === 'identity') && blob.size !== Number(length)))
-        return update('error', fallback);
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      if (!current()) return;
+      if (total < 16 || (declared !== null && total !== declared)) return update('error', fallback);
+      const bytes = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
       if (!looksLikeReportPdf(bytes)) return update('error', fallback);
+      const blob = new Blob([bytes], { type: 'application/pdf' });
       const href = window.URL.createObjectURL(blob);
       try {
         const link = document.createElement('a');

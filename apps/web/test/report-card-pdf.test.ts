@@ -36,10 +36,28 @@ const released = '/workspace/' + id + '/my-report-cards/pdf?mode=student&report=
 const pdfPath = released + '&version=1';
 const newerPath = released + '&version=2';
 const pdfBlob = () => new Blob([payload], {type:'application/pdf'});
-const pdfReply = (blob:()=>Promise<Blob>,headers:HeadersInit={}) => {
+type FixtureReader = {
+  read:()=>Promise<ReadableStreamReadResult<Uint8Array>>;
+  cancel:()=>Promise<void>;
+  releaseLock:()=>void;
+};
+const pdfReply = (blob:()=>Promise<Blob>,headers:HeadersInit={},override?:FixtureReader) => {
   const responseHeaders=new Headers(headers);
   responseHeaders.set('Content-Type','application/pdf');
-  return {status:200,headers:responseHeaders,blob};
+  const body={getReader:()=>{
+    if(override)return override;
+    let sent=false;
+    return {
+      read:async():Promise<ReadableStreamReadResult<Uint8Array>>=>{
+        if(sent)return {done:true,value:undefined};
+        sent=true;
+        return {done:false,value:new Uint8Array(await (await blob()).arrayBuffer())};
+      },
+      cancel:async()=>{},
+      releaseLock:()=>{},
+    };
+  }};
+  return {status:200,headers:responseHeaders,blob,body};
 };
 function delayed<T>(){
   let complete:((value:T)=>void)|undefined;
@@ -205,7 +223,7 @@ test('a mislabeled or incomplete PDF body never starts a browser download',async
   }
 });
 
-test('a detached PDF cannot finish downloading after the byte verification starts',async()=>{
+test('a detached PDF cannot finish downloading after the body read begins',async()=>{
   const chunk=delayed<ArrayBuffer>(),entered=delayed<true>();
   const blob=pdfBlob();
   blob.arrayBuffer=()=>{entered.finish(true);return chunk.result;};
@@ -219,4 +237,48 @@ test('a detached PDF cannot finish downloading after the byte verification start
   assert.equal(f.requests[0].signal?.aborted,true);
   assert.deepEqual(f.opened,[]);
   assert.deepEqual(f.changes.map(x=>x.state),['pending']);
+});
+
+test('guardian PDF checks stream bounds before buffering and releases the reader when bytes exceed a limit',async()=>{
+  for(const [chunks,headers] of [
+    [[2_000_000,1_000_001],{}],
+    [[2_000_000,1_000_001],{'Content-Length':'20','Content-Encoding':'gzip'}],
+    [[20,1],{'Content-Length':'20'}],
+  ] as [number[],Record<string,string>][]){
+    let reads=0,cancelled=0,releasedLock=0,buffered=0;
+    const f=browser(async()=>pdfReply(async()=>{buffered++;return new Blob([new Uint8Array(chunks[0]+chunks[1])]);},headers,{
+      async read(){
+        assert.ok(reads<chunks.length,'reads must stop at the first excess byte');
+        return {done:false,value:new Uint8Array(chunks[reads++])};
+      },
+      async cancel(){cancelled++;},
+      releaseLock(){releasedLock++;},
+    }));
+    f.render(pdfPath);
+    await f.currentHandler()();
+    assert.equal(buffered,0);
+    assert.equal(reads,2);
+    assert.equal(cancelled,1);
+    assert.equal(releasedLock,1);
+    assert.deepEqual(f.opened,[]);
+    assert.deepEqual(f.changes.map(({state})=>state),['pending','error']);
+  }
+  const split=[payload.slice(0,5),payload.slice(5,-4),payload.slice(-4)];
+  let index=0,cancelled=0,releasedLock=0;
+  const good=browser(async()=>pdfReply(async()=>{throw Error('Must not buffer the response with blob()');},
+    {'Content-Length':String(payload.length)},{
+      async read(){
+        if(index===split.length)return {done:true,value:undefined};
+        return {done:false,value:split[index++]};
+      },
+      async cancel(){cancelled++;},
+      releaseLock(){releasedLock++;},
+    }));
+  good.render(pdfPath);
+  await good.currentHandler()();
+  assert.equal(good.opened.length,1);
+  assert.equal(good.opened[0].type,'application/pdf');
+  assert.deepEqual(new Uint8Array(await good.opened[0].arrayBuffer()),payload);
+  assert.equal(cancelled,1);
+  assert.equal(releasedLock,1);
 });

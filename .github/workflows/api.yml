@@ -29,6 +29,8 @@ jobs:
       EDU_REPORT_PDF_FONT_DIR: /usr/share/fonts/truetype/noto
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
