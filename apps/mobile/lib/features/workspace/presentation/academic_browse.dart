@@ -11,6 +11,7 @@ class _SchoolTools extends StatelessWidget {
     required this.fees,
     required this.studentHomework,
     required this.examinations,
+    required this.staffExamSchedule,
     required this.reportCards,
     required this.linkedReportCards,
     required this.calendar,
@@ -55,6 +56,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback fees;
   final VoidCallback studentHomework;
   final VoidCallback examinations;
+  final VoidCallback staffExamSchedule;
   final VoidCallback reportCards;
   final VoidCallback linkedReportCards;
   final VoidCallback calendar;
@@ -179,6 +181,14 @@ class _SchoolTools extends StatelessWidget {
         allowed: true,
         open: linkedReportCards,
       ),
+      if (school.canReadStaffExamSchedule)
+        _tool(
+          icon: Icons.fact_check_outlined,
+          label: 'School examination schedule',
+          description: 'Read scheduled dates, rooms and publication status.',
+          allowed: true,
+          open: staffExamSchedule,
+        ),
       _tool(
         icon: Icons.event_available_outlined,
         label: 'School calendar',
