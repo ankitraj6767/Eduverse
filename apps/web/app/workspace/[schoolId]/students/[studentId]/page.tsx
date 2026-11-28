@@ -2,7 +2,8 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { ApiError, memberships } from '../../../../../lib/api';
-import { sessionToken } from '../../../../../lib/auth';
+import { key, sessionToken } from '../../../../../lib/auth';
+import { academicPlacementPath, canOpenAcademicPlacement, sealAcademicPlacement } from '../../../../../lib/academic-placement-entry';
 import { cursorSchema, schoolIdSchema } from '../../../../../lib/contracts';
 import { GUARDIAN_MANAGE } from '../../../../../lib/guardian-contracts';
 import { getGraduationCapabilities } from '../../../../../lib/graduation-api';
@@ -61,6 +62,8 @@ export default async function StudentProfile({ params, searchParams }: {
   const canOpenGraduation = GRADUATION_GRANTS.some((grant) => school.permissions.includes(grant)) &&
     await getGraduationCapabilities(token,school.id).then((cap) =>
       Object.values(graduationGrants(school.permissions,cap)).some(Boolean)).catch(() => false);
+  const placementPath = canOpenAcademicPlacement(school.permissions)
+    ? academicPlacementPath(school.id, await sealAcademicPlacement(key(), token, school.id, record.id)) : null;
   const directoryPath = '/workspace/' + school.id + (from.data ? '?' + new URLSearchParams({ after: from.data }) : '');
 
   return <div className="page-shell">
@@ -71,7 +74,8 @@ export default async function StudentProfile({ params, searchParams }: {
         <span aria-hidden="true">/</span><Link href={directoryPath}>Student directory</Link>
       </nav>
       <p className="eyebrow">{school.displayName} · Student record</p><h1>{record.displayName}</h1>
-      {(canOpenGraduation || canOpenRecognition || canOpenCertificates || canAllocateHostel || canAssignTransport || [GUARDIAN_MANAGE, STUDENT_ACCOUNT_MANAGE].some((key) => school.permissions.includes(key))) && <nav className="workspace-tools" aria-label="Student record tools">
+      {(placementPath || canOpenGraduation || canOpenRecognition || canOpenCertificates || canAllocateHostel || canAssignTransport || [GUARDIAN_MANAGE, STUDENT_ACCOUNT_MANAGE].some((key) => school.permissions.includes(key))) && <nav className="workspace-tools" aria-label="Student record tools">
+        {placementPath && <Link className="button secondary" href={placementPath} prefetch={false}>Place this student <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(GUARDIAN_MANAGE) && <Link className="button secondary" href={'/workspace/' + school.id + '/students/' + record.id + '/guardians'}>Guardian access <span aria-hidden="true">→</span></Link>}
         {canAssignTransport && <a className="button secondary" href={staffAssignmentPath(school.id, record.id)}>Transport assignment <span aria-hidden="true">→</span></a>}
         {canAllocateHostel && <a className="button secondary" href={staffHostelAllocationPath(school.id, record.id)}>Hostel allocation <span aria-hidden="true">→</span></a>}

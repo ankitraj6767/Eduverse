@@ -3,6 +3,8 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { academicClasses, academicYears, ApiError, classRoster, DIRECTORY_LIMIT, memberships, students } from '../../../../lib/api';
 import { key, sessionToken } from '../../../../lib/auth';
+import { academicPlacementToken, canOpenAcademicPlacement, openAcademicPlacement, sealAcademicPlacement } from '../../../../lib/academic-placement-entry';
+import { studentRecord } from '../../../../lib/student-record-api';
 import { classAgendaPath } from '../../../../lib/class-agenda-contracts';
 import { sealClassAgenda } from '../../../../lib/class-agenda-ticket';
 import { canAccessAttendance } from '../../../../lib/attendance-contracts';
@@ -14,7 +16,7 @@ import { academicTerminologyLabels } from '../../../../lib/staff-terminology-api
 import { DEFAULT_STAFF_TERMINOLOGY } from '../../../../lib/staff-terminology-contracts';
 import { AcademicForm } from './form';
 
-export const metadata: Metadata = { title: 'Academic setup', robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: 'Academic setup', robots: { index: false, follow: false }, referrer: 'no-referrer' };
 
 async function authorized<T>(request: Promise<T>) {
   try {
@@ -33,15 +35,17 @@ function academicDate(value: string) {
 
 export default async function AcademicSetup({ params, searchParams }: {
   params: Promise<{ schoolId: string }>;
-  searchParams: Promise<{ year?: string; class?: string; after?: string; studentAfter?: string }>;
+  searchParams: Promise<{ year?: string; class?: string; after?: string; studentAfter?: string; placement?: string }>;
 }) {
   const id = schoolIdSchema.safeParse((await params).schoolId);
   const query = await searchParams;
   const after = cursorSchema.safeParse(query.after ?? '');
   const studentAfter = cursorSchema.safeParse(query.studentAfter ?? '');
+  const selection = academicPlacementToken.optional().safeParse(query.placement);
   if (!id.success || (query.year !== undefined && !schoolIdSchema.safeParse(query.year).success) ||
       (query.class !== undefined && (!query.year || !schoolIdSchema.safeParse(query.class).success)) ||
-      !after.success || !studentAfter.success || ((query.after || query.studentAfter) && !query.class)) notFound();
+      !after.success || !studentAfter.success || !selection.success || (selection.data && query.studentAfter !== undefined) ||
+      ((query.after || query.studentAfter) && !query.class)) notFound();
 
   const token = await sessionToken();
   if (!token) redirect('/workspace');
@@ -52,17 +56,25 @@ export default async function AcademicSetup({ params, searchParams }: {
   const canSeeStudents = school.permissions.includes('students.read');
   if ((!canRead && !canManage) || (!canRead && query.year)) notFound();
 
+  const placement = selection.data;
+  if (placement && !canOpenAcademicPlacement(school.permissions)) notFound();
+  const placementEntry = placement ? await openAcademicPlacement(key(), placement, token, school.id) : null;
+  if (placement && (!placementEntry || placementEntry.target)) notFound();
+  const placementStudent = placementEntry ? await authorized(studentRecord(token, school.id, placementEntry.student)) : null;
   const years = canRead ? await authorized(academicYears(token, school.id)) : [];
   const year = years.find(({ id: yearId }) => yearId === query.year);
   if (query.year && !year) notFound();
-  const classList = year ? await authorized(academicClasses(token, school.id, year.id)) : [];
+  const returnedClasses = year ? await authorized(academicClasses(token, school.id, year.id)) : [];
+  const classList = placementStudent ? returnedClasses.filter((row) => row.yearId === year?.id) : returnedClasses;
   const selectedClass = classList.find(({ id: classId }) => classId === query.class);
   if (query.class && !selectedClass) notFound();
+  const placementReview = placementStudent && year && selectedClass
+    ? await sealAcademicPlacement(key(), token, school.id, placementStudent.id, {year:year.id,classId:selectedClass.id}) : undefined;
 
   const [roster, candidates] = year && selectedClass && canSeeStudents
     ? await Promise.all([
       authorized(classRoster(token, school.id, year.id, selectedClass.id, after.data)),
-      canManage ? authorized(students(token, school.id, studentAfter.data)) : [],
+      canManage ? placementStudent ? [placementStudent] : authorized(students(token, school.id, studentAfter.data)) : [],
     ])
     : [[], []];
 
@@ -83,7 +95,7 @@ export default async function AcademicSetup({ params, searchParams }: {
 
   const display = canRead ? await academicTerminologyLabels(token, school.id, school.permissions) : DEFAULT_STAFF_TERMINOLOGY;
   const base = '/workspace/' + school.id + '/academics';
-  const url = (values: Record<string, string>) => base + '?' + new URLSearchParams(values);
+  const url = (values: Record<string, string>) => base + '?' + new URLSearchParams({ ...values, ...(placement ? { placement } : {}) });
   const yearQuery = year ? { year: year.id } : null;
   const classQuery = year && selectedClass ? { year: year.id, class: selectedClass.id } : null;
 
@@ -93,11 +105,16 @@ export default async function AcademicSetup({ params, searchParams }: {
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link>
         <span aria-hidden="true">/</span><Link href={'/workspace/' + school.id}>{school.displayName}</Link>
-        {year && <><span aria-hidden="true">/</span><Link href={base}>Academic setup</Link></>}
+        {year && <><span aria-hidden="true">/</span><Link href={placement ? url({}) : base}>Academic setup</Link></>}
         {selectedClass && year && <><span aria-hidden="true">/</span><Link href={url({ year: year.id })}>{year.label}</Link></>}
       </nav>
       <p className="eyebrow">{year ? year.label : school.displayName}</p>
       <h1>{selectedClass ? selectedClass.label + ' · ' + selectedClass.section : year ? display.classPlural : 'Academic setup'}</h1>
+      {placementStudent && <section className="panel" aria-label="Exact placement student">
+        <p><strong>Placing:</strong> {placementStudent.displayName} ({placementStudent.studentNumber})</p>
+        <p>Choose an existing academic year and class, then confirm the placement. Nothing is changed by choosing a class.</p>
+        <Link className="text-link" prefetch={false} href={'/workspace/' + school.id + '/students/' + placementStudent.id}>Back to this student record</Link>
+      </section>}
       {classQuery && (selectedAgendaLink || canAccessAttendance(school.permissions)) && <nav className="workspace-tools" aria-label="Class tools">
         {canAccessAttendance(school.permissions) && <Link className="button secondary" href={'/workspace/' + school.id + '/attendance?' + new URLSearchParams(classQuery)}>Class attendance <span aria-hidden="true">→</span></Link>}
         {selectedAgendaLink && <a className="button secondary" href={selectedAgendaLink}>Class agenda <span aria-hidden="true">→</span></a>}
@@ -108,11 +125,12 @@ export default async function AcademicSetup({ params, searchParams }: {
           {!canRead ? <p className="hint">Your account can add years but does not have permission to view the academic records.</p> :
             years.length ? <ul className="academic-list">{years.map((row) => <li key={row.id}>
               <div><strong>{row.label}</strong><p className="hint">{academicDate(row.startsOn)} to {academicDate(row.endsOn)}</p></div>
-              <Link className="button secondary" aria-label={'View ' + display.classPlural.toLowerCase() + ' for ' + row.label} href={url({ year: row.id })}>View {display.classPlural.toLowerCase()}</Link>
+              <Link className="button secondary" aria-label={'View ' + display.classPlural.toLowerCase() + ' for ' + row.label}
+                href={url({ year: row.id })} prefetch={placement ? false : undefined}>View {display.classPlural.toLowerCase()}</Link>
             </li>)}</ul> : <p className="hint">No academic years have been added yet.</p>}
           {years.length === 200 && <p className="hint">Showing the most recent 200 years.</p>}
         </section>
-        {canManage && <AcademicForm schoolId={school.id} change={{ kind: 'year' }}>
+        {canManage && !placementStudent && <AcademicForm schoolId={school.id} change={{ kind: 'year' }}>
           <div><label htmlFor="year-name">Year name</label><input id="year-name" name="label" placeholder="2026–27" required maxLength={100} /></div>
           <div><label htmlFor="year-start">Start date</label><input id="year-start" name="startsOn" type="date" required min="1900-01-01" max="9999-12-31" /></div>
           <div><label htmlFor="year-end">End date</label><input id="year-end" name="endsOn" type="date" required min="1900-01-01" max="9999-12-31" /></div>
@@ -124,8 +142,10 @@ export default async function AcademicSetup({ params, searchParams }: {
           {classList.length ? <ul className="academic-list">{classList.map((row) => <li key={row.id}>
             <div><strong>{row.label}</strong><p className="hint">{display.sectionSingular} {row.section}</p></div>
             <div className="workspace-tools">
-              {canSeeStudents && <Link className="button secondary" aria-label={'View roster for ' + row.label + ' section ' + row.section}
-                href={url({ ...yearQuery, class: row.id })}>View roster</Link>}
+              {canSeeStudents && <Link className="button secondary"
+                aria-label={(placementStudent ? 'Choose class for placement: ' : 'View roster for ') + row.label + ' section ' + row.section}
+                href={url({ ...yearQuery, class: row.id })} prefetch={placement ? false : undefined}>
+                {placementStudent ? 'Choose class for placement' : 'View roster'}</Link>}
               {classAgendaLinks.has(row.id) && <a className="button secondary" href={classAgendaLinks.get(row.id)}
                 aria-label={'Class agenda for ' + row.label + ' section ' + row.section}>Class agenda</a>}
             </div>
@@ -133,7 +153,7 @@ export default async function AcademicSetup({ params, searchParams }: {
           {!canSeeStudents && <p className="hint">Viewing rosters requires access to student records.</p>}
           {classList.length === 400 && <p className="hint">Showing the first 400 {display.classPlural.toLowerCase()}.</p>}
         </section>
-        {canManage && <AcademicForm key={year.id} schoolId={school.id} change={{ kind: 'class', yearId: year.id }}>
+        {canManage && !placementStudent && <AcademicForm key={year.id} schoolId={school.id} change={{ kind: 'class', yearId: year.id }}>
           <div><label htmlFor="class-name">{display.classSingular} name</label><input id="class-name" name="label" placeholder="Grade 5" required maxLength={100} /></div>
           <div><label htmlFor="class-section">{display.sectionSingular}</label><input id="class-section" name="section" placeholder="A" required maxLength={80} /></div>
         </AcademicForm>}
@@ -157,15 +177,15 @@ export default async function AcademicSetup({ params, searchParams }: {
           </>}
         </section>
         {canManage && canSeeStudents && <div>
-          {candidates.length ? <AcademicForm key={selectedClass.id + ':' + studentAfter.data} schoolId={school.id}
-            change={{ kind: 'placement', yearId: year.id, classId: selectedClass.id }}>
-            <div><label htmlFor="placement-student">Student</label><select id="placement-student" name="studentId" required defaultValue="">
+          {candidates.length ? <AcademicForm key={selectedClass.id + ':' + (placementStudent?.id ?? studentAfter.data)} schoolId={school.id}
+            change={{ kind: 'placement', yearId: year.id, classId: selectedClass.id, placement: placementReview }}>
+            <div><label htmlFor="placement-student">Student</label><select id="placement-student" name="studentId" required defaultValue={placementStudent?.id ?? ''}>
               <option disabled value="">Choose a student</option>
               {candidates.slice(0, DIRECTORY_LIMIT).map((row) => <option key={row.id} value={row.id}>{row.studentNumber} · {row.displayName}</option>)}
             </select><p className="hint">A student can have one class placement per academic year. This form doesn’t transfer them from another class.</p></div>
           </AcademicForm> : <section className="panel"><h2>No students to place on this page</h2>
             <p className="hint">Open the <Link href={'/workspace/' + school.id}>student directory</Link> to see available records.</p></section>}
-          {(studentAfter.data || candidates.length > DIRECTORY_LIMIT) && <nav className="workspace-tools academic-pages" aria-label="Placement candidate pages">
+          {!placementStudent && (studentAfter.data || candidates.length > DIRECTORY_LIMIT) && <nav className="workspace-tools academic-pages" aria-label="Placement candidate pages">
             {studentAfter.data && <Link className="button secondary" href={url(classQuery)}>First student options</Link>}
             {candidates.length > DIRECTORY_LIMIT && <Link className="button secondary" href={url({ ...classQuery, studentAfter: candidates[DIRECTORY_LIMIT - 1].studentNumber })}>Next student options</Link>}
           </nav>}

@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
+import { ApiError } from '../../../../../lib/api';
 import { privateReceipt, publishedForm } from '../../../../../lib/applicant-api';
 import { getApplicantCancellation } from '../../../../../lib/applicant-cancellation-api';
 import { applicantCancellationPath } from '../../../../../lib/applicant-cancellation-contracts';
@@ -18,7 +19,19 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
   if (!route.success) notFound();
   const {slug,formKey}=route.data;
   const token=await sessionToken();
-  const [form,receipt]=await Promise.all([publishedForm(slug,formKey),token?privateReceipt(token,slug,formKey):null]);
+  const [published,receipt]=await Promise.all([
+    publishedForm(slug,formKey).then((form)=>({kind:'loaded' as const,form})).catch((error:unknown)=>{
+      if ((error instanceof ApiError&&error.status>=500&&error.status<600)||
+          (error instanceof DOMException&&error.name==='TimeoutError'))
+        return {kind:'unavailable' as const,error};
+      throw error;
+    }),
+    token?privateReceipt(token,slug,formKey):null,
+  ]);
+  // The public form is optional only once the exact signed receipt is proved.
+  // Never infer that a form closed or offer submission when its read failed.
+  if (published.kind==='unavailable'&&!receipt) throw published.error;
+  const form=published.kind==='loaded'?published.form:null;
   const cancellation=token&&receipt?.outcome==='OPEN'
     ?await getApplicantCancellation(token,{slug,formKey}).catch(()=>null):null;
   const signIn='/auth/login?'+new URLSearchParams({applySchool:slug,applyForm:formKey});

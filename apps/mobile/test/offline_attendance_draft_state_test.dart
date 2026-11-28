@@ -151,12 +151,13 @@ void main() {
       expect(draft.edit(f.at(2), f.learner, _absent), isFalse);
       final ready = f.ready(draft);
       final journal = draft.beginJournal(f.at(5), ready)!;
-      expect(journal.scope, f.at(5).scope);
-      expect(journal.operationId, _operation);
-      expect(journal.marks, [
+      final payload = draft.payloadForJournal(f.at(5), journal)!;
+      expect(payload.scope, f.at(5).scope);
+      expect(payload.operationId, _operation);
+      expect(payload.marks, [
         (learner: f.learner, status: _present, expectedRevision: 0),
       ]);
-      expect(journal.marks.clear, throwsUnsupportedError);
+      expect(payload.marks.clear, throwsUnsupportedError);
     },
   );
 
@@ -306,6 +307,7 @@ void main() {
         draft.dispatchRecorded(f.at(5), foreign, authorityStillCurrent: true),
         isNull,
       );
+      final reserved = draft.payloadForJournal(f.at(5), journal);
       final send = draft.dispatchRecorded(
         f.at(6),
         journal,
@@ -317,11 +319,71 @@ void main() {
         isNull,
       );
       expect(draft.requestFreshProof(f.at(6)), isNull);
-      expect(send.scope, journal.scope);
-      expect(send.operationId, journal.operationId);
-      expect(send.marks, same(journal.marks));
+      expect(reserved, isNotNull);
+      expect(draft.payloadForJournal(f.at(6), journal), isNull);
+      expect(draft.payloadForCommand(f.at(6), send), reserved);
     },
   );
+
+  test('payload requires matching scope and exclusive draft expiry', () {
+    final f = _Fixture();
+    final revoked = f.reviewed();
+    final old = revoked.beginJournal(f.at(5), f.ready(revoked))!;
+    revoked.revoke();
+    expect(revoked.payloadForJournal(f.at(5), old), isNull);
+
+    final foreignScope = f.reviewed();
+    final token = foreignScope.beginJournal(f.at(5), f.ready(foreignScope))!;
+    expect(
+      foreignScope.payloadForJournal(
+        f.at(6, scopeSchool: OfflineAttendanceHandle()),
+        token,
+      ),
+      isNull,
+    );
+    expect(foreignScope.phase, OfflineAttendancePhase.closed);
+
+    final expiring = f.prepare(expiresAt: const Duration(seconds: 10))!;
+    expect(expiring.edit(f.at(1), f.learner, _present), isTrue);
+    expect(expiring.review(f.at(2)), isTrue);
+    final send = f.dispatch(expiring);
+    expect(expiring.payloadForCommand(f.at(9), send), isNotNull);
+    expect(expiring.payloadForCommand(f.at(10), send), isNull);
+    expect(expiring.phase, OfflineAttendancePhase.closed);
+  });
+
+  test('journal and commands cannot disclose past original proof lifetime', () {
+    final f = _Fixture();
+    final needsVerify = f.reviewed();
+    final journal = needsVerify.beginJournal(f.at(5), f.ready(needsVerify))!;
+    expect(needsVerify.payloadForJournal(f.at(32), journal), isNotNull);
+    expect(needsVerify.payloadForJournal(f.at(33), journal), isNull);
+    expect(needsVerify.phase, OfflineAttendancePhase.verifyOnly);
+    expect(
+      needsVerify.dispatchRecorded(
+        f.at(33),
+        journal,
+        authorityStillCurrent: true,
+      ),
+      isNull,
+    );
+
+    final sending = f.reviewed();
+    final work = sending.beginJournal(f.at(5), f.ready(sending))!;
+    final send = sending.dispatchRecorded(
+      f.at(32),
+      work,
+      authorityStillCurrent: true,
+    )!;
+    expect(sending.payloadForCommand(f.at(33), send), isNull);
+    expect(sending.phase, OfflineAttendancePhase.verifyOnly);
+
+    final verify = f.verify(sending, 34);
+    expect(sending.payloadForCommand(f.at(63), verify), isNotNull);
+    expect(sending.payloadForCommand(f.at(64), verify), isNull);
+    expect(sending.phase, OfflineAttendancePhase.verifyOnly);
+    expect(sending.payloadForCommand(f.at(64), send), isNull);
+  });
 
   test('loss of current authority before journal acknowledgement closes', () {
     final f = _Fixture();
@@ -352,6 +414,7 @@ void main() {
       for (final interrupt in [false, true]) {
         final draft = f.reviewed();
         final journal = draft.beginJournal(f.at(5), f.ready(draft))!;
+        final reserved = draft.payloadForJournal(f.at(5), journal)!;
         if (interrupt) draft.interrupt();
         expect(
           draft.dispatchRecorded(
@@ -362,13 +425,13 @@ void main() {
           isNull,
         );
         expect(draft.phase, OfflineAttendancePhase.verifyOnly);
-        final verify = f.verify(
-          draft,
-          34,
-          foreground: interrupt ? OfflineAttendanceHandle() : null,
+        final epoch = interrupt ? OfflineAttendanceHandle() : null;
+        final verify = f.verify(draft, 34, foreground: epoch);
+        expect(draft.payloadForJournal(f.at(5), journal), isNull);
+        expect(
+          draft.payloadForCommand(f.at(35, foreground: epoch), verify),
+          reserved,
         );
-        expect(verify.operationId, journal.operationId);
-        expect(verify.marks, same(journal.marks));
       }
     },
   );
@@ -379,6 +442,7 @@ void main() {
       final f = _Fixture();
       final draft = f.reviewed();
       final send = f.dispatch(draft);
+      final submitted = draft.payloadForCommand(f.at(6), send)!;
       draft.resolveWriteFailure(
         f.at(7),
         send,
@@ -392,8 +456,8 @@ void main() {
       expect(draft.reopen(f.at(11)), isFalse);
       expect(draft.review(f.at(11)), isFalse);
       final second = f.verify(draft, 12);
-      expect(second.operationId, send.operationId);
-      expect(second.marks, same(send.marks));
+      expect(draft.payloadForCommand(f.at(6), send), isNull);
+      expect(draft.payloadForCommand(f.at(13), second), submitted);
       expect(draft.resolveReceipt(f.at(14), first, receipt), isFalse);
       expect(draft.resolveReceipt(f.at(14), second, receipt), isTrue);
       expect(draft.historicalReceipt, receipt);
@@ -509,9 +573,13 @@ void main() {
         observedAt: current.tick,
         authorized: true,
       )!;
-      expect(verify.scope, send.scope);
-      expect(verify.operationId, send.operationId);
-      expect(verify.marks, same(send.marks));
+      expect(draft.payloadForCommand(f.at(4), send), isNull);
+      final payload = draft.payloadForCommand(current, verify)!;
+      expect(payload.scope, current.scope);
+      expect(payload.operationId, _operation);
+      expect(payload.marks, [
+        (learner: f.learner, status: _present, expectedRevision: 0),
+      ]);
       expect(
         draft.resolveReceipt(f.at(11, foreground: epochC), verify, receipt),
         isTrue,

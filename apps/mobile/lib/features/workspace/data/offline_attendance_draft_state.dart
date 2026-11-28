@@ -62,57 +62,42 @@ final class OfflineAttendanceReady {
   final Duration _proofStartedAt;
 }
 
-/// The exact payload a future journal adapter would reserve. This immutable
-/// handle is deliberately not serializable and contains no names.
+/// Correlation for a journal reservation. Keeping an old handle does not
+/// retain its scope, operation identifier, or marks.
 final class OfflineAttendanceJournalWork {
-  OfflineAttendanceJournalWork._(
-    this.scope,
-    this.operationId,
-    this.marks,
-    this._proofStartedAt,
-  );
-
-  final OfflineAttendanceScope scope;
-  final String operationId;
-  final List<OfflineAttendanceMark> marks;
+  OfflineAttendanceJournalWork._(this._proofStartedAt);
   final Duration _proofStartedAt;
 }
 
-/// Exact reviewed payload and its opaque attempt correlation. Returning a
-/// command once is not a network operation or permission to perform one.
+/// Correlation for one send or verify intent. Keeping an old command does not
+/// retain the payload, and the command is not a grant to execute anything.
 sealed class OfflineAttendanceCommand {
-  OfflineAttendanceCommand._(
-    this.scope,
-    this.operationId,
-    this.marks,
-    this._startedAt,
-  );
+  OfflineAttendanceCommand._(this._proofStartedAt, this._startedAt);
 
-  final OfflineAttendanceScope scope;
-  final String operationId;
-  final List<OfflineAttendanceMark> marks;
+  final Duration _proofStartedAt;
   final Duration _startedAt;
 }
 
 /// A one-shot write intent, only from the matched journal acknowledgement.
 final class OfflineAttendanceSendCommand extends OfflineAttendanceCommand {
-  OfflineAttendanceSendCommand._(
-    super.scope,
-    super.operationId,
-    super.marks,
-    super.startedAt,
-  ) : super._();
+  OfflineAttendanceSendCommand._(super.proofStartedAt, super.startedAt)
+    : super._();
 }
 
 /// A read-only verification intent, never an input for dispatch.
 final class OfflineAttendanceVerifyCommand extends OfflineAttendanceCommand {
-  OfflineAttendanceVerifyCommand._(
-    super.scope,
-    super.operationId,
-    super.marks,
-    super.startedAt,
-  ) : super._();
+  OfflineAttendanceVerifyCommand._(super.proofStartedAt, super.startedAt)
+    : super._();
 }
+
+/// A transient snapshot for an exact current adapter boundary. An adapter
+/// must not retain it across awaits, interruptions, or scope changes. The
+/// model can deny future reads but cannot erase a snapshot already received.
+typedef OfflineAttendancePayload = ({
+  OfflineAttendanceScope scope,
+  String operationId,
+  List<OfflineAttendanceMark> marks,
+});
 
 /// Positive evidence about the historical operation; deliberately no marks,
 /// revisions, inferred current attendance, or learner identifiers.
@@ -378,12 +363,7 @@ final class OfflineAttendanceDraftState {
     _page.clear();
     _edits.clear();
     _phase = OfflineAttendancePhase.journalPending;
-    return _journal = OfflineAttendanceJournalWork._(
-      _scope,
-      _operation,
-      _review,
-      ready._proofStartedAt,
-    );
+    return _journal = OfflineAttendanceJournalWork._(ready._proofStartedAt);
   }
 
   /// Model acknowledgement of the write-ahead boundary. A future trusted
@@ -413,13 +393,44 @@ final class OfflineAttendanceDraftState {
     }
     _phase = OfflineAttendancePhase.dispatchRecorded;
     final command = OfflineAttendanceSendCommand._(
-      _scope,
-      _operation,
-      _review,
+      work._proofStartedAt,
       context.tick,
     );
     _activeCommand = command;
     return command;
+  }
+
+  /// Obtain the exact payload at the journal boundary, before any await.
+  /// A retired or foreign token is ignored without touching live state.
+  OfflineAttendancePayload? payloadForJournal(
+    OfflineAttendanceContext context,
+    OfflineAttendanceJournalWork work,
+  ) {
+    if (!identical(work, _journal)) return null;
+    return _currentPayload(context, work._proofStartedAt);
+  }
+
+  /// Obtain the exact payload at the current send/verify boundary. A future
+  /// trusted adapter still owns authorization and one-shot execution; this
+  /// method only guards disclosure by the headless model.
+  OfflineAttendancePayload? payloadForCommand(
+    OfflineAttendanceContext context,
+    OfflineAttendanceCommand command,
+  ) {
+    if (!identical(command, _activeCommand)) return null;
+    return _currentPayload(context, command._proofStartedAt);
+  }
+
+  OfflineAttendancePayload? _currentPayload(
+    OfflineAttendanceContext context,
+    Duration proofStartedAt,
+  ) {
+    if (!_live(context)) return null;
+    if (context.tick - proofStartedAt >= _proofLifetime) {
+      _enterVerifyOnly();
+      return null;
+    }
+    return (scope: _scope, operationId: _operation, marks: _review);
   }
 
   void _enterVerifyOnly() {
@@ -491,9 +502,7 @@ final class OfflineAttendanceDraftState {
       return null;
     }
     final command = OfflineAttendanceVerifyCommand._(
-      _scope,
-      _operation,
-      _review,
+      request._issuedAt,
       context.tick,
     );
     _activeCommand = command;

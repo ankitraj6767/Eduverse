@@ -3,11 +3,12 @@
 import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
 import { ApiError, createAcademicClass, createAcademicYear, memberships, placeStudent } from '../../../../lib/api';
-import { appOrigin, sessionToken } from '../../../../lib/auth';
+import { appOrigin, key, sessionToken } from '../../../../lib/auth';
+import { canOpenAcademicPlacement, openAcademicPlacement } from '../../../../lib/academic-placement-entry';
 import { ACADEMICS_MANAGE, newAcademicClassSchema, newAcademicYearSchema, schoolIdSchema } from '../../../../lib/contracts';
 
 export type AcademicState = { kind: 'idle' | 'success' | 'error'; message?: string };
-type AcademicChange = { kind: 'year' } | { kind: 'class'; yearId: string } | { kind: 'placement'; yearId: string; classId: string };
+type AcademicChange = { kind: 'year' } | { kind: 'class'; yearId: string } | { kind: 'placement'; yearId: string; classId: string; placement?: string };
 const fail = (message: string): AcademicState => ({ kind: 'error', message });
 
 export async function saveAcademic(schoolId: string, change: AcademicChange, form: FormData): Promise<AcademicState> {
@@ -39,6 +40,12 @@ export async function saveAcademic(schoolId: string, change: AcademicChange, for
       const classId = schoolIdSchema.safeParse(change.classId);
       const student = schoolIdSchema.safeParse(form.get('studentId'));
       if (!year.success || !classId.success || !student.success) return fail('Choose a student from this school.');
+      if (change.placement !== undefined) {
+        const entry = canOpenAcademicPlacement(school.permissions)
+          ? await openAcademicPlacement(key(), change.placement, token, id.data) : null;
+        if (!entry?.target || entry.student !== student.data || entry.target.year !== year.data || entry.target.classId !== classId.data)
+          return fail('Reopen placement from the exact student record and confirm the selected class again.');
+      }
       const result = await placeStudent(token, id.data, year.data, student.data, classId.data);
       if (result.studentId !== student.data || result.yearId !== year.data || result.classId !== classId.data) {
         throw new Error('Unexpected placement response');

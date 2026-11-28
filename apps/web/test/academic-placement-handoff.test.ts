@@ -1,0 +1,194 @@
+import assert from 'node:assert/strict';
+import {existsSync,readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {compileFunction} from 'node:vm';
+import {createElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+
+type Query=Record<string,string|string[]|undefined>;
+type Change={kind:'placement';yearId:string;classId:string;placement?:string};
+const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
+const id=(n:number)=>'37c941f3-cc20-4cf1-8031-'+String(n).padStart(12,'0');
+const school={id:id(1),slug:'synthetic-school',displayName:'Synthetic school'};
+const student={id:id(2),studentNumber:'S-ENROLLED',displayName:'Synthetic enrolled learner',revision:0};
+const other={id:id(3),studentNumber:'S-OTHER',displayName:'Synthetic other learner'};
+const year={id:id(4),label:'Academic year 2026',startsOn:'2026-01-01',endsOn:'2026-12-31'};
+const classroom={id:id(5),yearId:year.id,label:'Grade 5',section:'A'};
+const member='/api/v1/me/schools',root='/api/v1/schools/'+school.id;
+const years=root+'/academic-years',classes=years+'/'+year.id+'/classes',students=root+'/students',detail=students+'/'+student.id;
+const roster=classes+'/'+classroom.id+'/students',apply=years+'/'+year.id+'/students/'+student.id+'/placement';
+const directory='/workspace/'+school.id,profile=directory+'/students/'+student.id,academics=directory+'/academics';
+const origin='http://127.0.0.1:8080',originalToken='synthetic-registrar',secret=new Uint8Array(32).fill(16);
+const denied=new Error('Synthetic unavailable');
+const full=['academics.read','academics.manage','students.read','attendance.read'];
+const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
+function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id}:{
+  permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
+}={}){
+  const calls:{path:string;query:Record<string,string>;method:string;body?:string}[]=[],revalidated:string[]=[],prepared:Change[]=[];
+  const cache=new Map<string,Record<string,unknown>>();
+  const fetchFixture:typeof fetch=async(url,options)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,origin);
+    assert.equal(options?.cache,'no-store');
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
+    const path=url.pathname;
+    calls.push({path,query:Object.fromEntries(url.searchParams),method:options!.method!,body:options?.body as string|undefined});
+    if(options?.method==='PUT'){
+      assert.equal(path,apply,'Only the exact enrolled student can be written in the synthetic reviewed test');
+      return Response.json({studentId:student.id,yearId:year.id,classId:receiptClass});
+    }
+    assert.equal(options?.method,'GET');
+    assert.equal(options?.body,undefined);
+    if(path===member)return Response.json([{...school,permissions}]);
+    if(path===years)return Response.json([year]);
+    if(path===classes)return Response.json([readClass]);
+    if(path===detail)return studentStatus===200?Response.json(readStudent):new Response(null,{status:studentStatus});
+    if(path===roster)return Response.json([other]);
+    assert.equal(path,students);
+    return Response.json([{id:student.id,studentNumber:student.studentNumber,displayName:student.displayName},other]);
+  };
+  function load(file:string):Record<string,unknown>{
+    const cached=cache.get(file);
+    if(cached)return cached;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,
+        ignoreDeprecations:'6.0'}});
+    assert.deepEqual(diagnostics,[]);
+    const module={exports:{}};
+    cache.set(file,module.exports);
+    const from=(name:string):unknown=>{
+      if(name==='server-only')return {};
+      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw denied;}};
+      if(name==='next/headers')return {headers:async()=>new Headers({origin})};
+      if(name==='next/cache')return {revalidatePath:(path:string)=>revalidated.push(path)};
+      if(name==='next/link')return ({children,href,className,prefetch}:{children?:ReactNode;href:string;className?:string;prefetch?:boolean})=>
+        createElement('a',{href,className,'data-prefetch':prefetch===false?'off':undefined},children);
+      if(name.endsWith('.module.css'))return {};
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {key:()=>secret,sessionToken:async()=>token,appOrigin:()=>origin};
+      if(path===resolve(web,'app/workspace/[schoolId]/academics/form'))return {
+        AcademicForm:({children,change}:{children?:ReactNode;change:Change})=>{
+          if(change.kind==='placement')prepared.push(change);
+          return createElement('form',{'data-kind':change.kind,'data-exact':!!change.placement},children);
+        },
+      };
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      from,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
+    return module.exports;
+  }
+  const page=async(filepath:string,query:Query={})=>{
+    const route=load(resolve(web,'app/workspace/[schoolId]',filepath,'page.tsx')) as {
+      default:(props:{params:Promise<{schoolId:string;studentId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
+    };
+    return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school.id,studentId:student.id}),
+      searchParams:Promise.resolve(query)}));
+  };
+  return {calls,revalidated,prepared,paths:()=>calls.map(({path})=>path),student:()=>page('students/[studentId]'),academics:(query:Query)=>page('academics',query),
+    async submit(change:Change,studentId=student.id){
+      const {saveAcademic}=load(resolve(web,'app/workspace/[schoolId]/academics/actions.ts')) as {
+        saveAcademic:(school:string,change:Change,form:FormData)=>Promise<{kind:string;message?:string}>;
+      };
+      const form=new FormData();form.set('studentId',studentId);
+      return saveAcademic(school.id,change,form);
+    }};
+}
+
+function extract(html:string,text:string){
+  const href=Array.from(html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)).find((match)=>match[2].startsWith(text))?.[1];
+  assert.ok(href,'Missing exact link: '+text);
+  const url=new URL(href.replaceAll('&amp;','&'),origin);
+  return {path:url.pathname,query:Object.fromEntries(url.searchParams)};
+}
+const exactPlacement=async()=>extract(await fixture().student(),'Place this student').query.placement;
+
+test('an exact enrolled student profile opens a private placement path through existing year and class choices',async()=>{
+  const f=fixture();
+  const start=extract(await f.student(),'Place this student');
+  assert.equal(start.path,academics);
+  assert.deepEqual(Object.keys(start.query),['placement']);
+  assert.ok(!start.query.placement.includes(student.id));
+  assert.ok(!start.query.placement.includes(student.studentNumber));
+  assert.ok(!start.query.placement.includes(student.displayName));
+  const selection=await f.academics(start.query);
+  assert.match(selection,/Placing:<\/strong> Synthetic enrolled learner \(S-ENROLLED\)/);
+  assert.deepEqual(extract(selection,'Back to this student record'),{path:profile,query:{}});
+  assert.doesNotMatch(selection,/year-name/);
+  const yearLink=extract(selection,'View classes');
+  assert.deepEqual(yearLink.query,{year:year.id,placement:start.query.placement});
+  const classList=await f.academics(yearLink.query);
+  assert.doesNotMatch(classList,/class-name/);
+  const classLink=extract(classList,'Choose class for placement');
+  assert.deepEqual(classLink.query,{year:year.id,class:classroom.id,placement:start.query.placement});
+  const classroomHtml=await f.academics(classLink.query);
+  assert.match(classroomHtml,/<form data-kind="placement" data-exact="true">/);
+  assert.match(classroomHtml,new RegExp('<option value="'+student.id+'" selected="">S-ENROLLED'));
+  const options=classroomHtml.match(/<select[^>]*name="studentId"[^>]*>(.*?)<\/select>/)?.[1];
+  assert.ok(options);
+  assert.doesNotMatch(options,/S-OTHER/);
+  assert.match(classroomHtml,/Class attendance/);
+  assert.ok(!f.paths().includes(students));
+  assert.ok(f.calls.every(({method})=>method==='GET'));
+});
+
+test('ordinary academic setup keeps its candidate directory, and each original grant is required for the private handoff',async()=>{
+  const normal=fixture();
+  const html=await normal.academics({year:year.id,class:classroom.id});
+  assert.match(html,/data-exact="false"/);
+  assert.match(html,/S-OTHER · Synthetic other learner/);
+  assert.ok(normal.paths().includes(students));
+  const placement=await exactPlacement();
+  for(const missing of ['academics.read','academics.manage','students.read']){
+    const deniedFixture=fixture({permissions:full.filter((value)=>value!==missing)});
+    await assert.rejects(deniedFixture.academics({placement}),denied);
+    assert.deepEqual(deniedFixture.paths(),[member]);
+    if(missing!=='students.read')assert.doesNotMatch(await deniedFixture.student(),/Place this student/);
+  }
+});
+
+test('raw, cross-session, absent or mismatched learners and out-of-year classes do not preselect a student',async()=>{
+  const placement=await exactPlacement();
+  const raw=fixture();
+  await assert.rejects(raw.academics({placement:student.id}),denied);
+  assert.deepEqual(raw.calls,[]);
+  const crossSession=fixture({token:'different synthetic registrar'});
+  await assert.rejects(crossSession.academics({placement}),denied);
+  assert.deepEqual(crossSession.paths(),[member]);
+  const missing=fixture({studentStatus:404});
+  await assert.rejects(missing.academics({placement}),denied);
+  assert.deepEqual(missing.paths(),[member,detail]);
+  const mismatch=fixture({readStudent:{...student,id:other.id}});
+  await assert.rejects(mismatch.academics({placement}),/Unexpected student record response/);
+  assert.deepEqual(mismatch.paths(),[member,detail]);
+  const wrongYear=fixture({readClass:{...classroom,yearId:id(87)}});
+  await assert.rejects(wrongYear.academics({year:year.id,class:classroom.id,placement}),denied);
+  assert.deepEqual(wrongYear.paths(),[member,detail,years,classes]);
+});
+
+test('the existing placement action reauthorizes the bound selection and sends only the exact reviewed target on confirmation',async()=>{
+  const placement=await exactPlacement(),picker=fixture();
+  await picker.academics({year:year.id,class:classroom.id,placement});
+  const confirmation=picker.prepared.at(-1);
+  assert.ok(confirmation?.placement);
+  assert.notEqual(confirmation.placement,placement);
+  await assert.rejects(fixture().academics({placement:confirmation.placement}),denied);
+  const f=fixture();
+  for(const [change,selected] of [[{...expectedChange,placement},student.id],[confirmation,other.id],
+    [{...confirmation,yearId:id(88)},student.id],[{...confirmation,classId:id(89)},student.id]] as const)
+    assert.equal((await f.submit(change,selected)).kind,'error');
+  assert.ok(f.paths().every(path=>path===member));
+  assert.deepEqual(f.revalidated,[]);
+  assert.equal((await f.submit(confirmation)).kind,'success');
+  assert.deepEqual(f.calls.at(-1),{path:apply,query:{},method:'PUT',body:JSON.stringify({classId:classroom.id})});
+  assert.deepEqual(f.revalidated,[academics]);
+  const changed=fixture({receiptClass:id(81)});
+  assert.equal((await changed.submit(confirmation)).kind,'error');
+  assert.deepEqual(changed.revalidated,[]);
+});
