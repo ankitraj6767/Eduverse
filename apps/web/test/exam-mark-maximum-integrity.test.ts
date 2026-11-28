@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import {existsSync,readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {compileFunction} from 'node:vm';
+import {createElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+
+type Query=Record<string,string|string[]|undefined>;
+const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
+const id=(n:number)=>'6df86578-1765-4d01-89fd-'+String(n).padStart(12,'0');
+const school={id:id(1),slug:'synthetic-school',displayName:'Synthetic school'};
+const session={id:id(22),title:'Synthetic exam',classLabel:'Synthetic class',section:'A',subjectLabel:'Mathematics',
+  examOn:'2026-11-29',state:'PUBLISHED',maximumPoints:40.25};
+const learner={studentId:id(41),studentName:'Synthetic learner'};
+const validMark={revision:4,version:2,approvedVersion:2,releasedVersion:1,status:'SCORED',points:35.25,maximumPoints:session.maximumPoints};
+const member='/api/v1/me/schools',base='/api/v1/schools/'+school.id;
+const sessions=base+'/exam-mark-sessions',roster=base+'/exam-sessions/'+session.id+'/mark-roster';
+const exact=base+'/exam-sessions/'+session.id+'/students/'+learner.studentId+'/mark';
+const app='/workspace/'+school.id+'/exam-marks',token='synthetic-exam-staff',origin='http://127.0.0.1:8080';
+const query={exam:session.id,sessionAfter:id(21),student:learner.studentId,after:id(40)};
+const unavailable=new Error('Synthetic not found');
+const alert=/This mark could not be verified against the exam’s permanent maximum/;
+
+function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approve','exams.marks.publish'],onRoster=true}:{
+  mark?:typeof validMark;markStatus?:number;permissions?:string[];onRoster?:boolean;
+}={}){
+  const calls:{path:string;query:Record<string,string>}[]=[];
+  const cache=new Map<string,Record<string,unknown>>();
+  const fetchFixture:typeof fetch=async(url,options)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,origin);
+    assert.equal(options?.method,'GET');
+    assert.equal(options?.cache,'no-store');
+    assert.equal(options?.body,undefined);
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
+    const path=url.pathname;
+    calls.push({path,query:Object.fromEntries(url.searchParams)});
+    if(path===member)return Response.json([{...school,permissions}]);
+    if(path===sessions)return Response.json([session]);
+    if(path===roster)return Response.json(onRoster?[learner]:[]);
+    assert.equal(path,exact);
+    return markStatus===200?Response.json(mark):new Response(null,{status:markStatus});
+  };
+  function load(file:string):Record<string,unknown>{
+    const cached=cache.get(file);
+    if(cached)return cached;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,
+        ignoreDeprecations:'6.0'}});
+    assert.deepEqual(diagnostics,[]);
+    const module={exports:{}};
+    cache.set(file,module.exports);
+    const importPath=(name:string):unknown=>{
+      if(name==='server-only')return {};
+      if(name==='next/navigation')return {notFound:()=>{throw unavailable;},redirect:()=>{throw unavailable;}};
+      if(name==='next/link')return ({children,href,className,prefetch}:{children?:ReactNode;href:string;className?:string;prefetch?:boolean})=>
+        createElement('a',{href,className,'data-prefetch':prefetch===false?'off':undefined},children);
+      if(name.endsWith('.module.css'))return {};
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
+      if(path===resolve(web,'app/workspace/[schoolId]/exam-marks/forms'))return {
+        MarkEditor:({value,permissions}:{value:typeof validMark|null;permissions:string[]})=>
+          createElement('p',{'data-mark-maximum':value?.maximumPoints??'none','data-editor-grants':permissions.join(',')},'Existing mark editor'),
+      };
+      if(path===resolve(web,'app/workspace/[schoolId]/exam-marks/scale-picker'))return {MarkPolicySetup:()=>null};
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      importPath,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
+    return module.exports;
+  }
+  const entry=load(resolve(web,'app/workspace/[schoolId]/exam-marks/page.tsx')) as {
+    default:(request:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
+  };
+  return {calls,paths:()=>calls.map(({path})=>path),async render(searchParams:Query=query){
+    return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve(searchParams)}));
+  }};
+}
+const normalCalls=[{path:member,query:{}},{path:sessions,query:{limit:'26',after:query.sessionAfter}},
+  {path:roster,query:{limit:'26',after:query.after}},{path:exact,query:{}}];
+
+test('exact mark review cannot present a score or approve/release editor when the permanent maximum disagrees',async()=>{
+  for(const maximumPoints of [40.24,40.26,100]){
+    const f=fixture({mark:{...validMark,maximumPoints}}),html=await f.render();
+    assert.match(html,alert);
+    assert.match(html,/Synthetic learner’s mark|Synthetic learner&#x27;s mark/);
+    assert.match(html,/Permanent maximum: 40.25 points/);
+    assert.doesNotMatch(html,/Current version|remains released|not approved|Existing mark editor|No mark recorded/);
+    const href=html.match(/href="([^"]+)"[^>]*data-prefetch="off">Reload this exact mark<\/a>/)?.[1];
+    assert.ok(href);
+    const url=new URL(href.replaceAll('&amp;','&'),origin);
+    assert.equal(url.pathname,app);
+    assert.deepEqual(Object.fromEntries(url.searchParams),query);
+    assert.deepEqual(f.calls,normalCalls);
+  }
+});
+
+test('matching cent-precision marks retain recorded, approved and prior released versions and original editor grants',async()=>{
+  const f=fixture(),html=await f.render();
+  assert.match(html,/35.25 \/ 40.25 points/);
+  assert.match(html,/The current version is approved/);
+  assert.match(html,/Version 1 remains released/);
+  assert.match(html,/data-mark-maximum="40.25" data-editor-grants="exams.marks.approve,exams.marks.publish"/);
+  assert.doesNotMatch(html,alert);
+  assert.deepEqual(f.calls,normalCalls);
+});
+
+test('a not-yet-recorded mark remains distinct from a contradictory result',async()=>{
+  const f=fixture({markStatus:404,permissions:['exams.marks.enter']});
+  const html=await f.render();
+  assert.match(html,/No mark recorded for this student/);
+  assert.match(html,/data-mark-maximum="none" data-editor-grants="exams.marks.enter"/);
+  assert.doesNotMatch(html,alert);
+  assert.deepEqual(f.calls,normalCalls);
+});
+
+test('missing grants or roster never read an exact mark; existing server denial still fails closed',async()=>{
+  const noGrant=fixture({permissions:[]});
+  await assert.rejects(noGrant.render(),unavailable);
+  assert.deepEqual(noGrant.paths(),[member]);
+  const notInRoster=fixture({onRoster:false});
+  await assert.rejects(notInRoster.render(),unavailable);
+  assert.deepEqual(notInRoster.paths(),[member,sessions,roster]);
+  const denied=fixture({markStatus:403});
+  await assert.rejects(denied.render(),unavailable);
+  assert.deepEqual(denied.calls,normalCalls);
+});

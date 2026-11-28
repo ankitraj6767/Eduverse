@@ -31,8 +31,9 @@ const queuePage='app/workspace/[schoolId]/admissions/page.tsx',
   pipelinePage='app/workspace/[schoolId]/admissions/pipelines/[pipelineId]/page.tsx';
 const missing=new Error('Synthetic not found');
 
-function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=false,stageUnlisted=false}:{
+function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=false,stageUnlisted=false,approved=false,enrollmentResult=404,showEnrollmentForm=false}:{
   permissions?:string[];caseError?:number;wrongPipeline?:boolean;stageUnlisted?:boolean;
+  approved?:boolean;enrollmentResult?:number|object;showEnrollmentForm?:boolean;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -48,7 +49,9 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
     if(path===member)return Response.json([{...school,permissions}]);
     if(path===summaryApi)return Response.json([pipelineB,pipelineA]);
     if(path===caseApi)return Response.json([first,second,unlisted]);
-    if(path===caseApi+'/'+second.id)return caseError?new Response(null,{status:caseError}):Response.json(second);
+    if(path===caseApi+'/'+second.id)return caseError?new Response(null,{status:caseError}):
+      Response.json(approved?{...second,stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED',revision:2}:second);
+    if(path===caseApi+'/'+second.id+'/enrollment')return typeof enrollmentResult==='number'?new Response(null,{status:enrollmentResult}):Response.json(enrollmentResult);
     if(path===caseApi+'/'+second.id+'/form-answers')return new Response(null,{status:404});
     if(path===caseApi+'/'+second.id+'/history')return Response.json([]);
     const workflow=path===summaryApi+'/'+pipelineA.id?pipelineA:path===summaryApi+'/'+pipelineB.id?pipelineB:null;
@@ -75,7 +78,10 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
       if(path===resolve(web,'app/workspace/[schoolId]/admissions/forms'))return {
         AdmissionIntakeForm:()=>assert.fail('Reviewer must not see intake'),
-        AdmissionUpdateForm:()=>assert.fail('Reviewer must not see mutations'),
+        AdmissionUpdateForm:({operation}:{operation:string})=>{
+          assert.ok(showEnrollmentForm&&operation==='enroll','Reviewer must not see mutations');
+          return createElement('span',null,'Synthetic enrollment form');
+        },
       };
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
@@ -143,4 +149,23 @@ test('definition-only and denied viewers do not gain access to cases from naviga
   const forbidden=fixture({caseError:403});
   await assert.rejects(forbidden.detail(),missing);
   assert.deepEqual(forbidden.paths(),[member,caseApi+'/'+second.id]);
+});
+
+test('a refreshed staff case shows only the exact authorized enrolled student, not a second enrollment form',async()=>{
+  const studentId=id(31);
+  const enrollmentResult={caseId:second.id,studentId,studentNumber:'ENR.401',enrolledAt:createdAt};
+  const permissions=['admissions.read','students.read','admissions.enroll','students.create'];
+  const exact=fixture({permissions,approved:true,enrollmentResult});
+  const html=await exact.detail();
+  assert.match(html,new RegExp('href="/workspace/'+school.id+'/students/'+studentId+'">ENR.401<'));
+  assert.doesNotMatch(html,/Synthetic enrollment form/);
+  assert.equal(exact.paths().filter(path=>path.endsWith('/enrollment')).length,1);
+  const denied=fixture({permissions:permissions.filter(permission=>permission!=='students.read'),approved:true,enrollmentResult});
+  const deniedHtml=await denied.detail();
+  assert.doesNotMatch(deniedHtml,/ENR.401|Synthetic enrollment form/);
+  assert.ok(!denied.paths().some(path=>path.endsWith('/enrollment')));
+  const wrong=fixture({permissions,approved:true,enrollmentResult:{...enrollmentResult,caseId:first.id}});
+  await assert.rejects(wrong.detail(),/Unexpected enrollment/);
+  const prior=fixture({permissions,approved:true,showEnrollmentForm:true});
+  assert.match(await prior.detail(),/Synthetic enrollment form/);
 });

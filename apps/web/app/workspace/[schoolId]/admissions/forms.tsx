@@ -32,7 +32,8 @@ export function AdmissionUpdateForm({school, caseId, revision, operation, stages
   const ready = useReady();
   const [state, action, pending] = useActionState<AdmissionState, FormData>(changeAdmissionCase.bind(null, school, caseId, operation), {kind: 'idle'});
   const label = operation === 'move' ? 'Move case' : 'Enroll student';
-  const needsReload = state.kind === 'conflict' || state.kind === 'unconfirmed';
+  const enrollmentConfirmed = operation === 'enroll' && state.kind === 'success';
+  const needsReload = state.kind === 'conflict' || state.kind === 'unconfirmed' || enrollmentConfirmed;
   const locked = !ready || pending || needsReload;
   return <form action={action} className="panel academic-form" aria-labelledby={'heading-' + operation}>
     <h2 id={'heading-' + operation}>{label}</h2>
@@ -48,6 +49,6 @@ export function AdmissionUpdateForm({school, caseId, revision, operation, stages
     </fieldset>
     <button className="button" type="submit" disabled={locked}>{pending ? 'Saving…' : label}</button>
     {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
-    {needsReload && <button type="button" className="button secondary" onClick={() => window.location.reload()}>Reload case</button>}
+    {needsReload && <button type="button" className="button secondary" onClick={() => window.location.reload()}>{enrollmentConfirmed ? 'Check enrolled student' : 'Reload case'}</button>}
   </form>;
 }

@@ -91,8 +91,8 @@ function renderedForm(lane: Lane, state: AdmissionState, options: {ready?: boole
   const html = renderToStaticMarkup(tree);
   const children = tree.props.children as unknown[];
   const button = children.find((element) => isValidElement(element) && element.type === 'button' &&
-    (element as ReactElement<{children?: string}>).props.children === 'Reload case') as
-      ReactElement<{type: string; onClick: () => void}> | undefined;
+    ['Reload case', 'Check enrolled student'].includes(String((element as ReactElement<{children?: string}>).props.children))) as
+      ReactElement<{children?: string; type: string; onClick: () => void}> | undefined;
   return {html, button, reloads: () => reloads};
 }
 
@@ -126,6 +126,35 @@ test('ambiguous move or enroll acknowledgement requires a manual case read and n
   }
 });
 
+test('a same-case receipt must confirm the exact submitted student number', async () => {
+  for (const studentNumber of ['QA.124', 'qa.123']) {
+    const f = fixture((lane) => ({...success(lane), studentNumber}));
+    const result = await f.update('enroll');
+    assert.equal(result.kind, 'unconfirmed');
+    assert.doesNotMatch(result.message ?? '', /QA\.124|qa\.123/);
+    assert.equal(f.writes.length, 1);
+    assert.deepEqual(f.revalidations, []);
+    const out = renderedForm('enroll', result);
+    assert.match(out.html, disabledWrite);
+    assert.equal(out.button?.props.children, 'Reload case');
+  }
+});
+
+test('verified enrollment stays locked and only offers a case read to find its exact linked student', async () => {
+  const f = fixture(success);
+  const result = await f.update('enroll');
+  const out = renderedForm('enroll', result);
+  assert.equal(result.kind, 'success');
+  assert.match(out.html, /role="status"/);
+  assert.match(out.html, disabledWrite);
+  assert.equal(out.button?.props.children, 'Check enrolled student');
+  assert.equal(out.button?.props.type, 'button');
+  assert.equal(out.reloads(), 0);
+  out.button?.props.onClick();
+  assert.equal(out.reloads(), 1);
+  assert.equal(f.writes.length, 1);
+});
+
 test('known rejections keep their original status and 409 keeps its manual reload', async () => {
   for (const lane of lanes) {
     const expected = new Map([
@@ -151,7 +180,10 @@ test('verified saves, session/validation failures, and pending readiness keep ex
     assert.deepEqual(f.revalidations, ['/workspace/' + school + '/admissions', caseUrl, ...(lane === 'enroll' ? ['/workspace/' + school] : [])]);
     assert.equal(f.writes.length, 1);
     for (const state of [{kind:'idle'}, {kind:'success', message:'Saved'}] as const) {
-      assert.equal(renderedForm(lane, state).button, undefined);
+      const confirmedEnrollment = lane === 'enroll' && state.kind === 'success';
+      const updated = renderedForm(lane, state);
+      assert.equal(updated.button?.props.children, confirmedEnrollment ? 'Check enrolled student' : undefined);
+      assert.equal(disabledWrite.test(updated.html), confirmedEnrollment);
       assert.match(renderedForm(lane, state, {pending:true}).html, disabledWrite);
       assert.match(renderedForm(lane, state, {ready:false}).html, disabledWrite);
     }

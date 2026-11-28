@@ -49,6 +49,6 @@ export async function moveCase(token: string, school: string, id: string, input:
 }
 export async function enrollCase(token: string, school: string, id: string, input: z.output<typeof enrollmentInput>) {
   const result = admissionEnrollment.parse(await (await response(item(school, id) + '/enrollment', token, input, 'PUT')).json());
-  if (result.caseId !== id) throw new Error('Unexpected enrollment');
+  if (result.caseId !== id || result.studentNumber !== input.studentNumber) throw new Error('Unexpected enrollment');
   return result;
 }

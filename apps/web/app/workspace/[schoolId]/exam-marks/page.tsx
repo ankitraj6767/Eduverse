@@ -39,6 +39,8 @@ export default async function ExamMarksPage({ params, searchParams }: {
   const lastStudent = currentRoster.at(-1);
   const base = examMarksUrl(school.id);
   const rosterQuery = { exam: session?.id, sessionAfter: query.sessionAfter };
+  // Both reads project the same immutable exam policy. Do not review a conflicting mark.
+  const conflictingMaximum = mark !== null && mark.maximumPoints !== session?.maximumPoints;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption={school.displayName} title="Exam marks">
     <p className="lead">Private school records. Recording a mark, approving it, and releasing it are separate actions.</p>
     {!session && <section className={'panel ' + styles.panel}>
@@ -74,17 +76,21 @@ export default async function ExamMarksPage({ params, searchParams }: {
       </section>}
       {student && <section className={'panel ' + styles.panel} aria-labelledby="selected-exam-mark">
         <h2 id="selected-exam-mark">{student.studentName}’s mark</h2>
-        {mark ? <>
-          <p><strong>Current version {mark.version}:</strong> {statusLabel[mark.status]}
-            {mark.points !== null && <> · {mark.points} / {mark.maximumPoints} points</>}</p>
-          <p>{mark.approvedVersion === mark.version ? 'The current version is approved.' : 'The current version is not approved.'}</p>
-          <p>{mark.releasedVersion === null ? 'No version is released.' : mark.releasedVersion === mark.version ?
-            'The current version is released.' : 'Version ' + mark.releasedVersion + ' remains released. The current version is private.'}</p>
-          {mark.releasedVersion !== null && session.state !== 'PUBLISHED' &&
-            <p className="hint">Released marks are not visible in linked portals while this exam is unpublished or cancelled.</p>}
-        </> : <p>No mark recorded for this student.</p>}
-        <MarkEditor key={session.id + ':' + student.studentId} schoolId={school.id} exam={session}
-          studentId={student.studentId} permissions={markGrants} value={mark} />
+        {conflictingMaximum ? <p role="alert">This mark could not be verified against the exam’s permanent maximum.{' '}
+          <Link prefetch={false} href={examMarksUrl(school.id, {...rosterQuery, after: query.after, student: student.studentId})}>Reload this exact mark</Link>
+        </p> : <>
+          {mark ? <>
+            <p><strong>Current version {mark.version}:</strong> {statusLabel[mark.status]}
+              {mark.points !== null && <> · {mark.points} / {mark.maximumPoints} points</>}</p>
+            <p>{mark.approvedVersion === mark.version ? 'The current version is approved.' : 'The current version is not approved.'}</p>
+            <p>{mark.releasedVersion === null ? 'No version is released.' : mark.releasedVersion === mark.version ?
+              'The current version is released.' : 'Version ' + mark.releasedVersion + ' remains released. The current version is private.'}</p>
+            {mark.releasedVersion !== null && session.state !== 'PUBLISHED' &&
+              <p className="hint">Released marks are not visible in linked portals while this exam is unpublished or cancelled.</p>}
+          </> : <p>No mark recorded for this student.</p>}
+          <MarkEditor key={session.id + ':' + student.studentId} schoolId={school.id} exam={session}
+            studentId={student.studentId} permissions={markGrants} value={mark} />
+        </>}
       </section>}
     </div>}
   </HomeworkFrame>;
