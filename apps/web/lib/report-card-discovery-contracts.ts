@@ -29,9 +29,13 @@ export function reportCardDiscoveryUrl(school: string, query: DiscoveryQuery = {
 }
 
 /** Return-only discovery context; never used to authorize or select a draft. */
-export function draftRosterSource(query: Record<string, string | string[] | undefined>, termId: string, classId: string) {
+export function draftRosterSourceForTerm(query: Record<string, string | string[] | undefined>, termId: string) {
   const parsed = reportCardDiscoveryQuery.safeParse({cohort:query.roster, cohortAfter:query.rosterCohortAfter, after:query.rosterAfter});
-  return parsed.success && parsed.data.cohort === termId + '~' + classId ? parsed.data : undefined;
+  return parsed.success && parsed.data.cohort?.startsWith(termId + '~') ? parsed.data : undefined;
+}
+export function draftRosterSource(query: Record<string, string | string[] | undefined>, termId: string, classId: string) {
+  const source = draftRosterSourceForTerm(query, termId);
+  return source?.cohort === termId + '~' + classId ? source : undefined;
 }
 
 export function withDraftRosterSource(draftPath: string, source?: DiscoveryQuery) {

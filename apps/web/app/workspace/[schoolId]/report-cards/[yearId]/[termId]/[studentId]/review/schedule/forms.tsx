@@ -3,7 +3,7 @@
 import { useActionState, useState, useSyncExternalStore } from 'react';
 import type { ReportCardScope } from '../../../../../../../../../lib/report-card-draft-contracts';
 import type { ReviewedReport } from '../../../../../../../../../lib/report-card-review-contracts';
-import { approvedForSchedule, reportScheduleTime, reportScheduleUrl, type ReportSchedule } from '../../../../../../../../../lib/report-card-schedule-contracts';
+import { approvedForSchedule, reportScheduleTime, reportScheduleUrl, reportScheduleUnconfirmedMessage, type ReportSchedule } from '../../../../../../../../../lib/report-card-schedule-contracts';
 import { changeReleaseSchedule, type ScheduleSaveState } from './actions';
 import styles from '../../draft.module.css';
 
@@ -21,7 +21,13 @@ export function ReleaseScheduleForms({ scope, reviewed, schedule }: {
   const [cancelConfirmed, setCancelConfirmed] = useState(false);
   const [state, dispatch, pending] = useActionState<ScheduleSaveState, FormData>(async (previous, form) => {
     if (needsReload(previous)) return previous;
-    const result = await changeReleaseSchedule(scope, form);
+    let result: ScheduleSaveState;
+    try {
+      result = await changeReleaseSchedule(scope, form);
+    } catch {
+      // A client-side transport rejection cannot establish whether the change reached the server.
+      return { kind: 'unconfirmed', message: reportScheduleUnconfirmedMessage };
+    }
     if (result.kind === 'success') {
       setDate('');
       setSaveConfirmed(false);
@@ -38,7 +44,8 @@ export function ReleaseScheduleForms({ scope, reviewed, schedule }: {
 
   return <div className={styles.layout}>
     {canSave ? <form className={'panel ' + styles.panel + ' ' + styles.form} action={dispatch}
-      onReset={(event) => event.preventDefault()} aria-labelledby="save-schedule-heading">
+      onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (locked) event.preventDefault(); }}
+      aria-labelledby="save-schedule-heading">
       <h2 id="save-schedule-heading">{actionLabel}</h2>
       <p className="hint">Approved version {reviewed.current.version}. The worker rechecks permissions, the exact approval and source records before release.</p>
       {schedule?.state === 'PENDING' && <p className="hint">Saving replaces the pending release listed above.</p>}
@@ -65,7 +72,8 @@ export function ReleaseScheduleForms({ scope, reviewed, schedule }: {
         'The schedule reached its maximum supported revision.'}</p>
     </section>}
     {canCancel && <form className={'panel ' + styles.panel + ' ' + styles.form} action={dispatch}
-      onReset={(event) => event.preventDefault()} aria-labelledby="cancel-schedule-heading">
+      onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (locked) event.preventDefault(); }}
+      aria-labelledby="cancel-schedule-heading">
       <h2 id="cancel-schedule-heading">Cancel pending release</h2>
       <p className="hint">Cancels the pending release of version {schedule.cardVersion}. It does not withdraw any previously released version.</p>
       <fieldset className={styles.fields} disabled={locked}>

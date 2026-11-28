@@ -21,6 +21,8 @@ export const reportScheduleTime = z.string()
     return hours < 18 || (hours === 18 && minutes === 0);
   });
 export const scheduleAvailabilitySchema = z.object({ enabled: z.literal(true) });
+export const reportScheduleUnconfirmedMessage =
+  'We could not confirm the change. Reload the schedule to check its current status before trying again.';
 
 export const reportScheduleSchema = z.object({
   scheduleRevision: revision.min(1), cardVersion: revision.min(1), publishAt: instant,

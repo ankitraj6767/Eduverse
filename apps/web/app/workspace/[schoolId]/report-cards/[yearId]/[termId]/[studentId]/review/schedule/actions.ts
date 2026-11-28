@@ -8,7 +8,7 @@ import { reportCardScopeSchema } from '../../../../../../../../../lib/report-car
 import { reviewedReport } from '../../../../../../../../../lib/report-card-review-api';
 import { REPORT_CARD_PUBLISH } from '../../../../../../../../../lib/report-card-review-contracts';
 import { cancelReportSchedule, reportSchedule, reportScheduleAvailable, scheduleReportRelease } from '../../../../../../../../../lib/report-card-schedule-api';
-import { approvedForSchedule, cancelReportScheduleInput, reportScheduleUrl, sameScheduleInstant, saveReportScheduleInput, validScheduleWindow } from '../../../../../../../../../lib/report-card-schedule-contracts';
+import { approvedForSchedule, cancelReportScheduleInput, reportScheduleUrl, reportScheduleUnconfirmedMessage, sameScheduleInstant, saveReportScheduleInput, validScheduleWindow } from '../../../../../../../../../lib/report-card-schedule-contracts';
 
 export type ScheduleSaveState = { kind: 'idle' | 'error' | 'conflict' | 'success' | 'unconfirmed'; message?: string };
 
@@ -65,7 +65,7 @@ export async function changeReleaseSchedule(rawScope: unknown, form: FormData): 
         ? invalidTime : { kind: 'error', message: 'This schedule action is invalid.' };
     }
     return writeStarted
-      ? { kind: 'unconfirmed', message: 'We could not confirm the change. Reload the schedule to check its current status before trying again.' }
+      ? { kind: 'unconfirmed', message: reportScheduleUnconfirmedMessage }
       : { kind: 'error', message: 'The current schedule could not be checked. No change was submitted.' };
   }
 }

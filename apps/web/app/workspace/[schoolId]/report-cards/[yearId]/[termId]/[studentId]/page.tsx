@@ -54,7 +54,7 @@ export default async function ReportCardComposer({ params, searchParams }: {
         <ReportDraftSnapshot draft={draft} />
         <nav className="pagination" aria-label="Report draft versions">
           {version !== undefined && <Link className="button secondary" href={draftUrl()} prefetch={false}>Back to latest draft</Link>}
-          {version === undefined && <Link className="button secondary" href={reportCardReviewUrl(scope)} prefetch={false}>Review saved report card</Link>}
+          {version === undefined && <Link className="button secondary" href={withDraftRosterSource(reportCardReviewUrl(scope), source)} prefetch={false}>Review saved report card</Link>}
           {version === undefined && <Link className="button secondary" href={draftUrl({ version: draft.version })}
             prefetch={false}>Open exact draft version {draft.version}</Link>}
           {draft.version > 1 && <Link className="button secondary"

@@ -81,11 +81,23 @@ attendance and Cedar link and quarantine restrictions survive. The script
 rejects existing connection or database runtime state, uses only a private
 Unix socket, and does not accept externally supplied backups.
 
-Shell checks, 22 mock controls and a PostgreSQL 17.12 seven-tool read-only
-preflight passed. No PostgreSQL process was started by those checks. A genuine
-dump, restore, preview and reviewed apply remain open on an eligible isolated
-runner. This local rehearsal does not establish production recovery targets of
-15 minutes (RPO) or four hours (RTO), identity recovery, or document decryption.
+Run these offline checks from the repository root:
+
+```sh
+bash scripts/test-recovery-preflight.sh
+python3 -I scripts/test-recovery-snapshot.py
+```
+
+Both use inert substitutes for all PostgreSQL commands. The snapshot checks
+cover rejection before startup and frozen-file consumption in mocked preview
+and apply. The separate seven-tool PostgreSQL 17.12 preflight above passed:
+it checks tool versions and inventories SQL, but still starts no database
+server. None of these checks creates or restores a PostgreSQL backup.
+
+A genuine dump, restore, preview and reviewed apply remain open on an eligible
+isolated runner. This local rehearsal does not establish production recovery
+targets of 15 minutes (RPO) or four hours (RTO), identity recovery, or document
+decryption.
 
 ## Native debug packaging rehearsal
 

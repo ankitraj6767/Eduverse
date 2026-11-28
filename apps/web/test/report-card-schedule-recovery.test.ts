@@ -108,23 +108,23 @@ function fixture(options: Options = {}) {
   return {reads,writes,refreshed,change:(intent:Intent, rev?:number)=>actions.changeReleaseSchedule(scope,fields(intent,rev))};
 }
 
-function renderForms(state:ScheduleSaveState, pending=false) {
-  const invokes:FormData[]=[];
+function renderForms(state:ScheduleSaveState, pending=false, loseResponse=false) {
+  const invokes:FormData[]=[], inputChanges:unknown[]=[];
   let callback:((previous:ScheduleSaveState, form:FormData)=>Promise<ScheduleSaveState>)|undefined;
   let init=0;
   const forms = load<Forms>(root+'forms.tsx',{
     'react/jsx-runtime':external('react/jsx-runtime'),
     react:{
       useSyncExternalStore:()=>true,
-      useState:()=>[[publishAt,true,true][init++],()=>{}],
+      useState:()=>[[publishAt,true,true][init++],(next:unknown)=>inputChanges.push(next)],
       useActionState:(active:typeof callback)=>{callback=active; return [state,()=>{},pending];},
     },
-    './actions':{changeReleaseSchedule:async(_scope:unknown,form:FormData)=>{ invokes.push(form); return {kind:'success'}; }},
+    './actions':{changeReleaseSchedule:async(_scope:unknown,form:FormData)=>{ invokes.push(form); if (loseResponse) throw new Error('Synthetic browser response lost'); return {kind:'success'}; }},
     [actionLib+'report-card-schedule-contracts']:schedule,
     '../../draft.module.css':{},
   });
   const html = renderToStaticMarkup(forms.ReleaseScheduleForms({scope,reviewed:approved,schedule:prior}));
-  return {html,invokes,queued:(value:ScheduleSaveState,intent:Intent)=>callback!(value,fields(intent))};
+  return {html,invokes,inputChanges,queued:(value:ScheduleSaveState,intent:Intent)=>callback!(value,fields(intent))};
 }
 const disabledButtons = (html:string) =>
   (html.match(/<button(?=[^>]*type="submit")(?=[^>]*disabled="")[^>]*>/g) ?? []).length;
@@ -200,5 +200,22 @@ test('fresh authority and no confirmed write preserve known rejection, session, 
     const f=fixture({writeError:new ApiError(status)});
     assert.equal((await f.change(intent)).kind,'error');
     assert.deepEqual(f.refreshed,[]);
+  }
+});
+
+test('a browser reply loss locks both schedule controls without resending or clearing the submitted time', async () => {
+  for (const intent of ['save','cancel'] as const) {
+    const ready = renderForms({kind:'idle'},false,true);
+    assert.equal(disabledButtons(ready.html),0);
+    const lost = await ready.queued({kind:'idle'},intent);
+    assert.deepEqual(lost,{kind:'unconfirmed',message:schedule.reportScheduleUnconfirmedMessage});
+    assert.equal(ready.invokes.length,1);
+    assert.deepEqual(ready.inputChanges,[]);
+    assert.deepEqual(await ready.queued(lost,'save'),lost);
+    assert.deepEqual(await ready.queued(lost,'cancel'),lost);
+    assert.equal(ready.invokes.length,1);
+    const blocked = renderForms(lost);
+    assert.equal(disabledButtons(blocked.html),2);
+    assert.ok(blocked.html.includes('href="'+schedule.reportScheduleUrl(scope)+'">Reload schedule</a>'));
   }
 });

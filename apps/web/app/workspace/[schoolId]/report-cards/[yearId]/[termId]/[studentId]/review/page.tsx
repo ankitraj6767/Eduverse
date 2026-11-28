@@ -6,6 +6,7 @@ import { key } from '../../../../../../../../lib/auth';
 import { canReviewReleasedReportSources, releasedReportReviewPath } from '../../../../../../../../lib/report-card-source-review-contracts';
 import { sealReportSourceReview } from '../../../../../../../../lib/report-card-source-review-ticket';
 import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftUrl, reportCardScopeSchema } from '../../../../../../../../lib/report-card-draft-contracts';
+import { draftRosterSourceForTerm, withDraftRosterSource } from '../../../../../../../../lib/report-card-discovery-contracts';
 import { reviewedReport } from '../../../../../../../../lib/report-card-review-api';
 import { REPORT_CARD_PUBLISH, REPORT_CARD_REVIEW_READ } from '../../../../../../../../lib/report-card-review-contracts';
 import { reportScheduleAvailable } from '../../../../../../../../lib/report-card-schedule-api';
@@ -18,8 +19,9 @@ import { ReportReviewForm } from './form';
 export const metadata: Metadata = { title: 'Review report card', robots: { index: false, follow: false } };
 export const dynamic = 'force-dynamic';
 
-export default async function ReportCardReview({ params }: {
+export default async function ReportCardReview({ params, searchParams }: {
   params: Promise<{ schoolId: string; yearId: string; termId: string; studentId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const scope = reportCardScopeSchema.safeParse(await params);
   if (!scope.success) notFound();
@@ -28,6 +30,9 @@ export default async function ReportCardReview({ params }: {
   const report = await academicView(reviewedReport(token, scope.data));
   const { current, review } = report;
   const canDraft = school.permissions.includes(REPORT_CARD_DRAFT);
+  // Review does not carry an authoritative class ID. Relay same-term navigation
+  // only; the destination draft still verifies the current class before using it.
+  const rosterSource = canDraft ? draftRosterSourceForTerm(await searchParams, scope.data.termId) : undefined;
   const canPublish = school.permissions.includes(REPORT_CARD_PUBLISH);
   const schedulingEnabled = canPublish && await reportScheduleAvailable(token, scope.data).catch(() => false);
   const releasedVersion = review.releasedVersion;
@@ -38,7 +43,7 @@ export default async function ReportCardReview({ params }: {
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Review report card">
     <p className="lead">Review the latest immutable draft and its approval and release status.</p>
-    <p><Link className="text-link" href={canDraft ? reportCardDraftUrl(scope.data) : '/workspace/' + school.id + '/report-cards'}
+    <p><Link className="text-link" href={canDraft ? withDraftRosterSource(reportCardDraftUrl(scope.data), rosterSource) : '/workspace/' + school.id + '/report-cards'}
       prefetch={false}>{canDraft ? 'Back to report card draft' : 'Back to report card review list'}</Link></p>
     {schedulingEnabled && <p><Link className="button secondary" href={reportScheduleUrl(scope.data)} prefetch={false}>Manage release schedule</Link></p>}
     <div className={styles.layout}>
