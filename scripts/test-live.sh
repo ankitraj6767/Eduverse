@@ -8,22 +8,28 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 repo=$PWD
 web=$repo/apps/web
 die() { printf 'Live acceptance: %s\n' "$*" >&2; exit 1; }
-usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--library | --verified-applicant-status | --admission-lifecycle]' \
+usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--library | --verified-applicant-status | --admission-lifecycle]' \
   '  No option: run the four default live acceptance scenarios.' \
+  '  --preflight-only: check prerequisites without probing test ports or starting services.' \
   '  --library: run the standalone synthetic checkout, history, and return gate.' \
   '  --verified-applicant-status: run only the synthetic Flutter signed-wire applicant status gate.' \
   '  --admission-lifecycle: run the ordered synthetic V101–V103 signed lifecycle.'; }
 mode=canonical
-if (($#)); then
-  [[ $# == 1 ]] || { usage >&2; die 'pass at most one option.'; }
-  case $1 in
-    --library) mode=library ;;
-    --verified-applicant-status) mode=verified-applicant-status ;;
-    --admission-lifecycle) mode=admission-lifecycle ;;
-    -h|--help) usage; exit 0 ;;
+preflight_only=false
+if (($# == 1)) && [[ $1 == -h || $1 == --help ]]; then usage; exit 0; fi
+for option in "$@"; do
+  case $option in
+    --preflight-only)
+      [[ $preflight_only == false ]] || die 'pass --preflight-only at most once.'
+      preflight_only=true
+      ;;
+    --library|--verified-applicant-status|--admission-lifecycle)
+      [[ $mode == canonical ]] || die 'select at most one acceptance mode.'
+      mode=${option#--}
+      ;;
     *) usage >&2; die 'unsupported option.' ;;
   esac
-fi
+done
 
 tools=(docker java mvn python3 openssl timeout curl)
 signed_local=false
@@ -102,6 +108,12 @@ PY_ADMISSION_DAY
   if ! sha256sum -c --status scripts/lib/live-admission-lifecycle.sha256; then
     die 'exact V101–V103 signed fixture or helper changed.'
   fi
+fi
+
+if [[ $preflight_only == true ]]; then
+  printf 'Live prerequisites checked for %s.\n' "$mode"
+  printf '%s\n' 'Preflight only: no test-port probes, fixture workspace, services or acceptance run.'
+  exit 0
 fi
 
 check_ports() {

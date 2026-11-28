@@ -20,6 +20,38 @@ Use [the requirements](PRODUCT_REQUIREMENTS.md) and
 [implementation tracker](IMPLEMENTATION_TRACKER.md) for module-level scope and
 current verification.
 
+## No-start live acceptance checklist
+
+Use an already-approved disposable non-root runner with private loopback,
+exclusive test slots, no pre-existing fixtures, and no production credentials.
+In a clean synthetic checkout, set `reviewed_sha` to the approved full Git
+commit and check:
+
+```sh
+(
+  set -eu
+  test "$(git rev-parse HEAD)" = "${reviewed_sha:?set the approved full commit SHA}"
+  test -z "$(git status --porcelain --untracked-files=normal)"
+  bash scripts/test-live.sh --preflight-only --admission-lifecycle
+  # If the separate browser or signed Dart contract lane is in scope:
+  # bash scripts/test-live.sh --preflight-only
+  # bash scripts/test-live.sh --preflight-only --verified-applicant-status
+)
+```
+
+The preflight queries the selected **local** Docker Engine (stable 28+) and
+does not start one. Signed-local modes require Compose 2.24.4+ and at least
+2 GiB free on both temporary and checkout filesystems. It stops before
+loopback port probes, fixture workspaces and service startup. It does not
+establish that ports or sandboxing work, images/toolchains are authentic, or
+tests pass. Do not retry through a relay or weaken runner isolation.
+
+| Lane | Check before running the gate | Evidence needed from the actual run |
+| --- | --- | --- |
+| Signed V101–V103 admission lifecycle | Verified Java 21 JDK and Maven 3.9+; exact Node 24.22.3, signed fixture manifest and allowed school-local date (checked by preflight). Verify authorized PostgreSQL 17.12 and Keycloak 26.8.2 image digests and their runtime pins; tags alone are not custody. Reserve private loopback ports 15432, 8080, 8081. No Chromium needed. | Run `bash scripts/test-live.sh --admission-lifecycle` on the eligible runner. Record each signed phase, protected owner audit and teardown, not tokens or raw fixture files. This is not document storage acceptance or a complete launch proof. |
+| Signed browser | Use the locked web dependencies, exact Chromium from pinned Playwright 1.65.1 and separately verified browser artifact provenance. Reserve private loopback ports 3000, 5432, 8080, 8081. The tracked browser configs do not explicitly enable the Chromium sandbox; stop until approved sandboxed configuration and a non-root launch proof are available. | Run the default `bash scripts/test-live.sh` only on that reviewed sandboxed checkout. Record real signed flows, no skips or flakes, unchanged owner audit and teardown. A browser fixture, browser listing, or preflight cannot substitute. |
+| Mobile | For the separate [signed Dart applicant-status contract](../apps/mobile/qa/SIGNED_APPLICANT_STATUS.md), pre-cache exact Flutter 3.50.1 and locked dependencies; reserve private loopback ports 15432, 18080, 18081. For native release, verify runner SDK/OS, approved signing, owned HTTPS callback association and physical devices separately. | Run `bash scripts/test-live.sh --verified-applicant-status` for the host-only signed Dart result. Keep native debug packaging and signed physical Android/iOS acceptance distinct. |
+
 ## Local logical-restore rehearsal
 
 On an approved disposable development machine with a full PostgreSQL 17

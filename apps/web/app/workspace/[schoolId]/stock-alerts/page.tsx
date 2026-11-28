@@ -29,15 +29,17 @@ export default async function SchoolLowStock({params,searchParams}:{
     <p className="lead">These alerts are visible only in Eduverse. They do not send notifications, place orders or change stock quantities.</p>
     {grants.canRead&&<section className={'panel '+styles.panel} aria-labelledby="low-stock-queue">
       <h2 id="low-stock-queue">Items at or below their cutoff</h2>
-      <p>Only active items with a configured cutoff appear. Results may change between pages as stock is updated.</p>
+      <p>Only active items with a configured cutoff appear. An item still appears when its quantity equals the cutoff. Results may change between pages as stock is updated.</p>
       {rows.length?<ul className={styles.items}>{rows.map(row=><li className={styles.item} key={row.itemId}>
         <h3>{row.label}</h3><p>{row.code} · {row.unitLabel}</p>
         <dl>
           <dt className="hint">On hand</dt><dd>{format.format(row.quantity)}</dd>
           <dt className="hint">Low-stock cutoff</dt><dd>{format.format(row.threshold)}</dd>
         </dl>
+        <p>{row.quantity===0&&<><strong>Out of stock</strong><span aria-hidden="true"> · </span>{' '}</>}
+          {row.quantity===row.threshold ? 'At cutoff' : format.format(row.threshold-row.quantity)+' below cutoff'}</p>
         {grants.canManage&&<a href={stockAlertPath(school.id,row.itemId)} aria-label={'Configure cutoff for '+row.code}>Configure cutoff</a>}
-      </li>)}</ul>:<p>No low-stock alerts on this page.</p>}
+      </li>)}</ul>:<p>{after?'No more low-stock alerts on this page.':'No active items with a configured cutoff are at or below it.'}</p>}
       {(after||next)&&<nav className="pagination" aria-label="Low-stock alert pages">
         {after&&<a href={stockAlertPath(school.id)}>First page</a>}
         {next&&<a href={stockAlertPath(school.id,undefined,next)}>Next page</a>}
