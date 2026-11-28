@@ -92,6 +92,8 @@ class FamilyAttendanceService {
             where catalog.module_key='attendance'
             """).param("school",school).query(Boolean.class).single();
         if(!available) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(after!=null&&(after.date().isBefore(from)||after.date().isAfter(to)))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Attendance cursor is outside the requested dates");
         var sql="""
             select concat(a.session_date,'~',a.year_id) as cursor,a.session_date as date,a.status,
                 c.label as class_label,c.section,y.label as year_label

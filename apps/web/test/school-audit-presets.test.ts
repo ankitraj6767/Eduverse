@@ -22,11 +22,14 @@ const notFound = new Error('Exact school unavailable'), signIn = new Error('Sign
 const fixed = '2026-11-01T06:01:00.123Z';
 class RequestDate extends Date { constructor() { super(fixed); } }
 
-function fixture({granted = true, signedIn = true, auditStatus = 200} = {}) {
+type Row = {cursor:string;action:string;occurredAt:string;actorSubject?:string};
+const sample = {cursor:'inert-cursor', action:'fees.plan.published', occurredAt:'2026-11-01T06:00:00Z', actorSubject:'do-not-render'};
+function fixture({granted = true, signedIn = true, auditStatus = 200, data = [sample]}:{
+  granted?:boolean; signedIn?:boolean; auditStatus?:number; data?:Row[];
+} = {}) {
   const modules = new Map<string, Record<string, unknown>>();
   const calls: {path:string; query:Record<string,string>}[] = [];
   const links: {href:string; prefetch?:boolean}[] = [];
-  const data = [{cursor:'inert-cursor', action:'fees.plan.published', occurredAt:'2026-11-01T06:00:00Z', actorSubject:'do-not-render'}];
   const fetchFixture: typeof fetch = async (url, options) => {
     assert.ok(url instanceof URL);
     assert.equal(url.origin, 'http://127.0.0.1:8080');
@@ -96,7 +99,7 @@ test('opening the audit screen offers exact UTC quick ranges without an audit re
 
 test('following a quick range changes only the private GET window/category and starts at the first page', async () => {
   const f = fixture();
-  const original = {from:'2026-10-30T10:00:00+05:30', to:'2026-10-31T10:00:00+05:30', prefix:'fees.', after:'opaque-old-page'};
+  const original = {from:'2026-10-31T11:00:00+05:30', to:'2026-11-01T12:00:00+05:30', prefix:'fees.', after:'opaque-old-page'};
   const choices = quickLinks(await f.render(original));
   assert.ok(choices.every(({query})=>query.prefix==='fees.' && !('after' in query)));
   f.calls.length = 0;
@@ -128,4 +131,52 @@ test('a quick-range URL still requires the exact current school and audit-read g
   assert.deepEqual(foreign.calls, [{path:membershipsApi,query:{}}]);
   assert.deepEqual(anonymous.calls, []);
   await assert.rejects(fixture({auditStatus:403}).render(query), (error)=>error===notFound);
+});
+
+const window = {from:'2026-11-26T00:00:00+05:30',to:'2026-11-25T19:30:00Z',prefix:'fees.'};
+const event = (cursor:string,occurredAt:string,action='fees.plan.published') => ({cursor,occurredAt,action});
+
+test('audit review never renders a shaped event outside the exact date or category, including after a cursor',async()=>{
+  const valid=event('first','2026-11-25T19:00:00Z');
+  const outside=[
+    event('before','2026-11-25T18:29:59.999999999Z'),
+    event('upper','2026-11-26T01:00:00+05:30'),
+    event('past-upper','2026-11-25T19:30:00.000000001Z'),
+    event('other-category','2026-11-25T19:00:00Z','other.fees.published'),
+    event('similar-category','2026-11-25T19:00:00Z','feesx.plan.published'),
+  ];
+  const query={...window,after:'opaque-same-selection'};
+  for (const item of outside) {
+    const f=fixture({data:[valid,item]});
+    await assert.rejects(f.render(query),/Unexpected events outside the exact audit filter/);
+    assert.deepEqual(f.calls,[{path:membershipsApi,query:{}},{path:auditApi,query:{...query,limit:'25'}}]);
+  }
+});
+
+test('audit window includes the exact lower instant and valid fractional time just before its exclusive limit across offsets',async()=>{
+  const valid=[
+    event('last-nanosecond','2026-11-26T00:59:59.999999999+05:30'),
+    event('first','2026-11-25T18:30:00.000000000Z'),
+  ];
+  const f=fixture({data:valid});
+  const html=await f.render(window);
+  for (const row of valid) assert.ok(html.includes('dateTime="'+row.occurredAt+'"'));
+  assert.equal(html.match(/fees\.plan\.published/g)?.length,2);
+  assert.deepEqual(f.calls,[{path:membershipsApi,query:{}},{path:auditApi,query:{...window,limit:'25'}}]);
+
+  const all=fixture({data:[...valid,event('different','2026-11-25T18:45:00Z','calendar.event.created')]});
+  assert.match(await all.render({...window,prefix:''}),/calendar\.event\.created/);
+  assert.deepEqual(all.calls.at(-1),{path:auditApi,query:{from:window.from,to:window.to,limit:'25'}});
+});
+
+test('valid audit lookahead preserves exact paging; an out-of-scope lookahead cannot create a misleading next page',async()=>{
+  const events=Array.from({length:25},(_,i)=>event('cursor-'+i,'2026-11-25T18:45:00Z'));
+  const html=await fixture({data:events}).render(window);
+  assert.match(html,/after=cursor-23[^>]*>Next page/);
+  assert.equal(html.match(/fees\.plan\.published/g)?.length,24);
+  const invalid=fixture({data:[...events.slice(0,24),event('outside','2026-11-25T19:30:00Z')]});
+  await assert.rejects(invalid.render(window),/Unexpected events outside the exact audit filter/);
+  const expired=await fixture({auditStatus:400}).render({...window,after:'expired'});
+  assert.match(expired,/Apply the filters again to restart at the first page/);
+  assert.doesNotMatch(expired,/Recorded events/);
 });
