@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { EduverseMark, OrbitArtwork } from './mark';
+import { SchoolFinder } from './school-finder';
 
 export default function Home() {
   return <div className="page-shell">
@@ -12,10 +13,7 @@ export default function Home() {
         <Link href="/workspace" className="button">Open school workspace <span aria-hidden="true">→</span></Link>
         <section className="lookup" aria-labelledby="school-lookup">
           <h2 id="school-lookup">Looking for your school?</h2>
-          <form action="/find-school" method="get">
-            <label htmlFor="school-slug">School website code</label>
-            <div className="input-row"><input id="school-slug" name="school" maxLength={63} pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="school-code" required /><button className="button secondary" type="submit">Find school</button></div>
-          </form>
+          <SchoolFinder />
         </section>
       </div>
       <div className="art-panel"><OrbitArtwork /><span className="art-label">EDUVERSE / SCHOOLS</span></div>

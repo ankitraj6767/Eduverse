@@ -409,8 +409,8 @@ class SchoolFacilityService {
             !zone.getRules().isValidOffset(end.toLocalDateTime(),end.getOffset())||
             startDay.isBefore(today)||startDay.isAfter(today.plusDays(90))||
             !(endDay.equals(startDay)||(endDay.equals(startDay.plusDays(1))&&end.toLocalTime().equals(LocalTime.MIDNIGHT))))throw invalid();
-        long minutes=Duration.between(start,end).toMinutes();
-        if(minutes<15||minutes>480)throw invalid();
+        var elapsed=Duration.between(start,end);
+        if(elapsed.compareTo(Duration.ofMinutes(15))<0||elapsed.compareTo(Duration.ofHours(8))>0)throw invalid();
     }
     private FacilityCategory category(UUID school,UUID category,String lock) {
         return categoryQ(db.sql("select "+CATEGORY_FIELDS+CATS+" and id=:category"+lock),school,category).query(FacilityCategory.class)
