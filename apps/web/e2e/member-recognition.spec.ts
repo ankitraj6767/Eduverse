@@ -59,7 +59,7 @@ test('a guardian links from the verified child row and gets no new identity expo
     await page.getByRole('link',{name:'Choose a linked child'}).click();
     const linked=page.getByRole('region',{name:'Linked students'});
     await expect(linked.getByText('Synthetic Learner',{exact:true})).toBeVisible();
-    const exact=(await linked.getByRole('link',{name:'View positive recognition'}).getAttribute('href'))!;
+    const exact=(await linked.getByRole('link',{name:'View positive recognition for Synthetic Learner',exact:true}).getAttribute('href'))!;
     expect(exact).not.toContain(child);
     await page.goto(exact);
     const list=page.getByRole('region',{name:'Linked child recognition'});

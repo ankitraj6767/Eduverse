@@ -16,6 +16,8 @@ import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import { EduverseMark } from '../../../mark';
 
 export const metadata: Metadata = { title: 'My children', robots: { index: false, follow: false } };
+const recognitionAction = 'View positive recognition';
+const reservationAction = 'View library reservations';
 
 export default async function ChildrenPage({ params, searchParams }: {
   params: Promise<{ schoolId: string }>; searchParams: Promise<{ after?: string }>;
@@ -44,6 +46,13 @@ export default async function ChildrenPage({ params, searchParams }: {
   const childRecognition = recognitionCaps?.canReadLinkedChildren ? await Promise.all(children.slice(0, CHILD_PAGE_SIZE).map(async ({studentId}) =>
     memberRecognitionUrl(school.id, await sealMemberRecognition(key(), token, school.id,
       {kind:'list', owner:{kind:'child',child:studentId,childAfter:after}})))) : [];
+  const visibleChildren = children.slice(0, CHILD_PAGE_SIZE);
+  const spokenNames = visibleChildren.map(({displayName}) => displayName.normalize('NFC').trim().replace(/\s+/gu, ' '));
+  const nameCounts = new Map<string, number>();
+  for (const name of spokenNames) {
+    const comparable = name.toLowerCase();
+    nameCounts.set(comparable, (nameCounts.get(comparable) ?? 0) + 1);
+  }
   const base = '/workspace/' + school.id + '/my-children';
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
@@ -54,11 +63,17 @@ export default async function ChildrenPage({ params, searchParams }: {
       <p className="eyebrow">{school.displayName}</p><h1>My children</h1>
       <section className="panel" aria-labelledby="children-heading">
         <h2 id="children-heading">Linked students</h2>
-        {children.length ? <ul className="academic-list">{children.slice(0, CHILD_PAGE_SIZE).map((child,index) =>
-          <li key={child.studentId}><strong>{child.displayName}</strong>
-            {childRecognition[index] && <a className="button secondary" href={childRecognition[index]}>View positive recognition</a>}
-            {childReservations[index] && <a className="button secondary" href={childReservations[index]}>View library reservations</a>}
-          </li>)}</ul> :
+        {visibleChildren.length ? <ul className="academic-list" role="list">{visibleChildren.map((child,index) => {
+          const name = spokenNames[index]!;
+          const ordinal = 'linked student ' + (index + 1) + ' on this page';
+          const label = !name ? ordinal : nameCounts.get(name.toLowerCase()) === 1 ? name : name + ', ' + ordinal;
+          return <li key={child.studentId}><strong>{child.displayName}</strong>
+            {childRecognition[index] && <a className="button secondary" href={childRecognition[index]}
+              aria-label={recognitionAction + ' for ' + label}>{recognitionAction}</a>}
+            {childReservations[index] && <a className="button secondary" href={childReservations[index]}
+              aria-label={reservationAction + ' for ' + label}>{reservationAction}</a>}
+          </li>;
+        })}</ul> :
           <p className="hint">{after ? 'No additional students are linked on this page.' : 'No students are linked to your account in this school.'}</p>}
         {(after || children.length > CHILD_PAGE_SIZE) && <nav className="workspace-tools academic-pages" aria-label="Linked student pages">
           {after && <Link className="button secondary" href={base}>First page</Link>}

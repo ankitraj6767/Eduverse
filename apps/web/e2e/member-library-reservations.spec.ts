@@ -76,7 +76,7 @@ test('linked child exact history is read-only, unnamed, and unavailable after li
     await page.getByRole('link',{name:'Choose a linked child'}).click();
     const linked = page.getByRole('region',{name:'Linked students'});
     await expect(linked.getByText('Synthetic Learner',{exact:true})).toBeVisible();
-    const entry = linked.getByRole('link',{name:'View library reservations'});
+    const entry = linked.getByRole('link',{name:'View library reservations for Synthetic Learner',exact:true});
     const href = (await entry.getAttribute('href'))!;
     expect(href).not.toContain(child);
     expect((await page.goto(href))?.headers()['cache-control']).toContain('no-store');
