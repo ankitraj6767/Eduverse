@@ -6,7 +6,8 @@ import {
 } from '../../../../../../../lib/admission-document-content-contracts';
 
 const subscribe = () => () => {};
-const statusMessage: Record<number, string> = {
+const statusMessage: Partial<Record<number, string>> = {
+  400: 'The test file body was invalid or incomplete. Choose the test file again.',
   401: 'Sign in again before uploading.',
   403: 'You no longer have permission to upload to this test slot.',
   404: 'This test slot is no longer available.',
@@ -53,18 +54,25 @@ export function SyntheticUploadForm({ url, docId }: { url: string; docId: string
         setState('done');
         setResult('Test file received. The slot is awaiting a scan verdict; it is not available to download.');
       } else {
-        const uncertain = response.status >= 500 || response.status === 409;
-        setState(uncertain ? 'done' : 'ready');
+        // Only explicit body/type rejections allow a correction in this mounted slot.
+        const correctable = response.status === 400 || response.status === 413 || response.status === 415;
+        if (!correctable) form.reset();
+        setState(correctable ? 'ready' : 'done');
         setResult(statusMessage[response.status] ?? 'Upload could not be confirmed. Refresh the slot before trying again.');
       }
     } catch {
+      form.reset();
       setState('done');
       setResult('Upload could not be confirmed. Refresh the slot before trying again.');
     }
   }
   return <form className="attendance-roster" aria-label="Upload test file" onSubmit={upload}>
     <fieldset disabled={!hydrated || state !== 'ready'}>
-      <p><label>Choose test PDF, PNG, or JPEG (up to 10 MiB) <input name="file" type="file" accept="application/pdf,image/png,image/jpeg" className="max-w-full" required /></label></p>
+      <p><label>Choose test PDF, PNG, or JPEG (up to 10 MiB) <input name="file" type="file" accept="application/pdf,image/png,image/jpeg" className="max-w-full" required
+        onChange={(event) => {
+          const confirmation = event.currentTarget.form?.querySelector<HTMLInputElement>('input[name="synthetic"]');
+          if (confirmation) confirmation.checked = false;
+        }} /></label></p>
       <p><label><input name="synthetic" type="checkbox" value="yes" required /> I checked this file. It is synthetic and contains no real personal information.</label></p>
       <button className="button primary" type="submit">{state === 'busy' ? 'Uploading test file…' : 'Upload to this exact slot'}</button>
     </fieldset>

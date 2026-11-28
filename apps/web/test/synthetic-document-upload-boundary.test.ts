@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import {existsSync, readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {dirname, resolve} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {compileFunction} from 'node:vm';
+import {isValidElement, type ReactElement, type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+
+const web = fileURLToPath(new URL('../', import.meta.url)), external = createRequire(import.meta.url);
+const source = 'app/workspace/[schoolId]/admissions/[caseId]/test-documents/[docId]/upload-form.tsx';
+const id = (n: number) => '37c941f3-cc20-4cf1-8031-' + String(n).padStart(12, '0');
+const docId = id(3), url = '/workspace/' + id(1) + '/admissions/' + id(2) + '/test-documents/' + docId + '/content';
+const fixtureFile = new File(['%PDF-1.7 fictional test bytes'], 'fixture.pdf', {type: 'application/pdf'});
+const alternateFile = new File(['%PDF-1.7 alternate fictional test bytes'], 'fixture-other.pdf', {type: 'application/pdf'});
+const exact = {id: docId, state: 'SCANNING'};
+const disabled = /<fieldset disabled=""/;
+type Element = ReactElement<Record<string,unknown>>;
+function find(value: ReactNode, predicate: (node: Element) => boolean): Element | undefined {
+  if (Array.isArray(value)) for (const child of value) {
+    const match = find(child, predicate);
+    if (match) return match;
+  }
+  if (isValidElement(value)) {
+    const node = value as Element;
+    if (predicate(node)) return node;
+    return find(node.props.children as ReactNode, predicate);
+  }
+}
+function fixture(reply = () => Response.json(exact,{status:201})) {
+  let selected: File | null = fixtureFile, resetCount = 0, hook = 0;
+  const confirm = {checked:true};
+  const calls: RequestInit[] = [], state: unknown[] = [];
+  const entries = () => {
+    const fields = new FormData();
+    if (selected) fields.set('file', selected);
+    if (confirm.checked) fields.set('synthetic', 'yes');
+    return fields;
+  };
+  const host = {
+    reset: () => { resetCount++; selected = null; confirm.checked = false; },
+    querySelector: (query: string) => { assert.equal(query, 'input[name="synthetic"]'); return confirm; },
+  };
+  function readDraft() { return entries(); }
+  const localFetch: typeof fetch = async (input, init) => {
+    assert.equal(input, url);
+    assert.equal(init?.method, 'PUT');
+    assert.equal(init?.mode, 'same-origin');
+    assert.equal(init?.cache, 'no-store');
+    assert.equal(new Headers(init?.headers).get('x-eduverse-synthetic-confirmed'), 'yes');
+    assert.equal(init?.body, selected);
+    calls.push(init!);
+    return reply();
+  };
+  const modules = new Map<string,unknown>();
+  function load(path: string): unknown {
+    if (modules.has(path)) return modules.get(path);
+    const {outputText, diagnostics} = ts.transpileModule(readFileSync(path, 'utf8'), {fileName:path, reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2022, jsx:ts.JsxEmit.ReactJSX,
+        esModuleInterop:true, ignoreDeprecations:'6.0'}});
+    assert.deepEqual(diagnostics,[]);
+    const module = {exports:{}};
+    const from = (name: string): unknown => {
+      if (name === 'react') return {
+        useSyncExternalStore: () => true,
+        useState(value: unknown) {
+          const slot = hook++;
+          if (slot >= state.length) state[slot] = value;
+          return [state[slot], (updated: unknown) => {state[slot] = updated;}];
+        },
+      };
+      if (!name.startsWith('.')) return external(name);
+      const local = resolve(dirname(path), name);
+      return load([local, local + '.ts', local + '.tsx'].find(existsSync) ?? local);
+    };
+    compileFunction(outputText, ['require','module','exports','fetch','FormData'], {filename:path})(
+      from, module, module.exports, localFetch, readDraft);
+    modules.set(path,module.exports);
+    return module.exports;
+  }
+  const {SyntheticUploadForm} = load(resolve(web, source)) as
+    typeof import('../app/workspace/[schoolId]/admissions/[caseId]/test-documents/[docId]/upload-form');
+  return {calls, resets: () => resetCount, attested: () => confirm.checked, selected: () => selected,
+    attest:() => {confirm.checked = true;},
+    render() {
+      hook = 0;
+      const tree = SyntheticUploadForm({url,docId}) as Element;
+      const file = find(tree, (node) => node.type === 'input' && node.props.name === 'file');
+      const submit = tree.props.onSubmit as (event: {preventDefault:()=>void;currentTarget:typeof host})=>Promise<void>;
+      const change = file?.props.onChange as ((e: {currentTarget:{form:typeof host}})=>void)|undefined;
+      return {
+        html:renderToStaticMarkup(tree),
+        async upload(){let intercepted=false; await submit({preventDefault:()=>{intercepted=true;},currentTarget:host});assert.ok(intercepted);},
+        replace(value:File){selected=value;change?.({currentTarget:{form:host}});},
+      };
+    },
+  };
+}
+
+test('replacing the selected test file requires fresh synthetic attestation', async()=>{
+  const f = fixture();
+  f.render().replace(alternateFile);
+  assert.equal(f.attested(),false);
+  await f.render().upload();
+  assert.equal(f.calls.length,0);
+  assert.match(f.render().html,/Confirm that the selected file contains no real personal information/);
+  f.attest();
+  await f.render().upload();
+  assert.equal(f.calls.length,1);
+  assert.equal(f.calls[0]?.body,alternateFile);
+  assert.match(f.render().html,/awaiting a scan verdict/);
+});
+
+test('unavailable or indeterminate upload results clear the file and require refreshing exact slot eligibility',async()=>{
+  for(const [reply,message] of [
+    [()=>new Response(null,{status:401}),/Sign in again/],
+    [()=>new Response(null,{status:403}),/no longer have permission/],
+    [()=>new Response(null,{status:404}),/no longer available/],
+    [()=>new Response(null,{status:409}),/no longer pending/],
+    [()=>new Response(null,{status:503}),/Upload could not be confirmed/],
+    [()=>Response.json(exact,{status:202}),/Upload could not be confirmed/],
+    [()=>Response.json({...exact,id:id(9)},{status:201}),/Upload could not be confirmed/],
+    [()=>{throw new DOMException('Private timeout','TimeoutError');},/Upload could not be confirmed/],
+  ] as const){
+    const f=fixture(reply);
+    await f.render().upload();
+    assert.equal(f.selected(),null);
+    assert.equal(f.attested(),false);
+    assert.equal(f.resets(),1);
+    const stop=f.render();
+    assert.match(stop.html,message);
+    assert.match(stop.html,disabled);
+    assert.doesNotMatch(stop.html,/fixture\.pdf|Private timeout|Test file received|Download exact/);
+    await stop.upload();
+    assert.equal(f.calls.length,1);
+  }
+});
+
+test('explicit content corrections stay editable and a valid exact receipt still waits for scan',async()=>{
+  for(const status of [400,413,415]){
+    const f=fixture(()=>new Response(null,{status}));
+    await f.render().upload();
+    assert.doesNotMatch(f.render().html,disabled);
+    assert.equal(f.selected(),fixtureFile);
+    assert.equal(f.resets(),0);
+  }
+  const f=fixture();
+  await f.render().upload();
+  assert.equal(f.selected(),null);
+  assert.equal(f.resets(),1);
+  assert.match(f.render().html,disabled);
+  assert.match(f.render().html,/awaiting a scan verdict; it is not available to download/);
+});

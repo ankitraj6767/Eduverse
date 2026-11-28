@@ -291,16 +291,31 @@ final class OfflineAttendanceDraftState {
       return null;
     }
     final verifying = _phase == OfflineAttendancePhase.verifyOnly;
-    if (!_live(context, reenter: verifying) ||
-        _request != null ||
-        _ready != null ||
-        _activeCommand != null) {
+    if (!_live(context, reenter: verifying)) return null;
+    _retireExpiredProof(context.tick);
+    if (_request != null || _ready != null || _activeCommand != null) {
       return null;
     }
     return _request = OfflineAttendanceProofRequest._(
       verifying ? _Intent.verify : _Intent.send,
       context.tick,
     );
+  }
+
+  // A lost adapter callback cannot hold a live draft hostage. Only an
+  // explicit new proof request reaches here, never work already on the
+  // journal or send path. A verification command is read-only, and must
+  // retain the same response window as resolveReceipt.
+  void _retireExpiredProof(Duration now) {
+    if (_request case final request?) {
+      if (now - request._issuedAt >= _proofLifetime) _request = null;
+    }
+    if (_ready case final ready?) {
+      if (now - ready._proofStartedAt >= _proofLifetime) _ready = null;
+    }
+    if (_activeCommand case OfflineAttendanceVerifyCommand command) {
+      if (now - command._startedAt >= _proofLifetime) _activeCommand = null;
+    }
   }
 
   bool _consumeProof(

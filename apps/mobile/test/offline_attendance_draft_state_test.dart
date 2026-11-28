@@ -1,6 +1,8 @@
 import 'package:eduverse_mobile/features/workspace/data/offline_attendance_draft_state.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'support/offline_attendance_attempt_expiry.dart';
+
 const _operation = '10000000-0000-4000-8000-000000000001';
 const _differentOperation = '10000000-0000-4000-8000-000000000002';
 const _present = OfflineAttendanceStatus.present;
@@ -95,6 +97,10 @@ class _Fixture {
 
 void main() {
   const receipt = (operationId: _operation, appliedCount: 1);
+  test(
+    'expired in-flight proof can only be replaced at an explicit live boundary',
+    checkOfflineAttendanceAttemptExpiry,
+  );
 
   test(
     'validates school calendar day, bounded unmarked page, expiry and UUID',

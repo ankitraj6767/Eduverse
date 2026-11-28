@@ -73,6 +73,37 @@ production account, database, issuer, records, or credentials.
    command arguments, but authorized host/process administrators can still
    access runtime process environments. Review logging and rotation.
 
+## Decide whether an image rollback is safe
+
+Before a synthetic rollout, retain the previously tested **web/API digest
+pair** and record each pair's reviewed full source commit, target platform,
+and the migration state it was tested against. Do not use local aliases or
+combine images from different candidates as rollback evidence. Inspect the
+migration delta from the prior to the candidate commit in the local checkout:
+
+```sh
+(
+  set -eu
+  export GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1
+  for sha in "${rollback_sha:?set the prior full commit ID}" \
+             "${candidate_sha:?set the candidate full commit ID}"; do
+    test "$(git rev-parse --verify --end-of-options "$sha^{commit}")" = "$sha"
+  done
+  git diff --name-status --no-ext-diff --no-renames "$rollback_sha" "$candidate_sha" -- \
+    apps/api/src/main/resources/db/migration
+)
+```
+
+This is a read-only source check, not schema or image compatibility proof. A
+failed inspection stops rollback approval. An empty delta does not prove
+compatibility with newer writes or configuration. If the older pair has not
+passed the relevant signed accesses, tenant isolation and write checks against
+the **post-migration** synthetic schema and data, do not switch to it.
+Application startup has Flyway disabled here; changing image digests will not
+undo a migration. Use a separately approved forward fix or isolated verified
+restore plan instead. Do not run automatic down migrations or overwrite an
+existing database.
+
 ## Review without starting anything
 
 Run the offline template contract and input guard tests from the repository

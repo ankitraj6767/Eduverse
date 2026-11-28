@@ -38,6 +38,23 @@ export const reversalFields = z.object({
 });
 export type RecordedFeeReceipt = z.output<typeof recordedFeeReceiptSchema>;
 
+// The same invoice lock covers the ledger balance and ordered receipt query.
+// A partial page cannot prove whole-invoice equality; the lookahead still counts.
+export function staffReceiptRowsReconcile({ balance, payments }: z.output<typeof recordedFeeLedgerSchema>, after?: string) {
+  let previous = after?.toLowerCase();
+  let pageActive = 0n;
+  for (const receipt of payments) {
+    const id = receipt.id.toLowerCase();
+    if ((previous && id <= previous) || receipt.amountMinor > balance.invoiceMinor) return false;
+    if (!receipt.reversed) pageActive += BigInt(receipt.amountMinor);
+    previous = id;
+  }
+  const recorded = BigInt(balance.recordedMinor);
+  return pageActive <= recorded &&
+    (after !== undefined || payments.length > RECORDED_PAYMENT_PAGE || pageActive === recorded);
+}
+
+
 export function exactRecordedMinor(amount: string, precision: number) {
   const raw = amount.trim();
   if (!digits.safeParse(precision).success || raw.length > 24 || !/^\d+(?:\.\d+)?$/.test(raw)) return undefined;

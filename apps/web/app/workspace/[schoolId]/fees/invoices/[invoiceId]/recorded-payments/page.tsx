@@ -4,7 +4,8 @@ import { notFound } from 'next/navigation';
 import { academicView } from '../../../../../../../lib/academic-view';
 import { schoolIdSchema } from '../../../../../../../lib/contracts';
 import { showMinorAmount } from '../../../../../../../lib/fee-plan-contracts';
-import { RECORDED_PAYMENT_PAGE, recordedFeeMethodLabels } from '../../../../../../../lib/recorded-fee-payment-contracts';
+import { invoiceIntegrityPath } from '../../../../../../../lib/invoice-integrity-contracts';
+import { RECORDED_PAYMENT_PAGE, recordedFeeMethodLabels, staffReceiptRowsReconcile } from '../../../../../../../lib/recorded-fee-payment-contracts';
 import { staffRecordedFeeLedger } from '../../../../../../../lib/recorded-fee-payments';
 import { FeeFrame } from '../../../frame';
 import { offlineLedgerAccess } from './access';
@@ -21,16 +22,27 @@ export default async function OfflinePaymentLedger({params, searchParams}: {
   if (!cursor.success) notFound();
   const access = await offlineLedgerAccess(schoolId, invoiceId);
   const { token, school, invoice, invoiceUrl, ledgerUrl, canRecord, canReverse } = access;
-  const { balance, payments } = await academicView(staffRecordedFeeLedger(token, school.id, invoice.id, cursor.data));
+  const ledger = await academicView(staffRecordedFeeLedger(token, school.id, invoice.id, cursor.data));
+  const { balance, payments } = ledger;
+  const navigation = <nav className="workspace-tools" aria-label="Ledger navigation">
+    <Link prefetch={false} className="button secondary" href={invoiceUrl}>Back to {invoice.reference}</Link>
+    <a className="button secondary" href={ledgerUrl + (cursor.data ? '?after=' + cursor.data : '')}>Refresh ledger</a>
+  </nav>;
   if (balance.currency !== invoice.currency || balance.currencyMinorDigits !== invoice.currencyMinorDigits ||
-      balance.invoiceMinor !== access.totalMinor) throw new Error('Ledger does not match the exact issued invoice');
+      balance.invoiceMinor !== access.totalMinor || !staffReceiptRowsReconcile(ledger, cursor.data)) {
+    return <FeeFrame schoolName={school.displayName} schoolId={school.id} title="Recorded fee payments" detail>
+      {navigation}
+      <section className="panel" aria-labelledby="unverified-ledger">
+        <h2 id="unverified-ledger">Ledger view unavailable</h2>
+        <p role="alert">The receipt page and invoice balance could not be reconciled. Amounts and payment actions are hidden.</p>
+        <p><a className="button secondary" href={invoiceIntegrityPath(school.id, invoice.id)}>Open the read-only integrity check for this invoice</a></p>
+      </section>
+    </FeeFrame>;
+  }
   const rows = payments.slice(0, RECORDED_PAYMENT_PAGE);
   const amount = (value: number) => showMinorAmount(value, balance.currencyMinorDigits, balance.currency);
   return <FeeFrame schoolName={school.displayName} schoolId={school.id} title="Recorded fee payments" detail>
-    <nav className="workspace-tools" aria-label="Ledger navigation">
-      <Link prefetch={false} className="button secondary" href={invoiceUrl}>Back to {invoice.reference}</Link>
-      <a className="button secondary" href={ledgerUrl + (cursor.data ? '?after=' + cursor.data : '')}>Refresh ledger</a>
-    </nav>
+    {navigation}
     <p className="hint">Private offline ledger for {invoice.reference}. This page records money already received elsewhere. It cannot charge, transfer, or refund money. Never enter bank account or card details.</p>
     <div className="academic-layout">
       <section className="panel" aria-labelledby="fee-balance">
