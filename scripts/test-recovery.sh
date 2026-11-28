@@ -28,7 +28,8 @@ or preview of the exact frozen checkout. It applies only that reviewed row to
 a separate disposable copy. Mismatched inputs are refused before startup.
 Preflight only checks seven locally trusted PostgreSQL tools and the synthetic
 SQL inventory. It does not create a directory, start PostgreSQL, or run SQL.
-Requires matching PostgreSQL 17 patch versions (PG_BINDIR is optional).
+Requires one direct PostgreSQL 17 tool bundle with matching patch versions.
+Set PG_BINDIR to its bin directory if the direct binaries are not on PATH.
 No existing database, user-provided archive, app, or network listener is used.
 USAGE
     exit 0
@@ -41,15 +42,27 @@ esac
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 fixtures="$repo/infra/postgres/recovery"
 migrations="$repo/apps/api/src/main/resources/db/migration"
-pg_patch=
-for utility in initdb pg_ctl postgres psql pg_dump pg_restore createdb; do
+utilities=(initdb pg_ctl postgres psql pg_dump pg_restore createdb)
+tool_dir=
+for utility in "${utilities[@]}"; do
   if [[ -n ${PG_BINDIR:-} ]]; then
     [[ $PG_BINDIR = /* && -x $PG_BINDIR/$utility ]] || die "missing trusted PostgreSQL binary: $utility"
-    declare "$utility=$PG_BINDIR/$utility"
+    binary="$PG_BINDIR/$utility"
   else
     binary=$(type -P "$utility") || die "missing PostgreSQL 17 tool: $utility"
-    declare "$utility=$binary"
   fi
+  binary=$(realpath -e -- "$binary" 2>/dev/null) || die "cannot resolve PostgreSQL binary: $utility"
+  [[ -f $binary && -x $binary && ${binary##*/} == "$utility" ]] ||
+    die "expected direct PostgreSQL binary: $utility (set PG_BINDIR to the tool bundle)"
+  dir=${binary%/*}
+  # initdb and pg_ctl locate a sibling postgres. Verify the executable they
+  # will locate, not another same-version engine resolved independently via PATH.
+  [[ -z $tool_dir || $tool_dir == "$dir" ]] || die "PostgreSQL binaries must share one resolved directory: $utility"
+  tool_dir=$dir
+  declare "$utility=$binary"
+done
+pg_patch=
+for utility in "${utilities[@]}"; do
   if ! version=$(timeout -k 2s 5s env -i PATH="$PATH" LC_ALL=C "${!utility}" --version 2>/dev/null); then
     die "could not verify PostgreSQL version: $utility"
   fi

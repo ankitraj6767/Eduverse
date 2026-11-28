@@ -79,6 +79,30 @@ grep -Fxq 'Preflight only: no PostgreSQL start, SQL, backup, restore or recovery
 cp "$tmp/result" "$tmp/first"
 reviewed=$(sed -n 's/.*SQL inventory SHA-256 \([a-f0-9]\{64\}\)\.$/\1/p' "$tmp/first")
 [[ $reviewed =~ ^[a-f0-9]{64}$ ]]
+
+# PATH discovery is valid only for a complete direct bundle. No tool may run
+# even with --version when resolutions disagree on its engine directory.
+run_case 0 "$exact" PG_BINDIR= PATH="$tmp/bin:$pg:/usr/bin:/bin" bash "$candidate" --preflight-only
+[[ $(wc -l <"$pg/trace") == 7 ]]
+mkdir "$tmp/other-tools"
+cp "$pg/postgres" "$tmp/other-tools/postgres"
+cp "$pg/postgres.patch" "$tmp/other-tools/postgres.patch"
+mv "$pg/postgres" "$pg/postgres.saved"
+ln -s "$tmp/other-tools/postgres" "$pg/postgres"
+run_case 1 'PostgreSQL binaries must share one resolved directory: postgres' bash "$candidate" --preflight-only
+[[ ! -s $pg/trace && ! -e $tmp/other-tools/trace ]]
+rm "$pg/postgres"
+run_case 1 'PostgreSQL binaries must share one resolved directory: postgres' \
+  PG_BINDIR= PATH="$tmp/bin:$pg:$tmp/other-tools:/usr/bin:/bin" bash "$candidate" --preflight-only
+[[ ! -s $pg/trace && ! -e $tmp/other-tools/trace ]]
+mv "$pg/postgres.saved" "$pg/postgres"
+mv "$pg/psql" "$pg/not-a-tool-wrapper"
+ln -s "$pg/not-a-tool-wrapper" "$pg/psql"
+run_case 1 'expected direct PostgreSQL binary: psql' bash "$candidate" --preflight-only
+[[ ! -s $pg/trace ]]
+rm "$pg/psql"
+mv "$pg/not-a-tool-wrapper" "$pg/psql"
+
 # The sentinel mock never creates a directory or executes any database tool.
 expect_reviewed_handoff
 expect_reviewed_handoff --apply-reviewed-synthetic "$reviewed"
@@ -134,4 +158,4 @@ if cmp -s "$tmp/first" "$tmp/result"; then
   exit 1
 fi
 run_case 1 'reviewed synthetic SQL inventory differs from the current checkout' bash "$candidate" --apply-reviewed-synthetic "$reviewed"
-echo '20 mock-only recovery preflight cases passed; no PostgreSQL process or rehearsal was started.'
+echo '24 mock-only recovery preflight cases passed; no PostgreSQL process or rehearsal was started.'
