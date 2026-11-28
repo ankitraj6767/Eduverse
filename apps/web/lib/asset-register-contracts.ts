@@ -90,7 +90,9 @@ export function orderedAssetIds(rows: { id: string }[], after?: string) {
 }
 export function orderedAssetEvents(rows: AssetEvent[], after = 0) {
   const seen = new Set<string>();
-  let lastState: AssetState | undefined;
+  // The first page includes the opening state transition from registration's AVAILABLE state.
+  // A continuation does not know the prior event, and intervening label changes may create revision gaps.
+  let lastState: AssetState | undefined = after === 0 ? 'AVAILABLE' : undefined;
   return rows.every(({ assetRevision, id, beforeState, afterState }) => {
     if (assetRevision <= after || seen.has(id) || (lastState && beforeState !== lastState)) return false;
     seen.add(id);

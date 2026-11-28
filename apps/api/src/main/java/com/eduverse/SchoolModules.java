@@ -1,9 +1,15 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -34,7 +40,27 @@ class SchoolModules {
 }
 
 record SchoolModule(String key,boolean enabled,long revision) {}
-record ModuleUpdate(@NotNull Boolean enabled,@NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+record ModuleUpdate(
+    @JsonDeserialize(using=ModuleEnabledToken.class) @NotNull Boolean enabled,
+    @JsonDeserialize(using=ModuleRevisionToken.class) @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+
+// A feature switch and its compare-and-set revision must be exact JSON scalars.
+final class ModuleEnabledToken extends JsonDeserializer<Boolean> {
+    @Override public Boolean deserialize(JsonParser parser,DeserializationContext context)throws IOException {
+        return switch(parser.currentToken()) {
+            case VALUE_TRUE -> true;
+            case VALUE_FALSE -> false;
+            default -> context.reportInputMismatch(Boolean.class,"Expected a JSON boolean for enabled");
+        };
+    }
+}
+final class ModuleRevisionToken extends JsonDeserializer<Long> {
+    @Override public Long deserialize(JsonParser parser,DeserializationContext context)throws IOException {
+        if(!parser.hasToken(JsonToken.VALUE_NUMBER_INT))
+            return context.reportInputMismatch(Long.class,"Expected a JSON integer for expectedRevision");
+        return parser.getLongValue();
+    }
+}
 
 @Service
 class SchoolModuleService {
