@@ -1,0 +1,200 @@
+import assert from 'node:assert/strict';
+import {existsSync,readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {compileFunction} from 'node:vm';
+import {createElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+import {ACADEMIC_ROLLOVER_GRANTS} from '../lib/academic-rollover-contracts.ts';
+
+type Query=Record<string,string|string[]|undefined>;
+const web=fileURLToPath(new URL('../',import.meta.url)),requireExternal=createRequire(import.meta.url);
+const id=(n:number)=>'96e0be19-f7e2-4bf8-bbb3-'+String(n).padStart(12,'0');
+const school={id:id(100),slug:'synthetic-school',displayName:'Synthetic school'};
+const choice={sourceYearId:id(20),sourceClassId:id(21),targetYearId:id(30),targetClassId:id(31)};
+const {sourceYearId,sourceClassId,targetYearId,targetClassId}=choice;
+const yearA={id:sourceYearId,label:'Source from catalog',startsOn:'2026-01-01',endsOn:'2026-12-31'};
+const yearB={id:targetYearId,label:'Target from catalog',startsOn:'2027-01-01',endsOn:'2027-12-31'};
+const classA={id:sourceClassId,yearId:sourceYearId,label:'Catalog Class A',section:'Section One'};
+const classB={id:targetClassId,yearId:targetYearId,label:'Catalog Class B',section:'Section Two'};
+const summary={
+  source:{yearId:sourceYearId,classId:sourceClassId,yearLabel:'Source from exact preview',classLabel:'Exact Class A',section:'A',
+    startsOn:yearA.startsOn,endsOn:yearA.endsOn},
+  target:{yearId:targetYearId,classId:targetClassId,yearLabel:'Target from exact preview',classLabel:'Exact Class B',section:'B',
+    startsOn:yearB.startsOn,endsOn:yearB.endsOn},
+  schoolToday:'2026-11-28',policy:'manual-next-year-v1',targetIsNextYear:true,snapshot:'a'.repeat(64),
+  counts:{total:1,readyNewPlacement:1,readyExistingTargetPlacement:0,alreadyPromoted:0,otherPromotion:0,targetClassConflict:0,targetNotNextYear:0},
+};
+const schoolApi='/api/v1/schools/'+school.id, memberApi='/api/v1/me/schools';
+const cap=schoolApi+'/academic-rollover/capabilities',years=schoolApi+'/academic-years';
+const sourceClasses=years+'/'+sourceYearId+'/classes',targetClasses=years+'/'+targetYearId+'/classes';
+const preview=years+'/'+sourceYearId+'/classes/'+sourceClassId+'/rollover-preview';
+const exactRequest={path:preview,query:{targetYearId,targetClassId}};
+const denied=new Error('Synthetic unavailable'),signedOut=new Error('Synthetic sign-in');
+const statusError=(status:number)=>(error:unknown)=>
+  error instanceof Error&&'status' in error&&error.status===status;
+const pickerMessage=/Academic year or class options could not be loaded/;
+const exactSection=/Exact class preview|Source cohort size|Check one known learner/;
+
+function fixture({permissions=[...ACADEMIC_ROLLOVER_GRANTS,'academics.read'],statuses={},body={},signedIn=true}:{
+  permissions?:string[];statuses?:Record<string,number>;body?:Record<string,unknown>;signedIn?:boolean;
+}={}){
+  const modules=new Map<string,Record<string,unknown>>();
+  const calls:{path:string;query:Record<string,string>}[]=[];
+  const fetchFixture:typeof fetch=async(url,options)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,'http://127.0.0.1:8080');
+    assert.equal(options?.method,'GET');
+    assert.equal(options?.cache,'no-store');
+    assert.equal(options?.body,undefined);
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer synthetic-only');
+    const path=url.pathname;
+    calls.push({path,query:Object.fromEntries(url.searchParams)});
+    if(statuses[path]!==undefined) return new Response(null,{status:statuses[path]});
+    if(path in body)return Response.json(body[path]);
+    if(path===memberApi)return Response.json([{...school,permissions}]);
+    if(path===cap)return Response.json({enabled:true});
+    if(path===years)return Response.json([yearA,yearB]);
+    if(path===sourceClasses)return Response.json([classA]);
+    if(path===targetClasses)return Response.json([classB]);
+    assert.equal(path,preview);
+    assert.deepEqual(Object.fromEntries(url.searchParams),exactRequest.query);
+    return Response.json(summary);
+  };
+  function load(file:string):Record<string,unknown>{
+    const cached=modules.get(file);
+    if(cached)return cached;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,ignoreDeprecations:'6.0'}});
+    assert.deepEqual(diagnostics,[]);
+    const module={exports:{}};
+    modules.set(file,module.exports);
+    const importPath=(name:string):unknown=>{
+      if(name==='server-only')return {};
+      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:(where:string)=>{assert.equal(where,'/workspace');throw signedOut;}};
+      if(name==='next/link')return ({children,href,className}:{children?:ReactNode;href:string;className?:string})=>createElement('a',{href,className},children);
+      if(name.endsWith('.module.css'))return {form:'form',layout:'layout',columns:'columns'};
+      if(!name.startsWith('.'))return requireExternal(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>signedIn?'synthetic-only':null};
+      const route=resolve(web,'app/workspace/[schoolId]/academic-rollover-preview');
+      if(path===resolve(route,'actions'))return {runRolloverDiagnostic:()=>assert.fail('A page GET must not request a learner diagnostic')};
+      if(path===resolve(route,'diagnostic'))return {ExactRolloverDiagnostic:()=>createElement('p',null,'Exact learner diagnostic control')};
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      importPath,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:'http://127.0.0.1:8080'}});
+    return module.exports;
+  }
+  const route=load(resolve(web,'app/workspace/[schoolId]/academic-rollover-preview/page.tsx')) as {
+    default:(args:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
+  };
+  return {calls,paths:()=>calls.map(call=>call.path), async render(query:Query=choice,schoolId=school.id){
+    return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId}),searchParams:Promise.resolve(query)}));
+  }};
+}
+
+test('working picker still discovers authorized years/classes, then loads exactly one authoritative preview',async()=>{
+  const f=fixture();
+  const html=await f.render();
+  assert.match(html,/Choose exact academic years/);
+  assert.match(html,/Preview two exact classes/);
+  assert.match(html,/Catalog Class A/);
+  assert.match(html,/Catalog Class B/);
+  assert.match(html,/Source from exact preview/);
+  assert.match(html,/Exact learner diagnostic control/);
+  assert.doesNotMatch(html,pickerMessage);
+  assert.deepEqual(f.paths(),[memberApi,cap,years,sourceClasses,targetClasses,preview]);
+  assert.deepEqual(f.calls.at(-1),exactRequest);
+});
+
+test('year catalog 5xx keeps known exact IDs usable without discovery or automatic retries',async()=>{
+  const f=fixture({statuses:{[years]:503}});
+  const initial=await f.render({sourceYearId:'not-a-class-id'});
+  assert.match(initial,pickerMessage);
+  assert.match(initial,/Preview known exact class IDs/);
+  assert.doesNotMatch(initial,/not-a-class-id|No academic years were available|Exact class preview|Preview two exact classes/);
+  assert.deepEqual(f.paths(),[memberApi,cap,years]);
+  f.calls.length=0;
+  const exact=await f.render({...choice,sourceLabel:'Untrusted label',learnerId:id(300)});
+  assert.match(exact,pickerMessage);
+  assert.match(exact,/Source from exact preview/);
+  assert.match(exact,/Exact Class B/);
+  assert.doesNotMatch(exact,/Catalog Class|Source from catalog|Untrusted label/);
+  assert.ok(!exact.includes(id(300)));
+  assert.deepEqual(f.paths(),[memberApi,cap,years,preview]);
+  assert.deepEqual(f.calls.at(-1),exactRequest);
+});
+
+test('one class catalog 5xx hides an incomplete selector but not the scoped known-ID preview',async()=>{
+  const f=fixture({statuses:{[sourceClasses]:502}});
+  const html=await f.render();
+  assert.match(html,/Choose exact academic years/);
+  assert.match(html,pickerMessage);
+  assert.match(html,/Target from exact preview/);
+  assert.doesNotMatch(html,/Both selected years must have an available class|Preview two exact classes|Catalog Class B/);
+  assert.deepEqual(f.paths(),[memberApi,cap,years,sourceClasses,targetClasses,preview]);
+});
+
+test('preview 5xx preserves exact IDs for a manual retry without counts or diagnostics; 422 remains distinct',async()=>{
+  const unavailable=fixture({statuses:{[preview]:500}});
+  const html=await unavailable.render();
+  assert.match(html,/Preview temporarily unavailable/);
+  assert.match(html,/Submit the same exact class IDs again to retry/);
+  const knownForm=html.match(/<form\b[^>]*aria-label="Preview known exact class IDs"[^>]*>(.*?)<\/form>/s)?.[1];
+  assert.ok(knownForm);
+  for(const name of Object.keys(choice) as (keyof typeof choice)[])
+    assert.match(knownForm,new RegExp('<input(?=[^>]*name="'+name+'")(?=[^>]*value="'+choice[name]+'")[^>]*/?>'));
+  assert.doesNotMatch(html,new RegExp(exactSection.source+'|Exact learner diagnostic control|exceeds 1,000'));
+  assert.deepEqual(unavailable.paths(),[memberApi,cap,years,sourceClasses,targetClasses,preview]);
+  const tooLarge=await fixture({statuses:{[preview]:422}}).render();
+  assert.match(tooLarge,/exceeds 1,000 learners/);
+  assert.doesNotMatch(tooLarge,/temporarily unavailable|Exact class preview|Exact learner diagnostic control/);
+});
+
+test('an authorized known-ID-only account still has no academic catalog requests',async()=>{
+  const f=fixture({permissions:[...ACADEMIC_ROLLOVER_GRANTS]});
+  const html=await f.render();
+  assert.match(html,/Preview known exact class IDs/);
+  assert.match(html,/Exact Class A/);
+  assert.doesNotMatch(html,/Choose exact academic years|Preview two exact classes|could not be loaded/);
+  assert.deepEqual(f.paths(),[memberApi,cap,preview]);
+  assert.deepEqual(f.calls.at(-1),exactRequest);
+});
+
+test('auth, capability, and simultaneous class denial still fail closed before any preview',async()=>{
+  const noGrant=fixture({permissions:['academics.read']});
+  await assert.rejects(noGrant.render(),(e)=>e===denied);
+  assert.deepEqual(noGrant.paths(),[memberApi]);
+  const foreign=fixture();
+  await assert.rejects(foreign.render(choice,id(200)),(e)=>e===denied);
+  assert.deepEqual(foreign.paths(),[memberApi]);
+  const anonymous=fixture({signedIn:false});
+  await assert.rejects(anonymous.render(),(e)=>e===signedOut);
+  assert.deepEqual(anonymous.paths(),[]);
+  for(const [status,error] of [[401,signedOut],[403,denied],[404,denied]] as const){
+    for(const path of [cap,years,preview])
+      await assert.rejects(fixture({statuses:{[path]:status}}).render(),(e)=>e===error);
+    const mixed=fixture({statuses:{[sourceClasses]:503,[targetClasses]:status}});
+    await assert.rejects(mixed.render(),(e)=>e===error);
+    assert.deepEqual(mixed.paths(),[memberApi,cap,years,sourceClasses,targetClasses]);
+  }
+  const noCapability=fixture({statuses:{[cap]:503}});
+  await assert.rejects(noCapability.render(),statusError(503));
+  assert.deepEqual(noCapability.paths(),[memberApi,cap]);
+});
+
+test('malformed contracts or nonmatching exact IDs are never retryable outage fallbacks',async()=>{
+  const badYears=fixture({body:{[years]:[{id:sourceYearId,label:'Malformed year'}]}});
+  await assert.rejects(badYears.render(),{name:'ZodError'});
+  assert.deepEqual(badYears.paths(),[memberApi,cap,years]);
+  const mixed=fixture({statuses:{[sourceClasses]:503},body:{[targetClasses]:[{id:targetClassId}]}});
+  await assert.rejects(mixed.render(),{name:'ZodError'});
+  assert.deepEqual(mixed.paths(),[memberApi,cap,years,sourceClasses,targetClasses]);
+  await assert.rejects(fixture({body:{[preview]:{...summary,snapshot:'invalid'}}}).render(),{name:'ZodError'});
+  await assert.rejects(fixture({statuses:{[years]:503},body:{[preview]:{...summary,target:{...summary.target,classId:id(42)}}}})
+    .render(),/Unexpected exact source and target combinations/);
+});

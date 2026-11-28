@@ -14,6 +14,15 @@ import {ExactRolloverDiagnostic} from './diagnostic';
 export const metadata:Metadata={title:'Academic rollover preview',robots:{index:false,follow:false}};
 export const dynamic='force-dynamic';
 const choiceKeys=['sourceYearId','sourceClassId','targetYearId','targetClassId'] as const;
+function upstreamUnavailable(cause:unknown):boolean{
+  return cause instanceof ApiError&&cause.status>=500&&cause.status<600;
+}
+function optionalCatalog<T>(request:Promise<T>):Promise<T|null>{
+  return academicView(request.catch((cause:unknown)=>{
+    if(upstreamUnavailable(cause))return null;
+    throw cause;
+  }));
+}
 function Offering({heading,value}:{heading:string;value:RolloverOffering}){
   return <div>
     <h3>{heading}</h3>
@@ -29,26 +38,28 @@ export default async function AcademicRolloverPreviewPage({params,searchParams}:
   const hasClassInputs=query.sourceClassId!==undefined||query.targetClassId!==undefined;
   const hasSelection=choiceKeys.some(key=>query[key]!==undefined);
   const hasDirectory=school.permissions.includes(ACADEMICS_READ);
-  const years=hasDirectory?await academicView(academicYears(token,school.id)):[];
-  const selectedSource=yearsChoice.success?years.find(year=>year.id===yearsChoice.data.sourceYearId):undefined;
-  const selectedTarget=yearsChoice.success?years.find(year=>year.id===yearsChoice.data.targetYearId):undefined;
-  const classLists=selectedSource&&selectedTarget?await academicView(Promise.all([
-    academicClasses(token,school.id,selectedSource.id),
-    ...(selectedSource.id!==selectedTarget.id?[academicClasses(token,school.id,selectedTarget.id)]:[]),
-  ])):[];
+  const years=hasDirectory?await optionalCatalog(academicYears(token,school.id)):[];
+  const selectedSource=yearsChoice.success?years?.find(year=>year.id===yearsChoice.data.sourceYearId):undefined;
+  const selectedTarget=yearsChoice.success?years?.find(year=>year.id===yearsChoice.data.targetYearId):undefined;
+  const classLists=selectedSource&&selectedTarget?await Promise.all([
+    optionalCatalog(academicClasses(token,school.id,selectedSource.id)),
+    ...(selectedSource.id!==selectedTarget.id?[optionalCatalog(academicClasses(token,school.id,selectedTarget.id))]:[]),
+  ]):[];
+  const classCatalogUnavailable=classLists.some(list=>list===null);
   const sourceClasses=classLists[0]?.filter(row=>row.yearId===selectedSource?.id)??[];
   const targetClasses=(classLists[1]??classLists[0])?.filter(row=>row.yearId===selectedTarget?.id)??[];
   const scope=choice.success?{school:school.id,...choice.data}:null;
-  const result=scope?await academicView(getRolloverPreview(token,scope).then(preview=>({preview,overLimit:false})).catch(cause=>{
-    if(cause instanceof ApiError&&cause.status===422)return {preview:null,overLimit:true};
+  const result=scope?await academicView(getRolloverPreview(token,scope).then(preview=>({kind:'ready' as const,preview})).catch((cause:unknown)=>{
+    if(cause instanceof ApiError&&cause.status===422)return {kind:'over-limit' as const};
+    if(upstreamUnavailable(cause))return {kind:'unavailable' as const};
     throw cause;
   })):null;
-  const preview=result?.preview;
+  const preview=result?.kind==='ready'?result.preview:null;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Academic planning" title="Academic rollover preview">
     <p className="lead">Compare one exact source class with one exact target class. This preview is read-only. It does not promote learners, modify enrollment, or create jobs.</p>
     {hasDirectory&&<section className="panel" aria-labelledby="rollover-year-class">
       <h2 id="rollover-year-class">Select source and target classes</h2>
-      {years.length?<form action={base} method="get" className={styles.form} aria-label="Choose exact academic years">
+      {years?.length?<form action={base} method="get" className={styles.form} aria-label="Choose exact academic years">
         <label>Source academic year<select name="sourceYearId" required defaultValue={selectedSource?.id??''}>
           <option value="">Choose the source year</option>
           {years.map(year=><option key={year.id} value={year.id}>{year.label} · {year.startsOn} to {year.endsOn}</option>)}
@@ -58,8 +69,9 @@ export default async function AcademicRolloverPreviewPage({params,searchParams}:
           {years.map(year=><option key={year.id} value={year.id}>{year.label} · {year.startsOn} to {year.endsOn}</option>)}
         </select></label>
         <button type="submit" className="button secondary">Load classes for these years</button>
-      </form>:<p>No academic years were available to this account.</p>}
-      {selectedSource&&selectedTarget&&(sourceClasses.length&&targetClasses.length?
+      </form>:years&&<p>No academic years were available to this account.</p>}
+      {(years===null||classCatalogUnavailable)&&<p role="status">Academic year or class options could not be loaded. Reload to retry the picker, or use exact IDs you already know.</p>}
+      {selectedSource&&selectedTarget&&!classCatalogUnavailable&&(sourceClasses.length&&targetClasses.length?
         <form action={base} method="get" className={styles.form} aria-label="Preview two exact classes">
           <input name="sourceYearId" type="hidden" value={selectedSource.id}/>
           <input name="targetYearId" type="hidden" value={selectedTarget.id}/>
@@ -87,9 +99,13 @@ export default async function AcademicRolloverPreviewPage({params,searchParams}:
       </form>
       {hasSelection&&!choice.success&&(hasClassInputs||!yearsChoice.success)&&<p role="alert">Choose two exact year and class combinations, or enter their valid UUIDs.</p>}
     </section>
-    {result?.overLimit&&<section className="panel" aria-labelledby="rollover-too-large">
+    {result?.kind==='over-limit'&&<section className="panel" aria-labelledby="rollover-too-large">
       <h2 id="rollover-too-large">Preview unavailable</h2>
       <p role="alert">This source class exceeds 1,000 learners. No partial counts or learner diagnostics are shown.</p>
+    </section>}
+    {result?.kind==='unavailable'&&<section className="panel" aria-labelledby="rollover-temporary-error">
+      <h2 id="rollover-temporary-error">Preview temporarily unavailable</h2>
+      <p role="alert">Submit the same exact class IDs again to retry. No counts or learner diagnostics are shown.</p>
     </section>}
     {preview&&scope&&<>
       <section className="panel" aria-labelledby="rollover-counts">
