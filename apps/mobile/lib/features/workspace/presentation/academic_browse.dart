@@ -13,6 +13,7 @@ class _SchoolTools extends StatelessWidget {
     required this.studentHomework,
     required this.examinations,
     required this.staffExamSchedule,
+    required this.staffGradeScales,
     required this.reportCards,
     required this.linkedReportCards,
     required this.calendar,
@@ -59,6 +60,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback studentHomework;
   final VoidCallback examinations;
   final VoidCallback staffExamSchedule;
+  final VoidCallback staffGradeScales;
   final VoidCallback reportCards;
   final VoidCallback linkedReportCards;
   final VoidCallback calendar;
@@ -198,6 +200,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Read scheduled dates, rooms and publication status.',
           allowed: true,
           open: staffExamSchedule,
+        ),
+      if (school.canReadStaffGradeScales)
+        _tool(
+          icon: Icons.rule_outlined,
+          label: 'Exam grading scales',
+          description: 'Read configured grading thresholds and versions.',
+          allowed: true,
+          open: staffGradeScales,
         ),
       _tool(
         icon: Icons.event_available_outlined,
