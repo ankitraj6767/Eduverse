@@ -110,6 +110,40 @@ PY_ADMISSION_DAY
   fi
 fi
 
+# A `java` command alone can be a JRE, and Maven can choose a different JVM.
+# These version checks never run a Maven goal or load a project or user RC.
+java_bin=$(type -P java)
+mvn_bin=$(type -P mvn)
+[[ $java_bin = /* && $mvn_bin = /* ]] || die 'use absolute Java and Maven executables in PATH.'
+tool_env=(env -i PATH="$PATH" LC_ALL=C)
+runtime_version=$(timeout -k 2s 10s "${tool_env[@]}" "$java_bin" -version 2>&1) ||
+  die 'could not verify the API Java runtime.'
+grep -Eq '^(openjdk|java) version "21([.][0-9]+)*([+][0-9]+)?"' <<< "$runtime_version" ||
+  die 'live acceptance requires Java 21 on PATH for the API runtime.'
+
+maven_env=("${tool_env[@]}" MAVEN_SKIP_RC=1)
+if [[ -n ${JAVA_HOME:-} ]]; then
+  [[ $JAVA_HOME = /* && $JAVA_HOME != *[[:cntrl:]]* ]] || die 'use an absolute JAVA_HOME for the selected Maven JDK.'
+  maven_env+=(JAVA_HOME="$JAVA_HOME")
+fi
+maven_version=$(cd -- / && timeout -k 2s 10s "${maven_env[@]}" "$mvn_bin" --version 2>&1) ||
+  die 'could not verify Maven and its selected Java runtime.'
+compiler=$(python3 -I - "$maven_version" <<'PY_LIVE_MAVEN'
+import re, sys
+output = re.sub(r"\x1b\[[0-9;]*m", "", sys.argv[1])
+mavens = re.findall(r"^Apache Maven ([0-9]+)\.([0-9]+)\.([0-9]+)(?:[ \t].*)?$", output, re.M)
+jdks = re.findall(r"^Java version: 21(?:\.[0-9]+)*(?:\+[0-9]+)?, vendor: [^\r\n]*, runtime: (/[^\x00-\x1f\x7f]+)$", output, re.M)
+if len(mavens) != 1 or tuple(map(int, mavens[0])) < (3, 9, 0) or len(jdks) != 1:
+    sys.exit(1)
+print(jdks[0].rstrip("/") + "/bin/javac")
+PY_LIVE_MAVEN
+) || die 'live acceptance requires Maven 3.9+ running on Java 21.'
+[[ -f $compiler && -x $compiler ]] || die 'Maven selected a Java 21 runtime without a JDK compiler.'
+javac_version=$(timeout -k 2s 10s "${tool_env[@]}" "$compiler" -version 2>&1) ||
+  die 'could not verify the compiler from the Maven Java runtime.'
+grep -Eq '^javac 21([.][0-9]+)*([+][0-9]+)?$' <<< "$javac_version" ||
+  die 'Maven selected a JDK without a Java 21 compiler.'
+
 if [[ $preflight_only == true ]]; then
   printf 'Live prerequisites checked for %s.\n' "$mode"
   printf '%s\n' 'Preflight only: no test-port probes, fixture workspace, services or acceptance run.'

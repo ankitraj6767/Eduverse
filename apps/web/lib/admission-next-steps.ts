@@ -15,7 +15,9 @@ export function admissionNextSteps(
   const destinations = new Set(workflow.transitions
     .filter((move) => move.fromStage === record.stageKey)
     .map((move) => move.toStage));
-  const outgoing = workflow.stages.filter((stage) => destinations.has(stage.key));
+  // Terminal stages cannot have outgoing edges. Keep enrollment and move
+  // mutually exclusive even if an inconsistent workflow projection is loaded.
+  const outgoing = record.outcome === 'OPEN' ? workflow.stages.filter((stage) => destinations.has(stage.key)) : [];
   const canTransition = permissions.has('admissions.transition');
   const canDecide = permissions.has('admissions.decide');
   const stages = canTransition ? outgoing

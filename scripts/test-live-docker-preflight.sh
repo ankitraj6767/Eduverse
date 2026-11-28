@@ -41,9 +41,35 @@ printf 'UNEXPECTED_OTHER_OPERATION\n' >>"$MOCK_LOG"
 exit 99
 MOCK
 chmod 0700 "$tmp/bin/docker" "$tmp/bin/unused-prerequisite"
-for prerequisite in java mvn openssl curl npm flutter mktemp; do
+for prerequisite in openssl curl npm flutter mktemp; do
     ln -s unused-prerequisite "$tmp/bin/$prerequisite"
 done
+cat >"$tmp/bin/java" <<'MOCK'
+#!/bin/bash
+set -euo pipefail
+[[ $# == 1 && $1 == -version && ! ${JAVA_TOOL_OPTIONS+x} ]] || exit 99
+printf 'openjdk version "%s"\n' "$(cat "${0%/*}/../api-java-version")" >&2
+MOCK
+cat >"$tmp/bin/mvn" <<'MOCK'
+#!/bin/bash
+set -euo pipefail
+[[ $# == 1 && $1 == --version && $PWD == / && $MAVEN_SKIP_RC == 1 && ! ${MAVEN_OPTS+x} ]] || exit 99
+root=$(cd -- "${0%/*}/.." && pwd -P)
+printf 'Apache Maven %s (mock)\n' "$(cat "$root/maven-version")"
+printf 'Java version: %s, vendor: Mock, runtime: %s\n' "$(cat "$root/maven-java-version")" "${JAVA_HOME:-$root/JDK 21}"
+MOCK
+mkdir -p "$tmp/JDK 21/bin" "$tmp/JRE 21/bin"
+cat >"$tmp/JDK 21/bin/javac" <<'MOCK'
+#!/bin/bash
+set -euo pipefail
+[[ $# == 1 && $1 == -version && ! ${JAVA_TOOL_OPTIONS+x} ]] || exit 99
+printf 'javac %s\n' "$(cat "${0%/*}/../../maven-compiler-version")"
+MOCK
+chmod 0700 "$tmp/bin/java" "$tmp/bin/mvn" "$tmp/JDK 21/bin/javac"
+printf '%s\n' 21.0.13 >"$tmp/api-java-version"
+printf '%s\n' 3.9.16 >"$tmp/maven-version"
+printf '%s\n' 21.0.13 >"$tmp/maven-java-version"
+printf '%s\n' 21.0.13 >"$tmp/maven-compiler-version"
 cat >"$tmp/bin/node" <<'MOCK'
 #!/bin/bash
 [[ $# == 1 && $1 == --version ]] || exit 99
@@ -154,6 +180,24 @@ pass_preflight admission-lifecycle --preflight-only --admission-lifecycle
 grep -Fxq school-date-check "$tmp/admission-lifecycle.trace"
 pass_preflight verified-applicant-status --verified-applicant-status --preflight-only
 grep -Fxq compose-client-short "$tmp/verified-applicant-status.trace"
+printf '%s\n' 17.0.13 >"$tmp/api-java-version"
+probe old-api-java 'live acceptance requires Java 21 on PATH for the API runtime.' "$selected" '28.0.0' \
+    bash "$candidate" --preflight-only
+printf '%s\n' 21.0.13 >"$tmp/api-java-version"
+printf '%s\n' 3.8.9 >"$tmp/maven-version"
+probe old-maven 'live acceptance requires Maven 3.9+ running on Java 21.' "$selected" '28.0.0' \
+    bash "$candidate" --preflight-only
+printf '%s\n' 3.9.16 >"$tmp/maven-version"
+printf '%s\n' 17.0.13 >"$tmp/maven-java-version"
+probe old-maven-java 'live acceptance requires Maven 3.9+ running on Java 21.' "$selected" '28.0.0' \
+    bash "$candidate" --preflight-only
+printf '%s\n' 21.0.13 >"$tmp/maven-java-version"
+probe maven-on-jre 'Maven selected a Java 21 runtime without a JDK compiler.' "$selected" '28.0.0' \
+    JAVA_HOME="$tmp/JRE 21" bash "$candidate" --admission-lifecycle --preflight-only
+printf '%s\n' 17.0.13 >"$tmp/maven-compiler-version"
+probe wrong-maven-compiler 'Maven selected a JDK without a Java 21 compiler.' "$selected" '28.0.0' \
+    bash "$candidate" --verified-applicant-status --preflight-only
+printf '%s\n' 21.0.13 >"$tmp/maven-compiler-version"
 probe expired-fixture 'admission lifecycle exact fixtures require school-local 2026-11-20 through 2027-09-25.' \
     "$selected" '28.0.0' MOCK_DATE_VALID=no bash "$candidate" --admission-lifecycle --preflight-only
 printf '%s\n' synthetic-changed-fixture >"$checkout/scripts/lib/mock-fixture"
@@ -165,4 +209,4 @@ probe conflicting-modes 'select at most one acceptance mode.' "$selected" '28.0.
     bash "$candidate" --preflight-only --admission-lifecycle --verified-applicant-status
 [[ ! -s $tmp/duplicate-preflight.trace && ! -s $tmp/conflicting-modes.trace ]]
 
-printf 'Passed 14 mock-only Docker preflight cases; no daemon, container, or network was started.\n'
+printf 'Passed 19 mock-only live preflight cases; no daemon, container, or network was started.\n'

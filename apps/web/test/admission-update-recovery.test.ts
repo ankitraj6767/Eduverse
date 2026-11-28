@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { test } from 'node:test';
+import { compileFunction } from 'node:vm';
+import { isValidElement, type ReactElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+import type { AdmissionState } from '../app/workspace/[schoolId]/admissions/actions.ts';
+import * as contracts from '../lib/admission-contracts.ts';
+import { schoolIdSchema } from '../lib/contracts.ts';
+
+const external = createRequire(import.meta.url);
+function load<T>(path: string, dependencies: Record<string, unknown>, reload = () => {}) {
+  const source = new URL(path, import.meta.url);
+  const {outputText, diagnostics} = ts.transpileModule(readFileSync(source, 'utf8'), {
+    fileName: source.pathname, reportDiagnostics: true,
+    compilerOptions: {module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022},
+  });
+  assert.deepEqual(diagnostics, []);
+  const exports = {} as T;
+  compileFunction(outputText, ['require', 'exports', 'window'])((id: string) => {
+    assert.ok(Object.hasOwn(dependencies, id), 'Unexpected dependency: ' + id);
+    return dependencies[id];
+  }, exports, {location: {reload}});
+  return exports;
+}
+
+const root = '../app/workspace/[schoolId]/admissions/';
+const school = '8eca3aac-9850-4a0f-a905-623427775c4c';
+const caseId = '8bc015a5-bceb-48ae-bdcd-536e529ee9e6';
+const studentId = '7b7a9b46-5215-4eca-b74e-e953c172e1a2';
+const origin = 'https://eduverse.example';
+const caseUrl = '/workspace/' + school + '/admissions/' + caseId;
+const apiUrl = '/api/v1/schools/' + school + '/admission-cases/' + caseId;
+type Lane = 'move' | 'enroll';
+const lanes = ['move', 'enroll'] as const;
+type Reply = (lane: Lane) => object | void;
+const success: Reply = (lane) => lane === 'move'
+  ? {id: caseId, pipelineId: studentId, reference: 'FIXTURE-C', applicantName: 'Synthetic applicant',
+    stageKey: 'review', stageLabel: 'Review', outcome: 'OPEN', revision: 8}
+  : {caseId, studentId, studentNumber: 'QA.123', enrolledAt: '2026-11-28T00:00:00Z'};
+
+class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number) {super('Synthetic API error'); this.status = status;}
+}
+
+function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean} = {}) {
+  const writes: unknown[][] = [];
+  const revalidations: string[] = [];
+  const api = {ApiError, async response(path: string, token: string, input: unknown, method: string) {
+    writes.push([path, token, input, method]);
+    const lane = path.endsWith('/moves') ? 'move' : 'enroll';
+    return {json: async () => reply(lane)};
+  }};
+  const admissions = load('../lib/admissions.ts', {
+    'server-only': {}, zod: external('zod'), './api': api, './admission-contracts': contracts, './contracts': {schoolIdSchema},
+  });
+  const actions = load<typeof import('../app/workspace/[schoolId]/admissions/actions.ts')>(root + 'actions.ts', {
+    'next/cache': {revalidatePath: (path: string) => revalidations.push(path)},
+    'next/headers': {headers: async () => new Headers({origin: options.origin ?? origin})},
+    'next/navigation': {redirect: () => assert.fail('Unexpected redirect')},
+    '../../../../lib/api': api,
+    '../../../../lib/auth': {appOrigin: () => origin, sessionToken: async () => options.signedOut ? null : 'fixture-token'},
+    '../../../../lib/contracts': {schoolIdSchema},
+    '../../../../lib/admission-contracts': contracts,
+    '../../../../lib/admissions': admissions,
+  });
+  const update = (lane: Lane, revision = '7') => {
+    const form = new FormData();
+    form.set('revision', revision);
+    form.set(lane === 'move' ? 'targetStage' : 'studentNumber', lane === 'move' ? 'review' : 'QA.123');
+    return actions.changeAdmissionCase(school, caseId, lane, {kind: 'idle'}, form);
+  };
+  return {writes, revalidations, actions, update};
+}
+
+function renderedForm(lane: Lane, state: AdmissionState, options: {ready?: boolean; pending?: boolean} = {}) {
+  let reloads = 0;
+  const forms = load<typeof import('../app/workspace/[schoolId]/admissions/forms.tsx')>(root + 'forms.tsx', {
+    'react/jsx-runtime': external('react/jsx-runtime'),
+    react: {
+      useSyncExternalStore: () => options.ready ?? true,
+      useActionState: () => [state, () => {}, options.pending ?? false],
+    },
+    './actions': {changeAdmissionCase: () => { throw new Error('Fixture must not dispatch'); }},
+  }, () => reloads++);
+  const tree = forms.AdmissionUpdateForm({school, caseId, revision: 7, operation: lane,
+    stages: [{key: 'review', label: 'Review', terminal: false}]});
+  const html = renderToStaticMarkup(tree);
+  const children = tree.props.children as unknown[];
+  const button = children.find((element) => isValidElement(element) && element.type === 'button' &&
+    (element as ReactElement<{children?: string}>).props.children === 'Reload case') as
+      ReactElement<{type: string; onClick: () => void}> | undefined;
+  return {html, button, reloads: () => reloads};
+}
+
+const disabledWrite = /<button(?=[^>]*type="submit")(?=[^>]*disabled="")[^>]*>/;
+
+test('ambiguous move or enroll acknowledgement requires a manual case read and never repeats the write', async () => {
+  const failures: Reply[] = [
+    () => {throw new DOMException('Private upstream error', 'TimeoutError');},
+    () => {throw new ApiError(503);},
+    () => ({}),
+    (lane) => ({...success(lane), ...(lane === 'move' ? {id: studentId} : {caseId: studentId})}),
+  ];
+  for (const lane of lanes) for (const reply of failures) {
+    const f = fixture(reply);
+    const result = await f.update(lane);
+    assert.equal(result.kind, 'unconfirmed');
+    assert.match(result.message ?? '', /Reload the case and check the current status/);
+    assert.doesNotMatch(result.message ?? '', /Private upstream error|Synthetic|503/);
+    const out = renderedForm(lane, result);
+    assert.match(out.html, /role="alert"/);
+    assert.match(out.html, /<fieldset[^>]*disabled=""/);
+    assert.match(out.html, disabledWrite);
+    assert.equal(out.button?.props.type, 'button');
+    assert.equal(out.reloads(), 0);
+    out.button?.props.onClick();
+    assert.equal(out.reloads(), 1);
+    assert.deepEqual(f.writes, lane === 'move'
+      ? [[apiUrl + '/moves', 'fixture-token', {targetStage:'review', expectedRevision:7}, 'POST']]
+      : [[apiUrl + '/enrollment', 'fixture-token', {studentNumber:'QA.123', expectedRevision:7}, 'PUT']]);
+    assert.deepEqual(f.revalidations, []);
+  }
+});
+
+test('known rejections keep their original status and 409 keeps its manual reload', async () => {
+  for (const lane of lanes) {
+    const expected = new Map([
+      [422, {kind: 'error', message: lane === 'move' ? 'That stage is not an allowed next step.' : 'Approve this case before enrollment.'}],
+      [403, {kind: 'error', message: 'You do not have permission to save this change.'}],
+      [404, {kind: 'error', message: 'This case is not available in this school.'}],
+      [409, {kind: 'conflict', message: 'The case changed or the student number is already in use. Reload before retrying.'}],
+    ]);
+    for (const [code, state] of expected) {
+      const actual = await fixture(() => {throw new ApiError(code);}).update(lane);
+      assert.deepEqual(actual, state);
+      const form = renderedForm(lane, actual);
+      assert.equal(disabledWrite.test(form.html), code === 409);
+      assert.equal(Boolean(form.button), code === 409);
+    }
+  }
+});
+
+test('verified saves, session/validation failures, and pending readiness keep existing boundaries', async () => {
+  for (const lane of lanes) {
+    const f = fixture(success);
+    assert.equal((await f.update(lane)).kind, 'success');
+    assert.deepEqual(f.revalidations, ['/workspace/' + school + '/admissions', caseUrl, ...(lane === 'enroll' ? ['/workspace/' + school] : [])]);
+    assert.equal(f.writes.length, 1);
+    for (const state of [{kind:'idle'}, {kind:'success', message:'Saved'}] as const) {
+      assert.equal(renderedForm(lane, state).button, undefined);
+      assert.match(renderedForm(lane, state, {pending:true}).html, disabledWrite);
+      assert.match(renderedForm(lane, state, {ready:false}).html, disabledWrite);
+    }
+    for (const denied of [fixture(success, {origin:'https://other.example'}), fixture(success, {signedOut:true})]) {
+      assert.equal((await denied.update(lane)).kind, 'error');
+      assert.deepEqual(denied.writes, []);
+    }
+    const invalid = fixture(success);
+    assert.equal((await invalid.update(lane, 'invalid')).kind, 'error');
+    assert.deepEqual(invalid.writes, []);
+  }
+});

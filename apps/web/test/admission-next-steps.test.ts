@@ -95,3 +95,16 @@ test('the display model preserves the original form visibility across the full p
     }
   }
 });
+
+test('terminal snapshots never expose a sibling move action alongside enrollment', () => {
+  const grants = new Set([transition, decide, enroll, create, read]);
+  const inconsistentWorkflow = {...workflow, transitions: [
+    ...workflow.transitions,
+    {fromStage: 'approve', toStage: 'review'},
+  ]};
+  const model = admissionNextSteps(approved, inconsistentWorkflow, grants, false);
+  assert.deepEqual(model.stages, []);
+  assert.equal(model.moveStatus, 'no-moves');
+  assert.equal(model.enrollmentStatus, 'available');
+  assert.equal(admissionNextSteps(approved, inconsistentWorkflow, grants, true).enrollmentStatus, 'enrolled');
+});

@@ -40,7 +40,10 @@ commit and check:
 ```
 
 The preflight queries the selected **local** Docker Engine (stable 28+) and
-does not start one. Signed-local modes require Compose 2.24.4+ and at least
+does not start one. It verifies Java 21 on PATH for the API, Maven 3.9+
+running on Java 21, and a Java 21 compiler in Maven's selected runtime.
+A JRE on its own does not pass. These are version checks, not a build.
+Signed-local modes require Compose 2.24.4+ and at least
 2 GiB free on both temporary and checkout filesystems. It stops before
 loopback port probes, fixture workspaces and service startup. It does not
 establish that ports or sandboxing work, images/toolchains are authentic, or

@@ -9,7 +9,7 @@ import { schoolIdSchema } from '../../../../lib/contracts';
 import { intake, moveInput, enrollmentInput } from '../../../../lib/admission-contracts';
 import { createCase, moveCase, enrollCase } from '../../../../lib/admissions';
 
-export type AdmissionState = { message?: string; kind: 'idle' | 'error' | 'success' | 'conflict' };
+export type AdmissionState = { message?: string; kind: 'idle' | 'error' | 'success' | 'conflict' | 'unconfirmed' };
 const error = (message: string): AdmissionState => ({kind: 'error', message});
 
 async function session() {
@@ -67,6 +67,7 @@ export async function changeAdmissionCase(school: string, caseId: string, operat
       if (cause.status === 403) return error('You do not have permission to save this change.');
       if (cause.status === 404) return error('This case is not available in this school.');
     }
-    return error('Could not confirm the change. Reload the case before retrying.');
+    // The request may have committed even though no verified response reached us.
+    return {kind: 'unconfirmed', message: 'Could not confirm the change. Reload the case and check the current status before trying again.'};
   }
 }
