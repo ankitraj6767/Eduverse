@@ -1,6 +1,7 @@
 import 'server-only';
 import { ApiError, response } from './api';
 import { reportCardContextSchema, reportCardDraftSchema, reportCardScopeSchema, type ReportCardDraftInput, type ReportCardScope } from './report-card-draft-contracts';
+import type { ReportTemplate } from './report-template-contracts';
 
 function path(scope: ReportCardScope) {
   const { schoolId, yearId, termId, studentId } = reportCardScopeSchema.parse(scope);
@@ -22,10 +23,16 @@ export async function reportCardDraft(token: string, scope: ReportCardScope, ver
     throw error;
   }
 }
-export async function saveReportCardDraft(token: string, scope: ReportCardScope, input: ReportCardDraftInput) {
+export async function saveReportCardDraft(token: string, scope: ReportCardScope, input: ReportCardDraftInput,
+  priorCardId: string | null, template: Pick<ReportTemplate, 'label' | 'sections'>) {
   const result = reportCardDraftSchema.parse(await (await response(path(scope), token, input, 'PUT')).json());
-  if (result.version !== input.expectedRevision + 1 || result.version !== result.cardRevision || result.templateId !== input.templateId) {
-    throw new Error('Unexpected saved report card version');
+  if (result.version !== input.expectedRevision + 1 || result.version !== result.cardRevision || result.templateId !== input.templateId ||
+      (priorCardId !== null && result.id !== priorCardId) ||
+      result.content.teacherRemarks !== input.teacherRemarks || result.content.principalRemarks !== input.principalRemarks ||
+      result.content.templateLabel !== template.label || result.content.sections.length !== template.sections.length ||
+      result.content.sections.some(({kind, heading}, index) =>
+        kind !== template.sections[index].kind || heading !== template.sections[index].heading)) {
+    throw new Error('Unexpected saved report card receipt');
   }
   return result;
 }

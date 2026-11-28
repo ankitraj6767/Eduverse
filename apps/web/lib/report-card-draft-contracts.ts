@@ -4,6 +4,7 @@ import { reportTemplateSchema } from './report-template-contracts.ts';
 export const REPORT_CARD_DRAFT = 'reports.cards.draft';
 export const REPORT_CARD_APPROVE = 'reports.cards.approve';
 export const REPORT_REMARK_LIMIT = 1600;
+export const reportDraftUnconfirmedMessage = 'We could not confirm the save. Copy any remarks you want to keep, then open the latest draft before trying again.';
 const id = z.uuid();
 const numericRevision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const exactNumericText = z.string().regex(/^(0|[1-9][0-9]{0,15})$/).transform(Number);

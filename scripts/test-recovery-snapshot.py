@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Exercise only the restore runner's filesystem/argument boundary with inert tools.
+
+Does not start a PostgreSQL process, run SQL, listen, or create a real archive.
+Run as a non-root user: python3 -I scripts/test-recovery-snapshot.py
+"""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+RUNNER = Path(__file__).resolve().with_name("test-recovery.sh")
+TOOLS = ("initdb", "pg_ctl", "postgres", "psql", "pg_dump", "pg_restore", "createdb")
+MIGRATIONS = [
+    f"apps/api/src/main/resources/db/migration/V{i}__inert.sql" for i in range(1, 42)
+]
+PG_ROOT = "infra/postgres/"
+FIXTURE = PG_ROOT + "recovery/"
+SOURCES = [PG_ROOT + "demo-school.sql", PG_ROOT + "live-report-card.sql"] + [
+    FIXTURE + x + ".sql" for x in ("before", "assert", "current", "preview", "apply")
+]
+
+
+# The fake coreutils entries are limited to files in the fresh owner fixture;
+# the fake PostgreSQL entries only check arguments and inert local fixtures.
+MOCK = r'''#!/usr/bin/python3
+import json
+from pathlib import Path
+import stat
+import subprocess
+import sys
+
+tool = Path(__file__).name
+root = Path(__file__).parent.parent
+config = json.loads((root/"config.json").read_text())
+checkout = root/"synthetic checkout"
+work = root/"private work"
+frozen = work/"reviewed-sql"
+args = sys.argv[1:]
+values = config["inputs"]
+changed = config["drift_file"]
+def require(condition):
+    if not condition:
+        raise SystemExit("Unexpected mock invocation for "+tool)
+def trace(*record):
+    with (root/"trace").open("a") as file:
+        file.write(json.dumps(record)+"\n")
+if tool == "mktemp":
+    require(args == ["-d", "/tmp/eduverse-recovery.XXXXXXXX"])
+    work.mkdir(mode=0o700)
+    print(work)
+    trace("workspace")
+elif tool == "cp":
+    require(args[:3] == ["--no-dereference", "-T", "--"] and len(args) == 5)
+    source, dest = map(Path, args[-2:])
+    relative = str(source.relative_to(checkout))
+    require(relative in values and dest == frozen/relative)
+    trace("copy", relative)
+    if config["mode"] == "copy-refusal" and relative == changed:
+        raise SystemExit(87)
+    subprocess.run(["/usr/bin/cp", *args], check=True)
+    if config["mode"] == "copy-drift" and relative == changed:
+        dest.write_text("different inert synthetic bytes\n")
+elif args == ["--version"]:
+    trace("version", tool)
+    print(tool+" (PostgreSQL) 17.12 (Mock only)")
+else:
+    trace("runtime boundary", tool)
+    require(config["mode"] == "after-freeze")
+    if tool == "initdb":
+        require(args[:2] == ["-D", str(work/"pg")])
+        require(all((frozen/name).read_text() == content for name, content in values.items()))
+        # Drift only this mock's owned checkout after the complete digest check.
+        for relative in values:
+            (checkout/relative).write_text("changed after complete private copy\n")
+        trace("checkout changed after freeze")
+    elif tool == "pg_ctl":
+        require(("--pgdata="+str(work/"pg")) in args)
+        require(("start" in args) != ("stop" in args))
+        trace("cluster operation mocked", "start" if "start" in args else "stop")
+    else:
+        connection = ["--host="+str(work/"socket"), "--port=5432", "--username=drill_admin", "--no-password"]
+        require(args[:4] == connection)
+        if tool == "psql":
+            require(args[4:8] == ["-X", "-q", "-v", "ON_ERROR_STOP=1"])
+            require(args[8] in ["--dbname="+db for db in ("postgres", "drill_source", "drill_backup", "drill_current")])
+            if "-f" in args:
+                query = Path(args[args.index("-f")+1])
+                rel = str(query.relative_to(frozen))
+                require(rel in values and query.read_text() == values[rel])
+                require(stat.S_IMODE(query.stat().st_mode) == 0o400)
+                trace("frozen SQL read", rel, args[8])
+                if rel.endswith("/preview.sql"):
+                    require(args[8] == "--dbname=drill_backup")
+                    print("inert single preview row")
+                elif rel.endswith("/apply.sql"):
+                    require(args[8] == "--dbname=drill_current")
+            elif "-c" in args:
+                sql = args[args.index("-c")+1]
+                checks = {
+                    "select current_setting('listen_addresses')": "",
+                    "select current_setting('data_directory')": str(work/"pg"),
+                    "select current_setting('unix_socket_directories')": str(work/"socket"),
+                    "select clock_timestamp()": "2000-01-01 00:00:00+00",
+                }
+                if sql in checks:
+                    print(checks[sql])
+                else:
+                    require(sql == "create role edu_app login nosuperuser nobypassrls")
+            else:
+                require(False)
+        elif tool == "createdb":
+            require(args[4:] in [[db] for db in ("drill_source", "drill_backup", "drill_current")])
+        elif tool == "pg_dump":
+            require(args[4:] == ["--format=custom", "--file="+str(work/"rehearsal.dump"), "drill_source"])
+            (work/"rehearsal.dump").write_bytes(b"not a database archive")
+        elif tool == "pg_restore":
+            require(args[4:] in [["--exit-on-error", "--single-transaction", "--dbname="+db,
+                                   str(work/"rehearsal.dump")] for db in ("drill_backup", "drill_current")])
+            require((work/"rehearsal.dump").read_bytes() == b"not a database archive")
+        else:
+            require(False)
+'''
+
+
+class SnapshotBoundary(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="eduverse-copy-mock.")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.checkout = self.root / "synthetic checkout"
+        self.script = self.checkout / "scripts/test-recovery.sh"
+        self.script.parent.mkdir(parents=True)
+        shutil.copyfile(RUNNER, self.script)
+        self.inputs = {name: f"-- inert fixture {i}\n" for i, name in enumerate(SOURCES + MIGRATIONS)}
+        for relative, value in self.inputs.items():
+            path = self.checkout / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(value)
+        for dirname, executables in (("bin", ("mktemp", "cp")), ("tools", TOOLS)):
+            folder = self.root / dirname
+            folder.mkdir()
+            for command in executables:
+                path = folder / command
+                path.write_text(MOCK)
+                path.chmod(0o700)
+        self.config = self.root / "config.json"
+        self.trace = self.root / "trace"
+
+    def run_fixture(self, mode, *arguments):
+        self.config.write_text(json.dumps({"mode": mode, "inputs": self.inputs, "drift_file": FIXTURE + "apply.sql"}))
+        self.trace.write_text("")
+        result = subprocess.run(
+            ["/bin/bash", str(self.script), *arguments],
+            env={"PATH": f"{self.root}/bin:/usr/bin:/bin", "HOME": str(self.root), "LC_ALL": "C",
+                 "PG_BINDIR": str(self.root / "tools")},
+            timeout=15, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        events = [json.loads(row) for row in self.trace.read_text().splitlines()]
+        self.assertEqual(events[:7], [["version", name] for name in TOOLS])
+        return result, events[7:]
+
+    def reviewed(self):
+        result, events = self.run_fixture("preflight", "--preflight-only")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(events, [])
+        self.assertRegex(result.stdout, r"SQL inventory SHA-256 [0-9a-f]{64}\.")
+        return result.stdout.split("SQL inventory SHA-256 ", 1)[1].split(".", 1)[0]
+
+    def assert_no_start(self, mode, message):
+        result, events = self.run_fixture(mode, "--apply-reviewed-synthetic", self.reviewed())
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(message, result.stderr)
+        self.assertTrue(any(row[0] == "copy" for row in events))
+        self.assertFalse(any(row[0] == "runtime boundary" for row in events))
+        self.assertFalse((self.root / "private work").exists())
+
+    def test_reviewed_snapshot_rejects_copy_byte_drift_before_initdb(self):
+        self.assert_no_start("copy-drift", "synthetic SQL changed while freezing the reviewed inventory")
+
+    def test_reviewed_snapshot_rejects_copy_failure_before_initdb(self):
+        self.assert_no_start("copy-refusal", "could not freeze synthetic SQL source")
+
+    def assert_frozen_reads(self, apply):
+        arguments = ("--apply-reviewed-synthetic", self.reviewed()) if apply else ()
+        result, events = self.run_fixture("after-freeze", *arguments)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(["checkout changed after freeze"], events)
+        self.assertEqual([row[1] for row in events if row[0] == "copy"], SOURCES + MIGRATIONS)
+        expected = MIGRATIONS + SOURCES[:4] + [
+            FIXTURE + x + ".sql" for x in ("assert", "current", "assert", "preview")
+        ]
+        if apply:
+            expected += [FIXTURE + "apply.sql", FIXTURE + "assert.sql"]
+        reads = [row[1] for row in events if row[0] == "frozen SQL read"]
+        self.assertEqual(reads, expected)
+        stages = [row[1] for row in events if row[0] == "cluster operation mocked"]
+        self.assertEqual(stages, ["start", "stop"])
+        self.assertEqual("Reviewed repair verified:" in result.stdout, apply)
+        self.assertFalse((self.root / "private work").exists())
+
+    def test_preview_reads_only_rehashed_bytes_after_checkout_drift(self):
+        self.assert_frozen_reads(False)
+
+    def test_reviewed_apply_reads_only_rehashed_bytes_after_checkout_drift(self):
+        self.assert_frozen_reads(True)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

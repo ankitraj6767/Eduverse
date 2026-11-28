@@ -1,5 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+import * as discoveryContracts from '../lib/report-card-discovery-contracts.ts';
+import * as draftContracts from '../lib/report-card-draft-contracts.ts';
 import { reportCardContextSchema, reportCardDraftInputSchema, reportCardDraftQuery, reportCardDraftSchema, reportCardDraftUrl } from '../lib/report-card-draft-contracts.ts';
 
 const id = '34f5f2c8-2150-4499-ac5d-13715ae96e2f';
@@ -29,4 +37,157 @@ test('report snapshots carry only authorized fields, ordered template sections a
   assert.equal(reportCardDraftSchema.safeParse({ ...definition, content: { ...content, principalRemarks: 'Unexpected field for sections' } }).success, false);
   assert.equal(reportCardContextSchema.safeParse({ classId: id, classLabel: 'Grade 7', section: 'A', studentName: 'Fixture learner',
     termLabel: 'Term one', startsOn: '2099-12-30', endsOn: '2099-01-01' }).success, false);
+});
+
+const external = createRequire(import.meta.url);
+const draftRoot = '../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/';
+const stableCardId = '34f5f2c8-2150-4499-ac5d-13715ae96e30';
+const selectedTemplate = {id,label:content.templateLabel,version:4,sections:content.sections};
+const draftBefore = reportCardDraftSchema.parse({id:stableCardId,templateId:id,cardRevision:1,version:1,content});
+const draftAfter = {...draftBefore,cardRevision:2,version:2};
+const author = 'fixture-draft-author';
+const origin = 'https://eduverse.example';
+const path = '/api/v1/schools/' + id + '/academic-years/' + id + '/terms/' + id + '/students/' + id + '/report-card';
+const draftUrl = reportCardDraftUrl(scope);
+type Reply = import('../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/actions.ts').CardSaveState;
+const uncertain: Reply = {kind:'unconfirmed',message:draftContracts.reportDraftUnconfirmedMessage};
+function compile<T>(rel:string,deps:(name:string)=>unknown):T{
+  const file=new URL(rel,import.meta.url);
+  const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{
+    fileName:file.pathname, reportDiagnostics:true,
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true},
+  });
+  assert.deepEqual(diagnostics,[]);
+  const nodeModule={} as T;
+  compileFunction(outputText,['require','exports'])(deps,nodeModule);
+  return nodeModule;
+}
+
+class FixtureApiError extends Error {
+  readonly status:number;
+  constructor(status:number){super('Fixture result');this.status=status;}
+}
+
+function fixture(receipt:draftContracts.ReportCardDraft|Error, opts:{
+  readError?:Error;renderState?:Reply;clientUncertain?:boolean;templateId?:string;
+  rosterSource?:ReturnType<typeof discoveryContracts.draftRosterSource>;
+}={}){
+  const calls:unknown[][]=[],revalidated:string[]=[];
+  let dispatch:((state:Reply, data:FormData)=>Promise<Reply>)|undefined;
+  let clientCalls=0;
+  const api={
+    ApiError:FixtureApiError,
+    memberships:async (_key:string)=>[{id,permissions:[draftContracts.REPORT_CARD_DRAFT,draftContracts.REPORT_CARD_APPROVE]}],
+    response:async (url:string,key:string,body?:unknown,method?:string)=>{
+      assert.equal(key,author);
+      calls.push([url,method??'GET',body??null]);
+      if(url===path+'/context'){
+        if(opts.readError)throw opts.readError;
+        return Response.json({classId:id,classLabel:'Grade 7',section:'A',studentName:'Synthetic learner',termLabel:'Term one',
+          startsOn:'2026-01-01',endsOn:'2026-03-01'});
+      }
+      assert.equal(url,path);
+      if(!method)return Response.json(draftBefore);
+      assert.equal(method,'PUT');
+      if(receipt instanceof Error)throw receipt;
+      return Response.json(receipt);
+    },
+  };
+  const deps=(name:string):unknown=>{
+    if(name==='server-only')return {};
+    if(name==='./api'||name.endsWith('/api'))return api;
+    if(name.endsWith('report-card-draft-contracts'))return draftContracts;
+    if(name.endsWith('report-card-discovery-contracts'))return discoveryContracts;
+    if(name.endsWith('/auth'))return {appOrigin:()=>origin,sessionToken:async()=>author};
+    if(name==='next/headers')return {headers:async()=>new Headers({origin})};
+    if(name==='next/cache')return {revalidatePath:(link:string)=>revalidated.push(link)};
+    if(name==='next/link')return ({href,children}:{href:string,children:ReactNode})=>createElement('a',{href},children);
+    if(name.endsWith('/report-template-api'))return {reportTemplate:async()=>({...selectedTemplate,id:opts.templateId??id})};
+    if(name.endsWith('.module.css'))return {};
+    return external(name);
+  };
+  const draftApi=compile('../lib/report-card-draft-api.ts',deps);
+  const actions=compile<typeof import('../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/actions.ts')>(draftRoot+'actions.ts',
+    name=>name.endsWith('/report-card-draft-api')?draftApi:deps(name));
+  const forms=compile<typeof import('../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/form.tsx')>(draftRoot+'form.tsx',name=>{
+    if(name==='./actions')return opts.clientUncertain?{appendDraft:async()=>{clientCalls++;throw new Error('Fixture client disconnect');}}:actions;
+    if(name==='react')return {useActionState:(handler:typeof dispatch)=>{dispatch=handler;return [opts.renderState??{kind:'idle'},()=>{},false];},
+      useState:(value:unknown)=>[value,()=>{}],useSyncExternalStore:()=>true};
+    return deps(name);
+  });
+  return {actions,calls,revalidated,clientCalls:()=>clientCalls,dispatch:(state:Reply,f:FormData)=>{assert.ok(dispatch);return dispatch(state,f);},
+    markup:()=>renderToStaticMarkup(createElement(forms.ReportDraftForm,{scope,draft:draftBefore,
+      template:selectedTemplate as Parameters<typeof forms.ReportDraftForm>[0]['template'],canWritePrincipal:true,rosterSource:opts.rosterSource}))};
+}
+function confirmedDraft(){
+  const f=new FormData();
+  f.set('templateId',id);f.set('expectedRevision','1');f.set('confirm','on');f.set('teacherRemarks',input.teacherRemarks);
+  return f;
+}
+const expectedCalls=[[path+'/context','GET',null],[path,'GET',null],[path,'PUT',{...input,expectedRevision:1}]];
+
+test('only a receipt for the same draft, exact remarks, and reviewed template layout confirms the save',async()=>{
+  for(const next of [
+    {...draftAfter,id},
+    {...draftAfter,content:{...draftAfter.content,teacherRemarks:'A different note'}},
+    {...draftAfter,content:{...draftAfter.content,templateLabel:'Different template'}},
+    {...draftAfter,content:{...draftAfter.content,sections:[...draftAfter.content.sections].reverse()}},
+    {...draftAfter,content:{...draftAfter.content,sections:draftAfter.content.sections.map(row=>({...row,heading:'Other'}))}},
+  ]){
+    assert.equal(reportCardDraftSchema.safeParse(next).success,true);
+    const f=fixture(next);
+    assert.deepEqual(await f.actions.appendDraft(scope,confirmedDraft()),uncertain);
+    assert.deepEqual(f.calls,expectedCalls);
+    assert.deepEqual(f.revalidated,[]);
+  }
+  const ok=fixture(draftAfter);
+  const result=await ok.actions.appendDraft(scope,confirmedDraft());
+  assert.equal(result.kind,'success');
+  assert.equal(result.version,2);
+  assert.deepEqual(ok.calls,expectedCalls);
+  assert.deepEqual(ok.revalidated,[draftUrl]);
+});
+
+test('a lost response preserves copyable remarks, forces exact reload, and prevents queued duplicate saves',async()=>{
+  const f=fixture(draftAfter,{renderState:uncertain});
+  const html=f.markup();
+  assert.ok(html.includes('href="'+draftUrl+'">Open latest draft</a>'));
+  assert.match(html,/<textarea[^>]*readOnly=/i);
+  assert.match(html,/>Save private draft<\/button>/);
+  assert.match(html,/<button[^>]*disabled=""[^>]*>Save private draft/);
+  assert.equal(await f.dispatch(uncertain,confirmedDraft()),uncertain);
+  const success:Reply={kind:'success',version:2};
+  assert.equal(await f.dispatch(success,confirmedDraft()),success);
+  assert.deepEqual(f.calls,[]);
+  const lost=fixture(draftAfter,{clientUncertain:true});
+  lost.markup();
+  assert.deepEqual(await lost.dispatch({kind:'idle'},confirmedDraft()),uncertain);
+  await lost.dispatch(uncertain,confirmedDraft());
+  assert.equal(lost.clientCalls(),1);
+  assert.deepEqual(lost.calls,[]);
+});
+
+test('failed prechecks and explicit denials still do not claim or retry a save',async()=>{
+  for(const [options,prefix] of [
+    [{readError:new Error('Fixture read failure')},1],
+    [{templateId:stableCardId},2],
+  ] as const){
+    const f=fixture(draftAfter,options);
+    assert.equal((await f.actions.appendDraft(scope,confirmedDraft())).kind,'error');
+    assert.deepEqual(f.calls,expectedCalls.slice(0,prefix));
+    assert.deepEqual(f.revalidated,[]);
+  }
+  const denied=fixture(new FixtureApiError(403));
+  assert.equal((await denied.actions.appendDraft(scope,confirmedDraft())).kind,'error');
+  assert.deepEqual(denied.calls,expectedCalls);
+  assert.deepEqual(denied.revalidated,[]);
+});
+
+test('opening an exact saved draft or reloading an unconfirmed save keeps the verified roster return',()=>{
+  const rosterSource={cohort:id+'~'+id,after:stableCardId};
+  const normal=fixture(draftAfter,{renderState:{kind:'success',version:2},rosterSource}).markup();
+  const lost=fixture(draftAfter,{renderState:uncertain,rosterSource}).markup();
+  const expected=(url:string)=>discoveryContracts.withDraftRosterSource(url,rosterSource).replaceAll('&','&amp;');
+  assert.ok(normal.includes('href="'+expected(reportCardDraftUrl(scope,{version:2}))+'">View saved draft version 2</a>'));
+  assert.ok(lost.includes('href="'+expected(draftUrl)+'">Open latest draft</a>'));
 });

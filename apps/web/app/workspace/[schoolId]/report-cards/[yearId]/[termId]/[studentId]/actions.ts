@@ -5,10 +5,10 @@ import { headers } from 'next/headers';
 import { ApiError, memberships } from '../../../../../../../lib/api';
 import { appOrigin, sessionToken } from '../../../../../../../lib/auth';
 import { reportCardContext, reportCardDraft, saveReportCardDraft } from '../../../../../../../lib/report-card-draft-api';
-import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftInputSchema, reportCardDraftUrl, reportCardScopeSchema } from '../../../../../../../lib/report-card-draft-contracts';
+import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftInputSchema, reportCardDraftUrl, reportCardScopeSchema, reportDraftUnconfirmedMessage } from '../../../../../../../lib/report-card-draft-contracts';
 import { reportTemplate } from '../../../../../../../lib/report-template-api';
 
-export type CardSaveState = { kind: 'idle' | 'error' | 'conflict' | 'success'; message?: string; version?: number };
+export type CardSaveState = { kind: 'idle' | 'error' | 'conflict' | 'success' | 'unconfirmed'; message?: string; version?: number };
 
 export async function appendDraft(rawScope: unknown, form: FormData): Promise<CardSaveState> {
   if ((await headers()).get('origin') !== appOrigin()) return { kind: 'error', message: 'Request not permitted.' };
@@ -24,6 +24,7 @@ export async function appendDraft(rawScope: unknown, form: FormData): Promise<Ca
   const conflict: CardSaveState = { kind: 'conflict', message: 'A newer draft already exists. Nothing was saved. Copy any remarks you want to keep, then open the latest draft.' };
   const denied: CardSaveState = { kind: 'error', message: 'This report card is no longer available for you to change.' };
 
+  let attempted = false;
   try {
     const school = (await memberships(token)).find(({ id }) => id === scope.data.schoolId);
     if (!school?.permissions.includes(REPORT_CARD_DRAFT)) return denied;
@@ -40,7 +41,9 @@ export async function appendDraft(rawScope: unknown, form: FormData): Promise<Ca
       return { kind: 'error', message: 'Remarks must match the sections in this exact template.' };
     }
     try {
-      const saved = await saveReportCardDraft(token, scope.data, input.data);
+      if (template.id !== input.data.templateId) return { kind: 'error', message: 'This exact template could not be verified.' };
+      attempted = true;
+      const saved = await saveReportCardDraft(token, scope.data, input.data, current?.id ?? null, template);
       revalidatePath(reportCardDraftUrl(scope.data));
       return { kind: 'success', message: 'Private draft saved. It has not been published.', version: saved.version };
     } catch (error) {
@@ -55,6 +58,7 @@ export async function appendDraft(rawScope: unknown, form: FormData): Promise<Ca
       if (error.status === 403 || error.status === 404) return denied;
       if (error.status === 400) return { kind: 'error', message: 'Check the selected template and remarks, then try again.' };
     }
-    return { kind: 'error', message: 'We could not confirm the save. Check the latest draft before trying again.' };
+    return attempted ? { kind: 'unconfirmed', message: reportDraftUnconfirmedMessage } :
+      { kind: 'error', message: 'The current draft or template could not be checked. Try again.' };
   }
 }

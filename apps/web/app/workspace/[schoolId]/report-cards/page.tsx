@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { reportCardCohorts, reportCardRoster } from '../../../../lib/report-card-discovery-api';
-import { REPORT_CARD_COHORT_PAGE, REPORT_CARD_ROSTER_PAGE, reportCardDiscoveryQuery, reportCardDiscoveryUrl } from '../../../../lib/report-card-discovery-contracts';
+import { REPORT_CARD_COHORT_PAGE, REPORT_CARD_ROSTER_PAGE, reportCardDiscoveryQuery, reportCardDiscoveryUrl, withDraftRosterSource } from '../../../../lib/report-card-discovery-contracts';
 import { REPORT_CARD_DRAFT, reportCardDraftUrl } from '../../../../lib/report-card-draft-contracts';
 import { REPORT_CARD_REVIEW_READ, reportCardReviewUrl } from '../../../../lib/report-card-review-contracts';
 import { HomeworkFrame } from '../homework/frame';
@@ -45,7 +45,7 @@ export default async function ReportCardDiscovery({ params, searchParams }: {
         return <li className={styles.item} key={studentId}>
           <strong>{studentName}</strong>
           <Link className="text-link" aria-label={(canDraft ? 'Open report draft for ' : 'Review report card for ') + studentName}
-            href={canDraft ? reportCardDraftUrl(scope) : reportCardReviewUrl(scope)} prefetch={false}>
+            href={canDraft ? withDraftRosterSource(reportCardDraftUrl(scope), { cohort, cohortAfter, after }) : reportCardReviewUrl(scope)} prefetch={false}>
             {canDraft ? 'Open private report draft' : 'Review report card'}
           </Link>
         </li>;

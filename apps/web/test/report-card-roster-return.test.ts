@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import { readFileSync, existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+
+const web = fileURLToPath(new URL('../', import.meta.url));
+const external = createRequire(import.meta.url);
+type Query = Record<string, string | string[] | undefined>;
+const id=(n:number)=>'aa43172d-39c6-46bc-843c-'+String(n).padStart(12,'0');
+const school={id:id(1),slug:'synthetic-school',displayName:'Synthetic school'};
+const term=id(25), year=id(2), classroom=id(31), learner=id(50);
+const cohort=term+'~'+classroom, cohortAfter=id(23)+'~'+id(30), after=id(47);
+const origin='http://127.0.0.1:8080',token='synthetic-report-registrar';
+const base='/workspace/'+school.id+'/report-cards';
+const draft=base+'/'+year+'/'+term+'/'+learner;
+const schoolApi='/api/v1/schools/'+school.id;
+const cohortApi=schoolApi+'/report-card-cohorts', termApi=schoolApi+'/academic-years/'+year+'/terms/'+term;
+const rosterApi=termApi+'/classes/'+classroom+'/report-card-roster', draftApi=termApi+'/students/'+learner+'/report-card';
+const templateApi=schoolApi+'/report-card-templates';
+const discovered={cohort,cohortAfter,after};
+const fromDiscovery={roster:cohort,rosterCohortAfter:cohortAfter,rosterAfter:after};
+const denied=new Error('Synthetic notFound');
+const redirect=new Error('Synthetic requires session');
+const templates=Array.from({length:25},(_,i)=>({id:id(i+61),key:'template-'+i,label:'Template '+i,version:1}));
+const currentTemplate={...templates[0],sections:[{kind:'TEACHER_REMARKS',heading:'Teacher remarks'}]};
+const target={classId:classroom,classLabel:'Grade 5',section:'A',studentName:'Synthetic learner',termLabel:'Term one',
+  startsOn:'2026-01-01',endsOn:'2026-12-31'};
+
+function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,membership=true}:{
+  permissions?:string[];context?:typeof target;contextStatus?:number;membership?:boolean;
+}={}) {
+  const received:Array<{path:string; query:Record<string,string>}>=[];
+  const modules=new Map<string,Record<string,unknown>>();
+  const fetchFixture:typeof fetch=async(input, init)=>{
+    assert.ok(input instanceof URL);
+    assert.equal(input.origin,origin);
+    assert.equal(init?.method,'GET');
+    assert.equal(init?.cache,'no-store');
+    assert.equal(init?.body,undefined);
+    assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+token);
+    const path=input.pathname, query=Object.fromEntries(input.searchParams);
+    received.push({path,query});
+    if(path==='/api/v1/me/schools')return Response.json(membership?[{...school,permissions}]:[]);
+    if(path===cohortApi)return Response.json([{cursor:cohort,yearId:year,yearLabel:'2026',termId:term,termLabel:'Term one',
+      classId:classroom,classLabel:'Grade 5',section:'A'}]);
+    if(path===rosterApi)return Response.json([{studentId:learner,studentName:target.studentName}]);
+    if(path===draftApi+'/context')return contextStatus===200?Response.json(context):new Response('Private error',{status:contextStatus});
+    if(path===draftApi)return Response.json({id:id(58),templateId:currentTemplate.id,version:query.version?Number(query.version):3,
+      cardRevision:3,content:{...target,templateLabel:currentTemplate.label,sections:currentTemplate.sections,exams:[],attendance:[]}});
+    if(path===templateApi)return Response.json(query.after?[]:templates);
+    if(path.startsWith(templateApi+'/')){
+      const found=templates.find(({id:template})=>path.endsWith('/'+template));
+      return found?Response.json({...found,sections:currentTemplate.sections}):new Response(null,{status:404});
+    }
+    return assert.fail('Unexpected API path: '+path);
+  };
+  function load(file:string):Record<string,unknown>{
+    const existing=modules.get(file);
+    if(existing)return existing;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,
+        ignoreDeprecations:'6.0'}});
+    assert.deepEqual(diagnostics,[]);
+    const module={exports:{}};
+    modules.set(file,module.exports);
+    const from=(name:string):unknown=>{
+      if(name==='server-only')return {};
+      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw redirect;}};
+      if(name==='next/link')return ({children,href,prefetch}:{children?:ReactNode;href:string;prefetch?:boolean})=>
+        createElement('a',{href,'data-prefetch':prefetch===false?'off':undefined},children);
+      if(name.endsWith('.module.css'))return {};
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
+      if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/form'))return {ReportDraftForm:()=>createElement('span',null,'Synthetic draft form')};
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      from,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
+    return module.exports;
+  }
+  const render=async(part:string,query:Query)=>{
+    const entry=load(resolve(web,'app/workspace/[schoolId]/report-cards',part,'page.tsx')) as {
+      default:(props:{params:Promise<Record<string,string>>;searchParams:Promise<Query>})=>Promise<ReactNode>;
+    };
+    return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id,yearId:year,termId:term,studentId:learner}),
+      searchParams:Promise.resolve(query)}));
+  };
+  return {received,paths:()=>received.map(({path})=>path),list:(query:Query=discovered)=>render('',query),
+    compose:(query:Query)=>render('[yearId]/[termId]/[studentId]',query)};
+}
+function link(html:string, label:string){
+  const row=Array.from(html.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)).find(([, ,text])=>text===label);
+  assert.ok(row,'Missing link: '+label);
+  const url=new URL(row[1].replaceAll('&amp;','&'),origin);
+  return {path:url.pathname,query:Object.fromEntries(url.searchParams)};
+}
+test('from the exact paged roster, open a draft and return to the same matching cohort and page',async()=>{
+  const f=fixture();
+  const open=link(await f.list(),'Open private report draft');
+  assert.deepEqual(open,{path:draft,query:fromDiscovery});
+  const html=await f.compose(open.query);
+  const back=link(html,'Back to class report roster');
+  assert.deepEqual(back,{path:base,query:discovered});
+  assert.match(await f.list(back.query),/Open private report draft/);
+  assert.deepEqual(f.received.filter(({path})=>path===rosterApi),[
+    {path:rosterApi,query:{limit:'25',after}},{path:rosterApi,query:{limit:'25',after}}]);
+  assert.equal(f.paths().filter((path)=>path===draftApi+'/context').length,1);
+  assert.deepEqual(f.paths(),['/api/v1/me/schools',cohortApi,rosterApi,'/api/v1/me/schools',draftApi+'/context',
+    draftApi,templateApi,templateApi+'/'+currentTemplate.id,'/api/v1/me/schools',cohortApi,rosterApi]);
+});
+test('template selection, template next page and exact draft history preserve return independently',async()=>{
+  const f=fixture(), latest=await f.compose(fromDiscovery);
+  const selected=link(latest,'Choose this version');
+  assert.deepEqual(selected,{path:draft,query:{template:templates[1].id,...fromDiscovery}});
+  assert.deepEqual(link(await f.compose(selected.query),'Back to class report roster'),{path:base,query:discovered});
+  const next=link(latest,'Next page');
+  assert.deepEqual(next,{path:draft,query:{after:templates[23].id,...fromDiscovery}});
+  assert.deepEqual(link(await f.compose(next.query),'First page'),{path:draft,query:fromDiscovery});
+  const exact=link(latest,'Open exact draft version 3');
+  assert.deepEqual(exact,{path:draft,query:{version:'3',...fromDiscovery}});
+  const version=await f.compose(exact.query);
+  assert.deepEqual(link(version,'Back to latest draft'),{path:draft,query:fromDiscovery});
+  assert.deepEqual(link(version,'Earlier draft version'),{path:draft,query:{version:'2',...fromDiscovery}});
+  assert.deepEqual(link(version,'Back to class report roster'),{path:base,query:discovered});
+  assert.deepEqual(link(latest,'Review saved report card'),{path:draft+'/review',query:{}});
+});
+test('direct, tampered, stale-class and review-only journeys do not acquire a scoped return',async()=>{
+  for(const [f,query] of [
+    [fixture(),{}],
+    [fixture(),{...fromDiscovery,roster:term+'~'+id(92)}],
+    [fixture(),{...fromDiscovery,roster:id(91)+'~'+classroom}],
+    [fixture(),{...fromDiscovery,roster:[cohort,cohort]}],
+    [fixture(),{...fromDiscovery,rosterAfter:'https://example.invalid/somewhere'}],
+    [fixture({context:{...target,classId:id(93)}}),fromDiscovery],
+  ] as const){
+    const html=await f.compose(query as Query);
+    assert.deepEqual(link(html,'Back to report card drafts'),{path:base,query:{}});
+    assert.deepEqual(link(html,'Open exact draft version 3'),{path:draft,query:{version:'3'}});
+    assert.doesNotMatch(html,/roster(?:CohortAfter|After)?=|example\.invalid/);
+  }
+  const reviewer=fixture({permissions:['reports.cards.approve']});
+  assert.deepEqual(link(await reviewer.list(),'Review report card'),{path:draft+'/review',query:{}});
+  await assert.rejects(reviewer.compose(fromDiscovery),denied);
+  assert.ok(!reviewer.paths().includes(draftApi+'/context'));
+});
+test('return input does not bypass school, current report context, or exact-version restrictions',async()=>{
+  for(const [f,rejection] of [[fixture({membership:false}),denied],[fixture({contextStatus:403}),denied],
+    [fixture({contextStatus:404}),denied],[fixture({contextStatus:401}),redirect]] as const){
+    await assert.rejects(f.compose(fromDiscovery),rejection);
+    assert.ok(!f.paths().includes(draftApi));
+  }
+  const bad=fixture();
+  await assert.rejects(bad.compose({...fromDiscovery,version:'1',template:templates[0].id}),denied);
+  assert.deepEqual(bad.received,[]);
+});

@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../../../lib/academic-view';
 import { reportCardContext, reportCardDraft } from '../../../../../../../lib/report-card-draft-api';
 import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftQuery, reportCardDraftUrl, reportCardScopeSchema } from '../../../../../../../lib/report-card-draft-contracts';
+import { draftRosterSource, reportCardDiscoveryUrl, withDraftRosterSource } from '../../../../../../../lib/report-card-discovery-contracts';
 import { reportCardReviewUrl } from '../../../../../../../lib/report-card-review-contracts';
 import { reportTemplate, reportTemplates } from '../../../../../../../lib/report-template-api';
 import { REPORT_TEMPLATE_PAGE } from '../../../../../../../lib/report-template-contracts';
@@ -20,7 +21,8 @@ export default async function ReportCardComposer({ params, searchParams }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const parsedScope = reportCardScopeSchema.safeParse(await params);
-  const parsed = reportCardDraftQuery.safeParse(await searchParams);
+  const raw = await searchParams;
+  const parsed = reportCardDraftQuery.safeParse(raw);
   if (!parsedScope.success || !parsed.success) notFound();
   const scope = parsedScope.data;
   const { version, template, after } = parsed.data;
@@ -29,6 +31,9 @@ export default async function ReportCardComposer({ params, searchParams }: {
   if (!school.permissions.includes(REPORT_CARD_DRAFT)) notFound();
   // A missing draft response does not prove a valid student/term; verify it separately.
   const target = await academicView(reportCardContext(token, scope));
+  const source = draftRosterSource(raw, scope.termId, target.classId);
+  const back = reportCardDiscoveryUrl(school.id, source);
+  const draftUrl = (query?: Parameters<typeof reportCardDraftUrl>[1]) => withDraftRosterSource(reportCardDraftUrl(scope, query), source);
   const draft = await academicView(reportCardDraft(token, scope, version));
   if (version !== undefined && !draft) notFound();
   const selectedTemplate = version === undefined ? template ?? draft?.templateId : undefined;
@@ -41,19 +46,19 @@ export default async function ReportCardComposer({ params, searchParams }: {
   const canWritePrincipal = school.permissions.includes(REPORT_CARD_APPROVE);
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Report card draft">
-    <p><Link className="text-link" href={'/workspace/' + school.id + '/report-cards'} prefetch={false}>Back to report card drafts</Link></p>
+    <p><Link className="text-link" href={back} prefetch={false}>{source ? 'Back to class report roster' : 'Back to report card drafts'}</Link></p>
     <p className="lead">{target.studentName} · {target.classLabel} · Section {target.section} · {target.termLabel}</p>
     <p className="hint">Term dates: <time dateTime={target.startsOn}>{target.startsOn}</time> to <time dateTime={target.endsOn}>{target.endsOn}</time></p>
     <div className={styles.layout}>
       {draft ? <>
         <ReportDraftSnapshot draft={draft} />
         <nav className="pagination" aria-label="Report draft versions">
-          {version !== undefined && <Link className="button secondary" href={reportCardDraftUrl(scope)} prefetch={false}>Back to latest draft</Link>}
+          {version !== undefined && <Link className="button secondary" href={draftUrl()} prefetch={false}>Back to latest draft</Link>}
           {version === undefined && <Link className="button secondary" href={reportCardReviewUrl(scope)} prefetch={false}>Review saved report card</Link>}
-          {version === undefined && <Link className="button secondary" href={reportCardDraftUrl(scope, { version: draft.version })}
+          {version === undefined && <Link className="button secondary" href={draftUrl({ version: draft.version })}
             prefetch={false}>Open exact draft version {draft.version}</Link>}
           {draft.version > 1 && <Link className="button secondary"
-            href={reportCardDraftUrl(scope, { version: draft.version - 1 })} prefetch={false}>Earlier draft version</Link>}
+            href={draftUrl({ version: draft.version - 1 })} prefetch={false}>Earlier draft version</Link>}
         </nav>
       </> : <section className={'panel ' + styles.panel}><h2>No private draft yet</h2><p className="hint">Choose an exact template to prepare the first version.</p></section>}
       {version === undefined && <div className={styles.layout + ' ' + styles.columns}>
@@ -62,17 +67,17 @@ export default async function ReportCardComposer({ params, searchParams }: {
           <p className="hint">Choosing a template does not change the saved draft.</p>
           {visible.length ? <ul className={styles.list}>{visible.map((item) => <li key={item.id} className={styles.item}>
             <strong>{item.label}</strong><p className="hint">Template version {item.version}</p>
-            {chosen?.id === item.id ? <p>Selected</p> : <Link className="text-link" href={reportCardDraftUrl(scope, { template: item.id, after })} prefetch={false}
+            {chosen?.id === item.id ? <p>Selected</p> : <Link className="text-link" href={draftUrl({ template: item.id, after })} prefetch={false}
               aria-label={'Choose ' + item.label + ' version ' + item.version}>Choose this version</Link>}
           </li>)}</ul> : <p className="hint">No templates on this page.</p>}
           {(after || (last && options.length > REPORT_TEMPLATE_PAGE)) && <nav className="pagination" aria-label="Template pages">
-            {after && <Link className="button secondary" href={reportCardDraftUrl(scope, { template })} prefetch={false}>First page</Link>}
+            {after && <Link className="button secondary" href={draftUrl({ template })} prefetch={false}>First page</Link>}
             {last && options.length > REPORT_TEMPLATE_PAGE && <Link className="button secondary"
-              href={reportCardDraftUrl(scope, { template, after: last.id })} prefetch={false}>Next page</Link>}
+              href={draftUrl({ template, after: last.id })} prefetch={false}>Next page</Link>}
           </nav>}
         </section>
         {chosen && <ReportDraftForm key={chosen.id}
-          scope={scope} draft={draft} template={chosen} canWritePrincipal={canWritePrincipal} />}
+          scope={scope} draft={draft} template={chosen} canWritePrincipal={canWritePrincipal} rosterSource={source} />}
       </div>}
     </div>
   </HomeworkFrame>;

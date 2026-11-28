@@ -27,3 +27,19 @@ export function reportCardDiscoveryUrl(school: string, query: DiscoveryQuery = {
   });
   return '/workspace/' + school + '/report-cards' + (values.size ? '?' + values : '');
 }
+
+/** Return-only discovery context; never used to authorize or select a draft. */
+export function draftRosterSource(query: Record<string, string | string[] | undefined>, termId: string, classId: string) {
+  const parsed = reportCardDiscoveryQuery.safeParse({cohort:query.roster, cohortAfter:query.rosterCohortAfter, after:query.rosterAfter});
+  return parsed.success && parsed.data.cohort === termId + '~' + classId ? parsed.data : undefined;
+}
+
+export function withDraftRosterSource(draftPath: string, source?: DiscoveryQuery) {
+  if (!source?.cohort) return draftPath;
+  const suffix = new URLSearchParams({
+    roster: source.cohort,
+    ...(source.cohortAfter ? { rosterCohortAfter: source.cohortAfter } : {}),
+    ...(source.after ? { rosterAfter: source.after } : {}),
+  });
+  return draftPath + (draftPath.includes('?') ? '&' : '?') + suffix;
+}
