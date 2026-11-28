@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -18,6 +19,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
+import org.postgresql.core.Encoding;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.server.ResponseStatusException;
@@ -104,7 +106,25 @@ final class RecordedFeeOperationAuthorityContractTest {
         fixture.done();
     }
 
-    @Test void originalAndExactRetriedReversalUseOneAuditEventForTheSameReceipt() {
+    @Test void unpairedSurrogateInReversalReasonDoesNotWriteAnAlteredExplanation() throws IOException {
+        for (char unpaired : new char[]{(char)0xd83d, (char)0xde42}) {
+            var fixture = new Fixture();
+            fixture.operation = REVERSE;
+            fixture.invoiceLockCheck();
+            fixture.authority(true, true);
+            fixture.readReceipt(() -> new RecordedFeePayment(RECEIPT, "RCPT-SYNTHETIC", "CASH", RECEIVED, 45,
+                ISSUED.plusDays(2), false, null));
+            var reason = "Duplicate entry " + unpaired + " to review";
+            assertFalse(reason.equals(storageRoundTrip(reason)));
+            assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
+                () -> fixture.reverse(reason)).getStatusCode());
+            fixture.done();
+        }
+    }
+
+    @Test void originalAndExactRetriedReversalUseOneAuditEventForTheSameReceipt() throws IOException {
+        String reason = "Duplicate entry / दोहरा रिकॉर्ड " + new String(Character.toChars(0x1f642));
+        assertEquals(reason, storageRoundTrip(reason));
         var fixture = new Fixture();
         fixture.operation = REVERSE;
         var original = new RecordedFeePayment(RECEIPT, "RCPT-SYNTHETIC", "CASH", RECEIVED, 45,
@@ -116,19 +136,24 @@ final class RecordedFeeOperationAuthorityContractTest {
         fixture.readReceipt(() -> original);
         fixture.write("insert into fee_recorded_payment_reversal(school_id,invoice_id,payment_id,reason)",
                 bindings -> assertEquals(Map.of("school", SCHOOL, "invoice", INVOICE,
-                        "payment", RECEIPT, "reason", "Duplicate entry"), bindings));
+                        "payment", RECEIPT, "reason", reason), bindings));
         fixture.audit("fees.payment.offline-reversed", () -> RECEIPT);
         fixture.readReceipt(() -> reversed);
-        assertEquals(reversed, fixture.reverse("  Duplicate entry  "));
+        assertEquals(reversed, fixture.reverse("  " + reason + "  "));
         fixture.done();
 
         fixture.invoiceLockCheck();
         fixture.authority(true, true);
         fixture.readReceipt(() -> reversed);
         fixture.expect("from fee_recorded_payment_reversal where school_id=:school and invoice_id=:invoice and payment_id=:payment",
-                Map.of("school", SCHOOL, "invoice", INVOICE, "payment", RECEIPT), String.class, "single", "Duplicate entry");
-        assertEquals(reversed, fixture.reverse("Duplicate entry"));
+                Map.of("school", SCHOOL, "invoice", INVOICE, "payment", RECEIPT), String.class, "single", reason);
+        assertEquals(reversed, fixture.reverse(reason));
         fixture.done();
+    }
+
+    private static String storageRoundTrip(String reason) throws IOException {
+        var utf8=Encoding.getDatabaseEncoding("UTF8");
+        return utf8.decode(utf8.encode(reason));
     }
 
     private static final class Fixture {

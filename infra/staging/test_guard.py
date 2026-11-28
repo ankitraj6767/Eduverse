@@ -17,7 +17,7 @@ class GuardTests(unittest.TestCase):
     def setUp(self):
         working = tempfile.TemporaryDirectory()
         self.addCleanup(working.cleanup)
-        self.path = Path(working.name)
+        self.path = Path(working.name).resolve()
         self.env = {
             "STAGE_SCOPE": "synthetic-staging-only",
             "STAGE_WEB_IMAGE": "registry.stage.example.org/eduverse/web@sha256:"
@@ -72,6 +72,49 @@ class GuardTests(unittest.TestCase):
         # All mount contents must come from the already checked descriptors.
         with patch.object(Path, "read_bytes", side_effect=AssertionError("path reread")):
             self.validate()
+
+    def test_env_input_accepts_crlf_but_refuses_other_line_separators(self):
+        inputs = [f"{key}={value}" for key, value in self.env.items()]
+        self.envfile.write_bytes(("\r\n".join(inputs) + "\r\n").encode())
+        self.assertEqual(guard.config(self.envfile), self.env)
+        for separator in ("\r", "\v", "\f", "\x1c", "\x85", "\u2028"):
+            with self.subTest(separator=repr(separator)):
+                self.envfile.write_bytes(separator.join(inputs).encode())
+                with self.assertRaisesRegex(guard.ConfigurationError, "use LF or CRLF"):
+                    guard.config(self.envfile)
+
+    def test_env_input_refuses_checkout_symlink_and_oversize(self):
+        self.validate()
+        with patch.object(guard, "CHECKOUT", self.path):
+            with self.assertRaisesRegex(guard.ConfigurationError, "outside the checkout"):
+                guard.config(self.envfile)
+        symlink = self.path / "stage-link.env"
+        symlink.symlink_to(self.envfile)
+        with self.assertRaisesRegex(guard.ConfigurationError, "non-symlink env file"):
+            guard.config(symlink)
+        self.envfile.write_bytes(b"x" * (guard.MAX_CONFIG_BYTES + 1))
+        with self.assertRaisesRegex(guard.ConfigurationError, "up to 32 KiB"):
+            guard.config(self.envfile)
+
+    def test_env_input_refuses_changed_descriptor_metadata(self):
+        self.validate()
+        with patch.object(guard, "mount_version", side_effect=["first", "second"]):
+            with self.assertRaisesRegex(guard.ConfigurationError, "config: file changed"):
+                guard.config(self.envfile)
+
+    def test_env_input_refuses_nonregular_open_without_blocking(self):
+        fifo = self.path / "config-fifo"
+        os.mkfifo(fifo, 0o600)
+        real_open = os.open
+
+        def nonblocking_final(path, flags, *args, **kwargs):
+            if path == fifo.name:
+                self.assertTrue(flags & os.O_NONBLOCK)
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(guard.os, "open", side_effect=nonblocking_final):
+            with self.assertRaisesRegex(guard.ConfigurationError, "nonempty regular file"):
+                guard.config(fifo)
 
     def test_refuses_live_scope(self):
         self.env["STAGE_SCOPE"] = "production"
@@ -167,7 +210,7 @@ class GuardTests(unittest.TestCase):
                 self.rejected("unexpected file size")
 
     def test_changed_descriptor_metadata_refused(self):
-        with patch.object(guard, "mount_version", side_effect=["first", "second"]):
+        with patch.object(guard, "mount_version", side_effect=["config", "config", "first", "second"]):
             self.rejected("mounted file changed during inspection")
 
     def test_insecure_key_refused(self):

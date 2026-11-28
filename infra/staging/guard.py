@@ -28,6 +28,7 @@ IMAGE = re.compile(r"(?P<registry>[a-z0-9.-]+)(?:[:][0-9]{1,5})?/"
 LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 CHECKOUT = Path(__file__).resolve().parents[2]
 MAX_MOUNT_BYTES = 131072
+MAX_CONFIG_BYTES = 32768
 
 
 class ConfigurationError(ValueError):
@@ -39,8 +40,26 @@ def fail(name, rule):
 
 
 def config(path):
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    if path.anchor != "/" or ".." in path.parts or not path.name or path.is_relative_to(CHECKOUT):
+        fail("config", "use a non-symlink file outside the checkout")
+    try:
+        with os.fdopen(open_mount(path), "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_CONFIG_BYTES:
+                fail("config", "expected a nonempty regular file up to 32 KiB")
+            data = handle.read(MAX_CONFIG_BYTES + 1)
+            if len(data) != info.st_size or mount_version(os.fstat(handle.fileno())) != mount_version(info):
+                fail("config", "file changed during inspection")
+    except OSError:
+        fail("config", "cannot inspect non-symlink env file")
+
     result = {}
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    lines = data.decode("utf-8").replace("\r\n", "\n").split("\n")
+    for number, line in enumerate(lines, 1):
+        if any(ord(ch) < 32 or 127 <= ord(ch) <= 159 or ch in "\u2028\u2029" for ch in line):
+            fail(f"config line {number}", "use LF or CRLF line endings and no control characters")
         if not line or line.startswith("#"):
             continue
         key, eq, value = line.partition("=")

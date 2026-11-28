@@ -166,6 +166,19 @@ extension FamilyRecordedFeesDirectory on SchoolDirectory {
           receipts.add(receipt);
           previous = receipt._receiptId;
         }
+        // A complete first page contains every record. Other pages may show
+        // only part of the ledger, but cannot show more active fees than paid.
+        if (!recordedFeePageMatchesBalance(
+          recordedTotal: paid,
+          receipts: receipts.map(
+            (receipt) =>
+                (amountMinor: receipt._amount, reversed: receipt.reversed),
+          ),
+          completeFirstPage:
+              after == null && receipts.length < SchoolDirectory.pageSize,
+        )) {
+          throw _invalid;
+        }
         return FamilyRecordedFeesPage._(
           invoice._reference,
           currency,

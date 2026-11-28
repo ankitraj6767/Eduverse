@@ -269,7 +269,9 @@ class FeeRecordedPaymentService {
         access(actor,school,REVERSE);
         var row=find(school,invoice,payment);
         String explanation=input.reason().strip();
-        if(explanation.isBlank()||explanation.codePoints().anyMatch(ch->Character.isISOControl(ch)||Character.getType(ch)==Character.FORMAT))
+        // Replays compare the exact saved reason; do not accept text that UTF-8 storage would change.
+        if(explanation.isBlank()||explanation.codePoints().anyMatch(ch->Character.isISOControl(ch)
+                ||Character.getType(ch)==Character.FORMAT||Character.getType(ch)==Character.SURROGATE))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         if(row.reversed()) {
             String old=key("""

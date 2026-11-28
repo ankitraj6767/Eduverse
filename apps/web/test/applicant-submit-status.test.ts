@@ -28,6 +28,7 @@ const input=()=>{
 };
 type Reducer=(previous:ApplicationState,fields:FormData)=>ApplicationState|Promise<ApplicationState>;
 type Options={ready?:boolean; pending?:boolean; state?:ApplicationState};
+type ResetFixture={preventDefault:()=>void;currentTarget:{querySelector:(selector:string)=>{checked:boolean}}};
 function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false,writeCode=200,readback=404,publicDefinition=formView}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean;writeCode?:number;readback?:number|object;publicDefinition?:object}={}){
   const writes:unknown[][]=[], invalidations:string[]=[], reads:Array<[string,string|null]>=[];
   let options:Options={}, reducer:Reducer|undefined, clientCalls=0;
@@ -107,12 +108,23 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
     form(renderOpts:Options){
       options=renderOpts;
       reducer=undefined;
-      const form=ApplicantForm({slug,formKey,questions:[{key:'attendance',label:'Attendance',required:true,options:['Choice A','Choice B']}]}) as ReactElement<{onSubmit?:(event:{preventDefault:()=>void})=>void}>;
+      const form=ApplicantForm({slug,formKey,questions:[{key:'attendance',label:'Attendance',required:true,options:['Choice A','Choice B']}]}) as ReactElement<{children:ReactElement[];onSubmit?:(event:{preventDefault:()=>void})=>void;onReset?:(event:ResetFixture)=>void}>;
       assert.ok(reducer);
       const queued:Reducer=reducer;
       let blocked=false;
       form.props.onSubmit?.({preventDefault:()=>{blocked=true;}});
-      return {html:renderToStaticMarkup(form),blocked,submitQueued:queued};
+      const fieldset=form.props.children[1]!;
+      assert.equal(fieldset.type,'fieldset');
+      function resetAttempt(){
+        let prevented=false;
+        const review={checked:true};
+        form.props.onReset?.({preventDefault:()=>{prevented=true;},currentTarget:{querySelector:(selector)=>{
+          assert.equal(selector,'input[name="reviewed"]');
+          return review;
+        }}});
+        return {prevented,reviewed:review.checked};
+      }
+      return {html:renderToStaticMarkup(form),blocked,submitQueued:queued,fieldsetKey:fieldset.key,resetAttempt};
     },
   };
 }
@@ -253,4 +265,34 @@ test('a corrupted public definition cannot render multiple controls for the same
   await assert.rejects(f.renderFreshStatus(),{name:'ZodError'});
   assert.deepEqual(f.writes,[]);
   assert.deepEqual(f.invalidations,[]);
+});
+
+
+test('a correctable response preserves the mounted draft but asks for fresh review instead of a native reset',async()=>{
+  const f=fixture(400);
+  const source=f.form({});
+  const result=await source.submitQueued({kind:'idle'},input());
+  assert.equal(result.kind,'error');
+  assert.match(result.message??'',/required questions/);
+  const correction=f.form({state:result});
+  assert.deepEqual(correction.resetAttempt(),{prevented:true,reviewed:false});
+  assert.equal(correction.fieldsetKey,source.fieldsetKey);
+  assert.equal(correction.blocked,false);
+  assert.doesNotMatch(correction.html,/checked=""/);
+  assert.equal(f.writes.length,1);
+});
+
+test('status-only outcomes replace draft field nodes without echoing the values or reopening submission',async()=>{
+  for(const [reply,expected] of [[exactReceipt,'success'],[503,'unconfirmed']] as const){
+    const f=fixture(reply),source=f.form({});
+    const result=await source.submitQueued({kind:'idle'},input());
+    assert.equal(result.kind,expected);
+    const status=f.form({state:result});
+    assert.notEqual(status.fieldsetKey,source.fieldsetKey);
+    assert.ok(status.blocked);
+    assert.match(status.html,submitDisabled);
+    assert.match(status.html,reloadMarkup);
+    assert.doesNotMatch(status.html,/Synthetic applicant|APP-[A-Z0-9]+|checked=""/);
+    assert.equal(f.writes.length,1);
+  }
 });

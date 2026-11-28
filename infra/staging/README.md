@@ -86,13 +86,15 @@ The contract checks the committed template, including its loopback-only web
 port, private API, distinct bridges, secret inputs, and DB TLS mode. It does
 not resolve Compose settings, start services, or prove network enforcement.
 
-Use a local reviewed config file outside source control and the exact
-manifest, no development overlays. The Python guard requires appropriate
-host read access for the secret files, never prints secret values, and
-does not use the network or run containers. It rejects symlinks in the
-mount path, checks the opened file descriptor, and reads bounded bytes
-from that same descriptor. This is a point-in-time input check, not a
-guarantee about a later Compose mount. Keep the approved files and parent
+Use a local reviewed regular config file outside the checkout and the exact
+manifest, no development overlays. Use literal assignments with LF or CRLF
+line endings. The Python guard bounds the config read to 32 KiB and rejects
+symlinks in the config and secret mount paths. It requires appropriate host
+read access for the secret files, never prints secret values, and does not
+use the network or run containers. It checks opened file descriptors and
+reads bounded bytes from those same descriptors. This is a point-in-time
+input check, not a guarantee about a later Compose read or mount. Keep the
+approved files and parent
 directories protected and stable; reverify after any change:
 
 ```sh

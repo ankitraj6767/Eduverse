@@ -325,6 +325,51 @@ void main() {
   );
 
   test(
+    'active receipts must reconcile without counting reversed entries',
+    () async {
+      var result = _page([_receipt(1)]);
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _ledger ? (200, result) : _standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      final (family, invoices) = await authorized();
+      final invoice = invoices.first.link;
+      for (final contradictory in [
+        _page([], _balance),
+        _page([_receipt(1, reversed: true)], _balance),
+        _page([
+          {..._receipt(1), 'amountMinor': 9998},
+        ]),
+        _page(
+          [
+            _receipt(1),
+            ...List.generate(
+              49,
+              (index) => _receipt(index + 2, reversed: true),
+            ),
+          ],
+          {..._balance, 'recordedMinor': 9998, 'remainingMinor': 3},
+        ),
+      ]) {
+        result = contradictory;
+        await expectLater(
+          directory.myRecordedFeeReceipts(school, family, invoice),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+      result = _page([_receipt(1, reversed: true), _receipt(2)]);
+      final consistent = await directory.myRecordedFeeReceipts(
+        school,
+        family,
+        invoice,
+      );
+      expect(consistent.formattedRecordedTotal, 'KWD 9.999');
+      expect(consistent.receipts, hasLength(2));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  test(
     'BigInt currency formatting is exact even beyond native int/JSON bounds',
     () {
       final kwd = FeeCurrency.tryParse('KWD', 3)!;

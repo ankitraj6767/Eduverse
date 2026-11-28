@@ -22,9 +22,15 @@ export function ApplicantForm({slug, formKey, questions}: {slug:string;formKey:s
   const statusCheck = needsStatusCheck(state);
   const disabled = !ready || saving || statusCheck;
   return <form action={action} className="academic-form" aria-labelledby="application-detail"
-    onSubmit={(event)=>{ if (disabled) event.preventDefault(); }}>
+    onSubmit={(event)=>{ if (disabled) event.preventDefault(); }}
+    onReset={(event)=>{
+      // React resets function-action forms even when our reply asks for a correction.
+      event.preventDefault();
+      const reviewed=event.currentTarget.querySelector<HTMLInputElement>('input[name="reviewed"]');
+      if(reviewed)reviewed.checked=false;
+    }}>
     <h2 id="application-detail">Application details</h2>
-    <fieldset disabled={disabled} className="academic-fields" aria-label="Applicant information">
+    <fieldset key={statusCheck?'status':'draft'} disabled={disabled} className="academic-fields" aria-label="Applicant information">
       <div><label htmlFor="applicant">Applicant name</label>
         <input id="applicant" name="applicantName" required maxLength={160} autoComplete="off" /></div>
       {questions.map(({key,label,required,options})=><div key={key}>

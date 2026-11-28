@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { compileFunction } from 'node:vm';
-import { createElement, type ReactNode } from 'react';
+import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import * as discoveryContracts from '../lib/report-card-discovery-contracts.ts';
@@ -75,7 +75,8 @@ function fixture(receipt:draftContracts.ReportCardDraft|Error, opts:{
 }={}){
   const calls:unknown[][]=[],revalidated:string[]=[];
   let dispatch:((state:Reply, data:FormData)=>Promise<Reply>)|undefined;
-  let clientCalls=0;
+  let clientCalls=0,hook=0;
+  const hookState:unknown[]=[];
   const api={
     ApiError:FixtureApiError,
     memberships:async (_key:string)=>[{id,permissions:[draftContracts.REPORT_CARD_DRAFT,draftContracts.REPORT_CARD_APPROVE]}],
@@ -113,12 +114,20 @@ function fixture(receipt:draftContracts.ReportCardDraft|Error, opts:{
   const forms=compile<typeof import('../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/form.tsx')>(draftRoot+'form.tsx',name=>{
     if(name==='./actions')return opts.clientUncertain?{appendDraft:async()=>{clientCalls++;throw new Error('Fixture client disconnect');}}:actions;
     if(name==='react')return {useActionState:(handler:typeof dispatch)=>{dispatch=handler;return [opts.renderState??{kind:'idle'},()=>{},false];},
-      useState:(value:unknown)=>[value,()=>{}],useSyncExternalStore:()=>true};
+      useState:(seed:unknown)=>{
+        const index=hook++;
+        if(!(index in hookState))hookState[index]=typeof seed==='function'?seed():seed;
+        return [hookState[index],(value:unknown)=>{hookState[index]=value;}];
+      },useSyncExternalStore:()=>true};
     return deps(name);
   });
+  const render=(current:draftContracts.ReportCardDraft|null=draftBefore)=>{
+    hook=0;
+    return forms.ReportDraftForm({scope,draft:current,template:selectedTemplate as Parameters<typeof forms.ReportDraftForm>[0]['template'],
+      canWritePrincipal:true,rosterSource:opts.rosterSource});
+  };
   return {actions,calls,revalidated,clientCalls:()=>clientCalls,dispatch:(state:Reply,f:FormData)=>{assert.ok(dispatch);return dispatch(state,f);},
-    markup:()=>renderToStaticMarkup(createElement(forms.ReportDraftForm,{scope,draft:draftBefore,
-      template:selectedTemplate as Parameters<typeof forms.ReportDraftForm>[0]['template'],canWritePrincipal:true,rosterSource:opts.rosterSource}))};
+    render,markup:()=>renderToStaticMarkup(render())};
 }
 function confirmedDraft(){
   const f=new FormData();
@@ -222,4 +231,46 @@ test('staff snapshots distinguish equal-score exam results by the exact captured
   const html=renderToStaticMarkup(createElement(ReportDraftSnapshot,{draft:empty}));
   assert.match(html,/No released exam results were available in this snapshot/);
   assert.doesNotMatch(html,/Captured mark version/);
+});
+
+type FormProps={children?:ReactNode;name?:string;value?:string|number;checked?:boolean;readOnly?:boolean;disabled?:boolean;
+  onChange?:(e:{target:{value:string;checked:boolean}})=>void;onSubmit?:(e:{preventDefault:()=>void})=>void};
+function part(tree:ReactNode,tag:string,check:(props:FormProps)=>boolean=()=>true):ReactElement<FormProps>{
+  function visit(node:ReactNode):ReactElement<FormProps>|undefined{
+    if(Array.isArray(node))return node.map(visit).find(Boolean);
+    if(!isValidElement<FormProps>(node))return undefined;
+    return node.type===tag&&check(node.props)?node:visit(node.props.children);
+  }
+  const found=visit(tree);
+  assert.ok(found,'Missing '+tag);
+  return found;
+}
+test('refreshed report draft cannot submit retained remarks against a newly supplied base revision',async()=>{
+  for(const start of [null,draftBefore]){
+    const picked={...draftAfter,content:{...draftAfter.content,teacherRemarks:'Newer persisted remarks'}};
+    const rosterSource={cohort:id+'~'+id,after:stableCardId};
+    const f=fixture(draftAfter,{rosterSource});
+    const teacher=part(f.render(start),'textarea',p=>p.name==='teacherRemarks');
+    teacher.props.onChange?.({target:{value:'Unsaved local note',checked:false}});
+    part(f.render(start),'input',p=>p.name==='confirm').props.onChange?.({target:{value:'on',checked:true}});
+    const same=f.render(start);
+    assert.equal(part(same,'button',p=>p.children==='Save private draft').props.disabled,false);
+    assert.equal(part(same,'input',p=>p.name==='expectedRevision').props.value,start?.cardRevision??0);
+    const updated=f.render(picked);
+    assert.equal(part(updated,'input',p=>p.name==='expectedRevision').props.value,start?.cardRevision??0);
+    assert.equal(part(updated,'textarea',p=>p.name==='teacherRemarks').props.value,'Unsaved local note');
+    assert.equal(part(updated,'textarea',p=>p.name==='teacherRemarks').props.readOnly,true);
+    assert.equal(part(updated,'button',p=>p.children==='Save private draft').props.disabled,true);
+    let prevented=false;
+    part(updated,'form').props.onSubmit?.({preventDefault:()=>{prevented=true;}});
+    assert.equal(prevented,true);
+    const link=discoveryContracts.withDraftRosterSource(draftUrl,rosterSource).replaceAll('&','&amp;');
+    const html=renderToStaticMarkup(updated);
+    assert.match(html,/role="alert"/);
+    assert.ok(html.includes('href="'+link+'">Open latest draft</a>'));
+    const submitted=confirmedDraft();
+    submitted.set('expectedRevision',String(picked.cardRevision));
+    assert.equal((await f.dispatch({kind:'idle'},submitted)).kind,'conflict');
+    assert.deepEqual(f.calls,[]);
+  }
 });

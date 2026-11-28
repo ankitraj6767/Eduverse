@@ -12,6 +12,8 @@ const subscribe = () => () => {};
 const clientSnapshot = () => true;
 const serverSnapshot = () => false;
 const reloadDraft = (kind: CardSaveState['kind']) => kind === 'conflict' || kind === 'unconfirmed';
+const changedBase: CardSaveState = { kind: 'conflict',
+  message: 'The draft changed while you were editing. Copy any remarks you want to keep, then open the latest draft.' };
 
 export function ReportDraftForm({ scope, draft, template, canWritePrincipal, rosterSource }: {
   scope: ReportCardScope; draft: ReportCardDraft | null; template: ReportTemplate; canWritePrincipal: boolean;
@@ -23,9 +25,14 @@ export function ReportDraftForm({ scope, draft, template, canWritePrincipal, ros
   const [teacher, setTeacher] = useState(draft?.content.teacherRemarks ?? '');
   const [principal, setPrincipal] = useState(draft?.content.principalRemarks ?? '');
   const [confirmed, setConfirmed] = useState(false);
+  const source = JSON.stringify([scope.schoolId, scope.yearId, scope.termId, scope.studentId, template.id, draft?.id ?? null, draft?.cardRevision ?? 0]);
+  // A server refresh may keep this template-keyed editor and its local text mounted.
+  const [editing] = useState(() => ({ source, revision: draft?.cardRevision ?? 0 }));
+  const sourceChanged = editing.source !== source;
   const [state, action, pending] = useActionState<CardSaveState, FormData>(
     async (previous, form) => {
       if (previous.kind === 'success' || reloadDraft(previous.kind)) return previous;
+      if (sourceChanged) return changedBase;
       try {
         return await appendDraft(scope, form);
       } catch {
@@ -35,7 +42,8 @@ export function ReportDraftForm({ scope, draft, template, canWritePrincipal, ros
   const protectedPrincipal = !canWritePrincipal && !!draft?.content.principalRemarks;
   const maxVersion = draft?.cardRevision === Number.MAX_SAFE_INTEGER;
   const disabled = !hydrated || pending || !!state.version || protectedPrincipal || maxVersion;
-  const locked = disabled || reloadDraft(state.kind);
+  const needsLatest = sourceChanged && state.kind !== 'success';
+  const locked = disabled || sourceChanged || reloadDraft(state.kind);
   const omittedRemarks = (!!draft?.content.teacherRemarks && !teacherSection) || (!!draft?.content.principalRemarks && !principalSection);
 
   return <form className={'panel ' + styles.form + ' ' + styles.panel} action={action}
@@ -50,15 +58,15 @@ export function ReportDraftForm({ scope, draft, template, canWritePrincipal, ros
     {omittedRemarks && <p className="hint">Existing remarks in omitted sections will not appear in the new draft. Earlier drafts stay unchanged.</p>}
     <fieldset className={styles.fields} disabled={disabled} aria-label="Private draft fields">
       <input type="hidden" name="templateId" value={template.id} />
-      <input type="hidden" name="expectedRevision" value={draft?.cardRevision ?? 0} />
+      <input type="hidden" name="expectedRevision" value={editing.revision} />
       {teacherSection && <label>Teacher remarks
-        <textarea name="teacherRemarks" rows={5} readOnly={state.kind === 'unconfirmed'} maxLength={REPORT_REMARK_LIMIT} value={teacher} onChange={(event) => setTeacher(event.target.value)} />
+        <textarea name="teacherRemarks" rows={5} readOnly={needsLatest || state.kind === 'unconfirmed'} maxLength={REPORT_REMARK_LIMIT} value={teacher} onChange={(event) => setTeacher(event.target.value)} />
       </label>}
       {principalSection && (canWritePrincipal ? <label>Principal remarks
-        <textarea name="principalRemarks" rows={5} readOnly={state.kind === 'unconfirmed'} maxLength={REPORT_REMARK_LIMIT} value={principal} onChange={(event) => setPrincipal(event.target.value)} />
+        <textarea name="principalRemarks" rows={5} readOnly={needsLatest || state.kind === 'unconfirmed'} maxLength={REPORT_REMARK_LIMIT} value={principal} onChange={(event) => setPrincipal(event.target.value)} />
       </label> : <p className="hint">Only an authorized approver can add principal remarks.</p>)}
       <label className={'role-checkbox ' + styles.check}>
-        <input type="checkbox" name="confirm" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} required />
+        <input type="checkbox" name="confirm" checked={confirmed && !needsLatest} disabled={needsLatest} onChange={(event) => setConfirmed(event.target.checked)} required />
         I confirm that this saves a private snapshot using this exact template.
       </label>
     </fieldset>
@@ -66,10 +74,11 @@ export function ReportDraftForm({ scope, draft, template, canWritePrincipal, ros
       <button type="submit" className="button" disabled={locked}>
         {pending ? 'Saving…' : 'Save private draft'}
       </button>
-      {reloadDraft(state.kind) && <a className="button secondary" href={withDraftRosterSource(reportCardDraftUrl(scope), rosterSource)}>Open latest draft</a>}
+      {(needsLatest || reloadDraft(state.kind)) && <a className="button secondary" href={withDraftRosterSource(reportCardDraftUrl(scope), rosterSource)}>Open latest draft</a>}
       {state.version && <Link className="button secondary" prefetch={false}
         href={withDraftRosterSource(reportCardDraftUrl(scope, { version: state.version }), rosterSource)}>View saved draft version {state.version}</Link>}
     </div>
+    {needsLatest && !pending && !reloadDraft(state.kind) && <p role="alert" className="alert">{changedBase.message}</p>}
     {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'}
       className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
   </form>;
