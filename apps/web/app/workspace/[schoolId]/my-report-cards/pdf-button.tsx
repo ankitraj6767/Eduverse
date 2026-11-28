@@ -1,7 +1,7 @@
 'use client';
 
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { MAX_REPORT_PDF_BYTES, REPORT_PDF_NAME } from '../../../../lib/report-card-pdf-contracts';
+import { looksLikeReportPdf, MAX_REPORT_PDF_BYTES, REPORT_PDF_NAME } from '../../../../lib/report-card-pdf-contracts';
 
 const subscribe = () => () => {};
 const client = () => true;
@@ -47,10 +47,19 @@ export function ReportPdfButton({ url }: { url: string }) {
         return update('error', 'That released report is no longer available. Reopen the report list to check access.');
       if (response.status !== 200 || response.headers.get('content-type') !== 'application/pdf')
         return update('error', fallback);
+      const length = response.headers.get('content-length');
+      const encoding = response.headers.get('content-encoding');
+      if (length !== null && (!/^\d{1,7}$/.test(length) || Number(length) < 16 || Number(length) > MAX_REPORT_PDF_BYTES))
+        return update('error', fallback);
       const blob = await response.blob();
       // Keep a late response tied to the private report that initiated it.
       if (!current()) return;
-      if (blob.size < 16 || blob.size > MAX_REPORT_PDF_BYTES) return update('error', fallback);
+      if (blob.size < 16 || blob.size > MAX_REPORT_PDF_BYTES ||
+          (length !== null && (!encoding || encoding.toLowerCase() === 'identity') && blob.size !== Number(length)))
+        return update('error', fallback);
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      if (!current()) return;
+      if (!looksLikeReportPdf(bytes)) return update('error', fallback);
       const href = window.URL.createObjectURL(blob);
       try {
         const link = document.createElement('a');

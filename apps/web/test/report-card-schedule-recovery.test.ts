@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { compileFunction } from 'node:vm';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { createElement, type ReactNode } from 'react';
 import ts from 'typescript';
 
 import type { ScheduleSaveState } from '../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/review/schedule/actions.ts';
@@ -217,5 +218,50 @@ test('a browser reply loss locks both schedule controls without resending or cle
     const blocked = renderForms(lost);
     assert.equal(disabledButtons(blocked.html),2);
     assert.ok(blocked.html.includes('href="'+schedule.reportScheduleUrl(scope)+'">Reload schedule</a>'));
+  }
+});
+
+test('the staff schedule presents a terminal worker release separately from the exact current review release',async()=>{
+  const historical = schedule.reportScheduleSchema.parse({...prior,state:'RELEASED',processedAt:prior.publishAt});
+  for(const releasedVersion of [null,2,3]){
+    const exact = review.reviewedReportSchema.parse({
+      current:{...approved.current,version:3,cardRevision:3},review:{...approved.review,reviewRevision:7,releasedVersion},
+    });
+    const reads:string[]=[];
+    const verify=(kind:string,token:string,requested:unknown)=>{
+      assert.equal(token,'fixture-session');
+      assert.deepEqual(requested,scope);
+      reads.push(kind);
+    };
+    const page=load<typeof import('../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/review/schedule/page.tsx')>(root+'page.tsx',{
+      'react/jsx-runtime':external('react/jsx-runtime'),
+      'next/link':({href,children}:{href:string;children:ReactNode})=>createElement('a',{href},children),
+      'next/navigation':{notFound:()=>{throw new Error('Synthetic authorized route was not found');}},
+      [actionLib+'academic-view']:{
+        academicView:(x:Promise<unknown>)=>x,
+        signedSchool:async(id:string)=>{
+          assert.equal(id,scope.schoolId);
+          return {school:{id,displayName:'Synthetic school',permissions:[review.REPORT_CARD_PUBLISH]},token:'fixture-session'};
+        },
+      },
+      [actionLib+'report-card-draft-contracts']:draft,
+      [actionLib+'report-card-review-contracts']:review,
+      [actionLib+'report-card-review-api']:{reviewedReport:async(token:string,requested:unknown)=>{
+        verify('review',token,requested);return exact;
+      }},
+      [actionLib+'report-card-schedule-api']:{
+        reportScheduleAvailable:async(token:string,requested:unknown)=>{verify('availability',token,requested);return true;},
+        reportSchedule:async(token:string,requested:unknown)=>{verify('schedule',token,requested);return historical;},
+      },
+      '../../../../../../homework/frame':{HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)},
+      '../../draft.module.css':{},
+      './forms':{ReleaseScheduleForms:()=>null},
+    });
+    const html=renderToStaticMarkup(await page.default({params:Promise.resolve(scope)}));
+    assert.deepEqual(reads,['availability','review','schedule']);
+    assert.match(html,/<dt>Schedule status<\/dt><dd>Released by schedule<\/dd>/);
+    assert.match(html,/<dt>Scheduled report version<\/dt><dd>Version 2<\/dd>/);
+    assert.ok(html.includes('<dt>Current release in review</dt><dd>'+(releasedVersion===null?'None':'Version '+releasedVersion)+'</dd>'));
+    assert.match(html,/A successful schedule does not establish whether linked users can currently view the report/);
   }
 });

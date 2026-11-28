@@ -166,3 +166,33 @@ test('invalid route inputs do not read or reveal either form or private receipt'
   await assert.rejects(target.render(school,'bad/path'),returned=>returned===notFound);
   assert.deepEqual(target.received,[]);
 });
+
+test('an upstream 401 explains why exact status could not be checked and offers only same-form sign-in',async()=>{
+  for(const publicReply of [form,404]){
+    const stale=fixture({publicReply,ownReply:401});
+    const html=await stale.render();
+    assert.match(html,/couldn’t check your application status/);
+    assert.match(html,/If you already applied, use the same account/);
+    assert.match(html,/Sign in again to check application status/);
+    assert.ok(html.includes('action="/auth/login?applySchool='+school+'&amp;applyForm='+formKey+'"'));
+    assert.doesNotMatch(html,/TEST: applicant form|Application reference|Review application cancellation|Untrusted upstream body/);
+    assert.deepEqual(stale.received,ownReads);
+  }
+});
+
+test('genuine missing receipts and a newly valid original account still follow their own exact status outcomes',async()=>{
+  const newApplicant=fixture({ownReply:404});
+  const newPage=await newApplicant.render();
+  assert.match(newPage,/TEST: applicant form/);
+  assert.doesNotMatch(newPage,/couldn’t check your application status/);
+  const alternate=fixture({session:'fictional-other',publicReply:404,ownReply:404});
+  const alternatePage=await alternate.render();
+  assert.match(alternatePage,/This form is not currently accepting applications/);
+  assert.doesNotMatch(alternatePage,/Application reference|couldn’t check your application status/);
+  const renewed=fixture({session:'fictional-fresh-owner',publicReply:404,ownReply:receipt});
+  const renewedPage=await renewed.render();
+  assert.match(renewedPage,/Approved/);
+  assert.ok(renewedPage.includes(reference));
+  assert.doesNotMatch(renewedPage,/couldn’t check your application status|TEST: applicant form/);
+  assert.deepEqual(renewed.received,[[formPath,null],[mine,'Bearer fictional-fresh-owner']]);
+});

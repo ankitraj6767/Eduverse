@@ -36,7 +36,11 @@ const released = '/workspace/' + id + '/my-report-cards/pdf?mode=student&report=
 const pdfPath = released + '&version=1';
 const newerPath = released + '&version=2';
 const pdfBlob = () => new Blob([payload], {type:'application/pdf'});
-const pdfReply = (blob:()=>Promise<Blob>) => ({status:200,headers:new Headers({'Content-Type':'application/pdf'}),blob});
+const pdfReply = (blob:()=>Promise<Blob>,headers:HeadersInit={}) => {
+  const responseHeaders=new Headers(headers);
+  responseHeaders.set('Content-Type','application/pdf');
+  return {status:200,headers:responseHeaders,blob};
+};
 function delayed<T>(){
   let complete:((value:T)=>void)|undefined;
   const result=new Promise<T>((resolve)=>{complete=resolve;});
@@ -173,4 +177,46 @@ test('invalid blob length or a failed browser click never claims a download',asy
   assert.deepEqual(failure.revoked,['blob:fixture-1']);
   assert.deepEqual(failure.timers,[]);
   assert.deepEqual(failure.changes.map(x=>x.state),['pending','error']);
+});
+
+
+test('a mislabeled or incomplete PDF body never starts a browser download',async()=>{
+  for(const [blob,headers,expectedReads] of [
+    [new Blob(['An ordinary upstream status message.']),{},1],
+    [new Blob([payload.slice(0,-7)]),{},1],
+    [pdfBlob(),{'Content-Length':String(payload.length+1)},1],
+    [pdfBlob(),{'Content-Length':String(MAX_REPORT_PDF_BYTES+1)},0],
+    [pdfBlob(),{'Content-Length':'not-a-length'},0],
+  ] as const){
+    let reads=0;
+    const f=browser(async()=>pdfReply(async()=>{reads++;return blob;},headers));
+    f.render(pdfPath);
+    await f.currentHandler()();
+    assert.equal(reads,expectedReads);
+    assert.deepEqual(f.opened,[]);
+    assert.deepEqual(f.changes.map(x=>x.state),['pending','error']);
+  }
+  for(const headers of [new Headers({'Content-Length':String(payload.length)}),
+    new Headers({'Content-Length':'20','Content-Encoding':'gzip'})]){
+    const f=browser(async()=>pdfReply(async()=>pdfBlob(),headers));
+    f.render(pdfPath);
+    await f.currentHandler()();
+    assert.equal(f.fired.length,1);
+  }
+});
+
+test('a detached PDF cannot finish downloading after the byte verification starts',async()=>{
+  const chunk=delayed<ArrayBuffer>(),entered=delayed<true>();
+  const blob=pdfBlob();
+  blob.arrayBuffer=()=>{entered.finish(true);return chunk.result;};
+  const f=browser(async()=>pdfReply(async()=>blob));
+  f.render(pdfPath);
+  const pending=f.currentHandler()();
+  await entered.result;
+  f.unmount();
+  chunk.finish(await pdfBlob().arrayBuffer());
+  await pending;
+  assert.equal(f.requests[0].signal?.aborted,true);
+  assert.deepEqual(f.opened,[]);
+  assert.deepEqual(f.changes.map(x=>x.state),['pending']);
 });

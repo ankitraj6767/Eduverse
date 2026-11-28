@@ -20,8 +20,14 @@ export async function publishedForm(school: string, form: string) {
 }
 
 export async function privateReceipt(token: string, school: string, form: string) {
-  try { return receiptSchema.parse(await (await response(formPath(school,form) + '/my-application',token)).json()); }
-  catch (error) { if (error instanceof ApiError && (error.status === 404 || error.status === 401)) return null; throw error; }
+  try {
+    const receipt = receiptSchema.parse(await (await response(formPath(school,form) + '/my-application',token)).json());
+    return { kind: 'found' as const, receipt };
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return { kind: 'missing' as const };
+    if (error instanceof ApiError && error.status === 401) return { kind: 'sign-in' as const };
+    throw error;
+  }
 }
 
 export async function submitApplication(token: string, school: string, form: string, input: z.output<typeof applicationSchema>) {

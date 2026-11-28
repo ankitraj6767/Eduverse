@@ -13,7 +13,7 @@ import { ReleaseScheduleForms } from './forms';
 export const metadata: Metadata = { title: 'Report release schedule', robots: { index: false, follow: false } };
 export const dynamic = 'force-dynamic';
 
-const statusText = { PENDING: 'Pending', CANCELLED: 'Cancelled', RELEASED: 'Released', BLOCKED: 'Blocked' };
+const statusText = { PENDING: 'Pending', CANCELLED: 'Cancelled', RELEASED: 'Released by schedule', BLOCKED: 'Blocked' };
 
 export default async function ReportReleaseSchedule({ params }: {
   params: Promise<{ schoolId: string; yearId: string; termId: string; studentId: string }>;
@@ -35,11 +35,13 @@ export default async function ReportReleaseSchedule({ params }: {
         <h2 id="current-schedule-heading">Schedule status</h2>
         {schedule ? <>
           <dl className={styles.totals}>
-            <dt>Status</dt><dd>{statusText[schedule.state]}</dd>
+            <dt>Schedule status</dt><dd>{statusText[schedule.state]}</dd>
             <dt>Scheduled report version</dt><dd>Version {schedule.cardVersion}</dd>
+            <dt>Current release in review</dt><dd>{reviewed.review.releasedVersion === null ? 'None' : 'Version ' + reviewed.review.releasedVersion}</dd>
             <dt>Eligible at</dt><dd><time dateTime={schedule.publishAt}>{schedule.publishAt}</time></dd>
             {schedule.processedAt && <><dt>Processed at</dt><dd><time dateTime={schedule.processedAt}>{schedule.processedAt}</time></dd></>}
           </dl>
+          {schedule.state === 'RELEASED' && <p className="hint">A successful schedule does not establish whether linked users can currently view the report.</p>}
           {schedule.state === 'BLOCKED' && <p className="hint">The worker did not release this version. Check the current draft, approval, sources and permissions before scheduling again.</p>}
           {schedule.state === 'PENDING' && (reviewed.current.version !== schedule.cardVersion ||
               reviewed.review.approvedVersion !== schedule.cardVersion || reviewed.review.releasedVersion === schedule.cardVersion) &&

@@ -19,7 +19,7 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
   if (!route.success) notFound();
   const {slug,formKey}=route.data;
   const token=await sessionToken();
-  const [published,receipt]=await Promise.all([
+  const [published,receiptRead]=await Promise.all([
     publishedForm(slug,formKey).then((form)=>({kind:'loaded' as const,form})).catch((error:unknown)=>{
       if ((error instanceof ApiError&&error.status>=500&&error.status<600)||
           (error instanceof DOMException&&error.name==='TimeoutError'))
@@ -28,6 +28,8 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
     }),
     token?privateReceipt(token,slug,formKey):null,
   ]);
+  const receipt=receiptRead?.kind==='found'?receiptRead.receipt:null;
+  const signInAgain=receiptRead?.kind==='sign-in';
   // The public form is optional only once the exact signed receipt is proved.
   // Never infer that a form closed or offer submission when its read failed.
   if (published.kind==='unavailable'&&!receipt) throw published.error;
@@ -52,12 +54,13 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
         {cancellation?.canCancel&&<p><a className="text-link" href={applicantCancellationPath({slug,formKey},true)}>Review application cancellation</a></p>}
         {receipt.outcome==='ADMITTED'&&<p>Approval is not confirmation of enrollment. Contact the school for next steps.</p>}
       </section>:<section className="panel">
-        {form?<p className="lead">{form.guidance}</p>:<p className="lead">This form is not currently accepting applications. If you already applied, sign in with the same account to check your status.</p>}
-        {form&&token?<><p>Enter only the information requested. Do not upload or share identity documents on this page.</p>
+        {form?<p className="lead">{form.guidance}</p>:<p className="lead">This form is not currently accepting applications.{!signInAgain&&' If you already applied, sign in with the same account to check your status.'}</p>}
+        {signInAgain&&<p role="status">We couldn’t check your application status. Sign in again. If you already applied, use the same account.</p>}
+        {form&&token&&!signInAgain?<><p>Enter only the information requested. Do not upload or share identity documents on this page.</p>
           <ApplicantForm slug={slug} formKey={formKey} questions={form.questions} /></>:null}
         <form action={signIn} method="post">
           <button className={token?'button secondary':'button'} type="submit">
-            {form&&!token?'Sign in to apply':token?'Sign in again with a verified email':'Sign in to check application status'}
+            {signInAgain?'Sign in again to check application status':form&&!token?'Sign in to apply':token?'Sign in again with a verified email':'Sign in to check application status'}
           </button>
         </form>
       </section>}
