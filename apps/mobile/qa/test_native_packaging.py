@@ -1,0 +1,147 @@
+"""Source-only native privacy gate: python3 -B apps/mobile/qa/test_native_packaging.py.
+
+No SDK, build, credentials or network. Inspect merged packages and supported
+devices separately; these assertions cover only checked-in configuration.
+"""
+
+from pathlib import Path
+import plistlib
+import re
+import unittest
+from xml.etree import ElementTree
+
+MOBILE = Path(__file__).resolve().parents[1]
+ANDROID = MOBILE / "android/app/src"
+IOS = MOBILE / "ios"
+A = "{http://schemas.android.com/apk/res/android}"
+TOOLS = "{http://schemas.android.com/tools}"
+CALLBACK = "com.eduverse.mobile"
+RECEIVER = "net.openid.appauth.RedirectUriReceiverActivity"
+
+
+def xml(path):
+    return ElementTree.parse(path).getroot()
+
+
+def plist(path):
+    with path.open("rb") as stream:
+        return plistlib.load(stream)
+
+
+class NativePackagingSourceTest(unittest.TestCase):
+    def test_android_main_declares_sharedprefs_backup_exclusions(self):
+        app = xml(ANDROID / "main/AndroidManifest.xml").find("application")
+        self.assertIsNotNone(app)
+        self.assertEqual(app.get(A + "allowBackup"), "false")
+        self.assertEqual(app.get(A + "fullBackupContent"), "false")
+        self.assertEqual(app.get(A + "dataExtractionRules"), "@xml/eduverse_data_extraction")
+        extraction = xml(ANDROID / "main/res/xml/eduverse_data_extraction.xml")
+        self.assertEqual(extraction.tag, "data-extraction-rules")
+        for mode in ("cloud-backup", "device-transfer"):
+            with self.subTest(mode=mode):
+                policies = extraction.findall(mode)
+                self.assertEqual(len(policies), 1)
+                self.assertTrue(any(
+                    row.get("domain") == "sharedpref" and row.get("path") == "."
+                    for row in policies[0].findall("exclude")
+                ))
+
+    def test_android_non_debug_has_no_development_callback_or_cleartext_override(self):
+        for variant in ("main", "profile", "release"):
+            with self.subTest(variant=variant):
+                app = xml(ANDROID / variant / "AndroidManifest.xml").find("application")
+                self.assertIsNotNone(app)
+                self.assertIn(app.get(A + "usesCleartextTraffic"), (None, "false"))
+                self.assertIsNone(app.get(A + "networkSecurityConfig"))
+                self.assertNotIn(CALLBACK, (row.get(A + "scheme") for row in app.iter("data")))
+                if variant == "main":
+                    self.assertEqual(app.get(A + "usesCleartextTraffic"), "false")
+                else:
+                    for key in ("allowBackup", "fullBackupContent", "dataExtractionRules"):
+                        self.assertIsNone(app.get(A + key))
+                    receivers = [
+                        row for row in app.findall("activity")
+                        if row.get(A + "name") == RECEIVER
+                    ]
+                    self.assertEqual(len(receivers), 1)
+                    self.assertEqual(receivers[0].get(TOOLS + "node"), "remove")
+
+    def test_android_debug_cleartext_is_loopback_only(self):
+        app = xml(ANDROID / "debug/AndroidManifest.xml").find("application")
+        self.assertIsNotNone(app)
+        self.assertEqual(app.get(A + "networkSecurityConfig"), "@xml/eduverse_debug_network")
+        policy = xml(ANDROID / "debug/res/xml/eduverse_debug_network.xml")
+        self.assertEqual(policy.tag, "network-security-config")
+        self.assertEqual(len(policy.findall("base-config")), 1)
+        self.assertEqual(policy.find("base-config").get("cleartextTrafficPermitted"), "false")
+        configs = policy.findall(".//domain-config")
+        self.assertEqual(len(configs), 1)
+        self.assertEqual(configs[0].get("cleartextTrafficPermitted"), "true")
+        domains = configs[0].findall("domain")
+        self.assertCountEqual([row.text for row in domains], ("localhost", "127.0.0.1", "10.0.2.2"))
+        self.assertTrue(all(row.get("includeSubdomains") in (None, "false") for row in domains))
+
+    def test_ios_runner_target_uses_debug_plist_and_entitlements_only_in_debug(self):
+        project = (IOS / "Runner.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
+        # Resolve the target-owned IDs; project-wide and RunnerTests configurations
+        # have the same names. Fail if Xcode's checked-in source format changes.
+        references = re.findall(
+            r'buildConfigurationList = ([A-F0-9]{24}) /\* Build configuration list for PBXNativeTarget "Runner" \*/;',
+            project,
+        )
+        self.assertEqual(len(references), 1)
+
+        def object_body(identifier):
+            bodies = re.findall(
+                rf"^\t\t{identifier} /\* [^\n]+ \*/ = \{{\n(.*?)^\t\t\}};",
+                project,
+                re.M | re.S,
+            )
+            self.assertEqual(len(bodies), 1, identifier)
+            return bodies[0]
+
+        directory = object_body(references[0])
+        self.assertIn("isa = XCConfigurationList;", directory)
+        targets = re.findall(
+            r"^\t{4}([A-F0-9]{24}) /\* (Debug|Profile|Release) \*/,", directory, re.M
+        )
+        self.assertCountEqual([name for _, name in targets], ("Debug", "Profile", "Release"))
+        for identifier, name in targets:
+            with self.subTest(configuration=name):
+                target = object_body(identifier)
+                self.assertIn("isa = XCBuildConfiguration;", target)
+                self.assertIn(f"name = {name};", target)
+                plists = re.findall(r"^\t{4}\"?INFOPLIST_FILE[^=\n]*=\s*([^;\n]+);", target, re.M)
+                entitlements = re.findall(
+                    r"^\t{4}\"?CODE_SIGN_ENTITLEMENTS[^=\n]*=\s*([^;\n]+);", target, re.M
+                )
+                expected = "Info.Debug.plist" if name == "Debug" else "Info.plist"
+                self.assertEqual(plists, [f"Runner/{expected}"])
+                self.assertEqual(entitlements, ["Runner/Debug.entitlements"] if name == "Debug" else [])
+                if name != "Debug":
+                    self.assertNotRegex(target, r"SWIFT_ACTIVE_COMPILATION_CONDITIONS[^=\n]*=[^;\n]*\bDEBUG\b")
+
+    def test_ios_plists_keep_debug_scheme_and_private_scene_wiring_separate(self):
+        for filename in ("Info.plist", "Info.Debug.plist"):
+            with self.subTest(filename=filename):
+                info = plist(IOS / "Runner" / filename)
+                self.assertNotIn("NSAppTransportSecurity", info)
+                if filename == "Info.plist":
+                    self.assertNotIn("CFBundleURLTypes", info)
+                else:
+                    self.assertEqual(
+                        [value for entry in info["CFBundleURLTypes"] for value in entry["CFBundleURLSchemes"]],
+                        [CALLBACK],
+                    )
+                scenes = info["UIApplicationSceneManifest"]
+                self.assertIs(scenes["UIApplicationSupportsMultipleScenes"], False)
+                windows = scenes["UISceneConfigurations"]["UIWindowSceneSessionRoleApplication"]
+                self.assertEqual(len(windows), 1)
+                self.assertEqual(
+                    windows[0]["UISceneDelegateClassName"],
+                    "$(PRODUCT_MODULE_NAME).SceneDelegate",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,6 +4,10 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { compileFunction } from 'node:vm';
 import ts from 'typescript';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import * as commonContracts from '../lib/contracts.ts';
+import * as examContracts from '../lib/exam-contracts.ts';
 import * as markContracts from '../lib/exam-mark-contracts.ts';
 import { policySchema, markInputSchema, markPolicyInput, markQuery, markRosterRowSchema, markTransitionInput, staffMarkSchema } from '../lib/exam-mark-contracts.ts';
 
@@ -105,4 +109,133 @@ test('mark release confirms only the exact current approved and released version
   const f = receiptFixture(exact);
   assert.deepEqual(await f.implementation.transitionExamMark(syntheticToken, receiptSchool, receiptExam, receiptLearner, release), exact);
   assert.deepEqual(f.calls, [[receiptBase + '/state', syntheticToken, release, 'PUT']]);
+});
+
+type Reply = import('../app/workspace/[schoolId]/exam-marks/actions.ts').MarkActionReply;
+type WorkflowKind = 'receipt-mismatch' | 'success' | 'conflict' | 'denial' | 'read-failure' | 'lost-client';
+const markPath = '../app/workspace/[schoolId]/exam-marks/';
+const origin = 'https://eduverse.example';
+const workflowMark: markContracts.StaffMark = {
+  status:'SCORED',points:8.25,maximumPoints:10,revision:4,version:2,approvedVersion:2,releasedVersion:1,
+};
+const workflowExam = markContracts.markSessionSchema.parse({
+  id:receiptExam,title:'Synthetic test',examOn:'2027-01-12',classLabel:'Class 7',section:'A',subjectLabel:'Exam',
+  state:'PUBLISHED',maximumPoints:10,
+});
+
+function loadWorkflow<T>(loc:string, imports:(name:string)=>unknown):T{
+  const file = new URL(loc, import.meta.url);
+  const {outputText, diagnostics} = ts.transpileModule(readFileSync(file,'utf8'), {
+    fileName:file.pathname,reportDiagnostics:true,
+    compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true},
+  });
+  assert.deepEqual(diagnostics,[]);
+  const exports = {} as T;
+  compileFunction(outputText,['require','exports'])(imports,exports);
+  return exports;
+}
+class WorkflowApiError extends Error {
+  readonly status:number;
+  constructor(status:number) {super('Synthetic response status');this.status=status;}
+}
+function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}){
+  const requests:unknown[][]=[], invalidations:string[]=[];
+  let clientCalls=0;
+  let dispatch:((previous:Reply, form:FormData)=>Promise<Reply>)|undefined;
+  const api = {
+    ApiError:WorkflowApiError,
+    memberships:async (token:string)=>{
+      assert.equal(token,syntheticToken);
+      if(mode==='read-failure')throw new Error('Synthetic membership unavailable');
+      return [{id:receiptSchool,permissions:[markContracts.MARKS_ENTER,markContracts.MARKS_PUBLISH]}];
+    },
+    response:async (...args:unknown[])=>{
+      requests.push(args);
+      if(mode==='conflict')throw new WorkflowApiError(409);
+      if(mode==='denial')throw new WorkflowApiError(403);
+      assert.equal(args[0],receiptBase+'/state');
+      return Response.json({...workflowMark,revision:5,releasedVersion:mode==='receipt-mismatch'?1:2});
+    },
+  };
+  const shared=(name:string):unknown=>{
+    if(name==='server-only')return {};
+    if(name==='next/cache')return {revalidatePath:(path:string)=>invalidations.push(path)};
+    if(name==='next/headers')return {headers:async()=>new Headers({origin})};
+    if(name.endsWith('/auth'))return {appOrigin:()=>origin,sessionToken:async()=>syntheticToken};
+    if(name.endsWith('/api'))return api;
+    if(name.endsWith('/contracts'))return commonContracts;
+    if(name.endsWith('/exam-contracts'))return examContracts;
+    if(name.endsWith('/exam-mark-contracts'))return markContracts;
+    if(name.endsWith('/grading-scale-api'))return {gradingScale:()=>{throw new Error('Not a mark transition');}};
+    if(name.endsWith('.module.css'))return {};
+    return external(name);
+  };
+  const markApi=loadWorkflow<typeof import('../lib/exam-mark-api.ts')>('../lib/exam-mark-api.ts',shared);
+  const actions=loadWorkflow<typeof import('../app/workspace/[schoolId]/exam-marks/actions.ts')>(markPath+'actions.ts',
+    name=>name.endsWith('/exam-mark-api')?markApi:shared(name));
+  const form=loadWorkflow<typeof import('../app/workspace/[schoolId]/exam-marks/forms.tsx')>(markPath+'forms.tsx',name=>{
+    if(name==='react'){
+      let stateIndex=0;
+      return {useSyncExternalStore:()=>true,useActionState:(fn:typeof dispatch)=>{dispatch=fn;return [rendered,()=>{},false];},
+        useState:(seed?:unknown)=>[stateIndex++%2===1?'RELEASE':seed,()=>{}]};
+    }
+    if(name==='./actions')return {...actions,changeMark:async(...args:Parameters<typeof actions.changeMark>)=>{
+      clientCalls++;
+      if(mode==='lost-client')throw new Error('Synthetic browser response lost');
+      return actions.changeMark(...args);
+    }};
+    return shared(name);
+  });
+  const html=()=>renderToStaticMarkup(createElement(form.MarkEditor,{
+    schoolId:receiptSchool,exam:workflowExam,studentId:receiptLearner,value:workflowMark,
+    permissions:[markContracts.MARKS_ENTER,markContracts.MARKS_PUBLISH],
+  }));
+  return {actions,requests,invalidations,clientCalls:()=>clientCalls,html,dispatch:(state:Reply, form:FormData)=>{
+    assert.ok(dispatch);
+    return dispatch(state,form);
+  }};
+}
+function releaseForm(){
+  const form=new FormData();
+  form.set('intent','transition');form.set('action','RELEASE');form.set('version','2');
+  form.set('expectedRevision','4');form.set('confirm','on');
+  return form;
+}
+
+test('an inconsistent but schema-valid transition receipt requires reloading the exact mark before another action', async()=>{
+  const f=workflow('receipt-mismatch');
+  const reply=await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,releaseForm());
+  assert.deepEqual(f.requests,[[receiptBase+'/state',syntheticToken,{action:'RELEASE',expectedRevision:4,version:2},'PUT']]);
+  assert.deepEqual(f.invalidations,[]);
+  assert.equal(reply.kind,'unconfirmed');
+  const ui=workflow('receipt-mismatch',reply);
+  const html=ui.html();
+  assert.match(html,/Reload current marks/);
+  assert.match(html,/<select name="action"[^>]* disabled=""/);
+  assert.match(html,/<button type="submit" class="button secondary" disabled=""/);
+  assert.deepEqual(await ui.dispatch(reply,releaseForm()),reply);
+  assert.equal(ui.clientCalls(),0);
+  assert.deepEqual(ui.requests,[]);
+});
+
+test('losing the transition action response locks queued duplicates in the actual editor', async()=>{
+  const f=workflow('lost-client');
+  f.html();
+  const reply=await f.dispatch({kind:'idle'},releaseForm());
+  assert.equal(reply.kind,'unconfirmed');
+  assert.deepEqual(await f.dispatch(reply,releaseForm()),reply);
+  assert.equal(f.clientCalls(),1);
+  assert.deepEqual(f.requests,[]);
+});
+
+test('exact transition success, definite API denial/conflict and pre-write read failure remain distinct',async()=>{
+  for(const [mode,kind,writes] of [
+    ['success','success',1],['conflict','conflict',1],['denial','error',1],['read-failure','error',0],
+  ] as const){
+    const f=workflow(mode);
+    const reply=await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,releaseForm());
+    assert.equal(reply.kind,kind);
+    assert.equal(f.requests.length,writes);
+    assert.deepEqual(f.invalidations,kind==='success'?[markContracts.examMarksUrl(receiptSchool),'/workspace/'+receiptSchool+'/my-exams']:[]);
+  }
 });

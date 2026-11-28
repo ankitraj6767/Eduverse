@@ -63,12 +63,23 @@ case "$name" in
   pg_dump)
     for flag in "$@"; do
       if [[ $flag == "--file=$PWD/rehearsal.dump" ]]; then
-        printf '%s\n' 'not a PostgreSQL archive' >"$PWD/rehearsal.dump"
+        if [[ -f $top/bad-archive-header ]]; then
+          printf '%s\n' 'missing mock header' >"$PWD/rehearsal.dump"
+        else
+          printf '%s\n' 'PGDMP inert mock bytes, not a restorable archive' >"$PWD/rehearsal.dump"
+        fi
       fi
     done
     [[ -s $PWD/rehearsal.dump ]]
     ;;
-  pg_restore) [[ ${!#} == "$PWD/rehearsal.dump" && -s ${!#} ]] ;;
+  pg_restore)
+    [[ ${!#} == "$PWD/rehearsal.dump" && -s ${!#} && $(stat -c %a -- "${!#}") == 400 ]]
+    if [[ -f $top/change-archive ]]; then
+      chmod 0600 -- "${!#}"
+      printf '%s\n' 'changed only in the mock' >>"${!#}"
+      chmod 0400 -- "${!#}"
+    fi
+    ;;
   pg_ctl|createdb) ;;
   *) exit 92 ;;
 esac
@@ -98,6 +109,8 @@ run() {
 reviewed=$(run --preflight-only | sed -n 's/.*SQL inventory SHA-256 \([a-f0-9]\{64\}\)\.$/\1/p')
 [[ $reviewed =~ ^[a-f0-9]{64}$ && ! -e $tmp/trace ]]
 run --apply-reviewed-synthetic "$reviewed" >"$tmp/result" 2>&1 || { cat "$tmp/result" >&2; exit 1; }
+grep -Eq '^Synthetic archive SHA-256 matched before and after both restores: [a-f0-9]{64}\.$' "$tmp/result"
+[[ $(grep -c '^pg_restore$' "$tmp/trace") == 2 ]]
 grep -Fxq 'Reviewed repair verified: Cedar history recovered; Willow activity and newer Cedar access denials retained.' "$tmp/result"
 [[ $(grep -c '^read apps/api/' "$tmp/trace") == 41 ]]
 [[ $(grep -c '^read infra/' "$tmp/trace") == 10 ]]
@@ -112,4 +125,23 @@ status=0
 run --apply-reviewed-synthetic "$reviewed" >"$tmp/result" 2>&1 || status=$?
 [[ $status == 1 && ! -e $tmp/trace && ! -e $(cat "$tmp/copied") ]]
 grep -Fxq 'Recovery drill: synthetic SQL changed while freezing the reviewed inventory' "$tmp/result"
-echo '2 mock-only recovery snapshot cases passed: exact SQL consumed after later edits; copy-time drift stopped before PostgreSQL.'
+
+rm -- "$tmp/edit-during-copy"
+for condition in bad-archive-header change-archive; do
+  printf '%s\n' '-- reviewed mock fixture bytes' >"$fixture/apply.sql"
+  rm -f -- "$tmp/trace"
+  touch "$tmp/$condition"
+  status=0
+  run --apply-reviewed-synthetic "$reviewed" >"$tmp/result" 2>&1 || status=$?
+  [[ $status == 1 && ! -e $(cat "$tmp/work") ]]
+  ! grep -q 'Synthetic archive SHA-256 matched\|Reviewed repair verified' "$tmp/result"
+  if [[ $condition == bad-archive-header ]]; then
+    ! grep -q '^pg_restore$' "$tmp/trace"
+    grep -Fxq 'Recovery drill: expected PostgreSQL custom backup header' "$tmp/result"
+  else
+    [[ $(grep -c '^pg_restore$' "$tmp/trace") == 1 ]]
+    grep -Fxq 'Recovery drill: synthetic backup changed during restore' "$tmp/result"
+  fi
+  rm -- "$tmp/$condition"
+done
+echo '4 mock-only recovery snapshot cases passed: exact reviewed SQL; copy-time drift; invalid archive header; changed archive bytes.'

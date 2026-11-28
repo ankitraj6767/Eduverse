@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { syntheticDocumentAvailability, syntheticDocuments } from '../../../../../../../lib/admission-document-content-api';
 import { DOCUMENT_PAGE_SIZE, documentStates } from '../../../../../../../lib/admission-document-content-contracts';
+import { ApiError } from '../../../../../../../lib/api';
 import { schoolIdSchema } from '../../../../../../../lib/contracts';
 import { onAdmissionError } from '../../../access';
 import { syntheticCase } from '../access';
@@ -21,7 +22,12 @@ export default async function SyntheticSlotPage({ params, searchParams }: {
   const access = await syntheticCase(schoolId, caseId);
   const [availability, documents] = await Promise.all([
     syntheticDocumentAvailability(access.token, access.school.id, access.caseId, id.data),
-    syntheticDocuments(access.token, access.school.id, access.caseId, cursor.data),
+    syntheticDocuments(access.token, access.school.id, access.caseId, cursor.data).catch((error: unknown) => {
+      // This page's title is optional; only the exact slot availability controls file actions.
+      if ((error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')) return [];
+      throw error;
+    }),
   ]).catch(onAdmissionError);
   const label = documents.slice(0, DOCUMENT_PAGE_SIZE).find((row) => row.id === id.data)?.label;
   const suffix = cursor.data ? '?after=' + cursor.data : '';

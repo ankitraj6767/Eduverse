@@ -115,11 +115,12 @@ else:
             require(args[4:] in [[db] for db in ("drill_source", "drill_backup", "drill_current")])
         elif tool == "pg_dump":
             require(args[4:] == ["--format=custom", "--file="+str(work/"rehearsal.dump"), "drill_source"])
-            (work/"rehearsal.dump").write_bytes(b"not a database archive")
+            (work/"rehearsal.dump").write_bytes(b"PGDMP inert fixture, not a database archive")
         elif tool == "pg_restore":
             require(args[4:] in [["--exit-on-error", "--single-transaction", "--dbname="+db,
                                    str(work/"rehearsal.dump")] for db in ("drill_backup", "drill_current")])
-            require((work/"rehearsal.dump").read_bytes() == b"not a database archive")
+            require((work/"rehearsal.dump").stat().st_mode & 0o777 == 0o400)
+            require((work/"rehearsal.dump").read_bytes() == b"PGDMP inert fixture, not a database archive")
         else:
             require(False)
 '''

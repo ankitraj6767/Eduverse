@@ -2,7 +2,7 @@
 
 import { useActionState, useState, useSyncExternalStore } from 'react';
 import {
-  MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, type MarkSession, type StaffMark,
+  MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, unconfirmedMarkTransition, type MarkSession, type StaffMark,
 } from '../../../../lib/exam-mark-contracts';
 import { changeMark, defineMarkPolicy, recordMark, type MarkActionReply } from './actions';
 import styles from '../exams/exam.module.css';
@@ -11,10 +11,11 @@ import type { GradingScale } from '../../../../lib/grading-scale-contracts';
 const subscribe = () => () => {};
 const client = () => true;
 const server = () => false;
+const needsReload = (kind: MarkActionReply['kind']) => kind === 'conflict' || kind === 'unconfirmed';
 
 function Feedback({ state }: { state: MarkActionReply }) {
   return <>{state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
-    {state.kind === 'conflict' && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload current marks</button>}
+    {needsReload(state.kind) && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload current marks</button>}
   </>;
 }
 export function PermanentMarkPolicy({ schoolId, exam, scale }: {
@@ -49,14 +50,16 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value }: {
   const ready = useSyncExternalStore(subscribe, client, server);
   const [status, selectStatus] = useState(value?.status ?? '');
   const [transition, selectTransition] = useState<Transition['action'] | ''>('');
-  const [state, action, pending] = useActionState<MarkActionReply, FormData>(async (_previous, data) => {
+  const [state, action, pending] = useActionState<MarkActionReply, FormData>(async (previous, data) => {
+    if (needsReload(previous.kind)) return previous;
     const reply = await (data.get('intent') === 'record' ?
-      recordMark(schoolId, exam.id, studentId, data) : changeMark(schoolId, exam.id, studentId, data));
+      recordMark(schoolId, exam.id, studentId, data) :
+      changeMark(schoolId, exam.id, studentId, data).catch(unconfirmedMarkTransition));
     if (reply.kind === 'success') selectTransition('');
     return reply;
   }, { kind: 'idle' });
   const maxed = value?.revision === Number.MAX_SAFE_INTEGER || value?.version === Number.MAX_SAFE_INTEGER;
-  const blocked = !ready || pending || state.kind === 'conflict' || maxed;
+  const blocked = !ready || pending || needsReload(state.kind) || maxed;
   const mayRecord = exam.state !== 'CANCELLED' && permissions.includes(MARKS_ENTER);
   const controls: Transition[] = [];
   if (value) {
@@ -76,7 +79,7 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value }: {
   const chosen = controls.find(({ action }) => action === transition);
   return <div className={styles.form}>
     {mayRecord && <form key={'record-' + (value?.version ?? 0)} className={styles.form} action={action} aria-label="Record private exam mark"
-      onReset={(event) => event.preventDefault()}>
+      onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (blocked) event.preventDefault(); }}>
       <h3>{value ? 'Record a corrected version' : 'Record the first mark'}</h3>
       <p className="hint">Saving is private and does not replace or withdraw any already released version.</p>
       <input type="hidden" name="intent" value="record" />
@@ -90,7 +93,8 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value }: {
       <div className={styles.actions}><button type="submit" className="button" disabled={blocked || !status}>{pending ? 'Saving…' : 'Save private mark'}</button></div>
     </form>}
     {value && controls.length > 0 && <form key={'transition-' + value.revision} className={styles.form + ' ' + styles.state}
-      action={action} aria-label="Approve, release or withdraw exam mark" onReset={(event) => event.preventDefault()}>
+      action={action} aria-label="Approve, release or withdraw exam mark" onReset={(event) => event.preventDefault()}
+      onSubmit={(event) => { if (blocked) event.preventDefault(); }}>
       <h3>Mark workflow</h3>
       <input type="hidden" name="intent" value="transition" />
       <input type="hidden" name="expectedRevision" value={value.revision} />

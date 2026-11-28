@@ -74,6 +74,11 @@ The runner verifies the inventory and freezes private copies of the SQL
 before PostgreSQL starts. A changed digest stops the run. Migration and fixture
 execution use only those copies, not files reopened from the checkout. The
 digest is not a signature and does not authenticate database binaries.
+The newly generated private backup must have a PostgreSQL custom archive header.
+The drill hashes its bytes, makes the file read-only and compares the hash
+before and after each restore in the same private workspace. This point-in-time
+check covers only the synthetic archive produced by that run. Its fingerprint
+does not validate a production archive, signature, or restore result.
 
 The deliberate apply path restores one exact Cedar historical report revision
 to a new disposable current database and verifies that newer Willow

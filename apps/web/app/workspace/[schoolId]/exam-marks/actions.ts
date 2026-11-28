@@ -9,10 +9,10 @@ import { EXAMS_MANAGE } from '../../../../lib/exam-contracts';
 import { gradingScale } from '../../../../lib/grading-scale-api';
 import { createMarkPolicy, saveExamMark, transitionExamMark } from '../../../../lib/exam-mark-api';
 import {
-  MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, markInputSchema, markPolicyInput, markTransitionInput,
+  MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, markInputSchema, markPolicyInput, markTransitionInput, unconfirmedMarkTransition,
 } from '../../../../lib/exam-mark-contracts';
 
-export type MarkActionReply = { kind: 'idle' | 'error' | 'conflict' | 'success'; message?: string };
+export type MarkActionReply = { kind: 'idle' | 'error' | 'conflict' | 'unconfirmed' | 'success'; message?: string };
 const fail = (message: string): MarkActionReply => ({ kind: 'error', message });
 async function access(schoolId: string, examId: string, required: string) {
   if ((await headers()).get('origin') !== appOrigin()) return { error: fail('Request not permitted.') };
@@ -25,7 +25,7 @@ async function access(schoolId: string, examId: string, required: string) {
   if (!membership?.permissions.includes(required)) return { error: fail('You do not have permission to make this mark change.') };
   return { school: school.data, exam: exam.data, token };
 }
-function errors(cause: unknown): MarkActionReply {
+function errors(cause: unknown, transitionAttempted = false): MarkActionReply {
   if (cause instanceof ApiError) {
     if (cause.status === 400) return fail('Check the mark status and score against the exam maximum. Use no more than two decimal places.');
     if (cause.status === 401) return fail('Sign in again before changing an exam mark.');
@@ -33,7 +33,7 @@ function errors(cause: unknown): MarkActionReply {
     if (cause.status === 404) return fail('This exam, policy or student is not available in your assigned scope.');
     if (cause.status === 409) return { kind: 'conflict', message: 'The policy or mark changed, or this action is no longer allowed. Reload and review the current versions.' };
   }
-  return fail('The change could not be confirmed. Check the latest mark before trying again.');
+  return transitionAttempted ? unconfirmedMarkTransition() : fail('The change could not be confirmed. Check the latest mark before trying again.');
 }
 function refresh(school: string) {
   revalidatePath('/workspace/' + school + '/exam-marks');
@@ -71,16 +71,18 @@ export async function recordMark(schoolId: string, examId: string, rawStudent: s
 }
 
 export async function changeMark(schoolId: string, examId: string, rawStudent: string, form: FormData): Promise<MarkActionReply> {
+  let attempted = false;
   try {
     const student = schoolIdSchema.safeParse(rawStudent);
     const body = markTransitionInput.safeParse({ action: form.get('action'), version: form.get('version'), expectedRevision: form.get('expectedRevision') });
     if (!student.success || !body.success || form.get('confirm') !== 'on') return fail('Review and confirm the exact mark version before changing it.');
     const auth = await access(schoolId, examId, body.data.action === 'APPROVE' ? MARKS_APPROVE : MARKS_PUBLISH);
     if (auth.error) return auth.error;
+    attempted = true;
     await transitionExamMark(auth.token, auth.school, auth.exam, student.data, body.data);
     refresh(auth.school);
     return { kind: 'success', message: body.data.action === 'APPROVE' ? 'This version was approved. It was not released.' :
       body.data.action === 'RELEASE' ? 'This version was released to authorized linked viewers. No notification was sent.' :
       'The previously released version was withdrawn.' };
-  } catch (cause) { return errors(cause); }
+  } catch (cause) { return errors(cause, attempted); }
 }

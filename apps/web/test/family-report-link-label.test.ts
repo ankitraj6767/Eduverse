@@ -170,7 +170,7 @@ test('revoked links, wrong or off-page cursor, future versions, and unrelated or
   for(const [query,rows] of [
     [{...childLink,report:id(49)},[subject]],
     [{...childLink,version:'3'},[{...subject,version:2}]],
-    [childLink,[...Array.from({length:20},(_,i)=>report(i+50,'Synthetic lookahead')),subject]],
+    [{...childLink,report:id(70)},Array.from({length:21},(_,i)=>report(i+50,'Synthetic lookahead'))],
   ] as const){
     const f=fixture({rows:[...rows]});
     await assert.rejects(f.render(query),denied);
@@ -215,4 +215,23 @@ test('a fresh authorized report-list render resets the earlier availability acti
   assert.equal(original.ticket.includes(child.studentId),false);
   assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId,
     member,linkedApi,reportsApi+'/children/'+child.studentId]);
+});
+
+test('invalid released pages cannot choose a detail or expose a next-page link',async()=>{
+  const repeatedTerm={...alternative,yearId:subject.yearId,termId:subject.termId};
+  const clean=Array.from({length:20},(_,i)=>report(i+21,'Synthetic on-page report'));
+  const notAdvanced=report(20,'Synthetic previous cursor');
+  for(const rows of [[subject,{...alternative,cursor:subject.cursor.toUpperCase()}],
+    [subject,repeatedTerm],
+    [alternative,subject],
+    [notAdvanced,subject],
+    [...clean,{...clean[19],version:2}]]){
+    const fail=fixture({rows});
+    await assert.rejects(fail.render(childLink),/Invalid released report page/);
+    assert.deepEqual(fail.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId]);
+    await assert.rejects(fixture({rows}).render(listQuery),/Invalid released report page/);
+  }
+  const valid=fixture({rows:[subject,alternative]});
+  assert.match(await valid.render(childLink),/Download PDF/);
+  assert.equal(valid.paths().at(-1),detailApi+'/children/'+child.studentId);
 });

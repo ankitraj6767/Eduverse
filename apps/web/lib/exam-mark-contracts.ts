@@ -6,6 +6,10 @@ export const MARKS_APPROVE = 'exams.marks.approve';
 export const MARKS_PUBLISH = 'exams.marks.publish';
 export const MARK_GRANTS = [MARKS_ENTER, MARKS_APPROVE, MARKS_PUBLISH] as const;
 export const MARK_PAGE = 25;
+export const unconfirmedMarkTransition = () => ({
+  kind: 'unconfirmed' as const,
+  message: 'We could not confirm the mark action. Reload the current mark before trying again.',
+});
 const id = z.uuid();
 const allRevisions = Number.MAX_SAFE_INTEGER;
 const version = z.number().int().min(1).max(allRevisions);

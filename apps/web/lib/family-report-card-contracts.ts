@@ -45,6 +45,22 @@ export type FamilyReportSummary = z.output<typeof familyReportSummary>;
 export type FamilyReportCard = z.output<typeof familyReportCard>;
 export type FamilyReportQuery = z.output<typeof familyReportQuery>;
 
+// The API pages by strictly increasing report UUID, with one card per learner/year/term.
+export function parseReleasedReportPage(value: unknown, after?: string): FamilyReportSummary[] {
+  const validated = z.array(familyReportSummary).max(FAMILY_REPORT_PAGE + 1).safeParse(value);
+  if (!validated.success) throw new Error('Invalid released report page');
+  const scopes = new Set<string>();
+  let prior = after?.toLowerCase();
+  for (const row of validated.data) {
+    const cursor = row.cursor.toLowerCase();
+    const scope = row.yearId.toLowerCase() + ':' + row.termId.toLowerCase();
+    if ((prior !== undefined && cursor <= prior) || scopes.has(scope)) throw new Error('Invalid released report page');
+    prior = cursor;
+    scopes.add(scope);
+  }
+  return validated.data;
+}
+
 export function matchesReleasedSummary(summary: FamilyReportSummary, report: FamilyReportCard) {
   return report.version === summary.version && report.termLabel === summary.termLabel && report.templateLabel === summary.templateLabel;
 }

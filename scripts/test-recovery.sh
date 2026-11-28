@@ -165,6 +165,28 @@ db() {
   case "$1" in drill_source|drill_backup|drill_current) ;; *) die 'unexpected target';; esac
   timeout -k 2s 15s "${safe[@]}" "$createdb" "${conn[@]}" "$1"
 }
+archive_fingerprint() {
+  local filename=$1 header digest
+  [[ -f $filename && ! -L $filename && -s $filename ]] ||
+    die 'expected a regular local synthetic backup archive'
+  header=$(LC_ALL=C od -An -N5 -v -tx1 -- "$filename") || die 'could not read synthetic backup header'
+  [[ ${header//[[:space:]]/} == 5047444d50 ]] || die 'expected PostgreSQL custom backup header'
+  digest=$(LC_ALL=C sha256sum -- "$filename") || die 'could not hash synthetic backup'
+  digest=${digest%% *}
+  [[ $digest =~ ^[0-9a-f]{64}$ ]] || die 'invalid synthetic backup fingerprint'
+  printf '%s\n' "$digest"
+}
+
+restore_same_archive() {
+  local target=$1 current
+  current=$(archive_fingerprint "$archive") || return 1
+  [[ $current == "$archive_sha" ]] || die 'synthetic backup changed before restore'
+  timeout -k 3s 45s "${safe[@]}" "$pg_restore" "${conn[@]}" --exit-on-error --single-transaction \
+    --dbname="$target" "$archive" || die 'synthetic restore failed'
+  current=$(archive_fingerprint "$archive") || return 1
+  [[ $current == "$archive_sha" ]] || die 'synthetic backup changed during restore'
+}
+
 elapsed=$SECONDS
 timeout -k 2s 30s "${safe[@]}" "$initdb" -D "$work/pg" --username=drill_admin --auth-local=trust --auth-host=reject   --no-locale --encoding=UTF8 --no-instructions >"$work/init.log" 2>&1 || die 'private cluster initialization failed'
 started=1
@@ -188,10 +210,14 @@ sql drill_source -v registrar_subject=qa-restore-registrar -v reviewer_subject=q
 sql drill_source -f "$fixtures/before.sql"
 sql drill_source -v expected_guardian=t -v expected_clean=t -v expected_willow=f -v expected_history=t -f "$fixtures/assert.sql"
 echo "Synthetic backup point: $(sql drill_source -At -c 'select clock_timestamp()')"
-timeout -k 3s 45s "${safe[@]}" "$pg_dump" "${conn[@]}" --format=custom --file="$work/rehearsal.dump" drill_source
+archive="$work/rehearsal.dump"
+timeout -k 3s 45s "${safe[@]}" "$pg_dump" "${conn[@]}" --format=custom --file="$archive" drill_source
+archive_sha=$(archive_fingerprint "$archive") || exit 1
+chmod 0400 -- "$archive"
 for target in drill_backup drill_current; do
-  timeout -k 3s 45s "${safe[@]}" "$pg_restore" "${conn[@]}" --exit-on-error --single-transaction     --dbname="$target" "$work/rehearsal.dump"
+  restore_same_archive "$target"
 done
+printf 'Synthetic archive SHA-256 matched before and after both restores: %s.\n' "$archive_sha"
 sql drill_backup -v expected_guardian=t -v expected_clean=t -v expected_willow=f -v expected_history=t -f "$fixtures/assert.sql"
 sql drill_current -f "$fixtures/current.sql"
 sql drill_current -v expected_guardian=f -v expected_clean=f -v expected_willow=t -v expected_history=f -f "$fixtures/assert.sql"
