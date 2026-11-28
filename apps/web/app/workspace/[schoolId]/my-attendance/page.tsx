@@ -51,10 +51,14 @@ export default async function MyAttendancePage({ params, searchParams }: {
   if (child && !selectedChild) notFound();
   const confirmed = mode === 'student' || !!selectedChild;
   const range = selection.kind === 'valid' ? selection.range : null;
-  const records = confirmed && range ? await academicView(familyAttendance(token, school.id, range, child).catch((error: unknown) => {
-    if (error instanceof ApiError && error.status === 403) return null;
-    throw error;
-  })) : [];
+  const result = confirmed && range ? await academicView(familyAttendance(token, school.id, range, child)
+    .then((rows) => ({ kind: 'available', rows } as const))
+    .catch((error: unknown) => {
+      if (error instanceof ApiError && error.status === 403) return { kind: 'unavailable' } as const;
+      if (error instanceof ApiError && error.status >= 500 && error.status < 600) return { kind: 'temporary' } as const;
+      throw error;
+    })) : null;
+  const records = result?.kind === 'available' ? result.rows : null;
   const page = records?.slice(0, FAMILY_ATTENDANCE_PAGE) ?? [];
   const last = page.at(-1);
   const lastChild = children.at(-1);
@@ -97,16 +101,17 @@ export default async function MyAttendancePage({ params, searchParams }: {
       <p className="hint">Both dates are inclusive. Choose an end date no more than 366 days after the start.</p>
       {selection.kind === 'invalid' && <p role="alert" className="alert">Choose valid dates in order, no more than 366 days apart.</p>}
     </section>}
-    {range && <section className={'panel ' + styles.panel + ' ' + styles.results} aria-labelledby="family-attendance-results">
+    {range && result && <section className={'panel ' + styles.panel + ' ' + styles.results} aria-labelledby="family-attendance-results">
       <h2 id="family-attendance-results">Recorded attendance</h2>
       <p className="hint"><time dateTime={range.from}>{range.from}</time> to <time dateTime={range.to}>{range.to}</time> · School local dates</p>
-      {records === null ? <p role="status">Attendance is not available for this workspace.</p> : page.length ?
+      {result.kind === 'temporary' ? <p role="status">Recorded attendance for these dates could not be loaded right now. You can try these dates again.</p> :
+        result.kind === 'unavailable' ? <p role="status">Attendance is not available for this workspace.</p> : page.length ?
         <div className={'table-scroll ' + styles.table} tabIndex={0} role="region" aria-label="Recorded attendance table">
           <table><thead><tr><th scope="col">Date</th><th scope="col">Attendance</th><th scope="col">Class</th><th scope="col">Academic year</th></tr></thead>
             <tbody>{page.map((row) => <tr key={row.cursor}><th scope="row"><time dateTime={row.date}>{row.date}</time></th>
               <td>{attendanceStatusLabels[row.status]}</td><td>{row.classLabel} · Section {row.section}</td><td>{row.yearLabel}</td></tr>)}</tbody>
           </table>
-        </div> : <p>No attendance marks are recorded for this range.</p>}
+        </div> : <p>{range.after ? 'No more attendance marks on this page.' : 'No attendance marks are recorded for this range.'}</p>}
       {records !== null && <Pages label="Attendance pages"
         first={range.after && familyAttendanceUrl(school.id, owner.data, { from: range.from, to: range.to })}
         next={records.length > FAMILY_ATTENDANCE_PAGE && last ?
