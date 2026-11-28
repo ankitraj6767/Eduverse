@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { compileFunction } from 'node:vm';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createElement, type ReactNode } from 'react';
+import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import ts from 'typescript';
 
 import type { ScheduleSaveState } from '../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/review/schedule/actions.ts';
@@ -113,19 +113,35 @@ function renderForms(state:ScheduleSaveState, pending=false, loseResponse=false)
   const invokes:FormData[]=[], inputChanges:unknown[]=[];
   let callback:((previous:ScheduleSaveState, form:FormData)=>Promise<ScheduleSaveState>)|undefined;
   let init=0;
+  const slots:unknown[]=[];
   const forms = load<Forms>(root+'forms.tsx',{
     'react/jsx-runtime':external('react/jsx-runtime'),
     react:{
       useSyncExternalStore:()=>true,
-      useState:()=>[[publishAt,true,true][init++],(next:unknown)=>inputChanges.push(next)],
+      useState:(seed:unknown)=>{
+        const index=init++;
+        if(!(index in slots))slots[index]=seed;
+        return [slots[index],(next:unknown)=>{slots[index]=next;inputChanges.push(next);}];
+      },
       useActionState:(active:typeof callback)=>{callback=active; return [state,()=>{},pending];},
     },
     './actions':{changeReleaseSchedule:async(_scope:unknown,form:FormData)=>{ invokes.push(form); if (loseResponse) throw new Error('Synthetic browser response lost'); return {kind:'success'}; }},
     [actionLib+'report-card-schedule-contracts']:schedule,
     '../../draft.module.css':{},
   });
-  const html = renderToStaticMarkup(forms.ReleaseScheduleForms({scope,reviewed:approved,schedule:prior}));
-  return {html,invokes,inputChanges,queued:(value:ScheduleSaveState,intent:Intent)=>callback!(value,fields(intent))};
+  const view=(next={scope,reviewed:approved,schedule:prior})=>{
+    init=0;
+    return forms.ReleaseScheduleForms(next);
+  };
+  const setDate=(value:string)=>findElement(view(),'input',(p)=>p.name==='publishAt').props.onChange?.({target:{value,checked:false}});
+  const confirm=(intent:Intent,tree:ReactNode=view())=>
+    confirmField(tree,intent).props.onChange?.({target:{checked:true,value:'on'}});
+  setDate(publishAt);
+  confirm('save');
+  confirm('cancel');
+  inputChanges.length=0;
+  const html=renderToStaticMarkup(view());
+  return {html,invokes,inputChanges,view,confirm,setDate,queued:(value:ScheduleSaveState,intent:Intent)=>callback!(value,fields(intent))};
 }
 const disabledButtons = (html:string) =>
   (html.match(/<button(?=[^>]*type="submit")(?=[^>]*disabled="")[^>]*>/g) ?? []).length;
@@ -264,4 +280,63 @@ test('the staff schedule presents a terminal worker release separately from the 
     assert.ok(html.includes('<dt>Current release in review</dt><dd>'+(releasedVersion===null?'None':'Version '+releasedVersion)+'</dd>'));
     assert.match(html,/A successful schedule does not establish whether linked users can currently view the report/);
   }
+});
+
+type Props={name?:string;type?:string;value?:string|number;checked?:boolean;disabled?:boolean;children?:ReactNode;
+  'aria-labelledby'?:string;onChange?:(e:{target:{value:string;checked:boolean}})=>void;
+  onSubmit?:(e:{preventDefault:()=>void})=>void};
+function findElement(node:ReactNode,tag:string,wanted:(p:Props)=>boolean=()=>true):ReactElement<Props>{
+  function find(value:ReactNode):ReactElement<Props>|undefined{
+    if(Array.isArray(value))return value.map(find).find(Boolean);
+    if(!isValidElement<Props>(value))return undefined;
+    return value.type===tag&&wanted(value.props)?value:find(value.props.children);
+  }
+  const match=find(node);
+  assert.ok(match,'Missing '+tag);
+  return match;
+}
+function scheduleForm(tree:ReactNode,intent:Intent){
+  return findElement(tree,'form',(p)=>p['aria-labelledby']===intent+'-schedule-heading');
+}
+function confirmField(tree:ReactNode,intent:Intent){
+  return findElement(scheduleForm(tree,intent),'input',(p)=>p.name==='confirm');
+}
+function expectConsent(tree:ReactNode,intent:Intent,confirmed:boolean){
+  assert.equal(confirmField(tree,intent).props.checked,confirmed);
+  assert.equal(findElement(scheduleForm(tree,intent),'button',(p)=>p.type==='submit').props.disabled,!confirmed);
+  let blocked=false;
+  scheduleForm(tree,intent).props.onSubmit?.({preventDefault:()=>{blocked=true;}});
+  assert.equal(blocked,!confirmed);
+}
+test('retained schedule forms require fresh consent for refreshed pending record, review or report scope',()=>{
+  const replacement={...prior,scheduleRevision:8,publishAt:'2027-11-07T02:00:00-04:00'};
+  const newReview={...approved,current:{...approved.current,version:3,cardRevision:3},
+    review:{...approved.review,reviewRevision:5,approvedVersion:3}};
+  for(const [next,save,cancel] of [
+    [{scope,reviewed:approved,schedule:replacement},false,false],
+    [{scope,reviewed:newReview,schedule:prior},false,true],
+    [{scope,reviewed:{...approved,review:{...approved.review,reviewRevision:6}},schedule:prior},false,true],
+    [{scope:{...scope,studentId:scope.termId},reviewed:approved,schedule:prior},false,false],
+  ] as const){
+    const fixture=renderForms({kind:'idle'});
+    expectConsent(fixture.view(),'save',true);
+    expectConsent(fixture.view(),'cancel',true);
+    const changed=fixture.view(next);
+    assert.equal(findElement(changed,'input',(p)=>p.name==='publishAt').props.value,publishAt);
+    assert.equal(findElement(scheduleForm(changed,'cancel'),'input',(p)=>p.name==='expectedScheduleRevision').props.value,next.schedule.scheduleRevision);
+    expectConsent(changed,'save',save);
+    expectConsent(changed,'cancel',cancel);
+    fixture.confirm('save',changed);
+    fixture.confirm('cancel',changed);
+    expectConsent(fixture.view(next),'save',true);
+    expectConsent(fixture.view(next),'cancel',true);
+    assert.deepEqual(fixture.invokes,[]);
+  }
+});
+test('editing typed release time invalidates save consent but preserves exact pending cancellation',()=>{
+  const fixture=renderForms({kind:'idle'});
+  fixture.setDate('2028-02-29T09:00+05:30');
+  expectConsent(fixture.view(),'save',false);
+  expectConsent(fixture.view(),'cancel',true);
+  assert.deepEqual(fixture.invokes,[]);
 });

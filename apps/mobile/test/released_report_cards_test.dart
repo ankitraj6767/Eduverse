@@ -351,6 +351,25 @@ void main() {
     },
   );
 
+  test('exact report detail reads a bounded UTF-8 stream', () async {
+    final adapter = _WireAdapter(standard);
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final item = (await directory.releasedReportCards(school)).cards.single;
+    final exact = await directory.releasedReportCard(school, item);
+    expect(exact?.teacherRemarks, _remarks);
+    expect(adapter.requests.last.responseType, ResponseType.stream);
+    expect(adapter.requests.last.receiveDataWhenStatusError, isFalse);
+    adapter.wire = '${adapter.wire}${' ' * (512 * 1024)}';
+    final cancel = CancelToken();
+    await expectLater(
+      directory.releasedReportCard(school, item, cancel: cancel),
+      failure(DirectoryFailureKind.invalidResponse),
+    );
+    expect(cancel.isCancelled, isTrue);
+    expect(adapter.requests.last.path, _detail);
+  });
+
   testWidgets(
     'linked path exposes names only in chooser and marks only in detail',
     (tester) async {

@@ -17,8 +17,8 @@ export function ReleaseScheduleForms({ scope, reviewed, schedule }: {
 }) {
   const hydrated = useSyncExternalStore(subscribe, clientSnapshot, serverSnapshot);
   const [date, setDate] = useState('');
-  const [saveConfirmed, setSaveConfirmed] = useState(false);
-  const [cancelConfirmed, setCancelConfirmed] = useState(false);
+  const [confirmedSave, setConfirmedSave] = useState<string | null>(null);
+  const [confirmedCancel, setConfirmedCancel] = useState<string | null>(null);
   const [state, dispatch, pending] = useActionState<ScheduleSaveState, FormData>(async (previous, form) => {
     if (needsReload(previous)) return previous;
     let result: ScheduleSaveState;
@@ -30,8 +30,8 @@ export function ReleaseScheduleForms({ scope, reviewed, schedule }: {
     }
     if (result.kind === 'success') {
       setDate('');
-      setSaveConfirmed(false);
-      setCancelConfirmed(false);
+      setConfirmedSave(null);
+      setConfirmedCancel(null);
     }
     return result;
   }, { kind: 'idle' });
@@ -39,12 +39,21 @@ export function ReleaseScheduleForms({ scope, reviewed, schedule }: {
   const canChange = (schedule?.scheduleRevision ?? 0) < Number.MAX_SAFE_INTEGER;
   const canSave = canChange && approvedForSchedule(reviewed);
   const canCancel = canChange && schedule?.state === 'PENDING';
+  // A refreshed server result may keep local input state mounted. Confirmation
+  // follows the exact request and reviewed schedule, not a checkbox boolean.
+  const card = [scope.schoolId, scope.yearId, scope.termId, scope.studentId, reviewed.current.id];
+  const observedSchedule = schedule ? [schedule.scheduleRevision, schedule.cardVersion, schedule.publishAt, schedule.state] : [0];
+  const saveTarget = canSave && parsed.success
+    ? JSON.stringify([card, reviewed.current.version, reviewed.review.reviewRevision, observedSchedule, parsed.data]) : null;
+  const cancelTarget = canCancel ? JSON.stringify([card, observedSchedule]) : null;
+  const saveConfirmed = saveTarget !== null && confirmedSave === saveTarget;
+  const cancelConfirmed = cancelTarget !== null && confirmedCancel === cancelTarget;
   const locked = !hydrated || pending || needsReload(state);
   const actionLabel = schedule?.state === 'PENDING' ? 'Replace pending release' : 'Schedule release';
 
   return <div className={styles.layout}>
     {canSave ? <form className={'panel ' + styles.panel + ' ' + styles.form} action={dispatch}
-      onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (locked) event.preventDefault(); }}
+      onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (locked || !saveConfirmed) event.preventDefault(); }}
       aria-labelledby="save-schedule-heading">
       <h2 id="save-schedule-heading">{actionLabel}</h2>
       <p className="hint">Approved version {reviewed.current.version}. The worker rechecks permissions, the exact approval and source records before release.</p>
@@ -57,11 +66,11 @@ export function ReleaseScheduleForms({ scope, reviewed, schedule }: {
         <label htmlFor="release-time">Release time with UTC offset</label>
         <input id="release-time" name="publishAt" type="text" required autoComplete="off" spellCheck={false} maxLength={22}
           placeholder="2027-02-12T09:00+05:30" aria-describedby="release-time-format"
-          value={date} onChange={(event) => { setDate(event.target.value); setSaveConfirmed(false); }} />
+          value={date} onChange={(event) => { setDate(event.target.value); setConfirmedSave(null); }} />
         <p id="release-time-format" className="hint">Use YYYY-MM-DDTHH:mm+HH:MM, an explicit negative offset, or Z for UTC. Choose a future time within 365 days.</p>
         {parsed.success && <p className="hint">UTC equivalent: <time dateTime={new Date(parsed.data).toISOString()}>{new Date(parsed.data).toISOString()}</time></p>}
         <label className={'role-checkbox ' + styles.check}><input type="checkbox" name="confirm" checked={saveConfirmed}
-          onChange={(event) => setSaveConfirmed(event.target.checked)} required />
+          onChange={(event) => setConfirmedSave(event.target.checked ? saveTarget : null)} required />
           I confirm that this exact approved version may become visible to the verified student and linked guardians at or after this time.
         </label>
       </fieldset>
@@ -72,7 +81,7 @@ export function ReleaseScheduleForms({ scope, reviewed, schedule }: {
         'The schedule reached its maximum supported revision.'}</p>
     </section>}
     {canCancel && <form className={'panel ' + styles.panel + ' ' + styles.form} action={dispatch}
-      onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (locked) event.preventDefault(); }}
+      onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (locked || !cancelConfirmed) event.preventDefault(); }}
       aria-labelledby="cancel-schedule-heading">
       <h2 id="cancel-schedule-heading">Cancel pending release</h2>
       <p className="hint">Cancels the pending release of version {schedule.cardVersion}. It does not withdraw any previously released version.</p>
@@ -80,7 +89,7 @@ export function ReleaseScheduleForms({ scope, reviewed, schedule }: {
         <input type="hidden" name="intent" value="cancel" />
         <input type="hidden" name="expectedScheduleRevision" value={schedule.scheduleRevision} />
         <label className={'role-checkbox ' + styles.check}><input type="checkbox" name="confirm" checked={cancelConfirmed}
-          onChange={(event) => setCancelConfirmed(event.target.checked)} required />I confirm cancellation of this exact pending release.</label>
+          onChange={(event) => setConfirmedCancel(event.target.checked ? cancelTarget : null)} required />I confirm cancellation of this exact pending release.</label>
       </fieldset>
       <button type="submit" className="button secondary" disabled={locked || !cancelConfirmed}>{pending ? 'Applying…' : 'Cancel pending release'}</button>
     </form>}

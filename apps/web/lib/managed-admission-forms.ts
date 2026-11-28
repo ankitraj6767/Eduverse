@@ -17,6 +17,7 @@ export async function createManagedForm(token: string, school: string, fields: z
 }
 export async function changeFormPublication(token: string, school: string, id: string, input: z.output<typeof publicationInputSchema>) {
   const result = await response(root(school) + '/' + z.uuid().parse(id) + '/publication', token, input, 'PUT');
+  if (result.status !== 200) throw new ApiError(result.status);
   const updated = managedFormSchema.parse(await result.json());
   if (updated.id !== id || updated.enabled !== input.enabled || updated.revision !== input.expectedRevision + 1)
     throw new Error('Unexpected admission form publication change');

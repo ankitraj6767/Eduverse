@@ -1,0 +1,171 @@
+package com.eduverse;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
+import java.sql.ResultSet;
+import java.time.LocalDate;
+import java.util.ArrayDeque;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.web.server.ResponseStatusException;
+
+/** Synthetic snapshots and sequenced JDBC; never publishes or uses a database. */
+final class ReportDraftNoteLineageContractTest {
+    private static UUID id(int value) { return new UUID(0, value); }
+    private static final UUID SCHOOL=id(1), YEAR=id(2), TERM=id(3), STUDENT=id(4), CLASS=id(5),
+        CARD=id(6), PRIOR_TEMPLATE=id(7), NEXT_TEMPLATE=id(8);
+    private static final String ACTOR="synthetic-class-teacher", PRINCIPAL="Prior principal note\nKeep this exact.";
+    private static final LocalDate START=LocalDate.of(2026, 9, 1), END=LocalDate.of(2026, 11, 27);
+    private static final ReportTemplateSection TEACHER=new ReportTemplateSection("TEACHER_REMARKS", "Teacher"),
+        PRINCIPAL_SECTION=new ReportTemplateSection("PRINCIPAL_REMARKS", "Principal");
+    private static final ObjectMapper JSON=new ObjectMapper();
+
+    @Test void teacherOnlyRevisionPreservesTheExactPriorPrincipalNoteInTheNewSnapshot() {
+        var fixture=new Fixture(List.of(TEACHER, PRINCIPAL_SECTION));
+        var expected=new CardContent("Learner", "Class", "A", "Term", "Next template", fixture.sections,
+            List.of(), List.of(), "Next teacher note", PRINCIPAL);
+        fixture.write("insert into school_report_card_revision", bindings -> {
+            var json=(String) bindings.get("snapshot");
+            assertEquals(JSON.valueToTree(expected), JSON.readTree(json));
+            assertEquals(Map.of("school", SCHOOL, "card", CARD, "version", 2L, "template", NEXT_TEMPLATE, "snapshot", json),
+                bindings);
+        });
+        fixture.write("update school_report_card set revision=:version", bindings ->
+            assertEquals(Map.of("school", SCHOOL, "card", CARD, "version", 2L), bindings));
+        fixture.write("'reports.cards.draft-version-created'", bindings -> {
+            assertInstanceOf(UUID.class, bindings.get("audit"));
+            assertEquals(Map.of("audit", bindings.get("audit"), "school", SCHOOL, "actor", ACTOR,
+                "card", CARD, "student", STUDENT), bindings);
+        });
+        assertEquals(new ReportCardDraft(CARD, NEXT_TEMPLATE, 2, 2, expected), fixture.draft());
+        fixture.done();
+    }
+
+    @Test void teacherCannotOmitAnExistingPrincipalNoteBySelectingAnotherTemplate() {
+        var fixture=new Fixture(List.of(TEACHER));
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class, fixture::draft).getStatusCode());
+        fixture.done();
+    }
+
+    @FunctionalInterface
+    private interface CheckedBindings { void check(Map<String,Object> values) throws Exception; }
+    private record Step(String sql, CheckedBindings verify, Object projection, String mode, Object value) {}
+
+    private static final class Fixture {
+        final List<ReportTemplateSection> sections;
+        final ArrayDeque<Step> steps=new ArrayDeque<>();
+        final JdbcClient db=this::statement;
+        final ReportCardDraftService service;
+        int approveDecisions;
+
+        Fixture(List<ReportTemplateSection> sections) {
+            this.sections=sections;
+            var schools=new SchoolService(db) {
+                @Override boolean hasPermission(String actor, UUID school, String permission) {
+                    assertEquals(List.of(ACTOR, SCHOOL, "reports.cards.approve"), List.of(actor, school, permission));
+                    approveDecisions++;
+                    return false;
+                }
+            };
+            var templates=new ReportCardTemplateService(db, schools) {
+                @Override ReportTemplate get(String actor, UUID school, UUID template) {
+                    assertEquals(List.of(ACTOR, SCHOOL, NEXT_TEMPLATE), List.of(actor, school, template));
+                    return new ReportTemplate(template, "report", "Next template", 2, sections);
+                }
+            };
+            service=new ReportCardDraftService(db, schools, null, templates, JSON) {
+                @Override ReportCardScope scope(String actor, UUID school, UUID year, UUID term, UUID student, String permission) {
+                    assertEquals(List.of(ACTOR, SCHOOL, YEAR, TERM, STUDENT, "reports.cards.draft"),
+                        List.of(actor, school, year, term, student, permission));
+                    return new ReportCardScope(CLASS, "Class", "A", "Learner", "Term", START, END);
+                }
+            };
+            steps.add(new Step("statement_timestamp() as source_captured_at", bindings -> {
+                assertInstanceOf(UUID.class, bindings.get("salt"));
+                assertEquals(Map.ofEntries(Map.entry("school",SCHOOL), Map.entry("year",YEAR), Map.entry("term",TERM),
+                    Map.entry("student",STUDENT), Map.entry("class",CLASS), Map.entry("start",START), Map.entry("end",END),
+                    Map.entry("salt", bindings.get("salt")), Map.entry("exams",false), Map.entry("attendance",false),
+                    Map.entry("evidence",false)), bindings);
+            }, StoredReportInput.class, "single", new StoredReportInput("{\"exams\":[],\"attendance\":[]}", null, null)));
+            steps.add(new Step("and year_id=:year and term_id=:term and student_id=:student for update",
+                bindings -> assertEquals(Map.of("school", SCHOOL, "year", YEAR, "term", TERM, "student", STUDENT), bindings),
+                ReportCardIdentity.class, "optional", Optional.of(new ReportCardIdentity(CARD, 1))));
+            steps.add(new Step("where school_id=:school and card_id=:card and version=:version",
+                bindings -> assertEquals(Map.of("school", SCHOOL, "card", CARD, "version", 1L), bindings), RowMapper.class,
+                "optional", new CardContent("Learner","Class","A","Term","Prior template",List.of(TEACHER, PRINCIPAL_SECTION),
+                    List.of(),List.of(),"Prior teacher note",PRINCIPAL)));
+        }
+
+        ReportCardDraft draft() {
+            return service.draft(ACTOR, SCHOOL, YEAR, TERM, STUDENT,
+                new NewReportCardDraft(NEXT_TEMPLATE, 1L, "Next teacher note", null));
+        }
+        void write(String sql, CheckedBindings verify) { steps.add(new Step(sql, verify, null, "update", 1)); }
+        void done() {
+            assertEquals(1, approveDecisions);
+            assertTrue(steps.isEmpty(), "expected report operations not completed");
+        }
+
+        JdbcClient.StatementSpec statement(String sql) {
+            var step=steps.pollFirst();
+            assertNotNull(step, "unexpected report query or write");
+            assertTrue(sql.strip().replaceAll("\\s+", " ").contains(step.sql()), step.sql());
+            var values=new HashMap<String,Object>();
+            return proxy(JdbcClient.StatementSpec.class, (self, method, args) -> switch (method.getName()) {
+                case "param" -> {
+                    assertEquals(2,args.length);
+                    assertFalse(values.containsKey((String)args[0]));
+                    values.put((String)args[0], args[1]);
+                    yield self;
+                }
+                case "query" -> {
+                    assertFalse(step.mode().equals("update"));
+                    step.verify().check(values);
+                    var requested=args[0];
+                    Object answer=step.value();
+                    if (requested instanceof RowMapper<?> mapper) {
+                        assertEquals(RowMapper.class, step.projection());
+                        String content=JSON.writeValueAsString(step.value());
+                        var row=proxy(ResultSet.class, (r, col, arg) -> switch (col.getName()) {
+                            case "getObject" -> { assertEquals(List.of("template_id", UUID.class), List.of(arg)); yield PRIOR_TEMPLATE; }
+                            case "getLong" -> { assertEquals("version",arg[0]); yield 1L; }
+                            case "getString" -> { assertEquals("content",arg[0]); yield content; }
+                            default -> throw new AssertionError("Unexpected snapshot row method");
+                        });
+                        answer=Optional.of(mapper.mapRow(row, 0));
+                    } else assertEquals(step.projection(), requested);
+                    var result=answer;
+                    yield proxy(JdbcClient.MappedQuerySpec.class, (r, terminal, unused) -> {
+                        assertEquals(step.mode(), terminal.getName());
+                        return result;
+                    });
+                }
+                case "update" -> {
+                    assertEquals("update", step.mode());
+                    step.verify().check(values);
+                    yield step.value();
+                }
+                default -> throw new AssertionError("Unexpected statement method");
+            });
+        }
+    }
+
+    private static <T> T proxy(Class<T> type, InvocationHandler methods) {
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, methods));
+    }
+}

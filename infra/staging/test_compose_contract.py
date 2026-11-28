@@ -42,6 +42,27 @@ API_CONSTANTS = {
     "EDU_DOCUMENT_SCANNER_SUBJECTS": "",
 }
 API_ENV = {*API_CONSTANTS, "STAGE_SCOPE", "EDU_DB_URL", "EDU_OIDC_ISSUER", "EDU_OIDC_AUDIENCE"}
+ENTRYPOINT_BODY = {
+    "web": [
+        'test "$$STAGE_SCOPE" = synthetic-staging-only',
+        "test -s /run/secrets/web-session-key",
+        "test -s /run/secrets/web-oidc-secret",
+        'EDUVERSE_SESSION_KEY="$$(cat /run/secrets/web-session-key)"',
+        'EDUVERSE_OIDC_CLIENT_SECRET="$$(cat /run/secrets/web-oidc-secret)"',
+        'test -n "$$EDUVERSE_SESSION_KEY" && test -n "$$EDUVERSE_OIDC_CLIENT_SECRET"',
+        "export EDUVERSE_SESSION_KEY EDUVERSE_OIDC_CLIENT_SECRET",
+        "exec node server.js",
+    ],
+    "api": [
+        'test "$$STAGE_SCOPE" = synthetic-staging-only',
+        "test -s /run/secrets/db-ca && test -r /run/secrets/db-ca",
+        "test -s /run/secrets/db-password",
+        'EDU_DB_PASSWORD="$$(cat /run/secrets/db-password)"',
+        'test -n "$$EDU_DB_PASSWORD"',
+        "export EDU_DB_PASSWORD",
+        "exec java -jar /opt/eduverse/school-api.jar",
+    ],
+}
 
 
 class UniqueLoader(yaml.SafeLoader):
@@ -105,13 +126,13 @@ class StagingComposeContract(unittest.TestCase):
         web, api = (manifest["services"][name] for name in ("web", "api"))
         self.assertEqual(set(web["environment"]), WEB_ENV)
         self.assertEqual(set(api["environment"]), API_ENV)
-        for service, mappings, secrets in (
-            (web, {
+        for name, service, mappings, secrets in (
+            ("web", web, {
                 "EDUVERSE_WEB_ORIGIN": "STAGE_WEB_ORIGIN",
                 "EDUVERSE_OIDC_ISSUER": "STAGE_OIDC_ISSUER",
                 "EDUVERSE_OIDC_CLIENT_ID": "STAGE_OIDC_CLIENT_ID",
             }, ["web-session-key", "web-oidc-secret"]),
-            (api, {
+            ("api", api, {
                 "EDU_OIDC_ISSUER": "STAGE_OIDC_ISSUER",
                 "EDU_OIDC_AUDIENCE": "STAGE_OIDC_AUDIENCE",
             }, ["db-password", "db-ca"]),
@@ -122,8 +143,7 @@ class StagingComposeContract(unittest.TestCase):
                 self.assertTrue(required_input(env[key], variable), key)
             self.assertEqual(service["entrypoint"][:2], ["/bin/sh", "-ec"])
             self.assertEqual(len(service["entrypoint"]), 3)
-            self.assertEqual(service["entrypoint"][2].splitlines()[0],
-                             'test "$$STAGE_SCOPE" = synthetic-staging-only')
+            self.assertEqual(service["entrypoint"][2].splitlines(), ENTRYPOINT_BODY[name])
         self.assertEqual(web["environment"]["EDUVERSE_API_ORIGIN"], "http://api:8080")
         self.assertEqual(web["environment"]["EDUVERSE_ALLOW_LOCAL_HTTP"], "0")
         api_env = api["environment"]
@@ -178,6 +198,22 @@ class StagingComposeContract(unittest.TestCase):
                 manifest["services"][name][field] = value
                 with self.assertRaises(AssertionError):
                     self.assert_topology(manifest)
+
+    def test_launch_contract_drift_is_caught(self):
+        changes = (
+            ("web", "cat /run/secrets/web-session-key", "cat /run/secrets/nonexistent-example"),
+            ("web", "exec node server.js", "exec node mismatched-entry.js"),
+            ("api", "/opt/eduverse/school-api.jar", "/opt/eduverse/mismatched-artifact.jar"),
+            ("api", "exec java -jar", "java -jar"),
+        )
+        for name, expected, unexpected in changes:
+            with self.subTest(service=name, changed=expected):
+                manifest = deepcopy(self.manifest)
+                launch = manifest["services"][name]["entrypoint"]
+                self.assertIn(expected, launch[2])
+                launch[2] = launch[2].replace(expected, unexpected)
+                with self.assertRaises(AssertionError):
+                    self.assert_runtime_inputs(manifest)
 
     def test_runtime_input_drift_is_caught(self):
         changes = (

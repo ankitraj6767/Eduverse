@@ -11,6 +11,7 @@ const subscribe = () => () => {};
 const hydratedSnapshot = () => true;
 const serverSnapshot = () => false;
 const idle: FormState = { kind: 'idle', messages: [] };
+const needsPublicationReload = (state: FormState) => state.kind === 'conflict' || state.kind === 'unconfirmed';
 type Option = { id: number; value: string };
 type Question = { id: number; key: string; label: string; required: boolean; options: Option[] };
 
@@ -104,16 +105,22 @@ export function PublicationControl({ schoolId, item }: { schoolId: string; item:
   const ready = useSyncExternalStore(subscribe, hydratedSnapshot, serverSnapshot);
   const [record, setRecord] = useState(item);
   const [confirm, setConfirm] = useState(false);
-  const [state, action, pending] = useActionState<FormState, FormData>(async (_previous, form) => {
-    const result = await savePublication(schoolId, record.id, !record.enabled, form);
+  const [state, action, pending] = useActionState<FormState, FormData>(async (previous, form) => {
+    if (needsPublicationReload(previous)) return previous;
+    const result = await savePublication(schoolId, record.id, !record.enabled, form).catch((): FormState => ({
+      kind: 'unconfirmed', messages: ['We could not confirm whether the intake changed. Reload its publication state before trying again.'],
+    }));
     if (result.saved) { setRecord(result.saved); setConfirm(false); }
     return result;
   }, idle);
-  const blocked = !ready || pending || state.kind === 'conflict';
+  const reloadRequired = needsPublicationReload(state);
+  const blocked = !ready || pending || reloadRequired;
 
   return <div className={styles.fields}>
-    <p><strong>{record.enabled ? 'Intake open' : 'Intake closed'}</strong>{record.enabled && ' · Visible only if the school website is public.'}</p>
-    <form action={action} className={styles.fields} onReset={(event) => event.preventDefault()} aria-label={'Publication for ' + item.title}>
+    <p><strong>{reloadRequired && 'Last confirmed: '}{record.enabled ? 'Intake open' : 'Intake closed'}</strong>
+      {!reloadRequired && record.enabled && ' · Visible only if the school website is public.'}</p>
+    <form action={action} className={styles.fields} onReset={(event) => event.preventDefault()}
+      onSubmit={(event) => { if (blocked) event.preventDefault(); }} aria-label={'Publication for ' + item.title}>
       <input type="hidden" name="expectedRevision" value={record.revision} />
       <label className="role-checkbox">
         <input name="confirm" type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} required disabled={blocked} />
@@ -121,7 +128,7 @@ export function PublicationControl({ schoolId, item }: { schoolId: string; item:
       </label>
       <div className={styles.buttons}>
         <button className="button" type="submit" disabled={blocked}>{pending ? 'Saving…' : record.enabled ? 'Close intake' : 'Open intake'}</button>
-        {state.kind === 'conflict' && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload publication state</button>}
+        {reloadRequired && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload publication state</button>}
       </div>
       <Messages state={state} />
     </form>

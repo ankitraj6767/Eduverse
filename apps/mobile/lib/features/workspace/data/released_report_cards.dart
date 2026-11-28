@@ -1,5 +1,7 @@
 part of 'school_directory.dart';
 
+const _maxReleasedReportBytes = 512 * 1024;
+
 typedef _ReportScope = (
   Object authority,
   String school,
@@ -178,7 +180,7 @@ ReleasedReportCard? _parseReleasedReportCard(
   Object? wire,
   ReportCardSelection listed,
 ) {
-  if (wire is! String || wire.length > 524288) throw _invalid;
+  if (wire is! String || wire.length > _maxReleasedReportBytes) throw _invalid;
   final data = _reportObject(jsonDecode(wire));
   final version = _reportVersion(data['version']);
   final term = _field(data, 'termLabel', 100);
@@ -442,7 +444,7 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       child == null ? root : '$root/children/${child._id}',
       cancel: cancel,
       onNotFound: () => null,
-      rawJson: true,
+      rawJsonByteLimit: _maxReleasedReportBytes,
       parse: (wire) => _parseReleasedReportCard(wire, current),
     );
   }

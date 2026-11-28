@@ -8,6 +8,7 @@ import '../../schools/data/public_admission_forms.dart'
 import '../../schools/domain/school_brand.dart';
 import '../auth/workspace_session.dart';
 import 'applicant_status_wire.dart';
+import 'bounded_utf8_body.dart';
 import 'fee_currency.dart';
 
 part 'workspace_appearance.dart';
@@ -611,6 +612,7 @@ class SchoolDirectory {
     T Function()? onNotFound,
     bool retryUnauthorized = true,
     bool rawJson = false,
+    int? rawJsonByteLimit,
     required T Function(Object?) parse,
   }) async {
     AccessLease? rejected;
@@ -635,22 +637,50 @@ class SchoolDirectory {
             'Cache-Control': 'no-store',
           },
         );
-        final response = rawJson
-            ? await _dio.get<String>(
-                path,
-                queryParameters: query,
-                cancelToken: cancel,
-                options: options,
-              )
-            : await _dio.get<Object?>(
-                path,
-                queryParameters: query,
-                cancelToken: cancel,
-                options: options,
-              );
+        final Object? payload;
+        if (rawJsonByteLimit != null) {
+          final request = cancel ?? CancelToken();
+          final response = await _dio.get<ResponseBody>(
+            path,
+            queryParameters: query,
+            cancelToken: request,
+            options: options.copyWith(
+              responseType: ResponseType.stream,
+              receiveDataWhenStatusError: false,
+            ),
+          );
+          final body = response.data;
+          if (body == null) throw _invalid;
+          payload = await readBoundedUtf8Body(
+            body.stream,
+            maxBytes: rawJsonByteLimit,
+            ensureCurrent: () {
+              if (!_session.isCurrent(lease)) throw _signedOut;
+              if (request.isCancelled) throw _unavailable;
+            },
+            abort: () {
+              if (!request.isCancelled) request.cancel();
+            },
+          );
+        } else {
+          final response = rawJson
+              ? await _dio.get<String>(
+                  path,
+                  queryParameters: query,
+                  cancelToken: cancel,
+                  options: options,
+                )
+              : await _dio.get<Object?>(
+                  path,
+                  queryParameters: query,
+                  cancelToken: cancel,
+                  options: options,
+                );
+          payload = response.data;
+        }
         if (!_session.isCurrent(lease)) throw _signedOut;
         if (cancel?.isCancelled ?? false) throw _unavailable;
-        return parse(response.data);
+        return parse(payload);
       } on DioException catch (error) {
         if (!_session.isCurrent(lease)) throw _signedOut;
         final status = error.response?.statusCode;

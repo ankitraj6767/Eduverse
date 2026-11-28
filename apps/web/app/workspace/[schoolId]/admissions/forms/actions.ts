@@ -8,7 +8,7 @@ import { schoolIdSchema } from '../../../../../lib/contracts';
 import { changeFormPublication, createManagedForm } from '../../../../../lib/managed-admission-forms';
 import { checkManagedForm, publicationInputSchema, type ManagedForm } from '../../../../../lib/managed-admission-form-contracts';
 
-export type FormState = { kind: 'idle' | 'error' | 'success' | 'conflict'; messages: string[]; saved?: ManagedForm };
+export type FormState = { kind: 'idle' | 'error' | 'success' | 'conflict' | 'unconfirmed'; messages: string[]; saved?: ManagedForm };
 const fail = (message: string): FormState => ({ kind: 'error', messages: [message] });
 
 async function authorized(raw: string) {
@@ -33,7 +33,8 @@ function responseError(cause: unknown, publication: boolean): FormState {
       messages: ['Someone changed this form’s publication state. Your change was not saved. Reload before changing it again.'] } :
       fail('This form key is already in use for the school.');
   }
-  return fail('We could not confirm the change. Reload the forms list before trying again.');
+  return publication ? {kind: 'unconfirmed', messages: ['We could not confirm whether the intake changed. Reload its publication state before trying again.']} :
+    fail('We could not confirm the change. Reload the forms list before trying again.');
 }
 
 export async function saveNewForm(rawSchool: string, fields: unknown): Promise<FormState> {
