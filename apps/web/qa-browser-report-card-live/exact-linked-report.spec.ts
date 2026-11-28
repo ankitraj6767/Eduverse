@@ -4,22 +4,19 @@ import { open, lstat } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { looksLikeReportPdf, REPORT_PDF_NAME } from '../lib/report-card-pdf-contracts.ts';
 import { loadPrivateReceipt, type Version } from './private-receipt.ts';
+import {
+  assertFollowedLink, cedar, exactOwnedReport, guardianReports as base, guardianWeb as web, selectedChildLink, sibling, willow,
+} from './linked-targets.ts';
 
-const web = 'http://localhost:3000';
 const loginOrigin = 'http://localhost:8081';
 const realm = '/realms/eduverse/';
-const cedar = 'ab100000-0000-4000-8000-000000000001';
-const willow = 'ab100000-0000-4000-8000-000000000002';
-const sibling = 'ae010000-0000-4000-8003-000000000001';
 const study = 'Synthetic V101 New Applicant';
 const term = 'Synthetic V104 historical source term';
 const assessment = 'Synthetic V104 retrospective assessment';
 const subject = 'Synthetic retained-source subject';
-const base = '/workspace/' + cedar + '/my-report-cards';
 const pdfRoute = base + '/pdf';
 const remark = 'Synthetic continuation: second reviewed report';
 const labels = { 1: 'Synthetic V104 captured report', 2: 'Synthetic V104 second captured report' } as const;
-const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const maxPdf = 512 * 1024; // tighter guard for this exact small synthetic report
 const noStore = (value: string | undefined | null) =>
   !!value?.toLowerCase().split(',').some((entry) => entry.trim() === 'no-store');
@@ -35,17 +32,6 @@ test.beforeAll(async () => {
 async function check(stage: string, task: () => Promise<void>) {
   try { await task(); }
   catch { throw new Error('Signed guardian browser checkpoint failed: ' + stage); }
-}
-
-function exactOwnedReport(href: string | null, version: Version) {
-  if (!href?.startsWith(base + '?')) throw new Error();
-  const url = new URL(href, web);
-  if (url.origin !== web || url.pathname !== base || url.hash ||
-      [...url.searchParams.keys()].sort().join(',') !== 'child,mode,report,version' ||
-      url.searchParams.get('mode') !== 'children' || url.searchParams.get('version') !== String(version) ||
-      !uuid.test(url.searchParams.get('child') ?? '') || !uuid.test(url.searchParams.get('report') ?? '') ||
-      url.searchParams.get('child') === sibling) throw new Error();
-  return url;
 }
 
 async function noPrivateReport(page: Page) {
@@ -125,12 +111,15 @@ test('real signed guardian opens and explicitly downloads only the current exact
   await check('select linked child and exact current release without automatic PDF fetch', async () => {
     await page.goto(base);
     await page.getByRole('link', { name: 'Choose a linked child' }).click();
-    await page.getByRole('link', { name: 'View reports for ' + study, exact: true }).click();
+    const childLink = page.getByRole('link', { name: 'View reports for ' + study, exact: true });
+    const selected = selectedChildLink(await childLink.getAttribute('href'));
+    await childLink.click();
     const openReport = page.getByRole('link', {
       name: 'Open report card for ' + term + ', ' + labels[version] + ', version ' + version, exact: true,
     });
     await expect(openReport).toBeVisible();
-    detail = exactOwnedReport(await openReport.getAttribute('href'), version);
+    assertFollowedLink(selected.url, page.url());
+    detail = exactOwnedReport(await openReport.getAttribute('href'), version, selected.child);
     const other = version === 1 ? 2 : 1;
     await expect(page.getByRole('link', {
       name: 'Open report card for ' + term + ', ' + labels[other] + ', version ' + other, exact: true,
@@ -138,6 +127,8 @@ test('real signed guardian opens and explicitly downloads only the current exact
     await openReport.click();
     const sheet = page.getByRole('article', { name: 'Released report card' });
     await expect(sheet.getByRole('heading', { name: labels[version], exact: true })).toBeVisible();
+    assertFollowedLink(detail, page.url());
+    await expect(sheet.getByText(study, { exact: true })).toBeVisible();
     await expect(sheet.getByText('77.5 / 100 points', { exact: true })).toBeVisible();
     await expect(sheet.getByText('1 recorded day', { exact: true })).toBeVisible();
     if (version === 2) await expect(sheet.getByText(remark, { exact: true })).toBeVisible();

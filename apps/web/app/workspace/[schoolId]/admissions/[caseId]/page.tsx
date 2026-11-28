@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { academicPlacementPath, canOpenAcademicPlacement, sealAdmissionPlacement } from '../../../../../lib/academic-placement-entry';
+import { ApiError } from '../../../../../lib/api';
 import { key } from '../../../../../lib/auth';
 import { hasSyntheticDocuments } from '../../../../../lib/admission-document-content-api';
 import { CASE_PAGE, enrollment, history, loadCase, pipeline } from '../../../../../lib/admissions';
@@ -29,18 +30,27 @@ export default async function AdmissionCasePage({params, searchParams}: {
   const record = await loadCase(token, school.id, id.data).catch(onAdmissionError);
   const user = new Set(school.permissions);
   const approved = record.outcome === 'ADMITTED';
-  const [workflow, events, enrolled, answers, syntheticDocumentsEnabled] = await Promise.all([
+  const [workflow, events, enrollmentRead, answers, syntheticDocumentsEnabled] = await Promise.all([
     pipeline(token, school.id, record.pipelineId), history(token, school.id, record.id, after),
-    approved && user.has('students.read') ? enrollment(token, school.id, record.id) : null,
+    approved && user.has('students.read') ? enrollment(token, school.id, record.id)
+      .then((enrolled) => ({kind:'loaded' as const,enrolled}))
+      .catch((error: unknown) => {
+        if ((error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
+            (error instanceof DOMException && error.name === 'TimeoutError')) return {kind:'unavailable' as const};
+        throw error;
+      }) : null,
     staffFormAnswers(token, school.id, record.id),
     user.has('admissions.documents.manage') ? hasSyntheticDocuments(token, school.id, record.id).catch(() => false) : false,
   ]).catch(onAdmissionError);
+  // An unavailable receipt cannot be used as proof there is no enrollment.
+  const enrolled = enrollmentRead?.kind === 'loaded' ? enrollmentRead.enrolled : null;
   const placementLink = enrolled && canOpenAcademicPlacement(school.permissions)
     ? academicPlacementPath(school.id, await sealAdmissionPlacement(key(), token, school.id, enrolled.studentId, {
       caseId:record.id, caseListAfter:returnCursor.success ? returnCursor.data : undefined,
     }))
     : null;
-  const {stages, moveStatus, enrollmentStatus} = admissionNextSteps(record, workflow, user, enrolled !== null);
+  const {stages, moveStatus, enrollmentStatus: verifiedEnrollmentStatus} = admissionNextSteps(record, workflow, user, enrolled !== null);
+  const enrollmentStatus = enrollmentRead?.kind === 'unavailable' ? 'unavailable' : verifiedEnrollmentStatus;
   const labels = new Map(workflow.stages.map((stage) => [stage.key, stage.label]));
   const rows = events.slice(0, CASE_PAGE);
   const href = url + '/' + record.id;
@@ -71,6 +81,10 @@ export default async function AdmissionCasePage({params, searchParams}: {
           {moveStatus === 'no-moves' && record.outcome === 'OPEN' && <p className="hint">No next stage is configured for this case.</p>}
           {moveStatus === 'read-only' && <p className="hint">You can review this case, but your role cannot move it to another stage.</p>}
           {moveStatus === 'decision-restricted' && <p className="hint">Only staff with decision permission can select a final outcome.</p>}
+          {enrollmentStatus === 'unavailable' && <div>
+            <p className="hint" role="status">Enrollment status could not be checked. Check again before making changes.</p>
+            <a className="text-link" href={historyUrl(after >= 0 ? after : undefined)}>Check enrollment status</a>
+          </div>}
           {enrollmentStatus === 'available' && <p className="hint">This case is approved. Enroll the applicant to create their student record.</p>}
           {enrollmentStatus === 'read-only' && <p className="hint">This case is approved and not yet enrolled. Your role cannot enroll the applicant.</p>}
           {enrollmentStatus === 'not-visible' && <p className="hint">Your role cannot view enrollment status for this approved case.</p>}

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -37,6 +38,27 @@ Map<String, Object?> _answer([String outcome = 'OPEN']) => {
   'outcome': outcome,
   'submittedAt': _submitted,
 };
+
+final class _RawStatusAdapter extends DirectoryAdapter {
+  _RawStatusAdapter() : super((_) => throw StateError('Unexpected request'));
+  String wire = '{"outcome":"OPEN","submittedAt":"$_submitted"}';
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    return ResponseBody.fromString(
+      wire,
+      200,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+      },
+    );
+  }
+}
 
 void main() {
   late WorkspaceSession session;
@@ -196,6 +218,38 @@ void main() {
         failure(DirectoryFailureKind.signInRequired),
       );
       expect(adapter.requests, hasLength(count + 1));
+      expect(auth.refreshes, isEmpty);
+    },
+  );
+
+  test(
+    'status read rejects duplicate wire keys instead of showing either value',
+    () async {
+      final adapter = _RawStatusAdapter();
+      await start(adapter, signed: true);
+      expect(
+        (await directory.verifiedApplicantStatus(address))?.outcome,
+        ApplicantStatusOutcome.open,
+      );
+      for (final invalid in [
+        '{"outcome":"OPEN","outcome":"ADMITTED","submittedAt":"$_submitted"}',
+        '{"submittedAt":"$_submitted","submittedAt":"$_submitted","outcome":"OPEN"}',
+        r'{"\u006futcome":"OPEN","outcome":"ADMITTED","submittedAt":"'
+            '$_submitted"}',
+      ]) {
+        adapter.wire = invalid;
+        await expectLater(
+          directory.verifiedApplicantStatus(address),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+      expect(
+        adapter.requests.map((request) => request.path),
+        List.filled(4, _status),
+      );
+      expect(adapter.requests.map((request) => request.method).toSet(), {
+        'GET',
+      });
       expect(auth.refreshes, isEmpty);
     },
   );

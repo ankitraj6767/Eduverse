@@ -38,6 +38,7 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
   permissions?:string[];caseError?:number;wrongPipeline?:boolean;stageUnlisted?:boolean;
   approved?:boolean;enrollmentResult?:number|object;showEnrollmentForm?:boolean;paged?:boolean;
 }={}){
+  let currentEnrollment = enrollmentResult;
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
@@ -56,7 +57,10 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
       : [first,second,unlisted]);
     if(path===caseApi+'/'+second.id)return caseError?new Response(null,{status:caseError}):
       Response.json(approved?{...second,stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED',revision:2}:paged?{...second,revision:24}:second);
-    if(path===caseApi+'/'+second.id+'/enrollment')return typeof enrollmentResult==='number'?new Response(null,{status:enrollmentResult}):Response.json(enrollmentResult);
+    if(path===caseApi+'/'+second.id+'/enrollment'){
+      if(currentEnrollment instanceof Error) throw currentEnrollment;
+      return typeof currentEnrollment==='number'?new Response(null,{status:currentEnrollment}):Response.json(currentEnrollment);
+    }
     if(path===caseApi+'/'+second.id+'/form-answers')return new Response(null,{status:404});
     if(path===caseApi+'/'+second.id+'/history') {
       if (!paged) return Response.json([]);
@@ -104,7 +108,7 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
     })=>Promise<ReactNode>};
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id,...params}),searchParams:Promise.resolve(query)}));
   };
-  return {calls,paths:()=>calls.map(({path})=>path),queue:(query?:Query)=>page(queuePage,{},query),
+  return {calls,setEnrollmentResult:(result:number|object)=>{currentEnrollment=result;},paths:()=>calls.map(({path})=>path),queue:(query?:Query)=>page(queuePage,{},query),
     detail:(query?:Query)=>page(casePage,{caseId:second.id},query),pipeline:(pipelineId:string)=>page(pipelinePage,{pipelineId})};
 }
 
@@ -226,4 +230,42 @@ test('direct and malformed return hints never redirect or control case, history 
   const forbidden=fixture({caseError:403});
   await assert.rejects(forbidden.detail({caseListAfter:priorCursor}),missing);
   assert.deepEqual(forbidden.paths(),[member,caseApi+'/'+second.id]);
+});
+
+
+test('an approved case stays safely read-only during receipt outages and can recheck the exact case',async()=>{
+  const permissions=['admissions.read','students.read','admissions.enroll','students.create'];
+  const query={caseListAfter:id(201),revisionAfter:'23'};
+  for(const enrollmentResult of [503,new DOMException('Private timeout','TimeoutError')]){
+    const f=fixture({permissions,approved:true,enrollmentResult,paged:true,showEnrollmentForm:true});
+    const html=await f.detail(query);
+    assert.match(html,/<strong>Approved<[/]strong> · Approved/);
+    assert.match(html,/Stage history/);
+    assert.match(html,/role="status">Enrollment status could not be checked/);
+    assert.doesNotMatch(html,/Synthetic enrollment form|to create their student record|not yet enrolled|Enrolled as|Continue to class placement|Private timeout/);
+    assert.deepEqual(renderedLink(html,'Admissions'),{path:root,query:{after:query.caseListAfter}});
+    const retry=renderedLink(html,'Check enrollment status');
+    assert.deepEqual(retry,{path:root+'/'+second.id,query});
+    assert.equal(f.calls.filter(({path})=>path===caseApi+'/'+second.id+'/enrollment').length,1);
+    f.setEnrollmentResult({caseId:second.id,studentId:id(301),studentNumber:'ENR.901',enrolledAt:createdAt});
+    const recovered=await f.detail(retry.query);
+    assert.match(recovered,/Enrolled as/);
+    assert.match(recovered,/ENR.901/);
+    assert.doesNotMatch(recovered,/Check enrollment status|Synthetic enrollment form/);
+    assert.equal(f.calls.filter(({path})=>path===caseApi+'/'+second.id+'/enrollment').length,2);
+  }
+});
+
+test('only temporary enrollment receipt failures qualify for the read-only case recovery',async()=>{
+  const permissions=['admissions.read','students.read','admissions.enroll','students.create'];
+  for(const code of [401,403]){
+    const denied=fixture({permissions,approved:true,enrollmentResult:code});
+    await assert.rejects(denied.detail(),missing);
+  }
+  const generic=new TypeError('Unknown fetch exception');
+  await assert.rejects(fixture({permissions,approved:true,enrollmentResult:generic}).detail(),generic);
+  await assert.rejects(fixture({permissions,approved:true,enrollmentResult:{caseId:second.id,studentId:'wrong'}}).detail(),{name:'ZodError'});
+  const absent=await fixture({permissions,approved:true,enrollmentResult:404,showEnrollmentForm:true}).detail();
+  assert.match(absent,/Synthetic enrollment form/);
+  assert.doesNotMatch(absent,/Check enrollment status/);
 });

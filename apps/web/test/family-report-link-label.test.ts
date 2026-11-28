@@ -30,10 +30,11 @@ const detailFor=(row=subject,version=row.version)=>({
 const detailApi=schoolApi+'/academic-years/'+subject.yearId+'/terms/'+subject.termId+'/my-report-card';
 
 
-function fixture({rows=[subject,alternative],linked=true,detail=detailFor(),membership=true,availability=false,rawList}:{
-  rows?:ReturnType<typeof report>[];linked?:boolean;detail?:ReturnType<typeof detailFor>|number;membership?:boolean;availability?:boolean;rawList?:string;
+function fixture({rows=[subject,alternative],linked=true,detail=detailFor(),membership=true,availability=false,rawList,refreshedList}:{
+  rows?:ReturnType<typeof report>[];linked?:boolean;detail?:ReturnType<typeof detailFor>|number;membership?:boolean;availability?:boolean;rawList?:string;refreshedList?:ReturnType<typeof report>[]|number|string;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
+  let reportLists=0;
   const cache=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
@@ -50,7 +51,10 @@ function fixture({rows=[subject,alternative],linked=true,detail=detailFor(),memb
     if(path===detailApi||path===detailApi+'/children/'+child.studentId)
       return typeof detail==='number'?new Response('Internal body',{status:detail}):Response.json(detail);
     assert.ok(path===reportsApi||path===reportsApi+'/children/'+child.studentId,path);
-    return rawList===undefined?Response.json(rows.map((row)=>({...row,privateIdentity:canary}))):new Response(rawList);
+    reportLists++;
+    const list=reportLists>1&&refreshedList!==undefined?refreshedList:rawList??rows;
+    if(typeof list==='number')return new Response('Synthetic private refusal',{status:list});
+    return typeof list==='string'?new Response(list):Response.json(list.map((row)=>({...row,privateIdentity:canary})));
   };
   function load(file:string):Record<string,unknown>{
     const cached=cache.get(file);
@@ -176,7 +180,7 @@ test('revoked links, wrong or off-page cursor, future versions, and unrelated or
     await assert.rejects(f.render(query),denied);
     assert.ok(!f.paths().includes(detailApi+'/children/'+child.studentId));
   }
-  for(const detail of [403,404,{...detailFor(subject,2),templateLabel:'Different release label'},
+  for(const detail of [403,404,
     {...detailFor(subject),termLabel:'Different term'},{...detailFor(subject),version:0}]){
     const f=fixture({rows:[subject],detail});
     await assert.rejects(f.render(childLink));
@@ -252,4 +256,27 @@ test('unreadable list JSON shows the scoped recovery without reading or revealin
   assert.match(html,/Reload released reports/);
   assert.doesNotMatch(html,/Private fixture bytes|Open report card|Next page|Check report availability/);
   assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId]);
+});
+
+test('a newer release with a different template recovers only after fresh verification on the same child report page',async()=>{
+  const changed={...subject,version:2,templateLabel:'Private changed template'};
+  const f=fixture({rows:[subject],detail:detailFor(changed),refreshedList:[changed],availability:true});
+  const html=await f.render(childLink);
+  expectRecovery(html);
+  assert.doesNotMatch(html,/Private changed template|Private record pointer/);
+  assert.deepEqual(f.calls,[{path:member,query:{}},{path:linkedApi,query:{limit:'25',after:childCursor}},
+    {path:reportsApi+'/children/'+child.studentId,query:{limit:'21',after:reportCursor}},
+    {path:detailApi+'/children/'+child.studentId,query:{}},
+    {path:reportsApi+'/children/'+child.studentId,query:{limit:'21',after:reportCursor}}]);
+});
+test('changed release labels cannot authorize recovery without a valid fresh exact report row',async()=>{
+  const changed={...subject,version:2,templateLabel:'Private changed template'};
+  for(const refreshedList of [[subject],[],[{...changed,yearId:id(3000)}],
+    [{...changed,termId:id(3001)}],[{...changed,cursor:id(3002)}],[{...changed,version:3}],
+    [{...changed,templateLabel:'Other valid template'}],[changed,changed],403,404,'{"invalid":']){
+    const f=fixture({rows:[subject],detail:detailFor(changed),refreshedList,availability:true});
+    await assert.rejects(f.render(childLink),denied);
+    assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId,
+      detailApi+'/children/'+child.studentId,reportsApi+'/children/'+child.studentId]);
+  }
 });

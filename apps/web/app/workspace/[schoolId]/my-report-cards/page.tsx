@@ -56,10 +56,11 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   const selectedChild = child && children.find(({ studentId }) => studentId === child);
   if (child && !selectedChild) notFound();
   const canList = mode === 'student' || !!selectedChild;
-  const records = canList ? await academicView(releasedReportSummaries(token, school.id, child, after)).catch((error: unknown) => {
+  const loadReportPage = () => academicView(releasedReportSummaries(token, school.id, child, after)).catch((error: unknown) => {
     if (error instanceof InvalidReleasedReportPage) return null;
     throw error;
-  }) : [];
+  });
+  const records = canList ? await loadReportPage() : [];
   const page = records?.slice(0, FAMILY_REPORT_PAGE) ?? [];
   const selected = report ? page.find(({ cursor }) => cursor === report) : undefined;
   if (records && report && (!selected || version === undefined || version > selected.version)) notFound();
@@ -68,8 +69,14 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   if (details && selected && !matchesReleasedSummary(selected, details)) {
     // A new revision may release between the authorized list and exact detail reads.
     // Never render either payload as this requested revision.
-    if (details.version <= selected.version ||
-      !matchesReleasedSummary({ ...selected, version: details.version }, details)) notFound();
+    if (details.version <= selected.version) notFound();
+    if (!matchesReleasedSummary({ ...selected, version: details.version }, details)) {
+      // A replacement may use a different template. Require a fresh authorized
+      // row for the same visible report scope before offering list recovery.
+      const updated = (await loadReportPage())?.slice(0, FAMILY_REPORT_PAGE).find(({ cursor, yearId, termId }) =>
+        cursor === selected.cursor && yearId === selected.yearId && termId === selected.termId);
+      if (!updated || !matchesReleasedSummary(updated, details)) notFound();
+    }
     releaseChanged = true;
     details = null;
   }

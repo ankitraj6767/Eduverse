@@ -159,6 +159,8 @@ class ReportCardReleaseService {
             case "APPROVE" -> {
                 if(card.revision()!=input.version()||input.version().equals(previous.approvedVersion())) throw conflict();
                 if(!sourcesCurrent(school,card.id(),student,snapshot,true)) throw conflict();
+                // Exact source locks can wait; approval still needs current authority before writing.
+                schools.require(actor,school,permission);
                 update="approved_version=:version";
             }
             case "RELEASE" -> {

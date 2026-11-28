@@ -7,6 +7,7 @@ import '../../schools/data/public_admission_forms.dart'
     show DioPublicAdmissionFormsRepository, PublicAdmissionForm, PublicFormKey;
 import '../../schools/domain/school_brand.dart';
 import '../auth/workspace_session.dart';
+import 'applicant_status_wire.dart';
 import 'fee_currency.dart';
 
 part 'workspace_appearance.dart';

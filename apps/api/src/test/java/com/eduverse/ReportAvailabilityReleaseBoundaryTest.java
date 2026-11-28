@@ -92,6 +92,22 @@ final class ReportAvailabilityReleaseBoundaryTest {
         fixture.done();
     }
 
+    @Test void currentApproverPermissionIsCheckedAfterExactMarkSourcesBeforeAnyReviewWrite() {
+        var fixture = new Fixture(2, "EXAM_RESULTS", true, "APPROVE", "reports.cards.approve");
+        fixture.review(new ReportReviewStatus(7, 1L, 1L));
+        fixture.sql.expect("as module_lock", Map.of("key", "eduverse:school-module:" + SCHOOL + ":exams"),
+            Integer.class, "single", 1);
+        fixture.sql.expect("from school_module_catalog", Map.of("school", SCHOOL, "module", "exams"),
+            Boolean.class, "single", true);
+        fixture.sql.expect("for share of m,e,delivery",
+            Map.of("school", SCHOOL, "card", CARD, "student", STUDENT, "version", 2L, "requireLatest", true),
+            Long.class, "single", 1L);
+        assertEquals(HttpStatus.FORBIDDEN, fixture.attempt(7, 2).getStatusCode());
+        assertEquals(3, fixture.permissionChecks);
+        assertEquals(1, fixture.snapshots);
+        fixture.done();
+    }
+
     @Test void firstReleaseCaptureRejectsAbsentOrReadOnlyTransactionWithoutJdbc() {
         var sql = new SqlScript();
         var service = new ReportCardAvailabilityService(sql.db(), null);
@@ -126,6 +142,7 @@ final class ReportAvailabilityReleaseBoundaryTest {
     private static final class Fixture {
         final SqlScript sql = new SqlScript();
         final ReportCardReleaseService service;
+        final String action;
         int permissionChecks;
         int snapshots;
 
@@ -134,17 +151,22 @@ final class ReportAvailabilityReleaseBoundaryTest {
         }
 
         Fixture(int allowedPermissionChecks, String section, boolean withPin) {
+            this(allowedPermissionChecks, section, withPin, "RELEASE", PUBLISH);
+        }
+
+        Fixture(int allowedPermissionChecks, String section, boolean withPin, String action, String requiredPermission) {
+            this.action = action;
             var db = sql.db();
             var schools = new SchoolService(db) {
                 @Override void require(String subject, UUID school, String permission) {
-                    assertEquals(List.of(ACTOR, SCHOOL, PUBLISH), List.of(subject, school, permission));
+                    assertEquals(List.of(ACTOR, SCHOOL, requiredPermission), List.of(subject, school, permission));
                     permissionChecks++;
                     if (permissionChecks > allowedPermissionChecks) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
                 }
             };
             var drafts = new ReportCardDraftService(db, schools, null, null, null) {
                 @Override ReportCardScope scope(String actor, UUID school, UUID year, UUID term, UUID student, String permission) {
-                    assertEquals(List.of(ACTOR, SCHOOL, YEAR, TERM, STUDENT, PUBLISH),
+                    assertEquals(List.of(ACTOR, SCHOOL, YEAR, TERM, STUDENT, requiredPermission),
                         List.of(actor, school, year, term, student, permission));
                     schools.require(actor, school, permission);
                     // The fixture supplies a previously scoped exact projection; no SQL scope proof.
@@ -182,7 +204,7 @@ final class ReportAvailabilityReleaseBoundaryTest {
 
         ResponseStatusException attempt(long reviewRevision, long version) {
             return assertThrows(ResponseStatusException.class, () ->
-                service.change(ACTOR, SCHOOL, YEAR, TERM, STUDENT, new ReviewReportCard("RELEASE", reviewRevision, version)));
+                service.change(ACTOR, SCHOOL, YEAR, TERM, STUDENT, new ReviewReportCard(action, reviewRevision, version)));
         }
 
         void done() { sql.done(); }

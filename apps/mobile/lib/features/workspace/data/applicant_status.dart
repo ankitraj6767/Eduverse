@@ -78,14 +78,16 @@ extension ApplicantStatusDirectory on SchoolDirectory {
       cancel: cancel,
       retryUnauthorized: false,
       onNotFound: () => null,
+      rawJson: true,
       parse: (raw) {
-        if (raw is! Map<String, Object?> || raw.length != 2) throw _invalid;
-        final outcome = ApplicantStatusOutcome._parse(raw['outcome']);
-        _directoryInstant(raw, 'submittedAt');
+        final proof = decodeVerifiedApplicantStatus(raw);
+        final outcome = ApplicantStatusOutcome._parse(proof.outcome);
+        final fields = {'submittedAt': proof.submittedAt};
+        _directoryInstant(fields, 'submittedAt');
         return ApplicantStatus._(
           scope,
           outcome,
-          _field(raw, 'submittedAt', 48),
+          _field(fields, 'submittedAt', 48),
         );
       },
     );

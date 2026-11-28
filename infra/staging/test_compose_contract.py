@@ -91,7 +91,15 @@ class StagingComposeContract(unittest.TestCase):
             self.assertEqual(service["cap_drop"], ["ALL"])
             self.assertEqual(service["security_opt"], ["no-new-privileges:true"])
             self.assertEqual(service["networks"], {"backend": {}, egress: {"gw_priority": 1}})
-        self.assertEqual(manifest["services"]["web"]["ports"], ["127.0.0.1:13000:3000"])
+        web, api = (manifest["services"][name] for name in ("web", "api"))
+        self.assertEqual(web["ports"], ["127.0.0.1:13000:3000"])
+        bounded_tmp = "/tmp:mode=1777,size=64m,noexec,nosuid,nodev"
+        self.assertEqual(web["tmpfs"], [
+            bounded_tmp,
+            "/app/.next/cache:uid=1000,gid=1000,mode=0750,size=128m,noexec,nosuid,nodev",
+        ])
+        self.assertEqual(api["tmpfs"], [bounded_tmp])
+        self.assertEqual(api["stop_grace_period"], "45s")
 
     def assert_runtime_inputs(self, manifest):
         web, api = (manifest["services"][name] for name in ("web", "api"))
@@ -156,6 +164,13 @@ class StagingComposeContract(unittest.TestCase):
             ("api", "networks", {"backend": {}, "web_oidc_egress": {"gw_priority": 1}}),
             ("web", "read_only", False),
             ("api", "privileged", True),
+            ("web", "tmpfs", self.manifest["services"]["web"]["tmpfs"] + ["/app:mode=0777"]),
+            ("web", "tmpfs", [
+                self.manifest["services"]["web"]["tmpfs"][0],
+                self.manifest["services"]["web"]["tmpfs"][1].replace(",noexec", ""),
+            ]),
+            ("api", "tmpfs", ["/tmp:mode=1777,noexec,nosuid,nodev"]),
+            ("api", "stop_grace_period", "1s"),
         )
         for name, field, value in changes:
             with self.subTest(service=name, field=field):
