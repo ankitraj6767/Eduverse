@@ -412,6 +412,10 @@ const fixtureQuarantinedDoc = 'df3fcbbb-4da8-4b05-8ec0-6b7f68dadb22';
 let fixtureDocumentListUnavailable = false;
 const fixtureDocumentListRecoveryReads = [];
 let fixtureSlotStatusRecovery = null;
+const unconfirmedFixtureSlot = {
+  id: 'f13702d5-c4a3-46f6-9748-0aceb4646b60', label: 'Synthetic unconfirmed slot recovery', state: 'PENDING',
+};
+let fixtureDocumentSlotRecovery = null;
 const fixtureDocumentBytes = Buffer.from('%PDF-1.4\nSynthetic test bytes, not a real document.\n%%EOF\n');
 const fixtureSyntheticDocs = new Map([
   [fixtureCleanDoc, { id: fixtureCleanDoc, label: 'Clean PDF fixture', state: 'CLEAN' }],
@@ -969,6 +973,13 @@ const requestHandler = async (request, response) => {
       fixtureSlotStatusRecovery = null;
     } else if (request.method !== 'GET') return json(405, {});
     return json(200, fixtureSlotStatusRecovery);
+  }
+  if (path.pathname === '/health/admission-document-slot-recovery') {
+    if (request.method === 'PUT' || request.method === 'DELETE') {
+      fixtureSyntheticDocs.delete(unconfirmedFixtureSlot.id);
+      fixtureDocumentSlotRecovery = request.method === 'PUT' ? { writes: 0, lists: [], contentRequests: 0 } : null;
+    } else if (request.method !== 'GET') return json(405, {});
+    return json(200, fixtureDocumentSlotRecovery);
   }
   if (path.pathname === '/health/admission-document-list-recovery') {
     if (request.method === 'POST') {
@@ -3379,6 +3390,7 @@ const requestHandler = async (request, response) => {
         fixtureSlotStatusRecovery.lists.push({ query: Object.fromEntries(path.searchParams), status });
         if (status === 503) return json(503, { error: 'Private synthetic slot list failure' });
       }
+      fixtureDocumentSlotRecovery?.lists.push(Object.fromEntries(path.searchParams));
       // Only this exact synthetic recovery page is affected; slot and binary requests are unchanged.
       if (after === fixtureCleanDoc) {
         fixtureDocumentListRecoveryReads.push({ after, limit, status: fixtureDocumentListUnavailable ? 503 : 200 });
@@ -3389,10 +3401,17 @@ const requestHandler = async (request, response) => {
     }
     if (request.method === 'POST' && operation === 'document-intents') {
       const { label } = JSON.parse(await read(request));
+      if (fixtureDocumentSlotRecovery && label === unconfirmedFixtureSlot.label) {
+        if (++fixtureDocumentSlotRecovery.writes !== 1) return json(409, {});
+        // Commit one synthetic empty slot, but do not acknowledge it to the application.
+        fixtureSyntheticDocs.set(unconfirmedFixtureSlot.id, {...unconfirmedFixtureSlot});
+        return json(503, { objectKey: 'private-unconfirmed-slot-object-key' });
+      }
       const doc = { id: crypto.randomUUID(), label, state: 'PENDING' };
       fixtureSyntheticDocs.set(doc.id, doc);
       return json(201, { id: doc.id, state: doc.state, objectKey: 'must-not-be-exposed' });
     }
+    if (docId && fixtureDocumentSlotRecovery) fixtureDocumentSlotRecovery.contentRequests++;
     const doc = fixtureSyntheticDocs.get(docId);
     if (!doc) return json(404, {});
     if (request.method === 'GET' && availability) {

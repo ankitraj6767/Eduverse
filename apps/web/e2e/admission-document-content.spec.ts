@@ -192,3 +192,67 @@ test('staff retries exact unavailable test document status without losing either
     expect((await request.delete(control)).ok()).toBeTruthy();
   }
 });
+
+test('staff manually rechecks an unconfirmed synthetic slot on the same case without repeating the write', async ({ page, request }) => {
+  const control = 'http://127.0.0.1:8024/health/admission-document-slot-recovery';
+  const label = 'Synthetic unconfirmed slot recovery';
+  const slotId = 'f13702d5-c4a3-46f6-9748-0aceb4646b60';
+  const context = '?' + new URLSearchParams({ caseListAfter: disabledCase });
+  const paged = docs + '?' + new URLSearchParams({ after: cleanId, caseListAfter: disabledCase });
+  const first = docs + context;
+  const readTrace = async () => {
+    const response = await request.get(control);
+    expect(response.ok()).toBeTruthy();
+    return response.json();
+  };
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+  expect((await request.put(control)).ok()).toBeTruthy();
+  try {
+    expect((await page.goto(reader + caseId + '/test-documents' + context))?.status()).toBe(404);
+    expect(await readTrace()).toEqual({ writes: 0, lists: [], contentRequests: 0 });
+
+    await page.goto(paged);
+    const slots = page.getByRole('region', { name: 'Document slots', exact: true });
+    await expect(slots.getByRole('link', { name: 'Quarantined fixture', exact: true }))
+      .toHaveAttribute('href', docs + '/' + quarId + '?' + new URLSearchParams({ after: cleanId, caseListAfter: disabledCase }));
+    const form = page.getByRole('form', { name: 'Create a test slot', exact: true });
+    const input = form.getByLabel('Fictional slot label', { exact: true });
+    await expect(input).toBeEnabled();
+    await input.fill(label);
+    await form.getByRole('checkbox', { name: 'This label contains no real applicant information.', exact: true }).check();
+    const create = form.getByRole('button', { name: 'Create test slot', exact: true });
+    await create.click();
+
+    await expect(form.getByRole('alert')).toHaveText('The test slot could not be confirmed. Check this case’s slots before creating another.');
+    await expect(page).toHaveURL((url) => url.pathname + url.search === paged);
+    await expect(create).toBeDisabled();
+    await expect(input).toBeDisabled();
+    await expect(slots.getByRole('link', { name: label, exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Upload to this exact slot/ })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /Download exact clean test file/ })).toHaveCount(0);
+    await expect(page.locator('body')).not.toContainText('private-unconfirmed-slot-object-key');
+    const recheck = form.getByRole('link', { name: 'Check this case’s slots', exact: true });
+    await expect(recheck).toHaveAttribute('href', first);
+    await expect(recheck).toHaveAccessibleDescription(/The test slot could not be confirmed/);
+    expect(await readTrace()).toEqual({ writes: 1, lists: [{ after: cleanId, limit: '17' }], contentRequests: 0 });
+
+    // Newly created slots may fall before the previous document cursor. The manual
+    // recheck intentionally selects page one and keeps the separate case-queue cursor.
+    await recheck.click();
+    await expect(page).toHaveURL((url) => url.pathname + url.search === first);
+    await expect(slots.getByRole('link', { name: label, exact: true }))
+      .toHaveAttribute('href', docs + '/' + slotId + context);
+    await expect(page.getByRole('link', { name: 'Admission case', exact: true }))
+      .toHaveAttribute('href', manager + caseId + context);
+    await expect(recheck).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Upload to this exact slot/ })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /Download exact clean test file/ })).toHaveCount(0);
+    expect(await readTrace()).toEqual({
+      writes: 1, lists: [{ after: cleanId, limit: '17' }, { limit: '17' }], contentRequests: 0,
+    });
+  } finally {
+    expect((await request.delete(control)).ok()).toBeTruthy();
+  }
+});
