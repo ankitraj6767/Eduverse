@@ -110,9 +110,9 @@ async function verifyFonts(workspace) {
   } catch {throw new Error('Exact protected synthetic report fonts are required.');}
 }
 
-async function signerMap(workspace) {
+async function signerMap(workspace,slots=actorSlots,filename='lifecycle-signers.json') {
   try {
-    const handle=await open(workspace+'/lifecycle-signers.json',constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    const handle=await open(workspace+'/'+filename,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
     try {
       const info=await handle.stat();
       if(!info.isFile()||info.uid!==process.getuid()||(info.mode&0o777)!==0o600||info.nlink!==1||
@@ -124,7 +124,7 @@ async function signerMap(workspace) {
       if(!tokens||typeof tokens!=='object'||Array.isArray(tokens)) throw new Error();
       const actors={};
       const now=Math.floor(Date.now()/1000);
-      for(const [actor,slot] of Object.entries(actorSlots)){
+      for(const [actor,slot] of Object.entries(slots)){
         const token=tokens[slot];
         if(typeof token!=='string'||!/^[-\w]+\.[-\w]+\.[-\w]+$/.test(token)) throw new Error();
         const claims=JSON.parse(Buffer.from(token.split('.')[1],'base64url'));
@@ -134,9 +134,9 @@ async function signerMap(workspace) {
            !Number.isSafeInteger(claims.iat)||!Number.isSafeInteger(claims.exp)||
            claims.iat>now+5||claims.exp<=now+5||claims.exp<=claims.iat||claims.exp-claims.iat>300||
            claims.email_verified!==true||typeof claims.email!=='string'||!claims.email.endsWith('@example.test')) throw new Error();
-        actors[actor]={token,subject:claims.sub};
+        actors[actor]={token,subject:claims.sub,email:claims.email};
       }
-      if(new Set(Object.values(actors).map(a=>a.subject)).size!==3) throw new Error();
+      if(new Set(Object.values(actors).map(a=>a.subject)).size!==Object.keys(slots).length) throw new Error();
       return actors;
     } finally {await handle.close();}
   } catch {throw new Error('Three distinct verified disposable signers are required.');}
@@ -240,11 +240,24 @@ test('one original registrar promotes the exact learner; linked historical repor
   if(process.env.EDUVERSE_SMOKE_ACTIVE_REPORT_ATTENDANCE_OPT_IN!==undefined)
     throw new Error('Use only the distinct attendance retention expectation.');
   const withAttendance=retainAttendance==='1';
+  const retainHomework=process.env.EDUVERSE_SMOKE_ACTIVE_REPORT_RETENTION_EXPECT_HOMEWORK;
+  if(retainHomework!==undefined&&(retainHomework!=='1'||!withAttendance))
+    throw new Error('Retained homework requires explicit retained attendance expectation.');
+  if(process.env.EDUVERSE_SMOKE_ACTIVE_REPORT_HOMEWORK_OPT_IN!==undefined)
+    throw new Error('Use only the distinct homework retention expectation.');
+  const withHomework=retainHomework==='1';
   const reportSections=withAttendance?[...sectionList,{kind:'ATTENDANCE_SUMMARY',heading:'Attendance'}]:sectionList;
   const reportAttendance=withAttendance?[{status:'PRESENT',recordedDays:1}]:[];
   const workspace=await requirePrivateWorkspace(process.env.EDUVERSE_SMOKE_ACTIVE_REPORT_WORKSPACE);
   const {data:b,digest}=await authorizedBoundary(workspace);
   const actors=await signerMap(workspace);
+  if(withHomework) {
+    const {learner}=await signerMap(workspace,{learner:'learner'},'lifecycle-learner.json');
+    assert.ok(/^synthetic-v103-learner-[a-f0-9]{12}@example\.test$/.test(learner.email)&&
+      Object.values(actors).every(actor=>actor.subject!==learner.subject&&actor.email!==learner.email)&&
+      learner.subject!==b.publisherSubject,'A distinct original verified synthetic learner signer is required.');
+    actors.learner=learner;
+  }
   assert.ok(actors.guardian.subject===b.guardianSubject&&actors.registrar.subject!==b.publisherSubject&&
     actors.wrong.subject!==b.guardianSubject,'Exact original recipient and independent registrar signers required.');
   await verifyFonts(workspace);
@@ -291,6 +304,21 @@ test('one original registrar promotes the exact learner; linked historical repor
   same(before,expected,'Only the exact original version one report can be carried forward.');
   same(await get('guardian',listRoute,200,'Earlier exact linked report list',true),expectedList,'Exact prior released card cursor required.');
   const beforePdf=await readPdf('guardian',reportRoute,1,200);
+  async function originalWork() {
+    same(await get('learner',cedar+'/my-student',200,'Exact original enrolled learner'),{displayName:learnerName},
+      'The same verified learner must read the original homework.');
+    const own=cedar+'/my-student-homework';
+    const list=await get('learner',own,200,'Exact own assignment');
+    assert.ok(Array.isArray(list)&&list.length===1&&isId(list[0].id),'Only one original assignment is required.');
+    const expected=[{id:list[0].id,title:'Synthetic active-class homework',instructions:'Synthetic original active-class exercise.',
+      subjectLabel,classLabel,section,dueOn:b.schoolToday,submissionRevision:1}];
+    same(list,expected,'Exact original class, subject, due date and first submission required.');
+    const submitted=await get('learner',own+'/'+list[0].id+'/submission',200,'Exact own original submission');
+    assert.ok(keys(submitted,['answer','revision','submittedAt'])&&submitted.answer==='Synthetic active-class learner answer.'&&
+      submitted.revision===1&&validPromotionInstant(submitted.submittedAt),'Exact same signed learner first answer required.');
+    return {list,submitted};
+  }
+  const beforeHomework=withHomework?await originalWork():null;
 
   // This is the only mutation. An ambiguous response is terminal, never retried.
   const changed=await json('registrar','PUT',cedar+'/academic-years/'+year+'/students/'+b.learner+'/promotion',
@@ -317,6 +345,8 @@ test('one original registrar promotes the exact learner; linked historical repor
   await readPdf('wrong',reportRoute,1,404);
   await readPdf('guardian',willowRoute,1,404);
   await readPdf('guardian',reportRoute,2,404);
+  if(withHomework) same(await originalWork(),beforeHomework,
+    'Promotion must preserve the same historical homework and exact original signed answer.');
   assert.ok(b.schoolToday===schoolDay(),'Reviewed school-local day changed.');
   await privateWrite(workspace,'active-report-promotion-result.json',{
     format:'eduverse.active-report-promotion-result/v1',activeBoundarySha256:digest,

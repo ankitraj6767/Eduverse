@@ -15,6 +15,7 @@ usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--
   '  --verified-applicant-status: run only the synthetic Flutter signed-wire applicant status gate.' \
   '  --admission-lifecycle: run the ordered synthetic V101–V103 signed lifecycle.' \
   '  --include-report-release: opt in to same-stack V104 after successful V103.' \
+  '  --include-active-report-homework: add an exact same-learner homework before original report and retention.' \
   '  --include-active-report-attendance: include one independently approved attendance correction in the exact main retention job.' \
   '  --include-active-report-retention: test one later promotion and the same historical report in the exact main CI job.' \
   '  --include-active-report: isolated signed report release before any promotion (exact CI branch only).' \
@@ -27,12 +28,17 @@ include_report_pdf_v1=false
 include_active_report=false
 include_active_report_retention=false
 include_active_report_attendance=false
+include_active_report_homework=false
 if (($# == 1)) && [[ $1 == -h || $1 == --help ]]; then usage; exit 0; fi
 for option in "$@"; do
   case $option in
     --preflight-only)
       [[ $preflight_only == false ]] || die 'pass --preflight-only at most once.'
       preflight_only=true
+      ;;
+    --include-active-report-homework)
+      [[ $include_active_report_homework == false ]] || die 'pass --include-active-report-homework at most once.'
+      include_active_report_homework=true
       ;;
     --include-active-report-attendance)
       [[ $include_active_report_attendance == false ]] || die 'pass --include-active-report-attendance at most once.'
@@ -65,6 +71,9 @@ if [[ $include_report_release == true && $mode != admission-lifecycle ]]; then
   die '--include-report-release requires --admission-lifecycle.'
 fi
 
+if [[ $include_active_report_homework == true && $include_active_report_attendance != true ]]; then
+  die 'active report homework requires the signed attendance and retention sequence.'
+fi
 if [[ $include_active_report_attendance == true && $include_active_report_retention != true ]]; then
   die 'active report attendance requires signed report retention.'
 fi
@@ -109,7 +118,7 @@ if [[ $with_report_pdf == true ]]; then
   pdf_v1_resources=("$pdf_v1_spec" "$pdf_v1_helper" "$pdf_v1_manifest")
   if [[ $include_active_report == true ]]; then
     pdf_v1_manifest=scripts/lib/live-admission-active-report.sha256
-    pdf_v1_manifest_pin=403359a70c36dcd843dc59baba880869fe74c78e2e92c374148f1c52ea983acd
+    pdf_v1_manifest_pin=7a7d40c360103b9ffcd57794f1a8b9c92a2f90aa971943436691d2fe58ae11e2
     pdf_v1_spec=apps/web/qa-admission-active-report-live/before-first-promotion.test.mjs
     pdf_v1_resources=(
       scripts/lib/synthetic-report-fonts.py
@@ -129,12 +138,29 @@ if [[ $with_report_pdf == true ]]; then
       infra/postgres/live-admission-active-attendance-retention-owner-audit.sql
       scripts/lib/live-admission-active-report.sha256
     )
+    if [[ $include_active_report_homework == true ]]; then
+      active_homework_manifest=scripts/lib/live-admission-active-homework.sha256
+      active_homework_manifest_pin=2e89efacae7204d39ceff844a1d394e321c75d75d186fa0f9ecb5364fbdaa053
+      pdf_v1_resources+=(
+        infra/postgres/live-admission-active-homework-setup.sql
+        infra/postgres/live-admission-active-homework-owner-audit.sql
+        infra/postgres/live-admission-active-homework-retention-setup.sql
+        infra/postgres/live-admission-active-homework-retention-owner-audit.sql
+        scripts/lib/live-admission-homework-learner.py
+        "$active_homework_manifest"
+      )
+    fi
   fi
   check_pdf_v1_manifest() {
     printf '%s  %s\n' "$pdf_v1_manifest_pin" "$pdf_v1_manifest" |
       "${pdf_v1_clean[@]}" sha256sum --check --status - ||
       return 1
-    "${pdf_v1_clean[@]}" sha256sum --check --status "$pdf_v1_manifest"
+    "${pdf_v1_clean[@]}" sha256sum --check --status "$pdf_v1_manifest" || return 1
+    if [[ $include_active_report_homework == true ]]; then
+      printf '%s  %s\n' "$active_homework_manifest_pin" "$active_homework_manifest" |
+        "${pdf_v1_clean[@]}" sha256sum --check --status - || return 1
+      "${pdf_v1_clean[@]}" sha256sum --check --status "$active_homework_manifest" || return 1
+    fi
   }
   if ! check_pdf_v1_manifest >/dev/null 2>&1; then
     die 'exact reviewed PDF fixtures or font helper changed.'

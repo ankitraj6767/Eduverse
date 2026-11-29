@@ -16,6 +16,12 @@ case ${GITHUB_REF:-} in
       1) flags+=(--include-active-report-attendance) ;;
       *) exit 64 ;;
     esac
+    case ${EDUVERSE_QA_ACTIVE_REPORT_HOMEWORK:-0} in
+      0) ;;
+      1) [[ ${EDUVERSE_QA_ACTIVE_REPORT_ATTENDANCE:-0} == 1 ]] || exit 64
+         flags+=(--include-active-report-homework) ;;
+      *) exit 64 ;;
+    esac
     ;;
   *) exit 64 ;;
 esac

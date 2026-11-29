@@ -13,7 +13,7 @@ admission_lifecycle_active_report() {
     die 'incorrect before-promotion active report opt-in or workspace.'
     return 1
   }
-  local phase_time school_day prior selectors state seed_timeout
+  local phase_time school_day prior selectors state seed_timeout active_learner
   local -a selected extra_test_env=()
   local seed_path="$active_report_fixture/infra/postgres/live-admission-active-report.sql"
   local audit_path="$active_report_fixture/infra/postgres/live-admission-active-report-owner-audit.sql"
@@ -23,6 +23,7 @@ admission_lifecycle_active_report() {
   # 12s setup, 8s baseline, 80s signed step, 8s audit and a fixed cleanup margin.
   local minimum_active_window=122
   if [[ ${include_active_report_attendance:-false} == true ]]; then minimum_active_window=135; fi
+  if [[ ${include_active_report_homework:-false} == true ]]; then minimum_active_window=169; fi
   ((chain_deadline - SECONDS >= minimum_active_window)) || {
     die 'original signed time window is insufficient for the active report phase.'
     return 1
@@ -34,6 +35,24 @@ admission_lifecycle_active_report() {
     admission_lifecycle_seed ACTIVE_REPORT_ATTENDANCE "$active_report_fixture/infra/postgres/live-admission-active-attendance-setup.sql"       -v "active_report_local_day=$school_day" || return 1
     audit_path="$active_report_fixture/infra/postgres/live-admission-active-attendance-owner-audit.sql"
     extra_test_env+=(EDUVERSE_SMOKE_ACTIVE_REPORT_ATTENDANCE_OPT_IN=1)
+  fi
+  if [[ ${include_active_report_homework:-false} == true ]]; then
+    [[ ${include_active_report_attendance:-false} == true && ${include_active_report_retention:-false} == true &&
+       $sixth == "$tmp/lifecycle-learner.json" && ! -e $sixth && ! -L $sixth ]] || return 1
+    phase_time=$(admission_lifecycle_budget 20) || return 1
+    if ! active_learner=$(
+      export KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD TMPDIR="$tmp"
+      timeout -k 3s "$phase_time" /usr/bin/python3 -I -B "$active_report_fixture/scripts/lib/live-admission-homework-learner.py" "$sixth"
+    ) 2>"$tmp/active-homework-identity.log"; then
+      die 'could not create the isolated verified active homework learner.'
+      return 1
+    fi
+    [[ $active_learner =~ $uuid && $active_learner != "$registrar" && $active_learner != "$reviewer" &&
+       $active_learner != "$publisher" && $active_learner != "$guardian" && $active_learner != "$student" ]] || return 1
+    admission_lifecycle_seed ACTIVE_REPORT_HOMEWORK "$active_report_fixture/infra/postgres/live-admission-active-homework-setup.sql" \
+      -v "active_report_local_day=$school_day" -v "learner_subject=$active_learner" || return 1
+    audit_path="$active_report_fixture/infra/postgres/live-admission-active-homework-owner-audit.sql"
+    extra_test_env+=(EDUVERSE_SMOKE_ACTIVE_REPORT_HOMEWORK_OPT_IN=1)
   fi
   seed_timeout=$(admission_lifecycle_budget 8) || return 1
   local statement="select case when count(*)=13 then encode(sha256(convert_to(jsonb_agg(to_jsonb(a) order by id)::text,'UTF8')),'hex') else 'unverified' end from public.audit_event a;"
@@ -62,7 +81,9 @@ admission_lifecycle_active_report() {
     return 1
   fi
   admission_lifecycle_budget 1 >/dev/null || return 1
-  if [[ ${include_active_report_attendance:-false} == true ]]; then
+  if [[ ${include_active_report_homework:-false} == true ]]; then
+    printf '%s\n' 'Signed active-class attendance, homework and report: 1 passed; owner verified the original class before promotion.'
+  elif [[ ${include_active_report_attendance:-false} == true ]]; then
     printf '%s\n' 'Signed active-class attendance and report: 1 passed; owner verified corrected attendance and exact release before promotion.'
   else
     printf '%s\n' 'Signed active-class report: 1 passed; owner verified exact first release before promotion.'

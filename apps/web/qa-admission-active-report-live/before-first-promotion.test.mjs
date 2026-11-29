@@ -108,9 +108,9 @@ async function verifyFonts(workspace) {
   } catch {throw new Error('Exact protected synthetic report fonts are required.');}
 }
 
-async function signerMap(workspace) {
+async function signerMap(workspace,slots=actorSlots,filename='lifecycle-signers.json') {
   try {
-    const handle=await open(workspace+'/lifecycle-signers.json',constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    const handle=await open(workspace+'/'+filename,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
     try {
       const info=await handle.stat();
       if(!info.isFile()||info.uid!==process.getuid()||(info.mode&0o777)!==0o600||info.nlink!==1||
@@ -122,7 +122,7 @@ async function signerMap(workspace) {
       if(!tokens||typeof tokens!=='object'||Array.isArray(tokens)) throw new Error();
       const actors={};
       const now=Math.floor(Date.now()/1000);
-      for(const [actor,slot] of Object.entries(actorSlots)){
+      for(const [actor,slot] of Object.entries(slots)){
         const token=tokens[slot];
         if(typeof token!=='string'||!/^[-\w]+\.[-\w]+\.[-\w]+$/.test(token)) throw new Error();
         const claims=JSON.parse(Buffer.from(token.split('.')[1],'base64url'));
@@ -132,9 +132,9 @@ async function signerMap(workspace) {
            !Number.isSafeInteger(claims.iat)||!Number.isSafeInteger(claims.exp)||
            claims.iat>now+5||claims.exp<=now+5||claims.exp<=claims.iat||claims.exp-claims.iat>300||
            claims.email_verified!==true||typeof claims.email!=='string'||!claims.email.endsWith('@example.test')) throw new Error();
-        actors[actor]={token,subject:claims.sub};
+        actors[actor]={token,subject:claims.sub,email:claims.email};
       }
-      if(new Set(Object.values(actors).map(a=>a.subject)).size!==5) throw new Error();
+      if(new Set(Object.values(actors).map(a=>a.subject)).size!==Object.keys(slots).length) throw new Error();
       return actors;
     } finally {await handle.close();}
   } catch {throw new Error('Five distinct verified disposable signers are required.');}
@@ -185,6 +185,10 @@ test('signed active-class report and guardian PDF precede any learner promotion'
   if(attendanceMode!==undefined&&attendanceMode!=='1')
     throw new Error('Invalid optional active-report attendance selection.');
   const withAttendance=attendanceMode==='1';
+  const homeworkMode=process.env.EDUVERSE_SMOKE_ACTIVE_REPORT_HOMEWORK_OPT_IN;
+  if(homeworkMode!==undefined&&(homeworkMode!=='1'||!withAttendance))
+    throw new Error('Active homework requires explicit active attendance selection.');
+  const withHomework=homeworkMode==='1';
   // This standalone extension is not qualified with the exam-only V24/PDF sidecar.
   if(withAttendance&&process.env.EDUVERSE_SMOKE_ACTIVE_REPORT_PROMOTION_OPT_IN!==undefined)
     throw new Error('Attendance capture and historical promotion require separate qualification.');
@@ -195,6 +199,13 @@ test('signed active-class report and guardian PDF precede any learner promotion'
   assert.ok(typeof day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(day)&&day===schoolDay(),
     'Independently verified current school-local day required.');
   const actors=await signerMap(workspace);
+  if(withHomework) {
+    const {learner}=await signerMap(workspace,{learner:'learner'},'lifecycle-learner.json');
+    assert.ok(/^synthetic-v103-learner-[a-f0-9]{12}@example\.test$/.test(learner.email)&&
+      Object.values(actors).every(actor=>actor.subject!==learner.subject&&actor.email!==learner.email),
+      'A distinct new verified disposable learner signer is required.');
+    actors.learner=learner;
+  }
   await verifyFonts(workspace);
   // Scope is synthetic and disposable; a started/ambiguous attempt never retries.
   await privateWrite(workspace,'active-report-started.json',{format:'eduverse.active-report-attempt/v1'});
@@ -289,6 +300,65 @@ test('signed active-class report and guardian PDF precede any learner promotion'
       [{studentId:learner,status:'PRESENT',revision:2}],'Approved correction must be the only applied attendance change.');
     same(await readFamily(),exactFamily('PRESENT'),'Same guardian must see only the final approved current day.');
     await get('wrong',familyDay,404,'Other linked guardian must not see original learner attendance');
+  }
+  if(withHomework) {
+    // No draft/answer is preseeded. Opt-in is after active attendance, before
+    // any exam or report write and while the original class is the sole placement.
+    const own=cedar+'/my-student-homework';
+    const invitePath=cedar+'/students/'+learner+'/account-invites';
+    const redeemPath=cedar+'/member-invites/redeem';
+    const myStudent=cedar+'/my-student';
+    const title='Synthetic active-class homework';
+    const instructions='Synthetic original active-class exercise.';
+    const answer='Synthetic active-class learner answer.';
+    const exactHomework=cedar+'/academic-years/'+year+'/classes/'+cls+'/homework';
+    await get('learner',myStudent,404,'Fresh verified signer is not yet linked');
+    await get('learner',own,403,'Unlinked signer cannot see homework');
+    await post('guardian',invitePath,403,'Guardian cannot create a learner account invite',{email:actors.learner.email});
+    const invite=await post('reviewer',invitePath,201,'Exact original learner account invite',
+      {email:actors.learner.email},true);
+    assert.ok(invite&&Object.keys(invite).sort().join(',')==='expiresAt,id,token'&&
+      uuid.test(invite.id)&&typeof invite.token==='string'&&/^[-\w]{43}$/.test(invite.token)&&
+      Number.isFinite(Date.parse(invite.expiresAt)),'Only exact private one-time invitation receipt required.');
+    await post('wrong',redeemPath,404,'Different verified signer cannot redeem original learner invite',{token:invite.token});
+    await post('learner',redeemPath,204,'Independent verified signer bound to exact original learner',{token:invite.token});
+    same(await get('learner',myStudent,200,'Original genuine learner account'),{displayName:learnerName},
+      'Exact enrolled learner own view required.');
+    same(await get('learner',own,200,'No existing own homework'),[],'Original learner has no preseeded homework.');
+    const assignment=await post('teacher',exactHomework,201,'Assigned teacher creates exact current-class homework',
+      {termId:term,subjectId:subject,title,instructions,dueOn:day});
+    const homeworkId=exactId(assignment.id,'Exact new homework required.');
+    assert.ok(assignment.revision===0&&assignment.published===false&&assignment.dueOn===day&&
+      assignment.subjectId===subject&&assignment.termId===term&&assignment.title===title&&assignment.instructions===instructions,
+      'Exact first unpublished assignment in original active subject required.');
+    const staffPath=exactHomework+'/'+homeworkId;
+    const minePath=own+'/'+homeworkId+'/submission';
+    same(await get('learner',own,200,'Draft does not reach learner'),[],'Draft must remain invisible.');
+    await put('learner',minePath,404,'Draft must not accept answers',{answer,expectedRevision:0});
+    const published=await put('teacher',staffPath+'/publication',200,'Teacher publishes exact current assignment',
+      {published:true,expectedRevision:0});
+    assert.ok(published.id===homeworkId&&published.published===true&&published.revision===1,
+      'First publication requires exact original assignment.');
+    const firstFamily={id:homeworkId,title,instructions,subjectLabel,classLabel,section,dueOn:day};
+    same(await get('learner',own,200,'Only exact own published homework'),
+      [{...firstFamily,submissionRevision:null}],'Own class homework and unsubmitted state required.');
+    same(await get('guardian',cedar+'/my-homework',200,'Original linked guardian sees exact published homework'),
+      [firstFamily],'Guardian assignment projection must not include answer or receipt.');
+    await put('guardian',minePath,403,'Guardian cannot substitute for signed learner',{answer,expectedRevision:0});
+    await get('wrong',minePath,403,'Other verified account lacks own learner scope');
+    const submitted=await put('learner',minePath,200,'Exact active learner submits first answer',{answer,expectedRevision:0});
+    assert.ok(Object.keys(submitted).sort().join(',')==='answer,revision,submittedAt'&&submitted.answer===answer&&
+      submitted.revision===1&&Number.isFinite(Date.parse(submitted.submittedAt)),
+      'Exact initial independently signed submission receipt required.');
+    same(await get('learner',minePath,200,'Exact own stored answer'),submitted,
+      'Original verified learner sees only that submission.');
+    const reviewed=await get('teacher',staffPath+'/submissions',200,'Assigned staff reads exact submission');
+    assert.ok(Array.isArray(reviewed)&&reviewed.length===1&&reviewed[0].studentId===learner&&
+      reviewed[0].studentName===learnerName&&reviewed[0].answer===answer&&reviewed[0].revision===1&&
+      reviewed[0].submittedAt===submitted.submittedAt,'Only exact same-learner answer in teacher scope required.');
+    await get('guardian',staffPath+'/submissions',403,'Guardian cannot access the staff submission view');
+    await get('learner',minePath.replace(cedar,willow),403,'Own submission cannot cross schools');
+    await onlyOriginalPlacement();
   }
   const classTerm=cedar+'/academic-years/'+year+'/terms/'+term;
   const staffCard=classTerm+'/students/'+learner+'/report-card';

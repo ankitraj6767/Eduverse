@@ -1,0 +1,5 @@
+59b5c74c5fb3af00108fb557bf45aa83f14c9631f3bd54adedbf21e3f9a622dc  infra/postgres/live-admission-active-homework-setup.sql
+01364bcf0a03dcaec70234a029934d725969ce354a022c8062f0bd65c8b143d6  infra/postgres/live-admission-active-homework-owner-audit.sql
+a58750c11f50ebad5b288ad0d7c06f23816102d3ed0cf522f21f4a410240f366  infra/postgres/live-admission-active-homework-retention-setup.sql
+51d50dcfa48427928a1860c1188f66dcb330bc1eada59be99d1c80e0a094fb78  infra/postgres/live-admission-active-homework-retention-owner-audit.sql
+b13b6c5ced81a75d193e5ccea7c10d96a6a57095ecc47c1dbb0cc991bf9ea9fd  scripts/lib/live-admission-homework-learner.py
