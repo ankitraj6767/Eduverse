@@ -827,6 +827,7 @@ const myTimetableCoverFixture = createOwnTimetableCoverFixture({school, accessTo
 let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
+let familyReportListOutage = false;
 const familyReportRequests = [];
 let familyAttendanceEnabled = true;
 const familyAttendanceCalls = [];
@@ -1759,6 +1760,7 @@ const requestHandler = async (request, response) => {
     if (typeof body.released === 'boolean') familyReportReleased = body.released;
     if (typeof body.linked === 'boolean') familyReportLinked = body.linked;
     if (typeof body.mismatch === 'boolean') familyReportMismatch = body.mismatch;
+    if (typeof body.listOutage === 'boolean') familyReportListOutage = body.listOutage;
     return json(200, { updated: true });
   }
   if (path.pathname === '/health/personal-exams' && request.method === 'POST') {
@@ -1984,6 +1986,12 @@ const requestHandler = async (request, response) => {
     if (!detail) {
       const after = path.searchParams.get('after') || '';
       const limit = Number(path.searchParams.get('limit') || '50');
+      // Failure injection covers only the existing fixture guardian's second report page,
+      // after the ordinary tenant/learner/method checks above.
+      if (linkedChild && familyReportListOutage && after === fixtureFamilyReports[19].cursor) {
+        familyReportRequests.at(-1).unavailableAfter = after;
+        return json(503, { error: 'Synthetic hidden report-list cause' });
+      }
       return json(200, familyReportReleased ? fixtureFamilyReports.filter(({cursor}) => cursor > after).slice(0, limit) : []);
     }
     const selected = familyReportReleased ? fixtureFamilyReports.find((row) => row.yearId === yearOrChild && row.termId === term) : null;

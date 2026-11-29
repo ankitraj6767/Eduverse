@@ -137,3 +137,55 @@ test('verified student can see own release, while an unlinked staff account cann
     await student.close();
   }
 });
+
+test('guardian retries a temporarily unavailable linked-child report page without losing its cursor', async ({ page, context, request }) => {
+  await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await signIn(page);
+  const availabilityTrace = 'http://127.0.0.1:8024/health/family-report-availability';
+  const pdfTrace = 'http://127.0.0.1:8024/health/report-pdf';
+  try {
+    expect((await request.post(trace, { data: { listOutage: true, linked: true, released: true } })).ok()).toBeTruthy();
+    await page.goto(base);
+    await page.getByRole('link', { name: 'Choose a linked child', exact: true }).click();
+    await page.getByRole('link', { name: 'View reports for Synthetic Learner', exact: true }).click();
+    const list = page.getByRole('navigation', { name: 'Report card pages', exact: true });
+    const next = list.getByRole('link', { name: 'Next page', exact: true });
+    const after = '12f96c77-4e5e-4284-9c34-000000000020';
+    const exact = family + '&after=' + after;
+    await expect(next).toHaveAttribute('href', exact);
+
+    const before = await reportReads(request);
+    const pdfBefore = await (await request.get(pdfTrace)).json();
+    const availabilityBefore = await (await request.get(availabilityTrace)).json();
+    const response = page.waitForResponse((res) => res.request().isNavigationRequest() && new URL(res.url()).pathname === base &&
+      new URL(res.url()).searchParams.get('after') === after);
+    await next.click();
+    const outage = await response;
+    expect(outage.headers()['cache-control']).toContain('no-store');
+    const recovery = page.getByRole('region', { name: 'Could not verify this page of released reports', exact: true });
+    await expect(recovery.getByRole('alert')).toHaveText('Reload the list for the same selection. No report or download was opened.');
+    const retry = recovery.getByRole('link', { name: 'Reload released reports', exact: true });
+    await expect(retry).toHaveAttribute('href', exact);
+    await expect(page.getByRole('link', { name: /Open report card/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Download PDF|Print report card|Check report availability/ })).toHaveCount(0);
+    await expect(page.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
+    const body = await outage.text();
+    for (const canary of ['Synthetic hidden report-list cause', 'Synthetic Learner', 'Fixture Progress Summary', 'Literal comment', mark])
+      expect(body).not.toContain(canary);
+    expect(await reportReads(request)).toEqual([...before, { ...childList, unavailableAfter: after }]);
+    expect(await (await request.get(pdfTrace)).json()).toEqual(pdfBefore);
+    expect(await (await request.get(availabilityTrace)).json()).toEqual(availabilityBefore);
+
+    expect((await request.post(trace, { data: { listOutage: false } })).ok()).toBeTruthy();
+    await retry.click();
+    await expect(page).toHaveURL(exact);
+    const restored = page.getByRole('region', { name: 'Released reports Linked child: Synthetic Learner', exact: true });
+    await expect(restored.getByRole('link', { name: 'Open report card for Report Term 21, Fixture Progress Summary, version 2', exact: true })).toBeVisible();
+    await expect(restored.getByRole('link', { name: 'Open report card for Report Term 01, Fixture Progress Summary, version 2', exact: true })).toHaveCount(0);
+    expect(await reportReads(request)).toEqual([...before, { ...childList, unavailableAfter: after }, childList]);
+    expect(await (await request.get(pdfTrace)).json()).toEqual(pdfBefore);
+    expect(await (await request.get(availabilityTrace)).json()).toEqual(availabilityBefore);
+  } finally {
+    expect((await request.post(trace, { data: { listOutage: false, linked: true, released: true } })).ok()).toBeTruthy();
+  }
+});
