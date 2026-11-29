@@ -31,6 +31,10 @@ admission_lifecycle_active_report_retention() {
     audit_path="$active_report_fixture/infra/postgres/live-admission-active-homework-retention-owner-audit.sql"
     extra_test_env+=(EDUVERSE_SMOKE_ACTIVE_REPORT_RETENTION_EXPECT_HOMEWORK=1)
   fi
+  if [[ ${include_active_report_retained_own_pdf:-false} == true ]]; then
+    [[ ${include_active_report_homework:-false} == true ]] || return 1
+    spec="$active_report_fixture/apps/web/qa-admission-active-report-live/after-first-promotion-own.test.mjs"
+  fi
   admission_lifecycle_seed ACTIVE_REPORT_RETENTION "$seed_path" "$@" || return 1
   result_limit=$(admission_lifecycle_budget 4) || return 1
   if ! timeout -k 1s "$result_limit" /usr/bin/python3 -I -B "$script" prepare        "$tmp" "$term" "$day" "$guardian" "$publisher" "$registrar"        >"$tmp/active-retention-prepare.log" 2>&1; then
@@ -51,7 +55,9 @@ admission_lifecycle_active_report_retention() {
     return 1
   fi
   admission_lifecycle_budget 1 >/dev/null || return 1
-  if [[ ${include_active_report_homework:-false} == true ]]; then
+  if [[ ${include_active_report_retained_own_pdf:-false} == true ]]; then
+    printf '%s\n' 'Signed original learner report retention: 1 passed; learner PDF matched the guardian witness; owner verified unchanged sources after promotion.'
+  elif [[ ${include_active_report_homework:-false} == true ]]; then
     printf '%s\n' 'Signed active-class attendance, homework and report retention: 1 passed; owner verified unchanged sources after promotion.'
   elif [[ ${include_active_report_attendance:-false} == true ]]; then
     printf '%s\n' 'Signed active-class attendance and report retention: 1 passed; owner verified their unchanged source after promotion.'

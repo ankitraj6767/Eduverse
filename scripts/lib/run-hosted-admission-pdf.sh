@@ -22,6 +22,13 @@ case ${GITHUB_REF:-} in
          flags+=(--include-active-report-homework) ;;
       *) exit 64 ;;
     esac
+    case ${EDUVERSE_QA_ACTIVE_REPORT_RETAINED_OWN_PDF:-0} in
+      0) ;;
+      1) [[ ${EDUVERSE_QA_ACTIVE_REPORT_ATTENDANCE:-0} == 1 &&
+             ${EDUVERSE_QA_ACTIVE_REPORT_HOMEWORK:-0} == 1 ]] || exit 64
+         flags+=(--include-active-report-retained-own-pdf) ;;
+      *) exit 64 ;;
+    esac
     ;;
   *) exit 64 ;;
 esac

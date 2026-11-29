@@ -9,6 +9,7 @@ on:
       - scripts/lib/live-admission-active-report*.sh
       - scripts/lib/live-admission-active-report.sha256
       - scripts/lib/live-admission-active-homework.sha256
+      - scripts/lib/live-admission-active-report-own.sha256
       - scripts/lib/live-admission-homework-learner.py
       - scripts/lib/active-admission-report-*.py
       - infra/postgres/live-admission-active-report*.sql
@@ -24,10 +25,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [reports-only, attendance-and-report, attendance-homework-and-report]
+        scenario: [reports-only, attendance-and-report, attendance-homework-and-report, attendance-homework-and-own-report]
     env:
-      EDUVERSE_QA_ACTIVE_REPORT_ATTENDANCE: ${{ (matrix.scenario == 'attendance-and-report' || matrix.scenario == 'attendance-homework-and-report') && '1' || '0' }}
-      EDUVERSE_QA_ACTIVE_REPORT_HOMEWORK: ${{ matrix.scenario == 'attendance-homework-and-report' && '1' || '0' }}
+      EDUVERSE_QA_ACTIVE_REPORT_ATTENDANCE: ${{ (matrix.scenario == 'attendance-and-report' || matrix.scenario == 'attendance-homework-and-report' || matrix.scenario == 'attendance-homework-and-own-report') && '1' || '0' }}
+      EDUVERSE_QA_ACTIVE_REPORT_HOMEWORK: ${{ (matrix.scenario == 'attendance-homework-and-report' || matrix.scenario == 'attendance-homework-and-own-report') && '1' || '0' }}
+      EDUVERSE_QA_ACTIVE_REPORT_RETAINED_OWN_PDF: ${{ matrix.scenario == 'attendance-homework-and-own-report' && '1' || '0' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:

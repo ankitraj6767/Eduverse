@@ -20,6 +20,7 @@ usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--
   '  --admission-lifecycle: run the ordered synthetic V101–V103 signed lifecycle.' \
   '  --include-report-release: opt in to same-stack V104 after successful V103.' \
   '  --include-active-report-homework: add an exact same-learner homework before original report and retention.' \
+  '  --include-active-report-retained-own-pdf: verify the same learner private PDF in its distinct main CI variant.' \
   '  --include-active-report-attendance: include one independently approved attendance correction in the exact main retention job.' \
   '  --include-active-report-retention: test one later promotion and the same historical report in the exact main CI job.' \
   '  --include-active-report: isolated signed report release before any promotion (exact CI branch only).' \
@@ -33,6 +34,7 @@ include_active_report=false
 include_active_report_retention=false
 include_active_report_attendance=false
 include_active_report_homework=false
+include_active_report_retained_own_pdf=false
 if (($# == 1)) && [[ $1 == -h || $1 == --help ]]; then usage; exit 0; fi
 for option in "$@"; do
   case $option in
@@ -40,6 +42,9 @@ for option in "$@"; do
       [[ $preflight_only == false ]] || die 'pass --preflight-only at most once.'
       preflight_only=true
       ;;
+    --include-active-report-retained-own-pdf)
+      [[ $include_active_report_retained_own_pdf == false ]] || die 'pass --include-active-report-retained-own-pdf at most once.'
+      include_active_report_retained_own_pdf=true ;;
     --include-active-report-homework)
       [[ $include_active_report_homework == false ]] || die 'pass --include-active-report-homework at most once.'
       include_active_report_homework=true
@@ -75,6 +80,10 @@ if [[ $include_report_release == true && $mode != admission-lifecycle ]]; then
   die '--include-report-release requires --admission-lifecycle.'
 fi
 
+if [[ $include_active_report_retained_own_pdf == true && ( $include_active_report_homework != true ||
+      $include_active_report_attendance != true || $include_active_report_retention != true || $include_active_report != true ) ]]; then
+  die 'own report PDF retention requires the exact signed homework report profile.'
+fi
 if [[ $include_active_report_homework == true && $include_active_report_attendance != true ]]; then
   die 'active report homework requires the signed attendance and retention sequence.'
 fi
@@ -128,7 +137,7 @@ if [[ $with_report_pdf == true ]]; then
   pdf_v1_resources=("$pdf_v1_spec" "$pdf_v1_helper" "$pdf_v1_manifest")
   if [[ $include_active_report == true ]]; then
     pdf_v1_manifest=scripts/lib/live-admission-active-report.sha256
-    pdf_v1_manifest_pin=7a7d40c360103b9ffcd57794f1a8b9c92a2f90aa971943436691d2fe58ae11e2
+    pdf_v1_manifest_pin=f317949f023bb50d38e63ddb0522d9412b4812d6ca9e29490ec46480a0884162
     pdf_v1_spec=apps/web/qa-admission-active-report-live/before-first-promotion.test.mjs
     pdf_v1_resources=(
       scripts/lib/synthetic-report-fonts.py
@@ -160,6 +169,11 @@ if [[ $with_report_pdf == true ]]; then
         "$active_homework_manifest"
       )
     fi
+    if [[ $include_active_report_retained_own_pdf == true ]]; then
+      active_own_pdf_manifest=scripts/lib/live-admission-active-report-own.sha256
+      active_own_pdf_manifest_pin=cbd01195e987e88c8cdd0f918cd5453d416331c311966bd0d8575b42512cbea9
+      pdf_v1_resources+=(apps/web/qa-admission-active-report-live/after-first-promotion-own.test.mjs "$active_own_pdf_manifest")
+    fi
   fi
   check_pdf_v1_manifest() {
     printf '%s  %s\n' "$pdf_v1_manifest_pin" "$pdf_v1_manifest" |
@@ -171,6 +185,11 @@ if [[ $with_report_pdf == true ]]; then
         "${pdf_v1_clean[@]}" sha256sum --check --status - || return 1
       "${pdf_v1_clean[@]}" sha256sum --check --status "$active_homework_manifest" || return 1
     fi
+    if [[ $include_active_report_retained_own_pdf == true ]]; then
+      printf '%s  %s\n' "$active_own_pdf_manifest_pin" "$active_own_pdf_manifest" |
+        "${pdf_v1_clean[@]}" sha256sum --check --status - || return 1
+      "${pdf_v1_clean[@]}" sha256sum --check --status "$active_own_pdf_manifest" || return 1
+    fi
   }
   if ! check_pdf_v1_manifest >/dev/null 2>&1; then
     die 'exact reviewed PDF fixtures or font helper changed.'
@@ -180,6 +199,10 @@ if [[ $with_report_pdf == true ]]; then
   done
   pdf_v1_head=$("${pdf_v1_git[@]}" rev-parse --verify 'HEAD^{commit}' 2>/dev/null) ||
     die 'could not read the reviewed V104 PDF checkout.'
+  if [[ $include_active_report_retained_own_pdf == true &&
+        ( $pdf_v1_head != "${GITHUB_SHA:-}" || $pdf_v1_head != "${GITHUB_WORKFLOW_SHA:-}" ) ]]; then
+    die 'own report PDF retention requires the exact hosted checkout and workflow commit.'
+  fi
   if ! "${pdf_v1_git[@]}" rev-parse --verify "$pdf_v1_head:apps/api" 2>/dev/null | grep -Fxq "$pdf_v1_api_tree"; then
     die 'the held V104 PDF gate needs its exact reviewed API Git tree.'
   fi

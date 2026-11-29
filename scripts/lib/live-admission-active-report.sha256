@@ -5,7 +5,7 @@ da3ce7b4e70d3735895ef1d8352a7654d2ac8f041c44acc16abd9cd003636d32  scripts/lib/ac
 82140511d21dfdcff9d6c645ec2238c16aa59b866ad9f5f2b0a53d930d4433e2  infra/postgres/live-admission-active-report-owner-audit.sql
 4050009d866597e1a6c6138296a1143c8a60c3be9c80d216a2ddf061895953e7  apps/web/qa-admission-active-report-live/before-first-promotion.test.mjs
 2201911867effc7f17a2517636bb89f9a030503ad8292e97bc48a7ccfbf9982d  scripts/lib/active-admission-report-retention.py
-0a78bc60f4e1e647fcd976d860eb07d0eb22e27be8ce25ffd6abb7a35ef0388e  scripts/lib/live-admission-active-report-retention.sh
+4ab82c644330b8c69236475ae2c702c47976a37650db1ab33a602028a4f6abda  scripts/lib/live-admission-active-report-retention.sh
 b73eaed20ceeff60880cd6095b088cd31bb968a38c154953844575cb04e43a94  infra/postgres/live-admission-active-report-retention-setup.sql
 93b21842e0293c9c0efae17654ac89988eb0aa867b56a58fdf571a35c327c740  infra/postgres/live-admission-active-report-retention-owner-audit.sql
 6768da98aefd4115889b0c8c4516186330cdaaf4ddebf481de441e10ce215562  apps/web/qa-admission-active-report-live/after-first-promotion.test.mjs
