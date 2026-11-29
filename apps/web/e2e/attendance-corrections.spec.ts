@@ -20,12 +20,23 @@ async function login(page: Page) {
 async function requestCorrection(page: Page, status: string, text: string) {
   await page.goto(corrections);
   await page.getByRole('link', { name: 'Request correction for Synthetic Learner' }).click();
+  const before = await page.request.get(control);
+  expect(before.ok()).toBeTruthy();
+  const originalMark = await before.json();
   const form = page.getByRole('form', { name: 'Request attendance correction' });
   await expect(form.getByLabel('Proposed attendance status')).toBeEnabled();
   await form.getByLabel('Proposed attendance status').selectOption(status);
   await form.getByLabel('Request reason').fill(text);
   await form.getByRole('button', { name: 'Submit correction request' }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'The official attendance mark did not change.' })).toBeVisible();
+  // Revalidation can replace the request form and its transient action message.
+  // The stored pending request and unchanged official mark are the durable evidence.
+  await expect(page.getByText('A correction for this student on this date is already awaiting review.', { exact: false })).toBeVisible();
+  const saved = page.getByRole('listitem').filter({ has: page.getByText(text, { exact: true }) });
+  await expect(saved.getByText('Awaiting review', { exact: true })).toBeVisible();
+  await expect(form).toHaveCount(0);
+  const after = await page.request.get(control);
+  expect(after.ok()).toBeTruthy();
+  expect(await after.json()).toEqual(originalMark);
 }
 async function decide(page: Page, decision: string, reason: string) {
   const form = page.getByRole('form', { name: 'Decide correction for Synthetic Learner' });

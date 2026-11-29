@@ -311,8 +311,11 @@ test('class attendance is date-bound and keeps concurrent marks revision-safe', 
   await page.reload();
   await expect(editor.getByRole('combobox')).toHaveValue('LATE');
 
+  // This date is in the fixture's academic year but after its school-local marking cutoff.
   await page.goto(base + '/attendance?' + classParams + '&date=2026-12-01');
-  await editor.getByRole('combobox').selectOption('EXCUSED');
-  await editor.getByRole('button', { name: 'Save mark' }).click();
-  await expect(editor.getByRole('alert')).toContainText('cannot be for a future day');
+  await expect(page.getByRole('heading', { name: 'Attendance for 2026-12-01' })).toBeVisible();
+  await expect(page.getByText('Synthetic Learner', { exact: true })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'Attendance marking availability could not be verified.' }))
+    .toContainText('The roster is read-only.');
+  await expect(page.getByRole('form', { name: /Mark attendance for/ })).toHaveCount(0);
 });

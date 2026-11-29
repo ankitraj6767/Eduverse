@@ -42,7 +42,9 @@ test('keyboard can bypass navigation and open the student record at a narrow vie
   await page.goto(orchard);
   await skipToContent(page);
   const directoryRegion = page.getByRole('region', { name: 'Student records table' });
-  await reachByTab(page, directoryRegion);
+  const jump = page.getByRole('link', { name: 'Jump to student records' });
+  await reachByTab(page, jump);
+  await page.keyboard.press('Enter');
   await expect(directoryRegion).toBeFocused();
   const student = page.getByRole('link', { name: 'Synthetic Learner', exact: true });
   await reachByTab(page, student);

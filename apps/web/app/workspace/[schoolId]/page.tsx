@@ -220,6 +220,7 @@ export default async function Directory({ params, searchParams }: {
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link><span aria-hidden="true">/</span><span>{school.displayName}</span></nav>
       <p className="eyebrow">{school.displayName}</p><h1>{currentRows === undefined ? 'School workspace' : 'Student directory'}</h1>
+      {!!currentRows?.length && <p><a className="text-link" href="#student-records-table">Jump to student records</a></p>}
       {school.permissions.includes(WORKSPACE_QUICK_LINKS_READ) && <Suspense fallback={null}>
         <PinnedWorkspaceLinks school={school.id} permissions={school.permissions}/>
       </Suspense>}
@@ -309,7 +310,7 @@ export default async function Directory({ params, searchParams }: {
       {school.permissions.includes('students.create') && <NewStudent schoolId={school.id} />}
       {!currentRows ? (hasOwnStudent ? null : <section className="panel"><h2>Directory access isn’t enabled for your account</h2><p>Contact your school administrator if you need access.</p></section>)
         : <section className="panel directory-panel" aria-label="Students">
-          {currentRows.length ? <div className="table-scroll" role="region" aria-label="Student records table" tabIndex={0}><table><thead><tr><th scope="col">Student number</th><th scope="col">Name</th></tr></thead>
+          {currentRows.length ? <div id="student-records-table" className="table-scroll" role="region" aria-label="Student records table" tabIndex={0}><table><thead><tr><th scope="col">Student number</th><th scope="col">Name</th></tr></thead>
             <tbody>{currentRows.map((student) => <tr key={student.id}><td>{student.studentNumber}</td><td><Link className="text-link" prefetch={false}
               href={base + '/students/' + student.id + (cursor.data ? '?' + new URLSearchParams({ from: cursor.data }) : '')}>{student.displayName}</Link></td></tr>)}</tbody></table></div>
             : <div className="empty"><h2>No student records on this page</h2><p>{cursor.data ? 'Return to the first page to see more results.' : 'Student records will appear here after they are added.'}</p></div>}

@@ -13,6 +13,9 @@ async function signIn(page:Page){
   await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
 }
 test('optional operations link checks only capability, and redacted cards never show zero',async({page,request})=>{
+  const operationsTrace=async()=>(await(await request.get(stats)).json()) as {tenant:string;operation:string;day:string|null}[];
+  // The fixture log is shared with the ordinary CSV test for these schools.
+  const baseline=(await operationsTrace()).length;
   await signIn(page);
   for(const id of [off,denied]){
     await page.goto(space(id));
@@ -21,7 +24,7 @@ test('optional operations link checks only capability, and redacted cards never 
   }
   await page.goto(space(limited));
   await expect(page.getByRole('link',{name:title,exact:true})).toBeVisible();
-  const calls=(await(await request.get(stats)).json()) as {tenant:string;operation:string;day:string|null}[];
+  const calls=(await operationsTrace()).slice(baseline);
   expect(calls.filter(({tenant})=>tenant===limited).map(({operation})=>operation)).toEqual(['capabilities']);
   expect(calls.filter(({tenant})=>tenant===denied)).toEqual([]);
   await page.getByRole('link',{name:title,exact:true}).click();

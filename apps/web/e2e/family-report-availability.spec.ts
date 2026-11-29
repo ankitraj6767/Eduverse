@@ -26,9 +26,11 @@ test('selected exact linked child check is deliberate and only neutral state is 
     await expect(check(page)).toBeVisible();
     expect(await calls(request)).toEqual([]);
     await check(page).click();
-    await expect(page.getByText('There is a report availability notice for this selection.',{exact:false})).toBeVisible();
+    const reports=page.getByRole('region',{name:'Released reports Linked child: Synthetic Learner',exact:true});
+    await expect(reports.getByText('Synthetic Learner',{exact:true})).toBeVisible();
+    await expect(reports.getByRole('status'))
+      .toHaveText('There is a report availability notice for this selection. Use Released reports to open a report.');
     expect(await calls(request)).toEqual([{scope:'child',method:'GET'}]);
-    await expect(page.getByText('Synthetic Learner',{exact:true})).toHaveCount(0);
     await expect(page.getByText('Released version 91',{exact:false})).toHaveCount(0);
     expect(page.url()).not.toContain('fd070001');
     await page.getByRole('link',{name:'Open report card for Report Term 01, Fixture Progress Summary, version 2'}).click();

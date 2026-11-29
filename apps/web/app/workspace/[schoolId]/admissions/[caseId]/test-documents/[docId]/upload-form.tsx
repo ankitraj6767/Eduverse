@@ -66,14 +66,16 @@ export function SyntheticUploadForm({ url, docId }: { url: string; docId: string
       setResult('Upload could not be confirmed. Refresh the slot before trying again.');
     }
   }
-  return <form className="attendance-roster" aria-label="Upload test file" onSubmit={upload}>
+  return <form className="attendance-roster synthetic-document-upload" aria-label="Upload test file" onSubmit={upload}>
     <fieldset disabled={!hydrated || state !== 'ready'}>
-      <p><label>Choose test PDF, PNG, or JPEG (up to 10 MiB) <input name="file" type="file" accept="application/pdf,image/png,image/jpeg" className="max-w-full" required
+      <p><label>Choose test PDF, PNG, or JPEG (up to 10 MiB) <input name="file" type="file" accept="application/pdf,image/png,image/jpeg" required
         onChange={(event) => {
           const confirmation = event.currentTarget.form?.querySelector<HTMLInputElement>('input[name="synthetic"]');
           if (confirmation) confirmation.checked = false;
         }} /></label></p>
-      <p><label><input name="synthetic" type="checkbox" value="yes" required /> I checked this file. It is synthetic and contains no real personal information.</label></p>
+      <p><label className="role-checkbox"><input name="synthetic" type="checkbox" value="yes" required />
+        I checked this file. It is synthetic and contains no real personal information.
+      </label></p>
       <button className="button primary" type="submit">{state === 'busy' ? 'Uploading test file…' : 'Upload to this exact slot'}</button>
     </fieldset>
     {result && <p role="status">{result}</p>}

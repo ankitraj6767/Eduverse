@@ -124,6 +124,11 @@ th{font-size:.82rem;background:#eef1e9}
 .attendance-date{display:flex;align-items:center;flex-wrap:wrap;gap:.75rem 1rem}
 .attendance-date .alert{flex-basis:100%}
 .attendance-roster{margin-top:1rem}
+/* Native file inputs and fieldsets must shrink inside the 320px slot panel. */
+.synthetic-document-upload{min-inline-size:0;overflow-wrap:anywhere}
+.synthetic-document-upload fieldset{min-inline-size:0;margin:0;padding:0;border:0}
+.synthetic-document-upload input[type="file"]{display:block;inline-size:100%;min-inline-size:0;max-inline-size:100%}
+.synthetic-document-upload input[type="checkbox"]{flex:none}
 .attendance-list{padding:0;margin:1rem 0 0;list-style:none}
 .attendance-list>li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:.65rem;border-top:1px solid var(--line);padding:1rem 0;overflow-wrap:anywhere}
 .attendance-status{font-size:.85rem;font-weight:700;margin:0 0 .35rem}

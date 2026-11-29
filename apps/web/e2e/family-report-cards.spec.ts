@@ -31,8 +31,9 @@ test('guardian deliberately chooses child and release, with ordered text, print 
   await expect(page.getByText('Synthetic Learner', { exact: true })).toBeVisible();
   expect(await (await request.get(trace)).json()).toEqual(before);
   await page.getByRole('link', { name: 'View reports for Synthetic Learner' }).click();
-  await expect(page.getByRole('heading', { name: 'Released reports' })).toBeVisible();
-  await expect(page.getByText('Synthetic Learner', { exact: true })).toHaveCount(0);
+  const reports = page.getByRole('region', { name: 'Released reports Linked child: Synthetic Learner', exact: true });
+  await expect(reports.getByRole('heading', { name: 'Released reports', exact: true })).toBeVisible();
+  await expect(reports.getByText('Synthetic Learner', { exact: true })).toBeVisible();
   await expect(page.getByText(mark)).toHaveCount(0);
   const lastPage = page.getByRole('navigation', { name: 'Report card pages' });
   await lastPage.getByRole('link', { name: 'Next page' }).click();
