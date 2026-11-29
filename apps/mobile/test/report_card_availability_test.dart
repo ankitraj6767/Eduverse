@@ -464,6 +464,83 @@ void main() {
   );
 
   testWidgets(
+    'guardian availability retry returns to the exact empty history page',
+    (tester) async {
+      final reportPath = _linked(_list, 1);
+      final checkPath = _linked(_available, 1);
+      final rows = List.generate(50, (i) {
+        final n = i + 1;
+        return {
+          ..._summary(),
+          ..._signal(n),
+          'cursor': 'a30bdee4-4b8c-4eae-980b-${n.toString().padLeft(12, '0')}',
+          'termLabel': 'Historical term $n',
+        };
+      });
+      final cursor = rows.last['cursor'];
+      var available = false;
+      final wire = DirectoryAdapter((r) {
+        if (r.path == reportPath) {
+          return (200, r.queryParameters['after'] == cursor ? [] : rows);
+        }
+        if (r.path == checkPath) {
+          return available ? (200, [_signal(1)]) : (503, null);
+        }
+        return _reply(r);
+      });
+      await mount(tester, wire);
+      await tap(tester, 'Linked report cards');
+      await tap(tester, 'Linked child 1');
+      await tap(tester, 'Next page');
+      expect(
+        find.text('No more released report cards were found.'),
+        findsOneWidget,
+      );
+      expect(wire.requests.last.queryParameters, {'limit': 50, 'after': cursor});
+
+      var before = wire.requests.length;
+      await tap(tester, _check);
+      expect(wire.requests.skip(before).map((r) => r.path), [checkPath]);
+      expect(
+        find.text('Report availability could not be checked'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(_some), findsNothing);
+      expect(find.textContaining(_none), findsNothing);
+
+      available = true;
+      before = wire.requests.length;
+      await tap(tester, 'Try again');
+      expect(wire.requests.skip(before).map((r) => r.path), [checkPath]);
+      expect(find.textContaining(_some), findsOneWidget);
+
+      before = wire.requests.length;
+      await tap(tester, 'Return to report cards');
+      expect(wire.requests.skip(before).map((r) => r.path), [
+        childrenPath,
+        reportPath,
+      ]);
+      expect(wire.requests.last.queryParameters, {'limit': 50, 'after': cursor});
+      expect(find.text('Return to first page'), findsOneWidget);
+      expect(
+        find.text('No more released report cards were found.'),
+        findsOneWidget,
+      );
+      expect(find.text('Historical term 1'), findsNothing);
+      expect(find.textContaining(_some), findsNothing);
+
+      await tap(tester, 'Return to first page');
+      expect(wire.requests.last.queryParameters, {'limit': 50});
+      expect(find.text('Historical term 1'), findsOneWidget);
+      expect(
+        wire.requests.every((r) => r.method == 'GET' && r.data == null),
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'no exact learner proof means no availability action, no alternate query',
     (tester) async {
       final wire = DirectoryAdapter(

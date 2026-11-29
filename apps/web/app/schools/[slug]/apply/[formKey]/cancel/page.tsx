@@ -17,6 +17,7 @@ export default async function ApplicantCancellationPage({params}:{params:Promise
   if(!scope.success||!token)notFound();
   const current=await getApplicantCancellation(token,scope.data).catch(()=>null);
   if(!current)notFound();
+  const statusUrl=applicantCancellationPath(scope.data);
   const review=current.canCancel
     ?await sealApplicantCancellation(key(),token,{...scope.data,expectedRevision:current.revision})
     :null;
@@ -29,10 +30,10 @@ export default async function ApplicantCancellationPage({params}:{params:Promise
       <section className="panel" aria-label="Application cancellation details">
         {review?<><p>This cancels only the application you submitted through this form. It does not withdraw a learner or change enrollment.</p>
           <p>Cancellation does not delete the application or its receipt. It cannot be undone here.</p>
-          <ApplicantCancellationForm review={review}/></>:<p role="status">{current.outcome==='WITHDRAWN'
+          <ApplicantCancellationForm review={review} statusUrl={statusUrl}/></>:<><p role="status">{current.outcome==='WITHDRAWN'
             ?'This application is marked withdrawn. Return to application status to check the retained receipt.'
-            :'Cancellation is not available here. Return to application status to check the current outcome.'}</p>}
-        <p><a className="text-link" href={applicantCancellationPath(scope.data)}>Return to application status</a></p>
+            :'Cancellation is not available here. Return to application status to check the current outcome.'}</p>
+          <p><a className="text-link" href={statusUrl}>Return to application status</a></p></>}
       </section>
     </main>
   </div>;

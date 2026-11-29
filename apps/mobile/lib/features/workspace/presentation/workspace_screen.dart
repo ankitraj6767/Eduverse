@@ -1174,8 +1174,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         );
         _reportCard = card;
       }),
-      checkAvailability: (proof) => setState(() {
-        _reportReturnPage = null;
+      checkAvailability: (proof, position) => setState(() {
+        _reportReturnPage = position;
         _reportAvailability = proof;
       }),
     );

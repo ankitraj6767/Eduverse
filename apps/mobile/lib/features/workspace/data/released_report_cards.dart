@@ -78,10 +78,13 @@ class ReportCardsPage {
     this.next,
     this.availabilityAccess,
     this.verifiedChildName,
+    this.sourcePageCursor,
   );
   final List<ReportCardSelection> cards;
   final ReportCardCursor? next;
   final ReportAvailabilityAccess availabilityAccess;
+  // Navigation only, including an empty later page. Reopening verifies access.
+  final ReportCardCursor? sourcePageCursor;
   // Null only for self-service; the child label comes from this page's proof.
   final String? verifiedChildName;
 }
@@ -416,6 +419,7 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
           : null,
       ReportAvailabilityAccess._(scope, child),
       verifiedChildName,
+      after,
     );
   }
 

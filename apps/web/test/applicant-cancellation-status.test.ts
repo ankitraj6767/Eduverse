@@ -5,7 +5,7 @@ import {dirname,resolve} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {compileFunction} from 'node:vm';
-import {createElement,type ReactNode} from 'react';
+import {Children,createElement,isValidElement,type ReactElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 import type {CancellationState} from '../app/schools/[slug]/apply/[formKey]/cancel/actions.ts';
@@ -24,6 +24,18 @@ const withdrawn={outcome:'WITHDRAWN',revision:3,canCancel:false};
 type Mode='acknowledged'|'uncertain'|'conflict';
 type Context={outcome:string;revision:number;canCancel:boolean};
 type ClientAction=(prior:CancellationState,fields:FormData)=>Promise<CancellationState>;
+type FocusOwner='inside'|'outside'|'body';
+type FormTree=ReactElement<{children:ReactNode;onSubmit:(event:{preventDefault:()=>void;currentTarget:MockForm})=>void}>;
+type MockForm={ownerDocument:{activeElement:object;body:object};contains:(node:object)=>boolean};
+type StatusAnchor=ReactElement<{ref?:{current:object};children?:ReactNode}>;
+function statusAnchor(node:ReactNode):StatusAnchor|undefined {
+  for(const child of Children.toArray(node)){
+    if(!isValidElement<{ref?:{current:object};children?:ReactNode}>(child))continue;
+    if(child.type==='a'&&child.props.children==='Return to application status')return child;
+    const nested=statusAnchor(child.props.children);
+    if(nested)return nested;
+  }
+}
 function fixture({token=owner,context=initial,reply=200,mode='uncertain',replaced=false,client=false,browserLost=false}:{
   token?:string|null;context?:Context;reply?:number;mode?:Mode;replaced?:boolean;client?:boolean;browserLost?:boolean;
 }={}){
@@ -32,7 +44,13 @@ function fixture({token=owner,context=initial,reply=200,mode='uncertain',replace
   const calls:Array<{path:string;method:string;body?:string;bearer:string|null}>=[];
   let active=context;
   let keyReads=0, browserCalls=0;
-  let state:CancellationState={kind:'idle'}, reducer:ClientAction|undefined;
+  let state:CancellationState={kind:'idle'}, reducer:ClientAction|undefined, pending=false;
+  let renderedForm:FormTree|undefined, hookIndex=0, focusCount=0;
+  const refs:{current:unknown}[]=[],effects:(()=>void)[]=[];
+  const owners={inside:{},outside:{},body:{}};
+  const document={activeElement:owners.inside,body:owners.body};
+  const target={focus:()=>{focusCount++;document.activeElement=target;}};
+  const formNode:MockForm={ownerDocument:document,contains:(node)=>node===owners.inside||node===target};
   const fetchFixture:typeof fetch=async(url,init)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -75,9 +93,10 @@ function fixture({token=owner,context=initial,reply=200,mode='uncertain',replace
       if(name==='next/navigation')return {notFound:()=>{throw notFound;}};
       if(name==='next/headers')return {headers:async()=>new Headers({origin})};
       if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
-      if(client&&name==='react')return {
-        ...external(name),useSyncExternalStore:()=>true,useRef:(current:unknown)=>({current}),
-        useActionState:(callback:ClientAction)=>{reducer=callback;return [state,()=>{},false];},
+      if(client&&name==='react'&&file===resolve(web,base+'cancel/form.tsx'))return {
+        ...external(name),useSyncExternalStore:()=>true,useRef:(current:unknown)=>refs[hookIndex++]??(refs[hookIndex-1]={current}),
+        useEffect:(effect:()=>void)=>effects.push(effect),
+        useActionState:(callback:ClientAction)=>{reducer=callback;return [state,()=>{},pending];},
       };
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
@@ -90,11 +109,13 @@ function fixture({token=owner,context=initial,reply=200,mode='uncertain',replace
         assert.equal(result.kind,'success','Synthetic browser receives no response only after the upstream action succeeded');
         throw new Error('Private lost browser response');
       }};
-      if(path===resolve(web,base+'cancel/form'))return {ApplicantCancellationForm:({review}:{review:string})=>{
+      if(path===resolve(web,base+'cancel/form'))return {ApplicantCancellationForm:({review,statusUrl}:{review:string;statusUrl:string})=>{
         issued.push(review);
         if(client){
           const actual=load(path+'.tsx') as typeof import('../app/schools/[slug]/apply/[formKey]/cancel/form');
-          return createElement(actual.ApplicantCancellationForm,{review});
+          const withStatus = actual.ApplicantCancellationForm as (p:{review:string;statusUrl:string})=>FormTree;
+          renderedForm=withStatus({review,statusUrl});
+          return renderedForm;
         }
         return createElement('form',null,createElement('button',{type:'submit'},'Confirm application cancellation'));
       }};
@@ -113,11 +134,24 @@ function fixture({token=owner,context=initial,reply=200,mode='uncertain',replace
   return {issued,calls,keyReads:()=>keyReads,browserCalls:()=>browserCalls,review:(params?:{slug:string;formKey:string})=>render('cancel/',params),status:()=>render(''),
     async mount(){
       const tree=await route('cancel/');
-      return (view:CancellationState={kind:'idle'})=>{
-        state=view;reducer=undefined;
+      return (view:CancellationState={kind:'idle'},waiting=false)=>{
+        state=view;pending=waiting;reducer=undefined;renderedForm=undefined;hookIndex=0;effects.length=0;
         const html=renderToStaticMarkup(tree);
         assert.ok(reducer,'Real private cancellation client must render');
-        return {html,action:reducer as ClientAction};
+        const form=renderedForm as FormTree|undefined;
+        assert.ok(form);
+        return {html,action:reducer as ClientAction,submit(focus:FocusOwner){
+          let blocked=false;
+          document.activeElement=owners[focus];
+          form.props.onSubmit({preventDefault:()=>{blocked=true;},currentTarget:formNode});
+          return blocked;
+        },commit(focus:FocusOwner){
+          const anchor=statusAnchor(form);
+          if(anchor?.props.ref)anchor.props.ref.current=target;
+          document.activeElement=owners[focus];
+          effects.forEach((effect)=>effect());
+          return focusCount;
+        }};
       };
     },
     async submit(ticket:string){
@@ -233,4 +267,39 @@ test('a normal cancellation acknowledgement suppresses any confirmation already 
   assert.match(after,/role="status"[^>]*>Application cancelled/);
   assert.ok(after.includes(returnLink));
   assert.doesNotMatch(after,/Confirm application cancellation/);
+});
+
+
+test('after keyboard cancellation controls disappear, focus follows the only exact application status link',async()=>{
+  for(const mode of ['acknowledged','uncertain','conflict'] as const){
+    const f=fixture({mode,client:true});
+    const render=await f.mount(),before=render();
+    assert.equal(before.submit('inside'),false);
+    assert.equal(render({kind:'idle'},true).commit('body'),0,'pending response must not move focus');
+    const fields=new FormData();fields.set('reviewed','yes');
+    const result=await before.action({kind:'idle'},fields);
+    const terminal=render(result);
+    assert.equal(terminal.commit('body'),1,'the removed control should yield focus to the exact recovery link');
+    assert.equal(terminal.commit('body'),1,'the same outcome never steals focus again');
+    assert.match(terminal.html,/id="application-cancellation-result"/);
+    assert.ok(terminal.html.includes('aria-describedby="application-cancellation-result" '+returnLink));
+    assert.equal(terminal.html.split(returnLink).length-1,1);
+    assert.equal(terminal.submit('inside'),true);
+    const counts=f.calls.length;
+    assert.equal(await terminal.action(result,fields),result);
+    assert.equal(f.calls.length,counts);
+    assert.equal(f.calls.filter(({method})=>method==='PUT').length,1);
+  }
+});
+
+test('terminal cancellation never steals focus from another control or after an outside activation',async()=>{
+  for(const [start,settle] of [['inside','outside'],['outside','body']] as const){
+    const f=fixture({client:true});
+    const render=await f.mount(),before=render();
+    assert.equal(before.submit(start),false);
+    const fields=new FormData();fields.set('reviewed','yes');
+    const result=await before.action({kind:'idle'},fields);
+    assert.equal(render(result).commit(settle),0);
+    assert.equal(f.calls.filter(({method})=>method==='PUT').length,1);
+  }
 });

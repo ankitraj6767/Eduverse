@@ -79,7 +79,11 @@ class _ReleasedReportCardsView extends StatelessWidget {
   final ReportCardChild? child;
   final ({ReportCardCursor after, int page})? returnPage;
   final void Function(ReportCardSelection, int) select;
-  final ValueChanged<ReportAvailabilityAccess> checkAvailability;
+  final void Function(
+    ReportAvailabilityAccess,
+    ({ReportCardCursor after, int page})?,
+  )
+  checkAvailability;
 
   @override
   Widget build(BuildContext context) =>
@@ -116,7 +120,10 @@ class _ReleasedReportCardsView extends StatelessWidget {
               return Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: OutlinedButton(
-                  onPressed: () => checkAvailability(data.availabilityAccess),
+                  onPressed: () => checkAvailability(
+                    data.availabilityAccess,
+                    releasedReportReturnPage(data.sourcePageCursor, page),
+                  ),
                   child: const Text('Check report availability'),
                 ),
               );
