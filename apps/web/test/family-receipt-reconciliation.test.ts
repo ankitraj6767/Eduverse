@@ -17,7 +17,11 @@ const invoice={id:id(2),reference:'INV-SYNTHETIC',currency:'KWD',currencyMinorDi
 const receipt=(n:number,amountMinor:number,reversed=false)=>({id:id(n),receiptReference:'RCPT-'+id(n).replaceAll('-','').toUpperCase(),
   method:'CHEQUE',receivedOn:'2026-11-28',amountMinor,reversed});
 const memberApi='/api/v1/me/schools';
-const invoiceApi='/api/v1/schools/'+school.id+'/my-fee-invoices/'+invoice.id;
+const invoicesApi='/api/v1/schools/'+school.id+'/my-fee-invoices';
+const invoiceApi=invoicesApi+'/'+invoice.id;
+const invoicesPath='/workspace/'+school.id+'/my-invoices';
+const invoicePath=invoicesPath+'/'+invoice.id;
+const receiptsPath=invoicePath+'/receipts';
 const receiptApi=invoiceApi+'/recorded-payments';
 const token='synthetic-guardian',origin='http://127.0.0.1:8080';
 const denied=new Error('Synthetic not found');
@@ -37,6 +41,7 @@ function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoi
     const path=url.pathname;
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===memberApi)return Response.json([{...school,permissions:[]}]);
+    if(path===invoicesApi)return Response.json([invoice]);
     if(path===invoiceApi)return invoiceStatus!==200?new Response(null,{status:invoiceStatus}):
       Response.json({invoice:invoiceOverride,lines:[{label:'Synthetic fee',dueOn:'2026-12-01',amountMinor:1234}]});
     assert.equal(path,receiptApi);
@@ -72,10 +77,14 @@ function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoi
     default:(props:{params:Promise<{schoolId:string;invoiceId:string}>;
       searchParams:Promise<{after?:string|string[]}>})=>Promise<ReactNode>;
   };
-  return {calls,async render(after?:string|string[]){
-    return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school.id,invoiceId:invoice.id}),
-      searchParams:Promise.resolve({after})}));
-  }};
+  async function renderTarget(path:string,query:Record<string,string|string[]|undefined>={}){
+    const segment=path===invoicesPath?'':path===invoicePath?'/[invoiceId]':path===receiptsPath?'/[invoiceId]/receipts':null;
+    assert.notEqual(segment,null,path);
+    const entry=load(resolve(web,'app/workspace/[schoolId]/my-invoices'+segment+'/page.tsx')) as typeof route;
+    return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id,invoiceId:invoice.id}),
+      searchParams:Promise.resolve(query)}));
+  }
+  return {calls,renderTarget,render:(after?:string|string[])=>renderTarget(receiptsPath,{after})};
 }
 
 test('authorized first-page receipt screen renders exactly matching active minor units; reversals stay visible but do not count',async()=>{
@@ -141,4 +150,62 @@ test('a copied receipt reference in lookahead cannot advertise a next page',asyn
   assert.doesNotMatch(html,new RegExp(rows[24].receiptReference));
   rows[24]={...rows[24],receiptReference:rows[23].receiptReference};
   await assert.rejects(fixture({recordedMinor:25,payments:rows}).render(),/Receipt reference must match the recorded payment/);
+});
+
+function navigation(html:string,label:string){
+  for(const match of html.matchAll(/<a\b[^>]*href="([^"]+)"[^>]*>([^<]*)<\/a>/g)){
+    if(match[2]===label)return new URL(match[1]!.replaceAll('&amp;','&'),origin);
+  }
+  assert.fail('Missing visible link: '+label);
+}
+function expectNavigation(target:URL,path:string,query:Record<string,string>={}){
+  assert.equal(target.origin,origin);
+  assert.equal(target.pathname,path);
+  assert.deepEqual(Object.fromEntries(target.searchParams),query);
+}
+
+test('guardian invoice navigation returns from receipts to the exact original invoice-list page',async()=>{
+  const payments=Array.from({length:25},(_,i)=>receipt(i+11,1));
+  const f=fixture({recordedMinor:25,payments}),after=id(0),invoiceAfter=after;
+  const visit=(target:URL)=>f.renderTarget(target.pathname,Object.fromEntries(target.searchParams));
+  const list=await f.renderTarget(invoicesPath,{after});
+  const view=navigation(list,'View invoice');
+  expectNavigation(view,invoicePath,{invoiceAfter});
+  const detail=await visit(view);
+  expectNavigation(navigation(detail,'My invoices'),invoicesPath,{after});
+  const openReceipts=navigation(detail,'View recorded fee receipts');
+  expectNavigation(openReceipts,receiptsPath,{invoiceAfter});
+  const receipts=await visit(openReceipts);
+  expectNavigation(navigation(receipts,'Back to invoice '+invoice.reference),invoicePath,{invoiceAfter});
+  const backToList=navigation(receipts,'My invoices');
+  expectNavigation(backToList,invoicesPath,{after});
+  assert.match(await visit(backToList),/View invoice/);
+  const receiptAfter=payments[23]!.id;
+  expectNavigation(navigation(receipts,'Next receipt page'),receiptsPath,{invoiceAfter,after:receiptAfter});
+  assert.deepEqual(f.calls,[{path:memberApi,query:{}},{path:invoicesApi,query:{limit:'25',after}},
+    {path:memberApi,query:{}},{path:invoiceApi,query:{}},
+    {path:memberApi,query:{}},{path:invoiceApi,query:{}},{path:receiptApi,query:{limit:'25'}},
+    {path:memberApi,query:{}},{path:invoicesApi,query:{limit:'25',after}}]);
+  const later=fixture({recordedMinor:25,payments:[payments[24]!]});
+  const nextPage=await later.renderTarget(receiptsPath,{invoiceAfter,after:receiptAfter});
+  expectNavigation(navigation(nextPage,'First receipt page'),receiptsPath,{invoiceAfter});
+  expectNavigation(navigation(nextPage,'My invoices'),invoicesPath,{after});
+  assert.deepEqual(later.calls,[{path:memberApi,query:{}},{path:invoiceApi,query:{}},{path:receiptApi,query:{limit:'25',after:receiptAfter}}]);
+});
+
+test('invoice return context is optional, rejects duplicate/redirect input, and cannot authorize denied invoice reads',async()=>{
+  const f=fixture({recordedMinor:0,payments:[]});
+  expectNavigation(navigation(await f.renderTarget(invoicesPath),'View invoice'),invoicePath);
+  expectNavigation(navigation(await f.renderTarget(invoicePath),'View recorded fee receipts'),receiptsPath);
+  expectNavigation(navigation(await f.renderTarget(receiptsPath),'My invoices'),invoicesPath);
+  for(const path of [invoicePath,receiptsPath]){
+    for(const invoiceAfter of [[id(0),id(0)],'//example.test','']){
+      const invalid=fixture({recordedMinor:0,payments:[]});
+      await assert.rejects(invalid.renderTarget(path,{invoiceAfter}),denied);
+      assert.deepEqual(invalid.calls,[]);
+    }
+    const unlinked=fixture({recordedMinor:0,payments:[],invoiceStatus:403});
+    await assert.rejects(unlinked.renderTarget(path,{invoiceAfter:id(0)}),denied);
+    assert.deepEqual(unlinked.calls.map(({path})=>path),[memberApi,invoiceApi]);
+  }
 });

@@ -11,11 +11,12 @@ import { FamilyInvoiceFrame } from './frame';
 export const metadata: Metadata = { title: 'My invoices', robots: { index: false, follow: false } };
 
 export default async function FamilyInvoicesPage({ params, searchParams }: {
-  params: Promise<{ schoolId: string }>; searchParams: Promise<{ after?: string }>;
+  params: Promise<{ schoolId: string }>; searchParams: Promise<{ after?: string | string[] }>;
 }) {
+  const cursor = schoolIdSchema.optional().safeParse((await searchParams).after);
+  if (!cursor.success) notFound();
+  const after = cursor.data;
   const { school, token } = await signedSchool((await params).schoolId);
-  const { after } = await searchParams;
-  if (after !== undefined && !schoolIdSchema.safeParse(after).success) notFound();
   const rows = await academicView(familyInvoices(token, school.id, after));
   const base = '/workspace/' + school.id + '/my-invoices';
   return <FamilyInvoiceFrame schoolId={school.id} schoolName={school.displayName} title="My invoices">
@@ -23,7 +24,9 @@ export default async function FamilyInvoicesPage({ params, searchParams }: {
     <section className="panel" aria-labelledby="family-invoice-list"><h2 id="family-invoice-list">Issued invoices</h2>
       {rows.length ? <ul className="academic-list">{rows.slice(0, INVOICE_PAGE_SIZE).map((row) => <li key={row.id}>
         <div><strong>{row.reference}</strong><p>{row.studentName}</p><p className="hint">{showMinorAmount(row.totalMinor, row.currencyMinorDigits, row.currency)}</p></div>
-        <Link className="button secondary" href={base + '/' + row.id} aria-label={'View invoice ' + row.reference}>View invoice</Link>
+        <Link className="button secondary" prefetch={false}
+          href={base + '/' + row.id + (after ? '?' + new URLSearchParams({ invoiceAfter: after }) : '')}
+          aria-label={'View invoice ' + row.reference}>View invoice</Link>
       </li>)}</ul> : <p className="hint">No issued invoices are available for your linked students on this page.</p>}
       {(after || rows.length > INVOICE_PAGE_SIZE) && <nav className="workspace-tools academic-pages" aria-label="Family invoice pages">
         {after && <Link className="button secondary" href={base}>First page</Link>}

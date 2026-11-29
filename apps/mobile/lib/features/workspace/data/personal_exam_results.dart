@@ -63,7 +63,9 @@ int _exactHundredths(String? token) {
 }
 
 ReleasedExamResult _parseReleasedExamResult(Object? wire) {
-  if (wire is! String || wire.length > 4096) throw _invalid;
+  if (wire is! String || wire.length > maxReleasedExamResultBytes) {
+    throw _invalid;
+  }
   final data = jsonDecode(wire);
   if (data is! Map<String, Object?>) throw _invalid;
   final version = data['version'];
@@ -160,7 +162,7 @@ extension PersonalExamResultsDirectory on SchoolDirectory {
     return _read<ReleasedExamResult?>(
       '/api/v1/schools/${school.id}/my-exams/${selection._examId}/result',
       cancel: cancel,
-      rawJson: true,
+      rawJsonByteLimit: maxReleasedExamResultBytes,
       onNotFound: () => null,
       parse: _parseReleasedExamResult,
     );

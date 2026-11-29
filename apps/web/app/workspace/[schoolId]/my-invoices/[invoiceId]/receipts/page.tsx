@@ -17,23 +17,31 @@ const methods = { CASH: 'Cash', BANK_TRANSFER: 'Bank transfer', CHEQUE: 'Cheque'
 
 export default async function FamilyReceiptsPage({ params, searchParams }: {
   params: Promise<{ schoolId: string; invoiceId: string }>;
-  searchParams: Promise<{ after?: string | string[] }>;
+  searchParams: Promise<{ after?: string | string[]; invoiceAfter?: string | string[] }>;
 }) {
   const { schoolId, invoiceId } = await params;
   const id = schoolIdSchema.safeParse(invoiceId);
-  const cursor = familyReceiptCursor.optional().safeParse((await searchParams).after);
-  if (!id.success || !cursor.success) notFound();
+  const query = await searchParams;
+  const listCursor = schoolIdSchema.optional().safeParse(query.invoiceAfter);
+  const cursor = familyReceiptCursor.optional().safeParse(query.after);
+  if (!id.success || !cursor.success || !listCursor.success) notFound();
   const { school, token } = await signedSchool(schoolId);
   const { invoice } = await academicView(familyInvoice(token, school.id, id.data));
   const { balance, payments } = await academicView(familyReceipts(token, school.id, invoice, cursor.data));
   const detail = '/workspace/' + school.id + '/my-invoices/' + invoice.id;
   const path = detail + '/receipts';
+  const listContext = listCursor.data ? { invoiceAfter: listCursor.data } : undefined;
+  const invoiceUrl = detail + (listContext ? '?' + new URLSearchParams(listContext) : '');
+  const receiptUrl = (after?: string) => {
+    const params = new URLSearchParams({ ...listContext, ...(after ? { after } : {}) });
+    return path + (params.size ? '?' + params : '');
+  };
   const visible = payments.slice(0, FAMILY_RECEIPT_PAGE);
   const next = payments.length > FAMILY_RECEIPT_PAGE ? visible.at(-1)?.id : undefined;
   const amount = (minor: number) => showMinorAmount(minor, balance.currencyMinorDigits, balance.currency);
-  return <FamilyInvoiceFrame schoolId={school.id} schoolName={school.displayName} title="Recorded fee receipts" detail>
+  return <FamilyInvoiceFrame schoolId={school.id} schoolName={school.displayName} title="Recorded fee receipts" detail invoiceAfter={listCursor.data}>
     <RevalidatePrivatePage />
-    <p><a className="button secondary" href={detail}>Back to invoice {invoice.reference}</a></p>
+    <p><a className="button secondary" href={invoiceUrl}>Back to invoice {invoice.reference}</a></p>
     <section className="panel" aria-labelledby="recorded-balance">
       <h2 id="recorded-balance">Invoice balance</h2>
       <dl className={styles.totals}>
@@ -60,8 +68,8 @@ export default async function FamilyReceiptsPage({ params, searchParams }: {
         </li>)}
       </ul>}
       {(cursor.data || next) && <nav className="breadcrumb" aria-label="Receipt pages">
-        {cursor.data && <a href={path}>First receipt page</a>}
-        {next && <a href={path + '?' + new URLSearchParams({ after: next })}>Next receipt page</a>}
+        {cursor.data && <a href={receiptUrl()}>First receipt page</a>}
+        {next && <a href={receiptUrl(next)}>Next receipt page</a>}
       </nav>}
     </section>
   </FamilyInvoiceFrame>;

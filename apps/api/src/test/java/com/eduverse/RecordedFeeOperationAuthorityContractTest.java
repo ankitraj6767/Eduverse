@@ -178,6 +178,32 @@ final class RecordedFeeOperationAuthorityContractTest {
         fixture.done();
     }
 
+    @Test void issuedHeaderWithoutLineBasisIsNotAZeroBalanceForStaffOrFamily() {
+        for (boolean family : List.of(false, true)) {
+            var fixture=new Fixture();
+            if(family) fixture.familyReview(); else fixture.ledgerReview();
+            fixture.prepareReceiptPage();
+            fixture.invoiceLineTotal(0L);
+
+            var failure=assertThrows(ResponseStatusException.class, family?fixture::familyLedger:fixture::ledger);
+            assertEquals(HttpStatus.CONFLICT,failure.getStatusCode());
+            fixture.done();
+        }
+    }
+
+    @Test void familyStillSeesAnExactlySettledPositiveInvoiceAndItsReceipt() {
+        var fixture=new Fixture();
+        var receipt=new RecordedFeePayment(RECEIPT,"RCPT-SYNTHETIC","CASH",RECEIVED,100,ISSUED,false,null);
+        fixture.familyReview();
+        fixture.expect("p.school_id=:school and p.invoice_id=:invoice order by p.id limit :limit",
+            Map.of("school",SCHOOL,"invoice",INVOICE,"limit",10),RecordedFeePayment.class,"list",List.of(receipt));
+        fixture.exactBalance(100L,BigDecimal.valueOf(100));
+        fixture.familyAccess();
+
+        assertEquals(new RecordedFeeLedger(new RecordedFeeBalance("INR",100,100,0),List.of(receipt)),fixture.familyLedger());
+        fixture.done();
+    }
+
     private static String storageRoundTrip(String reason) throws IOException {
         var utf8=Encoding.getDatabaseEncoding("UTF8");
         return utf8.decode(utf8.encode(reason));
@@ -189,7 +215,8 @@ final class RecordedFeeOperationAuthorityContractTest {
         final ArrayDeque<Step> steps = new ArrayDeque<>();
         String operation = RECORD;
         final JdbcClient db = this::statement;
-        final FeeRecordedPaymentService service = new FeeRecordedPaymentService(db, new SchoolService(db), null);
+        final SchoolService schools = new SchoolService(db);
+        final FeeRecordedPaymentService service = new FeeRecordedPaymentService(db, schools, new FamilyFeeService(db,schools));
 
         RecordedPaymentResult record() { return service.record(ACTOR, SCHOOL, INVOICE, RETRY); }
 
@@ -230,14 +257,42 @@ final class RecordedFeeOperationAuthorityContractTest {
         void ledgerReview() {
             schoolScope();
             permission(READ,true);
+            sharedIssuedInvoice();
+        }
+
+        void familyReview() {
+            familyAccess();
+            sharedIssuedInvoice();
+        }
+
+        RecordedFeeLedger familyLedger() { return service.familyLedger(ACTOR,SCHOOL,INVOICE,10,null); }
+
+        void familyAccess() {
+            expect("m.school_id=:school and m.subject=:actor and m.active",
+                Map.of("school",SCHOOL,"actor",ACTOR),Boolean.class,"single",true);
+            schoolScope();
+            expect("where i.school_id=:school and i.id=:invoice and i.state='ISSUED'",
+                Map.of("school",SCHOOL,"actor",ACTOR,"invoice",INVOICE),Boolean.class,"single",true);
+        }
+
+        void prepareReceiptPage() {
+            expect("p.school_id=:school and p.invoice_id=:invoice order by p.id limit :limit",
+                Map.of("school",SCHOOL,"invoice",INVOICE,"limit",10),null,"must not execute",null);
+        }
+
+        void sharedIssuedInvoice() {
             expect("f.school_id=:school and f.id=:invoice and f.state='ISSUED' for share of f",
                 Map.of("school",SCHOOL,"invoice",INVOICE),RecordedFeeInvoice.class,"optional",
                 Optional.of(new RecordedFeeInvoice("INR",ISSUED,"Asia/Kolkata")));
         }
 
+        void invoiceLineTotal(long invoice) {
+            expect("sum(amount_minor),0) from fee_invoice_line where school_id=:school and invoice_id=:invoice",
+                Map.of("school",SCHOOL,"invoice",INVOICE),Long.class,"single",invoice);
+        }
+
         void exactBalance(long invoice,BigDecimal active) {
-            expect("sum(amount_minor),0) from fee_invoice_line",Map.of("school",SCHOOL,"invoice",INVOICE),
-                Long.class,"single",invoice);
+            invoiceLineTotal(invoice);
             expect("sum(p.amount_minor),0) from fee_recorded_payment p where p.school_id=:school and p.invoice_id=:invoice "
                 + "and not exists ( select 1 from fee_recorded_payment_reversal r where r.school_id=p.school_id and r.payment_id=p.id)",
                 Map.of("school",SCHOOL,"invoice",INVOICE),BigDecimal.class,"single",active);

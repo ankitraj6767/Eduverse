@@ -20,6 +20,7 @@ import 'lesson_read_context.dart';
 import 'lesson_school_days.dart';
 import 'placement_history_identity.dart';
 import 'recorded_fee_reconciliation.dart';
+import 'released_exam_result_wire.dart';
 import 'released_report_sections.dart';
 import 'released_report_selection.dart';
 

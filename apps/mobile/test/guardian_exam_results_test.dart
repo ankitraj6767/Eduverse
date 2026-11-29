@@ -146,6 +146,8 @@ void main() {
       expect(released.result!.points, '78.08');
       expect(released.result!.maximumPoints, '80.50');
       expect(released.result!.gradeLabel, 'A+');
+      expect(adapter.requests.last.responseType, ResponseType.stream);
+      expect(adapter.requests.last.receiveDataWhenStatusError, isFalse);
       expect(adapter.requests.map((r) => r.path), [
         _proof,
         childrenPath,
@@ -162,6 +164,39 @@ void main() {
         expect(request.followRedirects, isFalse);
         expect(request.data, isNull);
       }
+    },
+  );
+
+  test(
+    'linked result rejects oversized UTF-8 bytes and cancels the body',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _result
+            ? (200, {..._mark, 'unexpectedNotes': 'é' * 2100})
+            : standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final selected = (await directory.myExams(
+        school,
+      )).exams.single.guardianResultSelection!;
+      final linked = (await directory.guardianExamChildren(
+        school,
+        selected,
+      )).children.first;
+      final cancel = CancelToken();
+      final before = adapter.requests.length;
+      await expectLater(
+        directory.guardianExamResult(school, selected, linked, cancel: cancel),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      expect(cancel.isCancelled, isTrue);
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        childrenPath,
+        _exams,
+        _result,
+      ]);
+      expect(adapter.requests.last.responseType, ResponseType.stream);
     },
   );
 

@@ -217,6 +217,30 @@ void main() {
     },
   );
 
+  test('exact own result stops after the 4 KiB stream budget', () async {
+    final adapter = _RawResultAdapter(standard);
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final selection = (await directory.myExams(
+      school,
+    )).exams.single.resultSelection!;
+    const valid =
+        '{"version":42,"status":"SCORED","points":7809e-2,"maximumPoints":80.5}';
+    adapter.raw = valid.padRight(4096);
+    expect((await directory.myExamResult(school, selection))!.points, '78.09');
+    expect(adapter.requests.last.responseType, ResponseType.stream);
+    expect(adapter.requests.last.receiveDataWhenStatusError, isFalse);
+
+    adapter.raw = valid.padRight(4097);
+    final cancel = CancelToken();
+    await expectLater(
+      directory.myExamResult(school, selection, cancel: cancel),
+      failure(DirectoryFailureKind.invalidResponse),
+    );
+    expect(cancel.isCancelled, isTrue);
+    expect(adapter.requests.last.path, _result);
+  });
+
   test(
     'absent and exempt are not scores, and invalid status combinations are rejected',
     () async {

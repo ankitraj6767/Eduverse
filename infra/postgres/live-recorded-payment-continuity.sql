@@ -151,17 +151,24 @@ with lineage as (
  select t.position,t.label,t.amount_minor,t.due_on,l.issued_local_day from lineage l
  join fee_invoice_line t on (t.school_id,t.invoice_id)=(l.school_id,l.invoice_id)
 ), expected_events as (
- select l.school_id,a.subject actor_subject,v.action,v.resource_id,v.target_resource_id,null::varchar target_subject
- from lineage l cross join original o cross join winner w
+ select l.school_id,a.subject actor_subject,v.action,v.resource_id,v.target_resource_id,null::varchar target_subject,
+  v.payment_occurred_at
+ from lineage l cross join original o cross join winner w cross join exact_reversal r
  cross join lateral (values
-  ('issuer','fees.plan.created',l.plan_id,null::uuid),('issuer','fees.plan.published',l.plan_id,null),
-  ('issuer','fees.invoice.drafted',l.invoice_id,l.student_id),('issuer','fees.invoice.issued',l.invoice_id,l.student_id),
-  ('recorder','fees.payment.offline-recorded',o.id,l.invoice_id),('recorder','fees.payment.offline-recorded',w.id,l.invoice_id),
-  ('reverser','fees.payment.offline-reversed',o.id,l.invoice_id)
- ) v(actor,action,resource_id,target_resource_id)
+  ('issuer','fees.plan.created',l.plan_id,null::uuid,null::timestamptz),
+  ('issuer','fees.plan.published',l.plan_id,null,null),
+  ('issuer','fees.invoice.drafted',l.invoice_id,l.student_id,null),
+  ('issuer','fees.invoice.issued',l.invoice_id,l.student_id,null),
+  ('recorder','fees.payment.offline-recorded',o.id,l.invoice_id,o.created_at),
+  ('recorder','fees.payment.offline-recorded',w.id,l.invoice_id,w.created_at),
+  ('reverser','fees.payment.offline-reversed',o.id,l.invoice_id,r.reversed_at)
+ ) v(actor,action,resource_id,target_resource_id,payment_occurred_at)
  join public.qa_recorded_payment_actors a using(actor)
 ), observed_events as (
- select school_id,actor_subject,action,resource_id,target_resource_id,target_subject from audit_event
+ select school_id,actor_subject,action,resource_id,target_resource_id,target_subject,
+  case when action in ('fees.payment.offline-recorded','fees.payment.offline-reversed')
+    then occurred_at end payment_occurred_at
+ from audit_event
 )
 select case when
       (select contents from public.qa_recorded_payment_controls_before)=public.qa_recorded_payment_controls()
