@@ -1,0 +1,43 @@
+name: Private signed transport lifecycle acceptance
+on:
+  push:
+    branches:
+      - main
+      - verify/transport-main-integration
+    paths:
+      - 'scripts/test-live.sh'
+      - '.github/workflows/transport-lifecycle-signed.yml'
+      - 'scripts/lib/live-transport-lifecycle.*'
+      - 'scripts/lib/live-keycloak-transport-lifecycle.py'
+      - 'compose.yaml'
+      - 'infra/keycloak/eduverse-realm.json'
+      - 'infra/postgres/01-role.sh'
+      - 'infra/postgres/demo-school.sql'
+      - 'scripts/lib/live-report-card-fixtures.py'
+      - 'scripts/lib/live-admission-lifecycle.sh'
+      - 'infra/postgres/live-transport.sql'
+      - 'infra/postgres/live-transport-owner-audit.sql'
+      - 'apps/web/qa-transport-live/transport-lifecycle.test.mjs'
+permissions:
+  contents: read
+jobs:
+  exact-transport-lifecycle:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/verify/transport-main-integration') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.3'
+      - name: Check pinned disposable runner, no services
+        run: bash scripts/test-live.sh --standard-transport-lifecycle --preflight-only
+      - name: Run one signed transport lifecycle case and closed owner audit
+        run: bash scripts/test-live.sh --standard-transport-lifecycle
