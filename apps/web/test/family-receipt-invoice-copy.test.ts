@@ -16,12 +16,20 @@ const invoice = {id:'adf94945-9b5c-4614-874e-b7ef754ca903',reference:'INV-SYNTHE
 const after = '24d52735-497f-468f-8065-1bd0d08924ba';
 const alert = 'This may include installments that are not yet due. Check the dates on the issued invoice.';
 
-async function renderFixture(remainingMinor: number, cursor?: string) {
+class FixtureApiError extends Error {
+  readonly status:number;
+  constructor(status:number) { super('fixture API error'); this.status=status; }
+}
+
+type Errors = { invoiceStatus?:number; receiptStatus?:number; invalidLedger?:boolean; invoiceAfter?:string; calls?:string[] };
+
+async function renderFixture(remainingMinor: number, cursor?: string, errors:Errors={}) {
   const modules = new Map<string, Record<string, unknown>>();
-  const calls: string[] = [];
+  const calls = errors.calls ?? [];
   const session = 'synthetic-guardian';
   const paths = {
-    academic:resolve(web,'lib/academic-view'),
+    api:resolve(web,'lib/api'),
+    auth:resolve(web,'lib/auth'),
     invoice:resolve(web,'lib/fee-invoices'),
     receipts:resolve(web,'lib/family-receipts'),
     runtime:resolve(web,'app/workspace/[schoolId]/my-report-cards/print-controls'),
@@ -39,20 +47,26 @@ async function renderFixture(remainingMinor: number, cursor?: string) {
     const module = {exports:{}};
     modules.set(file,module.exports);
     const imports = (name:string): unknown => {
-      if (name === 'next/navigation') return {notFound:() => {throw new Error('Unexpected notFound');}};
+      if (name === 'server-only') return {};
+      if (name === 'next/navigation') return {
+        notFound:() => {throw new Error('fixture:notFound');},
+        redirect:(path:string) => {throw new Error('fixture:redirect:' + path);},
+      };
       if (name === 'next/link') return ({children,href,className}: {children?:ReactNode;href:string;className?:string}) =>
         createElement('a',{href,className},children);
       if (name.endsWith('.module.css')) return {totals:'totals',list:'list',receipt:'receipt'};
       if (!name.startsWith('.')) return requireExternal(name);
       const path = resolve(dirname(file),name);
-      if (path === paths.academic) return {
-        academicView:(value:Promise<unknown>) => value,
-        signedSchool:async (id:string) => {assert.equal(id,school.id); calls.push('school'); return {school,token:session};},
+      if (path === paths.auth) return {sessionToken:async () => session};
+      if (path === paths.api) return {
+        ApiError:FixtureApiError,
+        memberships:async (token:string) => {assert.equal(token,session); calls.push('school'); return [school];},
       };
       if (path === paths.invoice) return {
         familyInvoice:async (token:string,schoolId:string,invoiceId:string) => {
           assert.deepEqual([token,schoolId,invoiceId],[session,school.id,invoice.id]);
           calls.push('invoice');
+          if (errors.invoiceStatus) throw new FixtureApiError(errors.invoiceStatus);
           return {invoice};
         },
       };
@@ -60,6 +74,8 @@ async function renderFixture(remainingMinor: number, cursor?: string) {
         familyReceipts:async (token:string,schoolId:string,issuedInvoice:unknown,cursorInput:unknown) => {
           assert.deepEqual([token,schoolId,issuedInvoice,cursorInput],[session,school.id,invoice,cursor]);
           calls.push('receipts');
+          if (errors.receiptStatus) throw new FixtureApiError(errors.receiptStatus);
+          if (errors.invalidLedger) throw new Error('fixture inconsistent ledger');
           return {balance:{invoiceMinor:1234, recordedMinor:1234-remainingMinor, remainingMinor, currencyMinorDigits:3, currency:'KWD'},
             payments:[{id:'98193d07-c52f-4a68-bf32-000000000002',receiptReference:'RCPT-98193D07C52F4A68BF32000000000002',
               method:'CHEQUE',receivedOn:'2026-02-28',amountMinor:480,reversed:true}]};
@@ -72,12 +88,12 @@ async function renderFixture(remainingMinor: number, cursor?: string) {
     return module.exports;
   }
 
-  type Props = {params:Promise<{schoolId:string;invoiceId:string}>;searchParams:Promise<{after?:string}>};
+  type Props = {params:Promise<{schoolId:string;invoiceId:string}>;searchParams:Promise<{after?:string;invoiceAfter?:string}>};
   const route = load(resolve(web,'app/workspace/[schoolId]/my-invoices/[invoiceId]/receipts/page.tsx')) as {
     default:(props:Props)=>Promise<ReactNode>;
   };
   const html = renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school.id,invoiceId:invoice.id}),
-    searchParams:Promise.resolve({after:cursor})}));
+    searchParams:Promise.resolve({after:cursor,invoiceAfter:errors.invoiceAfter})}));
   assert.deepEqual(calls,['school','invoice','receipts']);
   return html;
 }
@@ -101,4 +117,33 @@ test('a zero remainder retains exact amount and disclaimer, with no installment 
   assert.ok(!html.includes(alert));
   assert.match(html,/It does not collect payments or issue refunds\./);
   assert.doesNotMatch(html,/First receipt page/);
+});
+
+test('a temporarily unavailable receipt ledger offers a read-only retry on the same page and invoice', async () => {
+  const invoiceAfter='1e55254a-d379-4297-8c57-85ff992588ac';
+  const detail='/workspace/' + school.id + '/my-invoices/' + invoice.id;
+  for (const receiptStatus of [502,503,504]) {
+    const html=await renderFixture(754,after,{receiptStatus,invoiceAfter});
+    assert.match(html,/Receipts are temporarily unavailable/);
+    assert.ok(html.includes('href="' + detail + '/receipts?invoiceAfter=' + invoiceAfter + '&amp;after=' + after + '"'));
+    assert.ok(html.includes('href="' + detail + '?invoiceAfter=' + invoiceAfter + '"'));
+    assert.doesNotMatch(html,/Invoice balance|Receipt history|No receipts|KWD|RCPT-|fixture API error/);
+  }
+  const restored=await renderFixture(754,after,{invoiceAfter});
+  assert.match(restored,/Receipt history/);
+  assert.match(restored,/<dd>Reversed<\/dd>/);
+});
+
+test('authorization and invalid response failures still fail closed instead of offering ledger retry', async () => {
+  for (const [receiptStatus,error] of [[401,/fixture:redirect:\/workspace/],[403,/fixture:notFound/],[404,/fixture:notFound/]] as const) {
+    await assert.rejects(renderFixture(0,undefined,{receiptStatus}),error);
+  }
+  const calls:string[]=[];
+  await assert.rejects(renderFixture(0,undefined,{invoiceStatus:503,calls}),FixtureApiError);
+  assert.deepEqual(calls,['school','invoice']);
+  await assert.rejects(renderFixture(0,undefined,{receiptStatus:500}),FixtureApiError);
+  await assert.rejects(renderFixture(0,undefined,{invalidLedger:true}),/fixture inconsistent ledger/);
+  const unparsed:string[]=[];
+  await assert.rejects(renderFixture(0,'bad-cursor',{calls:unparsed}),/fixture:notFound/);
+  assert.deepEqual(unparsed,[]);
 });

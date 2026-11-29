@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../../lib/academic-view';
+import { ApiError } from '../../../../../../lib/api';
 import { schoolIdSchema } from '../../../../../../lib/contracts';
 import { familyReceiptCursor, FAMILY_RECEIPT_PAGE } from '../../../../../../lib/family-receipt-contracts';
 import { familyReceipts } from '../../../../../../lib/family-receipts';
@@ -26,7 +27,6 @@ export default async function FamilyReceiptsPage({ params, searchParams }: {
   if (!id.success || !cursor.success || !listCursor.success) notFound();
   const { school, token } = await signedSchool(schoolId);
   const { invoice } = await academicView(familyInvoice(token, school.id, id.data));
-  const { balance, payments } = await academicView(familyReceipts(token, school.id, invoice, cursor.data));
   const detail = '/workspace/' + school.id + '/my-invoices/' + invoice.id;
   const path = detail + '/receipts';
   const listContext = listCursor.data ? { invoiceAfter: listCursor.data } : undefined;
@@ -35,6 +35,25 @@ export default async function FamilyReceiptsPage({ params, searchParams }: {
     const params = new URLSearchParams({ ...listContext, ...(after ? { after } : {}) });
     return path + (params.size ? '?' + params : '');
   };
+  let ledger: Awaited<ReturnType<typeof familyReceipts>>;
+  try {
+    ledger = await academicView(familyReceipts(token, school.id, invoice, cursor.data));
+  } catch (cause) {
+    // The exact invoice has already been authorized. Recover only from an
+    // upstream availability response, not a denial or inconsistent ledger.
+    if (!(cause instanceof ApiError) || ![502, 503, 504].includes(cause.status)) throw cause;
+    return <FamilyInvoiceFrame schoolId={school.id} schoolName={school.displayName} title="Recorded fee receipts" detail invoiceAfter={listCursor.data}>
+      <section className="panel" aria-labelledby="receipt-unavailable">
+        <h2 id="receipt-unavailable">Receipts are temporarily unavailable</h2>
+        <p>Try this receipt page again, or return to the issued invoice.</p>
+        <div className="workspace-tools">
+          <a className="button" href={receiptUrl(cursor.data)}>Retry receipt page</a>
+          <a className="button secondary" href={invoiceUrl}>Back to invoice</a>
+        </div>
+      </section>
+    </FamilyInvoiceFrame>;
+  }
+  const { balance, payments } = ledger;
   const visible = payments.slice(0, FAMILY_RECEIPT_PAGE);
   const next = payments.length > FAMILY_RECEIPT_PAGE ? visible.at(-1)?.id : undefined;
   const amount = (minor: number) => showMinorAmount(minor, balance.currencyMinorDigits, balance.currency);

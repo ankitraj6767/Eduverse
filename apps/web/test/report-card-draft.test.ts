@@ -329,7 +329,7 @@ const setupUrl='/workspace/'+id+'/report-card-templates';
 const deniedComposer=new Error('Synthetic report scope unavailable');
 
 function firstDraftFixture(options:{configure?:boolean;canDraft?:boolean;draft?:draftContracts.ReportCardDraft;
-  template?:boolean;contextDenied?:boolean;catalogDenied?:boolean}={}){
+  historical?:draftContracts.ReportCardDraft;template?:boolean;contextDenied?:boolean;catalogDenied?:boolean}={}){
   const calls:string[]=[];
   const grants=[...(options.canDraft===false?[]:[draftContracts.REPORT_CARD_DRAFT]),
     ...(options.configure?[templateContracts.REPORT_TEMPLATE_CONFIGURE]:[])];
@@ -345,8 +345,9 @@ function firstDraftFixture(options:{configure?:boolean;canDraft?:boolean;draft?:
         startsOn:'2026-01-01',endsOn:'2026-03-01'});
     }
     if(url===path||url===path+'?version=1'){
-      if(!options.draft)throw new FixtureApiError(404);
-      return Response.json(options.draft);
+      const selected=url.endsWith('?version=1')?options.historical??options.draft:options.draft;
+      if(!selected)throw new FixtureApiError(404);
+      return Response.json(selected);
     }
     if(url===templateCatalog+'/'+id){
       assert.ok(options.template||options.draft);
@@ -358,6 +359,11 @@ function firstDraftFixture(options:{configure?:boolean;canDraft?:boolean;draft?:
     if(options.catalogDenied)throw new FixtureApiError(403);
     return Response.json(options.template&&!list.searchParams.has('after')?[exactTemplate]:[]);
   };
+  const snapshot=compile(draftRoot+'snapshot.tsx',(name)=>{
+    if(name.endsWith('personal-exam-result-contracts'))return examResultContracts;
+    if(name.endsWith('.module.css'))return {};
+    return external(name);
+  });
   const deps=(name:string):unknown=>{
     if(name==='server-only')return {};
     if(name==='./api'||name.endsWith('/api'))return {response:get,ApiError:FixtureApiError};
@@ -379,7 +385,7 @@ function firstDraftFixture(options:{configure?:boolean;canDraft?:boolean;draft?:
     if(name.endsWith('.module.css'))return {};
     if(name==='./form')return {ReportDraftForm:()=>createElement('form',{},'Existing exact draft form'),
       ReportTemplateEditor:()=>createElement('form',{},'Existing template setup form')};
-    if(name==='./snapshot')return {ReportDraftSnapshot:()=>createElement('p',{},'Existing immutable snapshot')};
+    if(name==='./snapshot')return snapshot;
     return external(name);
   };
   const draftApi=compile('../lib/report-card-draft-api.ts',deps), templates=compile('../lib/report-template-api.ts',deps);
@@ -429,7 +435,7 @@ test('later cursor, selected template, historical report and denied scopes do no
   assert.doesNotMatch(chosen,missing);
   const original=firstDraftFixture({configure:true,draft:draftBefore});
   const historical=await original.render({version:'1'});
-  assert.match(historical,/Existing immutable snapshot/);
+  assert.match(historical,/Draft version 1/);
   assert.doesNotMatch(historical,missing);
   assert.deepEqual(original.calls,[path+'/context',path+'?version=1']);
   for(const [options,reads] of [
@@ -441,4 +447,27 @@ test('later cursor, selected template, historical report and denied scopes do no
     await assert.rejects(denied.render(),deniedComposer);
     assert.deepEqual(denied.calls,reads);
   }
+});
+
+test('a versioned draft displays saved learner and term labels, never live context dates, while retaining exact roster recovery',async()=>{
+  const historical={...draftBefore,cardRevision:2,content:{...draftBefore.content,
+    studentName:'Learner as originally recorded',classLabel:'Original class',section:'B',termLabel:'Original term'}};
+  const f=firstDraftFixture({draft:draftAfter,historical});
+  const roster=id+'~'+id;
+  const html=await f.render({version:'1',roster,rosterAfter:stableCardId});
+  assert.match(html,/Read-only saved draft/);
+  assert.match(html,/Draft version 1/);
+  assert.match(html,/Learner as originally recorded · Original class · Section B/);
+  assert.match(html,/Original term · Fixture template · Private snapshot/);
+  assert.doesNotMatch(html,/Synthetic first enrolled learner|Term dates|2026-01-01|2026-03-01|Existing exact draft form/);
+  const back=discoveryContracts.reportCardDiscoveryUrl(id,{cohort:roster,after:stableCardId}).replaceAll('&','&amp;');
+  assert.ok(html.includes('href="'+back+'" data-prefetch="off">Back to class report roster</a>'));
+  assert.match(html,/Back to latest draft/);
+  assert.deepEqual(f.calls,[path+'/context',path+'?version=1']);
+  const current=firstDraftFixture({draft:draftAfter,historical});
+  const now=await current.render();
+  assert.match(now,/Synthetic first enrolled learner/);
+  assert.match(now,/Term dates: <time dateTime="2026-01-01">/);
+  assert.match(now,/Existing exact draft form/);
+  assert.doesNotMatch(now,/Read-only saved draft/);
 });

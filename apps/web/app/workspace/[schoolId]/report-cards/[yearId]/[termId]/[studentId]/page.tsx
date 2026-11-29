@@ -49,8 +49,10 @@ export default async function ReportCardComposer({ params, searchParams }: {
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Report card draft">
     <p><Link className="text-link" href={back} prefetch={false}>{source ? 'Back to class report roster' : 'Back to report card drafts'}</Link></p>
-    <p className="lead">{target.studentName} · {target.classLabel} · Section {target.section} · {target.termLabel}</p>
-    <p className="hint">Term dates: <time dateTime={target.startsOn}>{target.startsOn}</time> to <time dateTime={target.endsOn}>{target.endsOn}</time></p>
+    {version === undefined ? <>
+      <p className="lead">{target.studentName} · {target.classLabel} · Section {target.section} · {target.termLabel}</p>
+      <p className="hint">Term dates: <time dateTime={target.startsOn}>{target.startsOn}</time> to <time dateTime={target.endsOn}>{target.endsOn}</time></p>
+    </> : <p className="lead">Read-only saved draft. The details below are as recorded in this version.</p>}
     <div className={styles.layout}>
       {draft ? <>
         <ReportDraftSnapshot draft={draft} />
