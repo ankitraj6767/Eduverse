@@ -417,3 +417,91 @@ test('an unknown direct-write policy does not hide the verified roster or permit
   assert.match(await viewer.page(),/Your account can view attendance but cannot edit it/);
   assert.ok(viewer.calls.every(([kind])=>kind!=='write policy'));
 });
+
+test('same staff attendance row distinguishes its confirmed older save from a newer roster mark', async () => {
+  type Reply = marks.AttendanceMarkState;
+  const recorded: marks.AttendanceMark = { studentId: recordedId, status: 'PRESENT', revision: 4 };
+  const saved: marks.AttendanceMark = { studentId: recordedId, status: 'EXCUSED', revision: 5 };
+  const newer: marks.AttendanceMark = { studentId: recordedId, status: 'LATE', revision: 6 };
+  const slots: unknown[] = [];
+  let hook = 0, actionReply: Reply = { kind: 'idle' }, actionCalls = 0;
+  let pending = false;
+  let action: ((previous: Reply, form: FormData) => Promise<Reply>) | undefined;
+  const { MarkEditor } = load<typeof import('../app/workspace/[schoolId]/attendance/row.tsx')>(root + 'attendance/row.tsx', {
+    react: {
+      useState: (seed: unknown) => {
+        const index = hook++;
+        if (!(index in slots)) slots[index] = seed;
+        return [slots[index], (value: unknown) => { slots[index] = value; }];
+      },
+      useActionState: (fn: typeof action) => { action = fn; return [actionReply, () => {}, pending]; },
+    },
+    'react/jsx-runtime': external('react/jsx-runtime'),
+    '../../../../lib/attendance-contracts': marks,
+    './actions': {
+      saveMark: async () => { actionCalls++; return { kind: 'success', message: 'Attendance saved.', saved }; },
+    },
+  });
+  const context={ ...scope, studentId: recordedId };
+  const render = (current: marks.AttendanceMark) => {
+    hook = 0;
+    return renderToStaticMarkup(MarkEditor({ context, current, studentName: 'Synthetic recorded learner' }));
+  };
+  const form = new FormData();
+  form.set('status', 'EXCUSED');
+  form.set('expectedRevision', '4');
+  const initial = render(recorded);
+  assert.match(initial,/<option value="PRESENT" selected="">Present/);
+  assert.ok(action);
+  actionReply = await action(actionReply, form);
+  // A normal action response and exact refreshed roster at the same revision
+  // keep the existing success acknowledgement and live controls.
+  const normal = render(saved);
+  assert.match(normal,/role="status"[^>]*>Attendance saved\.<\/p>/);
+  assert.match(normal,/<option value="EXCUSED" selected="">Excused/);
+  assert.doesNotMatch(normal,/Reload marks|<select[^>]*disabled/);
+  // A router refresh with a new exact roster mark reuses this mounted row.
+  const mismatch = render({ ...saved, status: 'ABSENT' });
+  assert.match(mismatch,/<option value="ABSENT" selected="">Absent/);
+  assert.match(mismatch,/<select[^>]*disabled=""/);
+  assert.match(mismatch,/role="alert"[^>]*>The saved response and refreshed roster disagree/);
+  assert.doesNotMatch(mismatch,/Attendance saved/);
+  assert.ok(action);
+  assert.equal(await action(actionReply, form),actionReply);
+  assert.equal(actionCalls,1);
+
+  const advanced = render(newer);
+  assert.match(advanced,/<option value="LATE" selected="">Late/);
+  assert.doesNotMatch(advanced,/<option value="EXCUSED" selected=/);
+  assert.match(advanced,/<select[^>]*disabled=""/);
+  assert.match(advanced,/role="status"[^>]*>Attendance saved at an earlier revision. A newer mark is now recorded/);
+  assert.match(advanced,/>Reload marks<\/button>/);
+  assert.ok(action);
+  assert.equal(await action(actionReply, form),actionReply);
+  assert.equal(actionCalls,1);
+  pending = true;
+  assert.doesNotMatch(render(newer),/saved at an earlier revision/);
+
+  // The explicit reload remounts with the latest exact roster record.
+  slots.length = 0;
+  pending = false;
+  actionReply = { kind: 'idle' };
+  const refreshed = render(newer);
+  assert.match(refreshed,/name="expectedRevision" value="6"/);
+  assert.doesNotMatch(refreshed,/Reload marks|<select[^>]*disabled|Attendance saved/);
+});
+
+test('a verified roster advance before a staff save does not claim that the prior selection was saved', () => {
+  let call = 0;
+  const { MarkEditor } = load<typeof import('../app/workspace/[schoolId]/attendance/row.tsx')>(root + 'attendance/row.tsx', {
+    react: { useState: () => [call++===0?'ABSENT':3,()=>{}], useActionState: () => [{kind:'idle'},()=>{},false] },
+    'react/jsx-runtime': external('react/jsx-runtime'),
+    '../../../../lib/attendance-contracts': marks,
+    './actions': {},
+  });
+  const html=renderToStaticMarkup(MarkEditor({context:{...scope,studentId:recordedId},studentName:'Synthetic recorded learner',
+    current:{studentId:recordedId,status:'PRESENT',revision:4}}));
+  assert.match(html,/<option value="PRESENT" selected="">Present/);
+  assert.match(html,/role="status"[^>]*>A newer mark is now recorded/);
+  assert.doesNotMatch(html,/Attendance saved/);
+});
