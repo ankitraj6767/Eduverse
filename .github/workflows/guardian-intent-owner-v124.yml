@@ -1,0 +1,20 @@
+name: Held guardian intent V124 rollback PostgreSQL qualification
+on:
+  push:
+    branches: [verify/guardian-intent-owner-v124]
+permissions:
+  contents: read
+jobs:
+  postgres-owner:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/verify/guardian-intent-owner-v124' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact sealed branch without starting services
+        run: bash infra/postgres/held-guardian-intent-v124/run.sh --preflight-only
+      - name: Qualify negative-only owner controls and rollback
+        run: bash infra/postgres/held-guardian-intent-v124/run.sh --run
