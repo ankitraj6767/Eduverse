@@ -26,7 +26,7 @@ jobs:
             exit 1
           fi
           parent=$(git cat-file commit HEAD | sed -n -e '/^$/q' -e 's/^parent //p')
-          if [[ $parent != 1aba792e3372756af1446a90de130d30892ccc89 ]]; then
+          if [[ $parent != 6bb9f0a29dd08f982b8cd436196a191541012a25 ]]; then
             printf '%s\n' 'Unexpected synthetic acceptance branch parent.' >&2
             exit 1
           fi
@@ -55,4 +55,4 @@ jobs:
         run: bash scripts/test-live.sh
       - name: Run ordered synthetic signed admissions on one disposable stack
         if: ${{ github.event_name == 'push' && github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/acceptance/signed-admission-lifecycle' }}
-        run: bash scripts/test-live.sh --admission-lifecycle
+        run: bash scripts/test-live.sh --admission-lifecycle --include-report-release

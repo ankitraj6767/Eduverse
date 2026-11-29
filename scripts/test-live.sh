@@ -8,20 +8,26 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 repo=$PWD
 web=$repo/apps/web
 die() { printf 'Live acceptance: %s\n' "$*" >&2; exit 1; }
-usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--library | --verified-applicant-status | --admission-lifecycle]' \
+usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--library | --verified-applicant-status | --admission-lifecycle [--include-report-release]]' \
   '  No option: run the four default live acceptance scenarios.' \
   '  --preflight-only: check prerequisites without probing test ports or starting services.' \
   '  --library: run the standalone synthetic checkout, history, and return gate.' \
   '  --verified-applicant-status: run only the synthetic Flutter signed-wire applicant status gate.' \
-  '  --admission-lifecycle: run the ordered synthetic V101–V103 signed lifecycle.'; }
+  '  --admission-lifecycle: run the ordered synthetic V101–V103 signed lifecycle.' \
+  '  --include-report-release: opt in to same-stack V104 after successful V103.'; }
 mode=canonical
 preflight_only=false
+include_report_release=false
 if (($# == 1)) && [[ $1 == -h || $1 == --help ]]; then usage; exit 0; fi
 for option in "$@"; do
   case $option in
     --preflight-only)
       [[ $preflight_only == false ]] || die 'pass --preflight-only at most once.'
       preflight_only=true
+      ;;
+    --include-report-release)
+      [[ $include_report_release == false ]] || die 'pass --include-report-release at most once.'
+      include_report_release=true
       ;;
     --library|--verified-applicant-status|--admission-lifecycle)
       [[ $mode == canonical ]] || die 'select at most one acceptance mode.'
@@ -30,6 +36,9 @@ for option in "$@"; do
     *) usage >&2; die 'unsupported option.' ;;
   esac
 done
+if [[ $include_report_release == true && $mode != admission-lifecycle ]]; then
+  die '--include-report-release requires --admission-lifecycle.'
+fi
 
 tools=(docker java mvn python3 openssl timeout curl)
 signed_local=false
@@ -107,6 +116,9 @@ PY_ADMISSION_DAY
   fi
   if ! sha256sum -c --status scripts/lib/live-admission-lifecycle.sha256; then
     die 'exact V101–V103 signed fixture or helper changed.'
+  fi
+  if [[ $include_report_release == true ]] && ! sha256sum -c --status scripts/lib/live-admission-v104.sha256; then
+    die 'exact V104 signed fixture changed.'
   fi
 fi
 

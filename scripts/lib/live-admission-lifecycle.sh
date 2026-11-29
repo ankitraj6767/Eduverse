@@ -121,4 +121,17 @@ run_admission_lifecycle() {
   admission_lifecycle_audit V103 qa_v103_admission_homework_continuity_audit
   admission_lifecycle_budget 1 >/dev/null || exit 1
   printf 'Admission lifecycle V103: 1 passed; owner audit unchanged.\n'
+  if [[ ${include_report_release:-false} == true ]]; then
+    admission_lifecycle_report_release
+  fi
+}
+
+admission_lifecycle_report_release() {
+  admission_lifecycle_seed V104 "$repo/infra/postgres/live-admission-exam-report-continuity.sql" || return 1
+  admission_lifecycle_test V104 1 "$web/qa-admission-exam-report-continuity-live/retained-source.test.mjs" \
+    "EDUVERSE_SMOKE_ADMISSION_EXAM_REPORT_PRIOR_FIXTURE=$legacy" \
+    "EDUVERSE_SMOKE_ADMISSION_EXAM_REPORT_LEARNER_FIXTURE=$sixth" || return 1
+  admission_lifecycle_audit V104 qa_v104_admission_exam_report_continuity_audit || return 1
+  admission_lifecycle_budget 1 >/dev/null || return 1
+  printf 'Admission lifecycle V104: 1 passed; owner audit unchanged.\n'
 }
