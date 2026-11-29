@@ -152,83 +152,108 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
               ),
       );
     }
-    return _WorkspacePager<FamilyAttendancePage, FamilyAttendanceCursor>(
-      load: (after, cancel) => runtime.directory.familyAttendance(
-        school,
-        range,
-        child: child,
-        after: after,
-        cancel: cancel,
-      ),
+    return _WorkspacePager<
+      ({FamilyAttendancePage? data}),
+      FamilyAttendanceCursor
+    >(
+      load: (after, cancel) async {
+        try {
+          return (
+            data: await runtime.directory.familyAttendance(
+              school,
+              range,
+              child: child,
+              after: after,
+              cancel: cancel,
+            ),
+          );
+        } on DirectoryFailure catch (error) {
+          if (error.kind != DirectoryFailureKind.invalidDate) rethrow;
+          return (data: null);
+        }
+      },
       signOut: runtime.session.signOut,
       errorTitle: 'Attendance records could not be loaded',
-      content: (data, page, first, next) => _List(
-        count: data.records.length + 5,
-        item: (context, index) {
-          if (index == 0) {
-            return _Heading(
-              _title,
-              data.verifiedChildName == null
-                  ? school.displayName
-                  : '${school.displayName} · ${data.verifiedChildName}',
-            );
-          }
-          if (index == 1) {
-            final counts = data.pageStatusCounts;
-            final locale = MaterialLocalizations.of(context);
-            final summary = counts.entries
-                .map(
-                  (entry) =>
-                      '${entry.key.label}: ${locale.formatDecimal(entry.value)}',
-                )
-                .join(' · ');
-            return Semantics(
-              liveRegion: true,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: 8,
-                children: [
-                  Text(
-                    '${_labelDateRange(context, range.from, range.to)}\n'
-                    'School-local dates · Recorded marks only · Newest first',
-                  ),
-                  if (data.records.isNotEmpty)
-                    Text('Marks on this page only: $summary'),
-                  const Text('Unrecorded dates are not counted as absences.'),
-                ],
-              ),
-            );
-          }
-          if (index == 2) {
-            return Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: OutlinedButton(
-                onPressed: _returnToRange,
-                child: const Text('Change date range'),
-              ),
-            );
-          }
-          if (index == 3) {
-            return _WorkspacePageStart(
-              page: page,
-              first: first,
-              label: 'Refresh attendance',
-            );
-          }
-          if (index == data.records.length + 4) {
-            return _WorkspacePageEnd(
-              page: page,
-              empty: data.records.isEmpty
-                  ? (page == 1
-                        ? 'No attendance records were shared for these dates.'
-                        : 'No more attendance records were found.')
-                  : null,
-              onNext: data.next == null ? null : () => next(data.next!),
-            );
-          }
-          return _AttendanceRecordCard(data.records[index - 4]);
-        },
-      ),
+      content: (result, page, first, next) {
+        final data = result.data;
+        if (data == null) {
+          return Semantics(
+            liveRegion: true,
+            child: _Notice(
+              'Attendance dates need review',
+              'Review the selected dates before requesting attendance again.',
+              actions: [('Change date range', _returnToRange)],
+            ),
+          );
+        }
+        return _List(
+          count: data.records.length + 5,
+          item: (context, index) {
+            if (index == 0) {
+              return _Heading(
+                _title,
+                data.verifiedChildName == null
+                    ? school.displayName
+                    : '${school.displayName} · ${data.verifiedChildName}',
+              );
+            }
+            if (index == 1) {
+              final counts = data.pageStatusCounts;
+              final locale = MaterialLocalizations.of(context);
+              final summary = counts.entries
+                  .map(
+                    (entry) =>
+                        '${entry.key.label}: ${locale.formatDecimal(entry.value)}',
+                  )
+                  .join(' · ');
+              return Semantics(
+                liveRegion: true,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 8,
+                  children: [
+                    Text(
+                      '${_labelDateRange(context, range.from, range.to)}\n'
+                      'School-local dates · Recorded marks only · Newest first',
+                    ),
+                    if (data.records.isNotEmpty)
+                      Text('Marks on this page only: $summary'),
+                    const Text('Unrecorded dates are not counted as absences.'),
+                  ],
+                ),
+              );
+            }
+            if (index == 2) {
+              return Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: OutlinedButton(
+                  onPressed: _returnToRange,
+                  child: const Text('Change date range'),
+                ),
+              );
+            }
+            if (index == 3) {
+              return _WorkspacePageStart(
+                page: page,
+                first: first,
+                label: 'Refresh attendance',
+              );
+            }
+            if (index == data.records.length + 4) {
+              return _WorkspacePageEnd(
+                page: page,
+                empty: data.records.isEmpty
+                    ? (page == 1
+                          ? 'No attendance records were shared for these dates.'
+                          : 'No more attendance records were found.')
+                    : null,
+                onNext: data.next == null ? null : () => next(data.next!),
+              );
+            }
+            return _AttendanceRecordCard(data.records[index - 4]);
+          },
+        );
+      },
     );
   }
 

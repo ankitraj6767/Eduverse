@@ -462,6 +462,51 @@ void main() {
   );
 
   testWidgets(
+    'a rejected linked attendance selection can be corrected without auto-reading',
+    (tester) async {
+      var denyOldSelection = false;
+      final adapter = DirectoryAdapter((r) {
+        final rejected = denyOldSelection &&
+            r.path == _linked &&
+            r.queryParameters['to'] == _to;
+        return rejected ? (400, null) : standard(r);
+      });
+      await mount(tester, adapter, 'Linked attendance');
+      await tapInList(tester, 'Linked child 1');
+      await enterDates(tester, _to);
+      await tapInList(tester, 'Show attendance records');
+      expect(find.textContaining('Excused: 1'), findsOneWidget);
+
+      denyOldSelection = true;
+      await tapInList(tester, 'Refresh attendance');
+      expect(find.text('Attendance dates need review'), findsOneWidget);
+      expect(find.textContaining('Excused: 1'), findsNothing);
+      expect(find.textContaining('No attendance records'), findsNothing);
+
+      final before = adapter.requests.length;
+      await tapInList(tester, 'Change date range');
+      final fields = find.byType(TextField);
+      expect(tester.widget<TextField>(fields.at(0)).controller!.text, _from);
+      expect(tester.widget<TextField>(fields.at(1)).controller!.text, _to);
+      await enterDates(tester, _day);
+      expect(adapter.requests, hasLength(before));
+
+      await tapInList(tester, 'Show attendance records');
+      expect(find.text('Oak Grove · Linked child 1'), findsOneWidget);
+      expect(find.textContaining('Excused: 1'), findsOneWidget);
+      expect(adapter.requests.skip(before).map((r) => (r.method, r.path)), [
+        ('GET', childrenPath),
+        ('GET', _linked),
+      ]);
+      expect(adapter.requests.last.queryParameters, {
+        'from': _from,
+        'to': _day,
+        'limit': 50,
+      });
+    },
+  );
+
+  testWidgets(
     'refresh discards private results on denial, not as no attendance',
     (tester) async {
       var revoked = false;
@@ -483,6 +528,7 @@ void main() {
       expect(find.text('Status: Late'), findsNothing);
       expect(find.textContaining('Marks on this page only:'), findsNothing);
       expect(find.textContaining('No attendance records'), findsNothing);
+      expect(find.text('Change date range'), findsNothing);
     },
   );
 
