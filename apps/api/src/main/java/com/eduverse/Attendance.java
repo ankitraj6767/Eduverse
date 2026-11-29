@@ -1,12 +1,18 @@
 package com.eduverse;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -108,9 +114,18 @@ enum AttendanceStatus { PRESENT, ABSENT, LATE, EXCUSED }
 record AttendanceMark(UUID studentId,AttendanceStatus status,long revision) {}
 record AttendanceRosterRow(UUID studentId,String studentNumber,String displayName,AttendanceStatus status,Long revision) {}
 record AttendanceInput(@NotNull @Pattern(regexp="PRESENT|ABSENT|LATE|EXCUSED") String status,
+                       @JsonDeserialize(using=AttendanceRevisionToken.class)
                        @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
 record AttendanceBatchItem(@NotNull UUID studentId,@NotNull @Pattern(regexp="PRESENT|ABSENT|LATE|EXCUSED") String status,
+                           @JsonDeserialize(using=AttendanceRevisionToken.class)
                            @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+final class AttendanceRevisionToken extends JsonDeserializer<Long> {
+    @Override public Long deserialize(JsonParser parser,DeserializationContext context) throws IOException {
+        if(!parser.hasToken(JsonToken.VALUE_NUMBER_INT))
+            return context.reportInputMismatch(Long.class,"Expected an exact attendance revision integer");
+        return parser.getLongValue();
+    }
+}
 record AttendanceBatchInput(@NotNull @Size(min=1,max=50) List<@NotNull @Valid AttendanceBatchItem> marks) {}
 record AttendanceBatchResult(List<AttendanceMark> marks) {}
 record ReviewedAttendanceInput(@NotNull UUID operationId,

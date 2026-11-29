@@ -34,11 +34,15 @@ const firstBatch=Array.from({length:24},(_,index)=>row(100+index,pipelineB.id,se
 const priorCursor=firstBatch.at(-1)!.id;
 const missing=new Error('Synthetic not found');
 
-function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=false,stageUnlisted=false,approved=false,enrollmentResult=404,showEnrollmentForm=false,paged=false}:{
+type HistoryEvent={revision:number;previousStage:string|null;nextStage:string;occurredAt:string};
+function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=false,stageUnlisted=false,approved=false,enrollmentResult=404,showEnrollmentForm=false,paged=false,historyRows,allowMove=false}:{
   permissions?:string[];caseError?:number;wrongPipeline?:boolean;stageUnlisted?:boolean;
   approved?:boolean;enrollmentResult?:number|object;showEnrollmentForm?:boolean;paged?:boolean;
+  historyRows?:HistoryEvent[];allowMove?:boolean;
 }={}){
   let currentEnrollment = enrollmentResult;
+  let currentCase=approved?{...second,stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED',revision:paged?24:2}
+    :paged?{...second,revision:24}:second;
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
@@ -56,15 +60,15 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
       ? url.searchParams.get('after')===priorCursor ? [second] : [...firstBatch,second]
       : [first,second,unlisted]);
     if(path===caseApi+'/'+second.id)return caseError?new Response(null,{status:caseError}):
-      Response.json(approved?{...second,stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED',revision:2}:paged?{...second,revision:24}:second);
+      Response.json(currentCase);
     if(path===caseApi+'/'+second.id+'/enrollment'){
       if(currentEnrollment instanceof Error) throw currentEnrollment;
       return typeof currentEnrollment==='number'?new Response(null,{status:currentEnrollment}):Response.json(currentEnrollment);
     }
     if(path===caseApi+'/'+second.id+'/form-answers')return new Response(null,{status:404});
     if(path===caseApi+'/'+second.id+'/history') {
-      if (!paged) return Response.json([]);
-      const events=Array.from({length:25},(_,revision)=>({revision,previousStage:null,nextStage:second.stageKey,occurredAt:createdAt}));
+      const events=historyRows??(paged
+        ?Array.from({length:25},(_,revision)=>({revision,previousStage:null,nextStage:second.stageKey,occurredAt:createdAt})) :[]);
       return Response.json(events.filter(event=>event.revision>Number(url.searchParams.get('after'))));
     }
     const workflow=path===summaryApi+'/'+pipelineA.id?pipelineA:path===summaryApi+'/'+pipelineB.id?pipelineB:null;
@@ -92,6 +96,7 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
       if(path===resolve(web,'app/workspace/[schoolId]/admissions/forms'))return {
         AdmissionIntakeForm:()=>assert.fail('Reviewer must not see intake'),
         AdmissionUpdateForm:({operation}:{operation:string})=>{
+          if(allowMove&&operation==='move')return createElement('span',null,'Synthetic move form');
           assert.ok(showEnrollmentForm&&operation==='enroll','Reviewer must not see mutations');
           return createElement('span',null,'Synthetic enrollment form');
         },
@@ -108,7 +113,8 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
     })=>Promise<ReactNode>};
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id,...params}),searchParams:Promise.resolve(query)}));
   };
-  return {calls,setEnrollmentResult:(result:number|object)=>{currentEnrollment=result;},paths:()=>calls.map(({path})=>path),queue:(query?:Query)=>page(queuePage,{},query),
+  return {calls,setCase:(record:typeof second)=>{currentCase=record;},
+    setEnrollmentResult:(result:number|object)=>{currentEnrollment=result;},paths:()=>calls.map(({path})=>path),queue:(query?:Query)=>page(queuePage,{},query),
     detail:(query?:Query)=>page(casePage,{caseId:second.id},query),pipeline:(pipelineId:string)=>page(pipelinePage,{pipelineId})};
 }
 
@@ -287,4 +293,34 @@ test('authorized registrar view records enrollment timing only from the exact en
   ]){
     assert.doesNotMatch(await f.detail(),/Enrollment recorded at|ENR\.901|2026-11-28/);
   }
+});
+
+
+test('an exact stage move observed during a case read suppresses stale status/actions and keeps both reload cursors',async()=>{
+  const query={caseListAfter:priorCursor,revisionAfter:'0'};
+  const historyRows=[{revision:1,previousStage:second.stageKey,nextStage:'approved',occurredAt:createdAt}];
+  const f=fixture({permissions:['admissions.read','admissions.transition','admissions.decide'],historyRows,allowMove:true});
+  const stale=await f.detail(query);
+  assert.match(stale,/role="alert">The case and its stage history were read at different revisions/);
+  assert.doesNotMatch(stale,/Current stage|Synthetic move form|Synthetic enrollment form|Continue to class placement|Stage history|Application form answers/);
+  const retry=renderedLink(stale,'Reload this case');
+  assert.deepEqual(retry,{path:root+'/'+second.id,query});
+  assert.deepEqual(renderedLink(stale,'Admissions'),{path:root,query:{after:priorCursor}});
+  assert.deepEqual(f.paths(),[member,caseApi+'/'+second.id,summaryApi+'/'+pipelineB.id,caseApi+'/'+second.id+'/history',caseApi+'/'+second.id+'/form-answers']);
+  f.setCase({...second,stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED',revision:1});
+  const recovered=await f.detail(retry.query);
+  assert.match(recovered,/<strong>Approved<[/]strong> · Approved/);
+  assert.match(recovered,/Stage history/);
+  assert.doesNotMatch(recovered,/Case status could not be verified|Synthetic move form/);
+});
+
+test('a newer lookahead event invalidates an earlier case snapshot without rendering that event',async()=>{
+  const historyRows=Array.from({length:25},(_,revision)=>({revision,previousStage:revision?second.stageKey:null,
+    nextStage:revision===24?'approved':second.stageKey,occurredAt:createdAt}));
+  const f=fixture({historyRows,paged:true});
+  f.setCase({...second,revision:23});
+  const html=await f.detail({caseListAfter:priorCursor});
+  assert.match(html,/Case status could not be verified/);
+  assert.doesNotMatch(html,/Current stage|Next history page|Approved/);
+  assert.deepEqual(renderedLink(html,'Reload this case'),{path:root+'/'+second.id,query:{caseListAfter:priorCursor}});
 });

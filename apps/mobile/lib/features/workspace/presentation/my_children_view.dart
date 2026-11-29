@@ -101,6 +101,23 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
     }
   }
 
+  bool _isCurrentPage(LinkedChildPage page) => canUseLinkedChildrenShortcut(
+    mounted: mounted,
+    requestInFlight: _request != null,
+    issuedPage: page,
+    displayedPage: _linked,
+  );
+
+  void _openFamily(
+    LinkedChildPage page,
+    FamilyAccess family,
+    ValueChanged<FamilyAccess> open,
+  ) {
+    // A refresh, pagination or a school switch may have retired this page
+    // before its old control is rebuilt. The workspace also rechecks scope.
+    if (_isCurrentPage(page)) open(family);
+  }
+
   @override
   Widget build(BuildContext context) => Column(
     children: [
@@ -165,7 +182,7 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
             return Align(
               alignment: AlignmentDirectional.centerStart,
               child: OutlinedButton.icon(
-                onPressed: () => widget.openFees(family),
+                onPressed: () => _openFamily(page, family, widget.openFees),
                 icon: const Icon(Icons.receipt_long_outlined),
                 label: const Text('View family invoices'),
               ),
@@ -175,7 +192,7 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
             return Align(
               alignment: AlignmentDirectional.centerStart,
               child: OutlinedButton.icon(
-                onPressed: () => widget.openHomework(family),
+                onPressed: () => _openFamily(page, family, widget.openHomework),
                 icon: const Icon(Icons.assignment_outlined),
                 label: const Text('View family homework'),
               ),
@@ -185,7 +202,7 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
             return Align(
               alignment: AlignmentDirectional.centerStart,
               child: OutlinedButton.icon(
-                onPressed: () => widget.openExams(family),
+                onPressed: () => _openFamily(page, family, widget.openExams),
                 icon: const Icon(Icons.event_note_outlined),
                 label: const Text('View examinations'),
               ),
@@ -201,11 +218,7 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
                   alignment: AlignmentDirectional.centerStart,
                   child: TextButton(
                     onPressed: () {
-                      if (!mounted ||
-                          _request != null ||
-                          !identical(page, _linked)) {
-                        return;
-                      }
+                      if (!_isCurrentPage(page)) return;
                       final reportChild = widget.runtime.directory
                           .reportCardChildFromLinkedPage(
                             widget.school,

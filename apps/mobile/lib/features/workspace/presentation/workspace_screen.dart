@@ -11,6 +11,7 @@ import '../data/exam_result_presentation.dart';
 import '../data/homework_correction_draft.dart' show homeworkCorrectionDraft;
 import '../data/homework_feedback_read.dart';
 import '../data/library_navigation_capability.dart';
+import '../data/linked_children_shortcut.dart';
 import '../data/ordinary_attendance_refresh.dart';
 import '../data/released_report_sections.dart'
     show releasedReportSectionsForReading;
@@ -1267,9 +1268,15 @@ class _SchoolPickerState extends State<_SchoolPicker> {
             _load();
           });
         },
-        openFees: (family) => setState(() => _familyFees = family),
-        openHomework: (family) => setState(() => _familyHomework = family),
-        openExams: (family) => setState(() => _familyExams = family),
+        openFees: (family) {
+          if (currentChildrenView()) setState(() => _familyFees = family);
+        },
+        openHomework: (family) {
+          if (currentChildrenView()) setState(() => _familyHomework = family);
+        },
+        openExams: (family) {
+          if (currentChildrenView()) setState(() => _familyExams = family);
+        },
         openReports: (child) {
           if (currentChildrenView()) setState(() => _reportChild = child);
         },

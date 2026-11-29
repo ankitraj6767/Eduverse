@@ -9,7 +9,8 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show Color, ListTile, Theme;
+import 'package:material_ui/material_ui.dart'
+    show Color, ListTile, OutlinedButton, Theme;
 
 import 'workspace_directory_test.dart'
     show DirectoryAdapter, allowedSchool, failure, schoolId;
@@ -235,6 +236,105 @@ void main() {
         childrenPath,
         childrenPath,
       ]);
+    },
+  );
+
+  testWidgets(
+    'family shortcuts from a retired child page cannot start protected reads',
+    (tester) async {
+      const homeworkPath = '/api/v1/schools/$schoolId/my-homework';
+      final pending = Completer<(int, Object?)>();
+      var refresh = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          membershipPath => (200, [activeMember]),
+          childrenPath => refresh ? pending.future : (200, [child(1)]),
+          homeworkPath => (200, []),
+          _ => (404, null),
+        },
+      );
+      await mount(tester, adapter);
+      await open(tester, 'Oak Grove');
+      await tester.pumpAndSettle();
+
+      void Function() shortcut(String label) => tester
+          .widget<OutlinedButton>(
+            find.ancestor(
+              of: find.text(label),
+              matching: find.byWidgetPredicate(
+                (widget) => widget is OutlinedButton,
+              ),
+            ),
+          )
+          .onPressed!;
+      final retired = [
+        shortcut('View family invoices'),
+        shortcut('View family homework'),
+        shortcut('View examinations'),
+      ];
+      refresh = true;
+      await tester.tap(find.text('Refresh children'));
+      for (final action in retired) {
+        action();
+      }
+      await tester.pump();
+      pending.complete((200, [child(2)]));
+      await tester.pumpAndSettle();
+      for (final action in retired) {
+        action();
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('Linked child 2'), findsOneWidget);
+      expect(adapter.requests.map((r) => r.path), [
+        membershipPath,
+        childrenPath,
+        childrenPath,
+      ]);
+
+      await tester.tap(find.text('View family homework'));
+      await tester.pumpAndSettle();
+      expect(find.text('Family homework'), findsOneWidget);
+      expect(adapter.requests.map((r) => r.path), [
+        membershipPath,
+        childrenPath,
+        childrenPath,
+        homeworkPath,
+      ]);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'a shortcut cannot dispatch after the workspace privacy scope is retired',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          membershipPath => (200, [activeMember]),
+          childrenPath => (200, [child(1)]),
+          _ => (404, null),
+        },
+      );
+      await mount(tester, adapter);
+      await open(tester, 'Oak Grove');
+      await tester.pumpAndSettle();
+      final action = tester
+          .widget<OutlinedButton>(
+            find.ancestor(
+              of: find.text('View family homework'),
+              matching: find.byWidgetPredicate(
+                (widget) => widget is OutlinedButton,
+              ),
+            ),
+          )
+          .onPressed!;
+      session.suspendProtectedReads();
+      action();
+      await tester.pump();
+      expect(adapter.requests.map((r) => r.path), [
+        membershipPath,
+        childrenPath,
+      ]);
+      expect(tester.takeException(), isNull);
     },
   );
 

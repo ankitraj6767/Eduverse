@@ -43,9 +43,12 @@ export default async function AdmissionCasePage({params, searchParams}: {
     staffFormAnswers(token, school.id, record.id),
     user.has('admissions.documents.manage') ? hasSyntheticDocuments(token, school.id, record.id).catch(() => false) : false,
   ]).catch(onAdmissionError);
+  // History is a separate read after the case. An observed newer stage event
+  // is evidence against showing the earlier snapshot as the current case.
+  const newerHistory = events.some((event) => event.revision > record.revision);
   // An unavailable receipt cannot be used as proof there is no enrollment.
   const enrolled = enrollmentRead?.kind === 'loaded' ? enrollmentRead.enrolled : null;
-  const placementSelection = enrolled && canOpenAcademicPlacement(school.permissions)
+  const placementSelection = !newerHistory && enrolled && canOpenAcademicPlacement(school.permissions)
     ? await sealAdmissionPlacement(key(), token, school.id, enrolled.studentId, {
       caseId:record.id, caseListAfter:returnCursor.success ? returnCursor.data : undefined,
     }) : null;
@@ -72,6 +75,11 @@ export default async function AdmissionCasePage({params, searchParams}: {
       <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={returnToCases}>Admissions</Link></nav>
       <p className="eyebrow">Case {record.reference}</p>
       <h1>{record.applicantName}</h1>
+      {newerHistory ? <section className="panel" aria-labelledby="case-changed">
+        <h2 id="case-changed">Case status could not be verified</h2>
+        <p role="alert">The case and its stage history were read at different revisions. Reload this case to see its current stage and available actions.</p>
+        <a className="button secondary" href={historyUrl(after >= 0 ? after : undefined)}>Reload this case</a>
+      </section> : <>
       <div className="academic-layout">
         <section className="panel" aria-labelledby="case-stage">
           <h2 id="case-stage">Current stage</h2><p><strong>{record.stageLabel}</strong> · {outcomeLabels[record.outcome]}</p>
@@ -118,6 +126,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
           {events.length > CASE_PAGE && <Link className="button secondary" href={historyUrl(rows.at(-1)!.revision)}>Next history page</Link>}
         </nav>}
       </section>
+      </>}
     </main>
   </div>;
 }
