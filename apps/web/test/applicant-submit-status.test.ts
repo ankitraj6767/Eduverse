@@ -38,7 +38,7 @@ type Reducer=(previous:ApplicationState,fields:FormData)=>ApplicationState|Promi
 type FocusOwner='inside'|'body'|'outside';
 type Options={ready?:boolean; pending?:boolean; state?:ApplicationState; focusOwner?:FocusOwner};
 type ResetFixture={preventDefault:()=>void;currentTarget:{querySelector:(selector:string)=>{checked:boolean}}};
-function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false,writeCode=200,readback=404,publicDefinition=formView,publicList=[],grants=['admissions.configure']}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean;writeCode?:number;readback?:number|object;publicDefinition?:object|number;publicList?:object|number|Error;grants?:string[]}={}){
+function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false,writeCode=200,readback=404,publicDefinition=formView,publicList=[],grants=['admissions.configure']}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean;writeCode?:number;readback?:number|object|Error;publicDefinition?:object|number;publicList?:object|number|Error;grants?:string[]}={}){
   const writes:unknown[][]=[], invalidations:string[]=[], reads:Array<[string,string|null]>=[];
   let options:Options={}, reducer:Reducer|undefined, clientCalls=0, hookIndex=0, focusCalls=0;
   const refs:{current:unknown}[]=[], effects:(()=>void)[]=[];
@@ -74,7 +74,8 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
       ]);
       if (url.pathname===mine+'/cancellation') return new Response(null,{status:404});
       assert.equal(url.pathname,mine);
-      return typeof readback==='number'?new Response(null,{status:readback}):Response.json(readback);
+      if(readback instanceof Error)throw readback;
+      return typeof readback==='number'?new Response('Synthetic private receipt response',{status:readback}):Response.json(readback);
     }
     assert.equal(url.pathname,upstream);
     assert.equal(init?.method,'POST');
@@ -287,6 +288,50 @@ test('non-200 success envelopes cannot confirm submission; only the later exact 
   assert.equal(absent.writes.length,1);
 });
 
+
+test('a temporarily unavailable private receipt offers one neutral exact retry without submitting again',async()=>{
+  for(const publicDefinition of [formView,404]){
+    for(const readback of [503,new DOMException('Synthetic private receipt timeout','TimeoutError')]){
+      const f=fixture(exactReceipt,{readback,publicDefinition});
+      const html=await f.renderFreshStatus();
+      assert.match(html,/Application status temporarily unavailable/);
+      assert.match(html,/role="alert">We couldn’t check your application status/);
+      const retry=html.match(/href="([^"]+)">Try checking application status again<\/a>/)?.[1];
+      assert.equal(retry,formPage);
+      assert.doesNotMatch(html,/Synthetic private|APP-[A-Z0-9]+|Application reference|Under review|Application details|Submit application|Review application cancellation|not currently accepting/);
+      assert.deepEqual(f.reads,[[formApi,null],[mine,'Bearer '+token]]);
+      assert.deepEqual(f.writes,[]);
+      assert.deepEqual(f.invalidations,[]);
+
+      const recovered=fixture(exactReceipt,{readback:exactReceipt,publicDefinition});
+      assert.match(await recovered.renderFreshStatus(),new RegExp(exactReceipt.reference));
+      assert.deepEqual(recovered.reads,[[formApi,null],[mine,'Bearer '+token],[mine+'/cancellation','Bearer '+token]]);
+      assert.deepEqual(recovered.writes,[]);
+      const signedOut=fixture(exactReceipt,{readback:exactReceipt,publicDefinition,signed:false});
+      assert.doesNotMatch(await signedOut.renderFreshStatus(),/APP-[A-Z0-9]+|Submit application|Try checking application status again/);
+      assert.deepEqual(signedOut.reads,[[formApi,null]]);
+    }
+  }
+});
+
+test('receipt retry never treats refusal, throttling, malformed data or a failed public-form read as an open form',async()=>{
+  for(const readback of [403,429,{...exactReceipt,reference:'Invalid fixture reference'},new TypeError('Synthetic implementation error')]){
+    const f=fixture(exactReceipt,{readback});
+    await assert.rejects(f.renderFreshStatus());
+    assert.deepEqual(f.reads,[[formApi,null],[mine,'Bearer '+token]]);
+  }
+  const failedBoth=fixture(exactReceipt,{readback:503,publicDefinition:500});
+  await assert.rejects(failedBoth.renderFreshStatus(),(error:unknown)=>
+    typeof error==='object'&&error!==null&&'status' in error&&error.status===500);
+  const unauthorized=fixture(exactReceipt,{readback:401});
+  const expired=await unauthorized.renderFreshStatus();
+  assert.match(expired,/Sign in again to check application status/);
+  assert.doesNotMatch(expired,/Try checking application status again|Submit application/);
+  const absent=fixture(exactReceipt,{readback:404});
+  const clean=await absent.renderFreshStatus();
+  assert.match(clean,/Submit application/);
+  assert.doesNotMatch(clean,/Try checking application status again|APP-[A-Z0-9]+/);
+});
 
 const requiredExactChoice={key:'attendance',label:'Requested grade',required:true,options:['Grade  5','Grade 6 & 7']};
 

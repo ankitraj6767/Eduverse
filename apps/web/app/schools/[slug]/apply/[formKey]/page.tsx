@@ -15,6 +15,11 @@ export const metadata: Metadata = {title: 'School application', robots: {index:f
 const submittedAt = new Intl.DateTimeFormat('en-IN', {dateStyle:'medium',timeStyle:'medium',timeZone:'UTC'});
 const status = {OPEN:'Under review',ADMITTED:'Approved',REJECTED:'Not approved',WITHDRAWN:'Withdrawn'} as const;
 
+function isTemporaryReadFailure(error:unknown) {
+  return (error instanceof ApiError&&error.status>=500&&error.status<600)||
+    (error instanceof DOMException&&error.name==='TimeoutError');
+}
+
 export default async function PublicApplicationPage({params}: {params:Promise<{slug:string;formKey:string}>}) {
   const route = formRoute.safeParse(await params);
   if (!route.success) notFound();
@@ -22,12 +27,15 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
   const token=await sessionToken();
   const [published,receiptRead]=await Promise.all([
     publishedForm(slug,formKey).then((form)=>({kind:'loaded' as const,form})).catch((error:unknown)=>{
-      if ((error instanceof ApiError&&error.status>=500&&error.status<600)||
-          (error instanceof DOMException&&error.name==='TimeoutError'))
+      if (isTemporaryReadFailure(error))
         return {kind:'unavailable' as const,error};
       throw error;
     }),
-    token?privateReceipt(token,slug,formKey):null,
+    token?privateReceipt(token,slug,formKey).catch((error:unknown)=>{
+      // No verified status is not the same as a missing receipt.
+      if (isTemporaryReadFailure(error)) return {kind:'unavailable' as const};
+      throw error;
+    }):null,
   ]);
   const receipt=receiptRead?.kind==='found'?receiptRead.receipt:null;
   const signInAgain=receiptRead?.kind==='sign-in';
@@ -61,6 +69,10 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
         </p>}
         {cancellation?.canCancel&&<p><a className="text-link" href={applicantCancellationPath({slug,formKey},true)}>Review application cancellation</a></p>}
         {receipt.outcome==='ADMITTED'&&<p>Approval is not confirmation of enrollment. Contact the school for next steps.</p>}
+      </section>:receiptRead?.kind==='unavailable'?<section className="panel" aria-labelledby="receipt-unavailable">
+        <h2 id="receipt-unavailable">Application status temporarily unavailable</h2>
+        <p role="alert">We couldn’t check your application status. Check again before trying to submit an application.</p>
+        <a className="button secondary" href={applicantCancellationPath({slug,formKey})}>Try checking application status again</a>
       </section>:<section className="panel">
         {form?<p className="lead">{form.guidance}</p>:<p className="lead">This form is not currently accepting applications.{!signInAgain&&' If you already applied, sign in with the same account to check your status.'}</p>}
         {signInAgain&&<p role="status">We couldn’t check your application status. Sign in again. If you already applied, use the same account.</p>}
