@@ -1,12 +1,14 @@
 import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { EduverseMark } from '../../../mark';
+import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
 
 export function FamilyInvoiceFrame({ schoolId, schoolName, title, detail, invoiceAfter, children }: {
   schoolId: string; schoolName: string; title: string; detail?: boolean; invoiceAfter?: string; children: ReactNode;
 }) {
   const base = '/workspace/' + schoolId;
   return <div className="page-shell">
+    <RevalidatePrivatePage />
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
       <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
     <main id="content" tabIndex={-1} className="workspace-main">

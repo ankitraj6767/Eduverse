@@ -6,7 +6,6 @@ import { familyReceiptCursor, FAMILY_RECEIPT_PAGE } from '../../../../../../lib/
 import { familyReceipts } from '../../../../../../lib/family-receipts';
 import { familyInvoice } from '../../../../../../lib/fee-invoices';
 import { showMinorAmount } from '../../../../../../lib/fee-plan-contracts';
-import { RevalidatePrivatePage } from '../../../my-report-cards/print-controls';
 import { FamilyInvoiceFrame } from '../../frame';
 import styles from './receipts.module.css';
 
@@ -40,7 +39,6 @@ export default async function FamilyReceiptsPage({ params, searchParams }: {
   const next = payments.length > FAMILY_RECEIPT_PAGE ? visible.at(-1)?.id : undefined;
   const amount = (minor: number) => showMinorAmount(minor, balance.currencyMinorDigits, balance.currency);
   return <FamilyInvoiceFrame schoolId={school.id} schoolName={school.displayName} title="Recorded fee receipts" detail invoiceAfter={listCursor.data}>
-    <RevalidatePrivatePage />
     <p><a className="button secondary" href={invoiceUrl}>Back to invoice {invoice.reference}</a></p>
     <section className="panel" aria-labelledby="recorded-balance">
       <h2 id="recorded-balance">Invoice balance</h2>

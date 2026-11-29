@@ -5,6 +5,7 @@ import {dirname,resolve} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {compileFunction} from 'node:vm';
+import * as React from 'react';
 import {createElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
@@ -31,6 +32,21 @@ function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoi
 }){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
+  let linked=true, reloads=0;
+  const effects:Array<()=>void|(()=>void)>=[];
+  const listeners=new Set<(event:{persisted:boolean})=>void>();
+  const browser={
+    addEventListener:(event:string,listener:(event:{persisted:boolean})=>void)=>{
+      assert.equal(event,'pageshow');
+      listeners.add(listener);
+    },
+    removeEventListener:(event:string,listener:(event:{persisted:boolean})=>void)=>{
+      assert.equal(event,'pageshow');
+      assert.ok(listeners.delete(listener));
+    },
+    location:{reload:()=>{reloads++;}},
+  };
+  const runtime=resolve(web,'app/workspace/[schoolId]/my-report-cards/print-controls.tsx');
   const fetchFixture:typeof fetch=async (url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -41,8 +57,8 @@ function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoi
     const path=url.pathname;
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===memberApi)return Response.json([{...school,permissions:[]}]);
-    if(path===invoicesApi)return Response.json([invoice]);
-    if(path===invoiceApi)return invoiceStatus!==200?new Response(null,{status:invoiceStatus}):
+    if(path===invoicesApi)return Response.json(linked?[invoice]:[]);
+    if(path===invoiceApi)return !linked||invoiceStatus!==200?new Response(null,{status:linked?invoiceStatus:404}):
       Response.json({invoice:invoiceOverride,lines:[{label:'Synthetic fee',dueOn:'2026-12-01',amountMinor:1234}]});
     assert.equal(path,receiptApi);
     return Response.json({balance:{currency:invoice.currency,currencyMinorDigits:invoice.currencyMinorDigits,invoiceMinor:1234,
@@ -59,6 +75,10 @@ function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoi
     cache.set(file,module.exports);
     const importPath=(name:string):unknown=>{
       if(name==='server-only')return {};
+      if(name==='react'&&file===runtime)return {...React,useEffect:(effect:()=>void|(()=>void),deps:unknown[])=>{
+        assert.deepEqual(deps,[]);
+        effects.push(effect);
+      }};
       if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw denied;}};
       if(name==='next/link')return ({children,href,className}:{children?:ReactNode;href:string;className?:string})=>
         createElement('a',{href,className},children);
@@ -66,11 +86,10 @@ function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoi
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
-      if(path===resolve(web,'app/workspace/[schoolId]/my-report-cards/print-controls'))return {RevalidatePrivatePage:()=>null};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
-    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
-      importPath,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
+    compileFunction(outputText,['require','module','exports','fetch','process','window'],{filename:file})(
+      importPath,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}},browser);
     return module.exports;
   }
   const route=load(resolve(web,'app/workspace/[schoolId]/my-invoices/[invoiceId]/receipts/page.tsx')) as {
@@ -84,7 +103,15 @@ function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoi
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id,invoiceId:invoice.id}),
       searchParams:Promise.resolve(query)}));
   }
-  return {calls,renderTarget,render:(after?:string|string[])=>renderTarget(receiptsPath,{after})};
+  return {calls,renderTarget,render:(after?:string|string[])=>renderTarget(receiptsPath,{after}),
+    hydrateRestorationGuard(){
+      assert.equal(effects.length,1,'each private invoice page mounts exactly one existing revalidation guard');
+      return effects.shift()!();
+    },
+    unlink:()=>{linked=false;},
+    restore:(persisted:boolean)=>{for(const listener of listeners)listener({persisted});},
+    reloads:()=>reloads,
+  };
 }
 
 test('authorized first-page receipt screen renders exactly matching active minor units; reversals stay visible but do not count',async()=>{
@@ -207,5 +234,34 @@ test('invoice return context is optional, rejects duplicate/redirect input, and 
     const unlinked=fixture({recordedMinor:0,payments:[],invoiceStatus:403});
     await assert.rejects(unlinked.renderTarget(path,{invoiceAfter:id(0)}),denied);
     assert.deepEqual(unlinked.calls.map(({path})=>path),[memberApi,invoiceApi]);
+  }
+});
+
+test('browser restoration of authorized invoice views triggers exactly one fresh access check, even after a guardian is unlinked',async()=>{
+  for(const path of [invoicesPath,invoicePath,receiptsPath]){
+    const f=fixture({recordedMinor:0,payments:[]});
+    const original=await f.renderTarget(path);
+    assert.match(original,/INV-SYNTHETIC/);
+    const teardown=f.hydrateRestorationGuard();
+    const verifiedReads=f.calls.slice();
+    assert.equal(typeof teardown,'function');
+    f.restore(false);
+    assert.equal(f.reloads(),0,'initial normal pageshow must not reload');
+    f.unlink();
+    f.restore(true);
+    assert.equal(f.reloads(),1,'a persisted restoration requests a fresh navigation');
+    assert.deepEqual(f.calls,verifiedReads,'the guard itself sends no private API request');
+    teardown?.();
+    f.restore(true);
+    assert.equal(f.reloads(),1,'leaving the view tears down its listener');
+    if(path===invoicesPath){
+      const fresh=await f.renderTarget(path);
+      assert.doesNotMatch(fresh,/INV-SYNTHETIC|Synthetic student/);
+      assert.match(fresh,/No issued invoices are available/);
+      assert.deepEqual(f.calls.slice(verifiedReads.length).map(({path})=>path),[memberApi,invoicesApi]);
+    }else{
+      await assert.rejects(f.renderTarget(path),denied);
+      assert.deepEqual(f.calls.slice(verifiedReads.length).map(({path})=>path),[memberApi,invoiceApi]);
+    }
   }
 });
