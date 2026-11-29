@@ -109,7 +109,7 @@ report_pdf_v1_font_dir=
 report_pdf_v1_spec=
 # Only main's explicitly hosted signed gates use this reviewed descendant.
 # The historical branch and V104 PDF proofs retain their original tree.
-main_signed_api_tree=284f87b3aa3ad40bde33d8d5530dbc9505d34825
+main_signed_api_tree=1cb2ba60135db6d0b99e729c1c755277ee29be6b
 if [[ $with_report_pdf == true ]]; then
   [[ $mode == admission-lifecycle && ( $include_active_report == true || $include_report_release == true ) ]] ||
     die '--include-report-pdf-v1 requires --admission-lifecycle --include-report-release.'

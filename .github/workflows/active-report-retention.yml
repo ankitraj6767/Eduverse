@@ -41,7 +41,7 @@ jobs:
              ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse && ${GITHUB_REF:-} == refs/heads/main &&
              ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_WORKFLOW_REF:-} == ankitraj6767/Eduverse/.github/workflows/active-report-retention.yml@refs/heads/main &&
              ${GITHUB_WORKFLOW_SHA:-} == ${GITHUB_SHA:-} && $(git rev-parse --verify HEAD) == ${GITHUB_SHA:-} ]] || exit 64
-          [[ $(git rev-parse --verify 'HEAD:apps/api') == 284f87b3aa3ad40bde33d8d5530dbc9505d34825 ]] ||
+          [[ $(git rev-parse --verify 'HEAD:apps/api') == 1cb2ba60135db6d0b99e729c1c755277ee29be6b ]] ||
             { printf '%s\n' 'Review and pin the exact API snapshot before running the isolated acceptance.' >&2; exit 1; }
       - uses: actions/setup-java@v5
         with:

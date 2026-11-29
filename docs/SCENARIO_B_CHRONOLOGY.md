@@ -28,6 +28,14 @@ review before management moves the same case. If review cannot be evidenced,
 stop at custody; a CLEAN verdict or allowed disposition alone cannot pass.
 Recheck that this is the case enrolled into the original active placement.
 
+The [isolated PostgreSQL selection qualification](https://github.com/ankitraj6767/Eduverse/actions/runs/46275611423/job/141386072721)
+proved only private storage mechanics: exact two-slot constraints, rollback,
+and a waiting stale update that affected no row after a newer generation
+committed. V123 starts with no rows, issues no staff grants, and is not wired
+to a review action. This result does not establish authenticated selection,
+a trusted delivery issuer, a recorded officer decision, or the full same-case
+Scenario B flow.
+
 The existing V102 test records attendance and promotes before the V103 and V104
 homework and report checks. Those tests prove retained access, not the active-class
 order above. Do not reorder or change the frozen tests to claim this checkpoint.
