@@ -35,11 +35,18 @@ const input=()=>{
   return form;
 };
 type Reducer=(previous:ApplicationState,fields:FormData)=>ApplicationState|Promise<ApplicationState>;
-type Options={ready?:boolean; pending?:boolean; state?:ApplicationState};
+type FocusOwner='inside'|'body'|'outside';
+type Options={ready?:boolean; pending?:boolean; state?:ApplicationState; focusOwner?:FocusOwner};
 type ResetFixture={preventDefault:()=>void;currentTarget:{querySelector:(selector:string)=>{checked:boolean}}};
 function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false,writeCode=200,readback=404,publicDefinition=formView,publicList=[],grants=['admissions.configure']}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean;writeCode?:number;readback?:number|object;publicDefinition?:object|number;publicList?:object|number|Error;grants?:string[]}={}){
   const writes:unknown[][]=[], invalidations:string[]=[], reads:Array<[string,string|null]>=[];
-  let options:Options={}, reducer:Reducer|undefined, clientCalls=0;
+  let options:Options={}, reducer:Reducer|undefined, clientCalls=0, hookIndex=0, focusCalls=0;
+  const refs:{current:unknown}[]=[], effects:(()=>void)[]=[];
+  const inside={},body={},outside={};
+  const document={activeElement:inside,body};
+  const returnLink={focus:()=>{focusCalls++;document.activeElement=returnLink;}};
+  const formElement={ownerDocument:document,contains:(element:unknown)=>element===inside||element===returnLink};
+  const focusOwner=(owner:FocusOwner)=>({inside,body,outside})[owner];
   const modules=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,init)=>{
     assert.ok(url instanceof URL);
@@ -96,7 +103,8 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
       if(name==='next/cache')return {revalidatePath:(path:string)=>invalidations.push(path)};
       if(name==='next/headers')return {headers:async()=>new Headers({origin:requestOrigin})};
       if(name==='react')return {
-        useEffect:()=>{},
+        useEffect:(effect:()=>void)=>effects.push(effect),
+        useRef:(seed:unknown)=>refs[hookIndex++]??(refs[hookIndex-1]={current:seed}),
         useSyncExternalStore:()=>options.ready??true,
         useActionState:(callback:Reducer)=>{
           reducer=callback;
@@ -133,11 +141,17 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
     form(renderOpts:Options){
       options=renderOpts;
       reducer=undefined;
-      const form=ApplicantForm({slug,formKey,questions:[{key:'attendance',label:'Attendance',required:true,options:['Choice A','Choice B']}]}) as ReactElement<{children:ReactElement[];onSubmit?:(event:{preventDefault:()=>void})=>void;onReset?:(event:ResetFixture)=>void}>;
+      hookIndex=0;
+      effects.length=0;
+      document.activeElement=focusOwner(renderOpts.focusOwner??'inside');
+      const form=ApplicantForm({slug,formKey,questions:[{key:'attendance',label:'Attendance',required:true,options:['Choice A','Choice B']}]}) as ReactElement<{
+        children:ReactElement<{ref?:{current:unknown}}>[];onSubmit?:(event:{preventDefault:()=>void;currentTarget:typeof formElement})=>void;
+        onReset?:(event:ResetFixture)=>void;
+      }>;
       assert.ok(reducer);
       const queued:Reducer=reducer;
       let blocked=false;
-      form.props.onSubmit?.({preventDefault:()=>{blocked=true;}});
+      form.props.onSubmit?.({preventDefault:()=>{blocked=true;},currentTarget:formElement});
       const fieldset=form.props.children[1]!;
       assert.equal(fieldset.type,'fieldset');
       function resetAttempt(){
@@ -149,7 +163,14 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
         }}});
         return {prevented,reviewed:review.checked};
       }
-      return {html:renderToStaticMarkup(form),blocked,submitQueued:queued,fieldsetKey:fieldset.key,resetAttempt};
+      function commitFocus(owner:FocusOwner){
+        const link=form.props.children.find((child)=>child?.type==='a');
+        if(link?.props.ref)link.props.ref.current=returnLink;
+        document.activeElement=focusOwner(owner);
+        effects.forEach((effect)=>effect());
+        return focusCalls;
+      }
+      return {html:renderToStaticMarkup(form),blocked,submitQueued:queued,fieldsetKey:fieldset.key,resetAttempt,commitFocus};
     },
   };
 }
@@ -399,4 +420,39 @@ test('public list outages and an invalid or unauthorized query do not claim non-
   const forbidden=fixture(exactReceipt,{grants:['admissions.read']});
   await assert.rejects(forbidden.renderManaged('1'),notFound);
   assert.deepEqual(forbidden.reads,[[memberApi,'Bearer '+token]]);
+});
+
+test('an unconfirmed keyboard submission focuses only the exact status link after the controls go away',async()=>{
+  const f=fixture(503);
+  const draft=f.form({focusOwner:'inside'});
+  const result=await draft.submitQueued({kind:'idle'},input());
+  assert.equal(result.kind,'unconfirmed');
+  assert.equal(f.form({pending:true}).commitFocus('body'),0);
+  const terminal=f.form({state:result});
+  assert.equal(terminal.commitFocus('body'),1);
+  assert.match(terminal.html,/aria-describedby="application-submission-result"[^>]*>\s*Check application status/);
+  assert.match(terminal.html,/<p id="application-submission-result" role="alert"/);
+  assert.match(terminal.html,reloadMarkup);
+  assert.equal(terminal.commitFocus('body'),1);
+  assert.equal(await terminal.submitQueued(result,input()),result);
+  assert.equal(f.writes.length,1);
+  assert.deepEqual(f.invalidations,[]);
+});
+
+test('status focus neither steals from outside the form nor treats ordinary corrections as receipts',async()=>{
+  for(const initialOwner of ['inside','outside','body'] as const){
+    const f=fixture(503);
+    const result=await f.form({focusOwner:initialOwner}).submitQueued({kind:'idle'},input());
+    f.form({pending:true}).commitFocus('body');
+    const terminal=f.form({state:result});
+    assert.equal(terminal.commitFocus(initialOwner==='inside'?'outside':'body'),0);
+    assert.equal(terminal.commitFocus('body'),0);
+  }
+  const f=fixture(400);
+  const result=await f.form({focusOwner:'inside'}).submitQueued({kind:'idle'},input());
+  assert.equal(result.kind,'error');
+  const failed=f.form({state:result});
+  assert.doesNotMatch(failed.html,reloadMarkup);
+  assert.equal(failed.commitFocus('body'),0);
+  assert.equal(failed.blocked,false);
 });
