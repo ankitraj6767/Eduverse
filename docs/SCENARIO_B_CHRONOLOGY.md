@@ -33,6 +33,13 @@ homework and report checks. Those tests prove retained access, not the active-cl
 order above. Do not reorder or change the frozen tests to claim this checkpoint.
 Timestamps alone, matched display labels, and owner-seeded records also do not prove it.
 
+The [main signed retention run](https://github.com/ankitraj6767/Eduverse/actions/runs/46235371231/job/141260101944) now
+proves one bounded portion of this ordering: genuine admission, first
+marks and report release in the original active class, guardian JSON and
+PDF, one later registrar promotion, and unchanged report history and
+PDF content after it. It does not complete the attendance, homework,
+document, payment, or notification checkpoints above.
+
 Full Scenario B still requires a verified guardian payment before attendance work and a
 delivered guardian notification after publication and before promotion. An issued
 invoice, local report availability and a downloadable PDF are not substitutes.

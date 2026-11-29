@@ -858,9 +858,19 @@ wrong-scope, and unsigned reads were denied. The owner verified one
 active original placement at release, no promotion, and the exact
 report and expected audit history.
 
-This verifies pre-promotion release and download, not same-run
-retention after promotion, document custody, payment, notification
-delivery, or production readiness. No deployment occurred.
+This first run verified release and download before promotion. The
+[direct main retention run](https://github.com/ankitraj6767/Eduverse/actions/runs/46235371231/job/141260101944)
+at `695091021dad87ed07ecf551454bacc22b6028fc` then repeated original admissions
+(two cases) and first release (one case) on one disposable stack before
+a signed registrar promotion. The original guardian could read the same
+released JSON and download a PDF with identical extracted text and
+rasterized appearance. The final owner audit matched the persisted
+promotion to its exact receipt, the single successor placement, the
+original placement and report, and the earlier audit events.
+
+Same-run active-class attendance and homework, independent document
+custody, verified payment, delivered notifications, and production
+readiness remain open. No deployment occurred.
 
 ## Exact private report availability
 
