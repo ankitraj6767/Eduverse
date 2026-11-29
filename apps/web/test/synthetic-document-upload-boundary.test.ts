@@ -30,10 +30,11 @@ function find(value: ReactNode, predicate: (node: Element) => boolean): Element 
     return find(node.props.children as ReactNode, predicate);
   }
 }
-function fixture(reply = () => Response.json(exact,{status:201})) {
+function fixture(reply:()=>Response|Promise<Response> = () => Response.json(exact,{status:201})) {
   let selected: File | null = fixtureFile, resetCount = 0, hook = 0;
   const confirm = {checked:true};
   const calls: RequestInit[] = [], state: unknown[] = [];
+  const started = {current:false};
   const entries = () => {
     const fields = new FormData();
     if (selected) fields.set('file', selected);
@@ -66,6 +67,7 @@ function fixture(reply = () => Response.json(exact,{status:201})) {
     const from = (name: string): unknown => {
       if (name === 'react') return {
         useSyncExternalStore: () => true,
+        useRef: () => started,
         useState(value: unknown) {
           const slot = hook++;
           if (slot >= state.length) state[slot] = value;
@@ -172,4 +174,48 @@ test('a receipt or unconfirmed upload associates the precise next status check, 
     await result.upload();
     assert.equal(f.calls.length,1);
   }
+});
+
+test('two activations of the same rendered upload handler send one PUT and cannot overwrite its verified receipt',async()=>{
+  let release!:()=>void,posted!:()=>void;
+  const responseGate=new Promise<void>((resolve)=>{release=resolve;});
+  const reachedServer=new Promise<void>((resolve)=>{posted=resolve;});
+  const f=fixture(async()=>{
+    posted();
+    await responseGate;
+    return Response.json(exact,{status:201});
+  });
+  const mounted=f.render();
+  const first=mounted.upload(),second=mounted.upload();
+  await reachedServer;
+  await new Promise<void>((resolve)=>setImmediate(resolve));
+  const requestsBeforeReceipt=f.calls.length;
+  release();
+  await Promise.all([first,second]);
+  assert.equal(requestsBeforeReceipt,1);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.resets(),1);
+  assert.match(f.render().html,/Test file received.*awaiting a scan verdict/);
+  // A queued event from the same old ready render cannot replace the receipt.
+  await mounted.upload();
+  assert.equal(f.calls.length,1);
+  assert.match(f.render().html,/Test file received.*awaiting a scan verdict/);
+});
+
+test('a rejected local file signature and one definite 415 allow fresh verified corrections',async()=>{
+  let attempts=0;
+  const f=fixture(()=>++attempts===1?new Response(null,{status:415}):Response.json(exact,{status:201}));
+  const invalid=new File(['not a PDF'], 'bad.pdf', {type:'application/pdf'});
+  f.render().replace(invalid);f.attest();
+  await f.render().upload();
+  assert.equal(f.calls.length,0);
+  assert.match(f.render().html,/file bytes do not match/);
+  f.render().replace(fixtureFile);f.attest();
+  await f.render().upload();
+  assert.equal(f.calls.length,1);
+  assert.doesNotMatch(f.render().html,disabled);
+  f.render().replace(alternateFile);f.attest();
+  await f.render().upload();
+  assert.equal(f.calls.length,2);
+  assert.match(f.render().html,/awaiting a scan verdict/);
 });

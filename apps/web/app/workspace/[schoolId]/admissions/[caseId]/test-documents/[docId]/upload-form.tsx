@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import {
   DOCUMENT_BYTES, DOCUMENT_CONFIRM_HEADER, documentMime, documentUploadReceipt, matchesDocumentSignature,
 } from '../../../../../../../lib/admission-document-content-contracts';
@@ -17,11 +17,12 @@ const statusMessage: Partial<Record<number, string>> = {
 };
 export function SyntheticUploadForm({ url, docId, statusUrl }: { url: string; docId: string; statusUrl: string }) {
   const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
+  const started = useRef(false);
   const [result, setResult] = useState('');
   const [state, setState] = useState<'ready' | 'busy' | 'done'>('ready');
   async function upload(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (state !== 'ready') return;
+    if (!hydrated || started.current || state !== 'ready') return;
     const form = e.currentTarget;
     const fields = new FormData(form);
     const file = fields.get('file');
@@ -34,11 +35,14 @@ export function SyntheticUploadForm({ url, docId, statusUrl }: { url: string; do
       setResult('Confirm that the selected file contains no real personal information.');
       return;
     }
+    // Close the event-to-render gap before reading the file or sending any request.
+    started.current = true;
     setState('busy');
     setResult('');
     try {
       if (!matchesDocumentSignature(mime.data, new Uint8Array(await file.slice(0, 8).arrayBuffer()))) {
         setResult('The file bytes do not match the selected PDF, PNG, or JPEG type.');
+        started.current = false;
         setState('ready');
         return;
       }
@@ -56,7 +60,8 @@ export function SyntheticUploadForm({ url, docId, statusUrl }: { url: string; do
       } else {
         // Only explicit body/type rejections allow a correction in this mounted slot.
         const correctable = response.status === 400 || response.status === 413 || response.status === 415;
-        if (!correctable) form.reset();
+        if (correctable) started.current = false;
+        else form.reset();
         setState(correctable ? 'ready' : 'done');
         setResult(statusMessage[response.status] ?? 'Upload could not be confirmed. Refresh the slot before trying again.');
       }
