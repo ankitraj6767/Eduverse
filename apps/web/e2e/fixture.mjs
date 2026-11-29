@@ -443,6 +443,7 @@ const fixtureFeePlans = new Map([[feePlanForInvoices.plan.id, feePlanForInvoices
 const familyReceiptFixtureId = '0e719ba0-bfbd-404c-983c-3849bb98b18c';
 let familyReceiptScenario = 'inactive';
 const familyReceiptCalls = [];
+let familyInvoiceRecovery = null;
 const familyReceiptRows = Array.from({ length: 25 }, (_, n) => {
   const id = '93be99a5-2978-4c3a-9d5a-' + String(n + 1).padStart(12, '0');
   return { id, receiptReference: 'RCPT-' + id.replace(/-/g, '').toUpperCase(), method: n % 2 === 0 ? 'BANK_TRANSFER' : 'CHEQUE',
@@ -1020,6 +1021,16 @@ const requestHandler = async (request, response) => {
       return json(200, {});
     }
     return json(200, studentFeedbackCalls);
+  }
+  if (path.pathname === '/health/family-invoice-detail-recovery') {
+    if (request.method === 'PUT') {
+      familyInvoiceRecovery = { unavailable: true, details: [], lists: 0, receipts: 0, writes: 0 };
+    } else if (request.method === 'PATCH' && familyInvoiceRecovery) {
+      familyInvoiceRecovery.unavailable = false;
+    } else if (request.method === 'DELETE') {
+      familyInvoiceRecovery = null;
+    } else if (request.method !== 'GET') return json(405, {});
+    return json(200, familyInvoiceRecovery);
   }
   if (path.pathname === '/health/family-receipts') {
     if (request.method === 'GET') return json(200, familyReceiptCalls);
@@ -2077,6 +2088,10 @@ const requestHandler = async (request, response) => {
   const familyLedger = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-fee-invoices\/([0-9a-f-]+)\/recorded-payments$/);
   if (familyLedger) {
     const [, tenant, invoiceId] = familyLedger;
+    if (familyInvoiceRecovery && family && tenant === school && invoiceId === familyReceiptFixtureId) {
+      if (request.method === 'GET') familyInvoiceRecovery.receipts++;
+      else familyInvoiceRecovery.writes++;
+    }
     if (request.method !== 'GET') return json(405, {});
     if (!family || tenant !== school || invoiceId !== familyReceiptFixtureId || !['receipts', 'empty'].includes(familyReceiptScenario))
       return json(404, {});
@@ -2092,17 +2107,28 @@ const requestHandler = async (request, response) => {
   if (familyRoute && (family || request.headers.authorization === 'Bearer ' + accessToken)) {
     const [, tenant, id] = familyRoute;
     if (family && tenant !== school) return json(403, {});
+    if (familyInvoiceRecovery && family && tenant === school && (!id || id === familyReceiptFixtureId)) {
+      if (request.method !== 'GET') familyInvoiceRecovery.writes++;
+      else if (!id) familyInvoiceRecovery.lists++;
+    }
     if (request.method !== 'GET') return json(405, {});
     const rows = family ? [...fixtureInvoiceRecords.values()].filter(({invoice}) => invoice.state === 'ISSUED' && invoice.studentId === fixtureStudentId) : [];
     const toFamily = ({invoice, totalMinor}) => ({id: invoice.id, reference: invoice.reference, studentName: 'Synthetic Learner',
       currency: invoice.currency, currencyMinorDigits: invoice.currencyMinorDigits, issuedAt: invoice.issuedAt, totalMinor,
       studentId: 'do-not-expose-student-id', applicantEmail: 'do-not-expose@example.test'});
     if (!id) return json(200, rows.map(toFamily));
-    if (family && id === familyReceiptFixtureId && ['receipts', 'empty', 'revoked'].includes(familyReceiptScenario))
+    const exactFixture = family && id === familyReceiptFixtureId;
+    const issuedFixture = exactFixture && ['receipts', 'empty', 'revoked'].includes(familyReceiptScenario);
+    const visible = rows.find(({invoice}) => invoice.id === id);
+    if (exactFixture && familyInvoiceRecovery) {
+      const status = issuedFixture ? (familyInvoiceRecovery.unavailable ? 503 : 200) : visible ? 200 : 404;
+      familyInvoiceRecovery.details.push({ invoiceId: id, query: Object.fromEntries(path.searchParams), status });
+      if (status === 503) return json(503, { error: 'Private invoice fixture availability reason' });
+    }
+    if (issuedFixture)
       return json(200, { invoice: { id, reference: 'FEE-RECEIPTS-01', studentName: 'Synthetic Receipt Learner',
         currency: 'KWD', currencyMinorDigits: 3, totalMinor: 1234, issuedAt: '2026-11-25T08:00:00Z' },
         lines: [{ label: 'Fixture term fee', amountMinor: 1234, dueOn: '2026-11-30' }] });
-    const visible = rows.find(({invoice}) => invoice.id === id);
     return visible ? json(200, { invoice: toFamily(visible), lines: visible.lines }) : json(404, {});
   }
   if (family && path.pathname === '/api/v1/me/schools')

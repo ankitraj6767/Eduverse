@@ -76,3 +76,57 @@ test('an unlinked, foreign, unissued or anonymous invoice cannot open stored rec
     await guardian.close();
   }
 });
+
+test('guardian retries the exact unavailable invoice details without losing invoice list position', async ({ page, context, request }) => {
+  const control = 'http://127.0.0.1:8024/health/family-invoice-detail-recovery';
+  const cursor = '1e55254a-d379-4297-8c57-85ff992588ac';
+  const cursorQuery = '?' + new URLSearchParams({ invoiceAfter: cursor });
+  const target = invoice + cursorQuery;
+  const directory = school + '/my-invoices?' + new URLSearchParams({ after: cursor });
+  const readTrace = async () => {
+    const response = await request.get(control);
+    expect(response.ok()).toBeTruthy();
+    return response.json();
+  };
+  const exact = (status: number) => ({ invoiceId, status, query: {} });
+
+  await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await login(page);
+  expect((await request.put(control)).ok()).toBeTruthy();
+  try {
+    expect((await request.post(trace, { data: { scenario: 'unissued' } })).ok()).toBeTruthy();
+    expect((await page.goto(target))?.status()).toBe(404);
+    await expect(page.getByRole('link', { name: 'Retry this invoice', exact: true })).toHaveCount(0);
+    expect(await readTrace()).toEqual({ unavailable: true, details: [exact(404)], lists: 0, receipts: 0, writes: 0 });
+
+    expect((await request.post(trace, { data: { scenario: 'receipts' } })).ok()).toBeTruthy();
+    const outage = await page.goto(target);
+    expect(outage?.headers()['cache-control']).toContain('no-store');
+    const neutral = page.getByRole('region', { name: 'Invoice details are temporarily unavailable', exact: true });
+    await expect(neutral.getByRole('alert')).toHaveText('The invoice details could not be checked. Try again or return to My invoices.');
+    const retry = neutral.getByRole('link', { name: 'Retry this invoice', exact: true });
+    await expect(retry).toHaveAttribute('href', target);
+    await expect(page.getByRole('navigation', { name: 'Breadcrumb', exact: true })
+      .getByRole('link', { name: 'My invoices', exact: true })).toHaveAttribute('href', directory);
+    await expect(page.getByRole('region', { name: /Issued invoice|Installments|Invoice balance|Receipt history/ })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'View recorded fee receipts', exact: true })).toHaveCount(0);
+    const body = await outage?.text();
+    for (const canary of ['Synthetic Receipt Learner', 'FEE-RECEIPTS-01', 'KWD 1.234', 'Fixture term fee', 'Private invoice fixture availability reason'])
+      expect(body).not.toContain(canary);
+    expect(await readTrace()).toEqual({ unavailable: true, details: [exact(404), exact(503)], lists: 0, receipts: 0, writes: 0 });
+
+    expect((await request.patch(control)).ok()).toBeTruthy();
+    await retry.click();
+    await expect(page).toHaveURL((url) => url.pathname + url.search === target);
+    await expect(page.getByRole('heading', { level: 1, name: 'FEE-RECEIPTS-01', exact: true })).toBeVisible();
+    const issued = page.getByRole('region', { name: 'Issued invoice', exact: true });
+    await expect(issued.getByText('Synthetic Receipt Learner', { exact: false })).toBeVisible();
+    await expect(issued.getByText('KWD 1.234', { exact: false })).toBeVisible();
+    await expect(issued.getByRole('link', { name: 'View recorded fee receipts', exact: true })).toHaveAttribute('href', path + cursorQuery);
+    await expect(retry).toHaveCount(0);
+    expect(await readTrace()).toEqual({ unavailable: false, details: [exact(404), exact(503), exact(200)], lists: 0, receipts: 0, writes: 0 });
+  } finally {
+    expect((await request.delete(control)).ok()).toBeTruthy();
+    expect((await request.post(trace, { data: { scenario: 'inactive' } })).ok()).toBeTruthy();
+  }
+});
