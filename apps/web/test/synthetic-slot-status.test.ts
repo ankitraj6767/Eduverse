@@ -121,11 +121,23 @@ test('label-list auth denial, missing scope and malformed metadata are not swall
   await assert.rejects(fixture({badList: true}).render(), {name: 'ZodError'});
 });
 
-test('failed exact availability is never replaced with metadata or brought back by label fallback', async () => {
+// The only links on uncorroborated recovery reuse the already requested case and
+// slot URLs. The page does not disclose a slot, its state, or the error response.
+function assertUnconfirmedRecovery(html: string) {
+  assert.match(html, /<h1>Test document status unavailable<[/]h1>/);
+  assert.match(html, /role="status">The requested test document could not be checked[.]/);
+  assert.doesNotMatch(html, /Fictional test slot|Other fictional slot|Fixture deadline|503|Test file custody|Exact slot|<code|<form|<input|Upload and scan|Staff review|Awaiting scan verdict|Clean verdict|Pending upload|\/content"/);
+  assert.deepEqual(Array.from(html.matchAll(/href="([^"]+)"/g), (match) => match[1]), [
+    docList + '?after=' + after, slot + '?after=' + after,
+  ]);
+}
+
+test('failed exact availability never supplies slot details, even if the label list is also unavailable', async () => {
   await assert.rejects(fixture({availabilityCode: 401, listCode: 503}).render(), signIn);
   await assert.rejects(fixture({availabilityCode: 404, listCode: 503}).render(), notFound);
-  await assert.rejects(fixture({availabilityCode: 503, listCode: 503}).render(), (error: unknown) =>
-    !!error && typeof error === 'object' && 'status' in error && error.status === 503);
+  const unavailable = fixture({availabilityCode: 503, listCode: 503});
+  assertUnconfirmedRecovery(await unavailable.render());
+  assert.deepEqual(unavailable.calls, [membership, capability, availability, list]);
   await assert.rejects(fixture({state: {...scanning, canDownload: true}, listCode: 503}).render(), {name: 'ZodError'});
 });
 
@@ -165,11 +177,15 @@ test('a temporary exact file status outage preserves only a verified slot and it
 });
 
 test('a mismatched or non-visible list slot cannot corroborate an availability outage',async()=>{
+  const variants: string[] = [];
   for(const exactRow of ['missing','sentinel'] as const){
-    const f=fixture({exactRow,availabilityCode:503});
-    await assert.rejects(f.render(),{status:503});
+    const f=fixture({exactRow,availabilityCode:503,rowState:'CLEAN'});
+    const html=await f.render();
+    assertUnconfirmedRecovery(html);
     assert.deepEqual(f.calls,[membership,capability,availability,list]);
+    variants.push(html);
   }
+  assert.equal(variants[0], variants[1], 'the extra pagination row cannot change the response');
   await assert.rejects(fixture({availabilityCode:403,rowState:'CLEAN'}).render(),notFound);
   await assert.rejects(fixture({availabilityCode:503,badList:true}).render(),{name:'ZodError'});
 });

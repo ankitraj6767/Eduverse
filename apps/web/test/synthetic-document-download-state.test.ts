@@ -27,10 +27,11 @@ const denied=new Error('Synthetic no access');
 const cleanUnavailable={state:'CLEAN',canUpload:false,canDownload:false};
 
 function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityStatus=200,listed,listStatus=200}:{
-  status?:typeof cleanUnavailable;role?:boolean;gateStatus?:number;availabilityStatus?:number;listStatus?:number|Error;listed?:{id:string;label:string;state:string}[];
+  status?:typeof cleanUnavailable;role?:boolean;gateStatus?:number;availabilityStatus?:number|Error;listStatus?:number|Error;listed?:{id:string;label:string;state:string}[];
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   let currentListStatus=listStatus;
+  let currentAvailabilityStatus=availabilityStatus;
   const cache=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
@@ -56,7 +57,8 @@ function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityS
       return currentListStatus===200?Response.json(listed??[{id:docId,label:'Synthetic empty slot',state:status.state}]):new Response(null,{status:currentListStatus});
     }
     assert.equal(path,availability,'No binary transfer is performed on a slot GET');
-    return availabilityStatus===200?Response.json(status):new Response(null,{status:availabilityStatus});
+    if(currentAvailabilityStatus instanceof Error)throw currentAvailabilityStatus;
+    return currentAvailabilityStatus===200?Response.json(status):new Response(null,{status:currentAvailabilityStatus});
   };
   function load(file:string):Record<string,unknown>{
     const cached=cache.get(file);
@@ -91,7 +93,7 @@ function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityS
     default:(request:{params:Promise<{schoolId:string;caseId:string;docId:string}>;
       searchParams:Promise<ReturnQuery>})=>Promise<ReactNode>;
   };
-  return {calls,restoreList:()=>{currentListStatus=200;},paths:()=>calls.map(({path})=>path),async renderList(after?:string,caseListAfter?:Cursor){
+  return {calls,restoreAvailability:()=>{currentAvailabilityStatus=200;},restoreList:()=>{currentListStatus=200;},paths:()=>calls.map(({path})=>path),async renderList(after?:string,caseListAfter?:Cursor){
     const {default:Page}=load(resolve(web,scope,'page.tsx')) as
       typeof import('../app/workspace/[schoolId]/admissions/[caseId]/test-documents/page');
     return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:school.id,caseId}),searchParams:Promise.resolve({after,caseListAfter})}));
@@ -286,4 +288,31 @@ test('document read still refuses invalid duplicate queue context and requires t
   const lostCapability=fixture({gateStatus:404});
   await assert.rejects(lostCapability.renderList(after,caseListAfter),denied);
   assert.deepEqual(lostCapability.paths(),[member,gate]);
+});
+
+test('an unchecked bookmarked slot offers neutral recovery without displaying an unverified slot',async()=>{
+  const after=id(9),caseListAfter=id(19);
+  for(const f of [fixture({availabilityStatus:503,listStatus:503,status:{...cleanUnavailable,canDownload:true}}),
+    fixture({availabilityStatus:new DOMException('Internal timeout diagnostic','TimeoutError'),listed:[]})]){
+    const page=await f.render(after,caseListAfter);
+    assert.match(page,/Test document status unavailable/);
+    assert.match(page,/No document details or file actions are shown/);
+    assert.doesNotMatch(page,/Exact slot:|Staff review|Clean verdict|Existing upload form|Download exact|Internal timeout/);
+    assert.deepEqual(href(page,'Try checking the document again'),{path:slot,query:{after,caseListAfter}});
+    assert.deepEqual(href(page,'Synthetic admission documents'),{path:app,query:{after,caseListAfter}});
+    assert.deepEqual(f.calls,[{path:member,query:{}},{path:gate,query:{}},{path:availability,query:{}},
+      {path:list,query:{limit:'17',after}}]);
+    f.restoreAvailability();
+    const fresh=await f.render(after,caseListAfter);
+    assert.match(fresh,/Exact slot:/);
+    assert.doesNotMatch(fresh,/Test document status unavailable/);
+  }
+});
+
+test('an uncorroborated slot rejection still uses existing inaccessible response',async()=>{
+  for(const status of [401,403,404]){
+    const f=fixture({availabilityStatus:status,listStatus:503});
+    await assert.rejects(f.render(id(9),id(19)),denied);
+    assert.deepEqual(f.paths(),[member,gate,availability,list]);
+  }
 });
