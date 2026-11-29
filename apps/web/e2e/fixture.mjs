@@ -407,6 +407,8 @@ const admissionReader = '9ae40675-e6bd-4fb5-a38e-e69230ebd6c2';
 const admissionDocumentsManager = 'b5333090-d26c-486e-9da3-9bcb53df42b1';
 const fixtureCleanDoc = '96237f5a-792b-4d4d-84bc-905d01621061';
 const fixtureQuarantinedDoc = 'df3fcbbb-4da8-4b05-8ec0-6b7f68dadb22';
+let fixtureDocumentListUnavailable = false;
+const fixtureDocumentListRecoveryReads = [];
 const fixtureDocumentBytes = Buffer.from('%PDF-1.4\nSynthetic test bytes, not a real document.\n%%EOF\n');
 const fixtureSyntheticDocs = new Map([
   [fixtureCleanDoc, { id: fixtureCleanDoc, label: 'Clean PDF fixture', state: 'CLEAN' }],
@@ -953,6 +955,15 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/staff-terminology') return staffTerminologyFixture.health(json);
   if (path.pathname === '/health/subject-group') return subjectGroupFixture.health(json);
   if (campusDirectoryFixture.health(path.pathname, request.method, json)) return;
+  if (path.pathname === '/health/admission-document-list-recovery') {
+    if (request.method === 'POST') {
+      const { unavailable, reset } = JSON.parse(await read(request));
+      if (typeof unavailable !== 'boolean' || (reset !== undefined && typeof reset !== 'boolean')) return json(400, {});
+      fixtureDocumentListUnavailable = unavailable;
+      if (reset) fixtureDocumentListRecoveryReads.length = 0;
+    } else if (request.method !== 'GET') return json(405, {});
+    return json(200, fixtureDocumentListRecoveryReads);
+  }
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
@@ -3335,6 +3346,11 @@ const requestHandler = async (request, response) => {
     if (request.method === 'GET' && operation === 'documents' && !docId) {
       const after = path.searchParams.get('after') || '';
       const limit = Number(path.searchParams.get('limit') || '50');
+      // Only this exact synthetic recovery page is affected; slot and binary requests are unchanged.
+      if (after === fixtureCleanDoc) {
+        fixtureDocumentListRecoveryReads.push({ after, limit, status: fixtureDocumentListUnavailable ? 503 : 200 });
+        if (fixtureDocumentListUnavailable) return json(503, {});
+      }
       return json(200, [...fixtureSyntheticDocs.values()].filter((doc) => doc.id > after)
         .sort((a, b) => a.id.localeCompare(b.id)).slice(0, limit));
     }

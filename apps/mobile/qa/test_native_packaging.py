@@ -142,6 +142,38 @@ class NativePackagingSourceTest(unittest.TestCase):
                     "$(PRODUCT_MODULE_NAME).SceneDelegate",
                 )
 
+    def test_native_biometric_packaging_requires_explicit_review(self):
+        # Offline attendance is still a memory-only model. Keep new native
+        # biometric packaging behind review, not enabled by a build variant.
+        # This is a source assertion, not merged-package or hardware evidence.
+        biometric = {
+            "android.permission.USE_BIOMETRIC",
+            "android.permission.USE_FINGERPRINT",
+        }
+        for variant in ("main", "debug", "profile", "release"):
+            with self.subTest(android_variant=variant):
+                manifest = xml(ANDROID / variant / "AndroidManifest.xml")
+                requested = {
+                    child.get(A + "name")
+                    for child in manifest
+                    if child.tag in ("uses-permission", "uses-permission-sdk-23")
+                }
+                self.assertFalse(biometric & requested, biometric & requested)
+
+        for filename in ("Info.plist", "Info.Debug.plist"):
+            with self.subTest(ios_plist=filename):
+                self.assertNotIn("NSFaceIDUsageDescription", plist(IOS / "Runner" / filename))
+        for path in (
+            IOS / "Runner.xcodeproj/project.pbxproj",
+            IOS / "Flutter/Debug.xcconfig",
+            IOS / "Flutter/Release.xcconfig",
+        ):
+            with self.subTest(ios_build_setting=path.name):
+                self.assertNotRegex(
+                    path.read_text(encoding="utf-8"),
+                    r'(?m)^\s*"?INFOPLIST_KEY_NSFaceIDUsageDescription(?:\[[^\]\n]+\])*"?\s*=',
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

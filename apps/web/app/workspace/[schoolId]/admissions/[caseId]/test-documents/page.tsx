@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { syntheticDocuments } from '../../../../../../lib/admission-document-content-api';
 import { DOCUMENT_PAGE_SIZE, documentStates } from '../../../../../../lib/admission-document-content-contracts';
+import { ApiError } from '../../../../../../lib/api';
 import { schoolIdSchema } from '../../../../../../lib/contracts';
 import { onAdmissionError } from '../../access';
 import { syntheticCase } from './access';
@@ -18,9 +19,13 @@ export default async function SyntheticDocumentsPage({ params, searchParams }: {
   if (!cursor.success) notFound();
   const after = cursor.data;
   const access = await syntheticCase(schoolId, caseId);
-  const documents = await syntheticDocuments(access.token, access.school.id, access.caseId, after)
-    .catch(onAdmissionError);
-  const rows = documents.slice(0, DOCUMENT_PAGE_SIZE);
+  const documents = await syntheticDocuments(access.token, access.school.id, access.caseId, after).catch((error: unknown) => {
+    if ((error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
+        (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+    return onAdmissionError(error);
+  });
+  const rows = documents?.slice(0, DOCUMENT_PAGE_SIZE) ?? [];
+  const listUrl = access.documentsUrl + (after ? '?' + new URLSearchParams({ after }) : '');
   const labels = rows.map(({label}) => label.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase());
   const repeats = new Map<string, number>();
   for (const label of labels) repeats.set(label, (repeats.get(label) ?? 0) + 1);
@@ -32,7 +37,10 @@ export default async function SyntheticDocumentsPage({ params, searchParams }: {
       <section className="panel" aria-labelledby="test-document-slots">
         <h2 id="test-document-slots">Document slots</h2>
         <p className="hint">The list shows upload and scan status, not staff review. Open an exact slot to check its available actions.</p>
-        {rows.length ? <ul className="academic-list">{rows.map((row, index) => {
+        {documents === null ? <>
+          <p id="test-slots-unavailable" role="status">This page of document slots could not be checked. No slots are shown, and a new slot cannot be created until the list is available.</p>
+          <p><a className="button secondary" href={listUrl} aria-describedby="test-slots-unavailable">Reload this document list</a></p>
+        </> : rows.length ? <ul className="academic-list">{rows.map((row, index) => {
           const sharedLabel = (repeats.get(labels[index]!) ?? 0) > 1;
           return <li key={row.id}>
             <div><Link prefetch={false} href={access.documentsUrl + '/' + row.id + (after ? '?after=' + after : '')}>{row.label}
@@ -41,16 +49,16 @@ export default async function SyntheticDocumentsPage({ params, searchParams }: {
               <p className="hint">Upload and scan: {documentStates[row.state]}</p></div>
           </li>;
         })}</ul> : <p>No document slots on this page.</p>}
-        {(after || documents.length > DOCUMENT_PAGE_SIZE) && <nav aria-label="Document pages" className="workspace-tools">
+        {documents && (after || documents.length > DOCUMENT_PAGE_SIZE) && <nav aria-label="Document pages" className="workspace-tools">
           {after && <Link href={access.documentsUrl} prefetch={false}>First page</Link>}
           {documents.length > DOCUMENT_PAGE_SIZE && <Link prefetch={false} href={access.documentsUrl + '?after=' + rows.at(-1)!.id}>Next page</Link>}
         </nav>}
       </section>
-      <section className="panel" aria-labelledby="new-test-document-slot">
+      {documents && <section className="panel" aria-labelledby="new-test-document-slot">
         <h2 id="new-test-document-slot">Create a test slot</h2>
         <p className="hint">Creating a slot does not upload a file.</p>
         <SyntheticSlotForm school={access.school.id} caseId={access.caseId} documentsUrl={access.documentsUrl} />
-      </section>
+      </section>}
     </div>
   </main>;
 }

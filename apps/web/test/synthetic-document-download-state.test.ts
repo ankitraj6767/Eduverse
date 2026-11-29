@@ -22,10 +22,11 @@ const requiresClean='Only content with a current clean verdict can be downloaded
 const denied=new Error('Synthetic no access');
 const cleanUnavailable={state:'CLEAN',canUpload:false,canDownload:false};
 
-function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityStatus=200,listed}:{
-  status?:typeof cleanUnavailable;role?:boolean;gateStatus?:number;availabilityStatus?:number;listed?:{id:string;label:string;state:string}[];
+function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityStatus=200,listed,listStatus=200}:{
+  status?:typeof cleanUnavailable;role?:boolean;gateStatus?:number;availabilityStatus?:number;listStatus?:number|Error;listed?:{id:string;label:string;state:string}[];
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
+  let currentListStatus=listStatus;
   const cache=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
@@ -38,7 +39,10 @@ function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityS
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===member)return Response.json([{...school,permissions:['admissions.read',...(role?['admissions.documents.manage']:[])]}]);
     if(path===gate)return gateStatus===200?Response.json({enabled:true}):new Response(null,{status:gateStatus});
-    if(path===list)return Response.json(listed??[{id:docId,label:'Synthetic empty slot',state:status.state}]);
+    if(path===list){
+      if(currentListStatus instanceof Error)throw currentListStatus;
+      return currentListStatus===200?Response.json(listed??[{id:docId,label:'Synthetic empty slot',state:status.state}]):new Response(null,{status:currentListStatus});
+    }
     assert.equal(path,availability,'No binary transfer is performed on a slot GET');
     return availabilityStatus===200?Response.json(status):new Response(null,{status:availabilityStatus});
   };
@@ -74,7 +78,7 @@ function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityS
     default:(request:{params:Promise<{schoolId:string;caseId:string;docId:string}>;
       searchParams:Promise<{after?:string|string[]}>})=>Promise<ReactNode>;
   };
-  return {calls,paths:()=>calls.map(({path})=>path),async renderList(after?:string){
+  return {calls,restoreList:()=>{currentListStatus=200;},paths:()=>calls.map(({path})=>path),async renderList(after?:string){
     const {default:Page}=load(resolve(web,scope,'page.tsx')) as
       typeof import('../app/workspace/[schoolId]/admissions/[caseId]/test-documents/page');
     return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:school.id,caseId}),searchParams:Promise.resolve({after})}));
@@ -180,4 +184,40 @@ test('duplicate fictional slot labels describe distinct exact authorized links w
   assert.ok(html.includes('href="'+app+'?after='+listed[15]!.id+'">Next page</a>'));
   assert.doesNotMatch(html,new RegExp(listed[16]!.id+'|Download exact|Upload to this exact slot|Staff review recorded'));
   assert.deepEqual(f.calls,[{path:member,query:{}},{path:gate,query:{}},{path:list,query:{limit:'17',after}}]);
+});
+
+test('a temporary case document-list failure announces no verified list and a same-page retry without exposing creation',async()=>{
+  for(const listStatus of [502,new DOMException('Internal timeout diagnostic','TimeoutError')]){
+    const after=id(9),f=fixture({listStatus});
+    const html=await f.renderList(after);
+    assert.match(html,/<h2 id="test-document-slots">Document slots<[/]h2>/);
+    assert.match(html,/<p id="test-slots-unavailable" role="status">This page of document slots could not be checked/);
+    assert.ok(html.includes('href="'+app+'?after='+after+'" aria-describedby="test-slots-unavailable">Reload this document list</a>'));
+    assert.doesNotMatch(html,/Synthetic empty slot|No document slots on this page|Next page|Create a test slot|Internal timeout diagnostic/);
+    const expected=[{path:member,query:{}},{path:gate,query:{}},{path:list,query:{limit:'17',after}}];
+    assert.deepEqual(f.calls,expected);
+    f.restoreList();
+    const rechecked=await f.renderList(after);
+    assert.match(rechecked,/Synthetic empty slot/);
+    assert.match(rechecked,/Create a test slot/);
+    assert.doesNotMatch(rechecked,/Reload this document list/);
+    assert.deepEqual(f.calls,[...expected,...expected]);
+  }
+  const empty=await fixture({listed:[]}).renderList(id(9));
+  assert.match(empty,/No document slots on this page/);
+  assert.match(empty,/Create a test slot/);
+  assert.doesNotMatch(empty,/Reload this document list/);
+});
+
+test('case list recovery does not catch denied, missing, malformed or unauthorized responses',async()=>{
+  for(const listStatus of [401,403,404]){
+    const f=fixture({listStatus});
+    await assert.rejects(f.renderList(),denied);
+    assert.deepEqual(f.paths(),[member,gate,list]);
+  }
+  await assert.rejects(fixture({listStatus:new TypeError('Unexpected program failure')}).renderList(),/Unexpected program failure/);
+  await assert.rejects(fixture({listed:[{id:'not-a-slot',label:'Synthetic',state:'PENDING'}]}).renderList(),{name:'ZodError'});
+  const role=fixture({role:false,listStatus:503});
+  await assert.rejects(role.renderList(),denied);
+  assert.deepEqual(role.paths(),[member]);
 });

@@ -90,3 +90,44 @@ test('an explicit clean download replaces upstream metadata and blocked files ne
   expect(response.headers()['x-content-type-options']).toBe('nosniff');
   expect(response.headers()['x-fixture-private']).toBeUndefined();
 });
+
+test('a temporary exact case-list outage permits a fresh same-page retry without exposing stale slots or creation', async ({ page, request }) => {
+  const control = 'http://127.0.0.1:8024/health/admission-document-list-recovery';
+  const paged = docs + '?' + new URLSearchParams({ after: cleanId });
+  const readTrace = async () => {
+    const response = await request.get(control);
+    expect(response.ok()).toBeTruthy();
+    return await response.json() as Array<{ after: string; limit: number; status: number }>;
+  };
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+  expect((await request.post(control, { data: { unavailable: true, reset: true } })).ok()).toBeTruthy();
+  try {
+    const unavailable = await page.goto(paged);
+    expect(unavailable?.headers()['cache-control']).toContain('no-store');
+    const slots = page.getByRole('region', { name: 'Document slots', exact: true });
+    const status = slots.getByRole('status');
+    await expect(status).toContainText('This page of document slots could not be checked');
+    const retry = slots.getByRole('link', { name: 'Reload this document list', exact: true });
+    await expect(retry).toHaveAttribute('href', paged);
+    await expect(retry).toHaveAccessibleDescription(/This page of document slots could not be checked/);
+    await expect(slots.getByRole('link', { name: 'Quarantined fixture', exact: true })).toHaveCount(0);
+    await expect(slots.getByText('No document slots on this page.', { exact: true })).toHaveCount(0);
+    await expect(slots.getByRole('navigation', { name: 'Document pages' })).toHaveCount(0);
+    await expect(page.getByRole('form', { name: 'Create a test slot', exact: true })).toHaveCount(0);
+    expect(await readTrace()).toEqual([{ after: cleanId, limit: 17, status: 503 }]);
+
+    expect((await request.post(control, { data: { unavailable: false } })).ok()).toBeTruthy();
+    await retry.click();
+    await expect(page).toHaveURL((url) => url.pathname + url.search === paged);
+    await expect(slots.getByRole('link', { name: 'Quarantined fixture', exact: true })).toHaveAttribute('href', docs + '/' + quarId + '?after=' + cleanId);
+    await expect(slots.getByRole('link', { name: 'Clean PDF fixture', exact: true })).toHaveCount(0);
+    await expect(slots.getByRole('link', { name: 'First page', exact: true })).toHaveAttribute('href', docs);
+    await expect(page.getByRole('form', { name: 'Create a test slot', exact: true })).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    expect(await readTrace()).toEqual([{ after: cleanId, limit: 17, status: 503 }, { after: cleanId, limit: 17, status: 200 }]);
+  } finally {
+    await request.post(control, { data: { unavailable: false, reset: true } });
+  }
+});
