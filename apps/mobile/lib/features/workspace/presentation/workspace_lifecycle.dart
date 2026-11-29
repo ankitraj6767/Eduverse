@@ -211,20 +211,12 @@ class _ProtectedWorkspaceState extends State<_ProtectedWorkspace> {
                       textAlign: TextAlign.center,
                     ),
                     const SizedBox(height: 16),
-                    Wrap(
-                      alignment: WrapAlignment.center,
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        FilledButton(
-                          onPressed: _prepareForeground,
-                          child: const Text('Retry protection'),
-                        ),
-                        OutlinedButton(
-                          onPressed: () => context.go('/'),
-                          child: const Text('Back to school search'),
-                        ),
-                      ],
+                    _CaptureFailureRecovery(
+                      session: widget.session,
+                      signingOut: _working,
+                      retryProtection: _prepareForeground,
+                      signOut: _signOut,
+                      goToSearch: () => context.go('/'),
                     ),
                   ] else if (_captureReady && _restoreFailed) ...[
                     const SizedBox(height: 8),
@@ -257,4 +249,70 @@ class _ProtectedWorkspaceState extends State<_ProtectedWorkspace> {
       ),
     );
   }
+}
+
+/// Allow a local privacy exit without opening the protected workspace.
+class _CaptureFailureRecovery extends StatelessWidget {
+  const _CaptureFailureRecovery({
+    required this.session,
+    required this.signingOut,
+    required this.retryProtection,
+    required this.signOut,
+    required this.goToSearch,
+  });
+
+  final WorkspaceSession session;
+  final bool signingOut;
+  final VoidCallback retryProtection;
+  final VoidCallback signOut;
+  final VoidCallback goToSearch;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: session,
+    builder: (context, _) {
+      final action = switch (session.phase) {
+        SessionPhase.signedIn => 'Sign out',
+        SessionPhase.restoreFailed => 'Remove saved session',
+        SessionPhase.eraseFailed => 'Retry session removal',
+        SessionPhase.loading || SessionPhase.signedOut => null,
+      };
+      final status = switch (session.phase) {
+        SessionPhase.eraseFailed => 'The saved session could not be removed.',
+        SessionPhase.signedOut =>
+          session.browserLogoutUnconfirmed
+              ? 'The app is signed out, but browser sign-out was not confirmed. Sign out in the browser on shared devices.'
+              : 'The app is signed out.',
+        SessionPhase.loading when signingOut => 'Signing out…',
+        _ => null,
+      };
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 8,
+        children: [
+          if (status != null) Text(status, textAlign: TextAlign.center),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton(
+                onPressed: signingOut ? null : retryProtection,
+                child: const Text('Retry protection'),
+              ),
+              if (action != null)
+                OutlinedButton(
+                  onPressed: signingOut ? null : signOut,
+                  child: Text(action),
+                ),
+              OutlinedButton(
+                onPressed: goToSearch,
+                child: const Text('Back to school search'),
+              ),
+            ],
+          ),
+        ],
+      );
+    },
+  );
 }

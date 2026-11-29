@@ -228,6 +228,77 @@ void main() {
   );
 
   testWidgets(
+    'failed native capture can remove a restored session without unlocking',
+    (tester) async {
+      final restore = Completer<TokenSet>();
+      final auth = FakeAuth()
+        ..failLogout = true
+        ..onRefresh = (_) => restore.future;
+      final vault = MemoryVault()
+        ..token = 'synthetic-saved-session'
+        ..failErase = true;
+      final session = WorkspaceSession(auth, vault, now: () => now);
+      final commands = <WorkspaceCaptureCommand>[];
+      final guard = WorkspaceCaptureCoordinator(
+        send: (command) async {
+          commands.add(command);
+          if (command == WorkspaceCaptureCommand.arm) {
+            throw const WorkspaceCaptureUnavailable();
+          }
+        },
+        safeFrame: () async {},
+      );
+      final adapter = DirectoryAdapter((_) => (200, [allowedSchool]));
+      final dio = Dio(BaseOptions(baseUrl: 'https://example.test'))
+        ..httpClientAdapter = adapter;
+      addTearDown(guard.dispose);
+      addTearDown(session.dispose);
+      addTearDown(() => dio.close(force: true));
+      final restoring = session.restore();
+      await mount(tester, guard, session, SchoolDirectory(dio, session));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Could not protect the private workspace'),
+        findsOneWidget,
+      );
+      expect(find.text('Sign out'), findsNothing);
+      expect(adapter.requests, isEmpty);
+
+      restore.complete(issued('synthetic-capture-failure-account'));
+      await restoring;
+      await tester.pumpAndSettle();
+      expect(find.text('Sign out'), findsOneWidget);
+      await tester.tap(find.text('Sign out'));
+      await tester.pumpAndSettle();
+      expect(session.phase, SessionPhase.eraseFailed);
+      expect(vault.token, 'synthetic-saved-session');
+      expect(
+        find.text('The saved session could not be removed.'),
+        findsOneWidget,
+      );
+      expect(find.text('Retry session removal'), findsOneWidget);
+      expect(auth.endSessions, isEmpty);
+      expect(adapter.requests, isEmpty);
+
+      vault.failErase = false;
+      await tester.tap(find.text('Retry session removal'));
+      await tester.pumpAndSettle();
+      expect(session.phase, SessionPhase.signedOut);
+      expect(vault.token, isNull);
+      expect(auth.endSessions, ['logout-id']);
+      expect(
+        find.textContaining('browser sign-out was not confirmed'),
+        findsOneWidget,
+      );
+      expect(find.text('Sign out'), findsNothing);
+      expect(find.text('Retry session removal'), findsNothing);
+      expect(find.text('Oak Grove'), findsNothing);
+      expect(adapter.requests, isEmpty);
+      expect(commands, [WorkspaceCaptureCommand.arm]);
+    },
+  );
+
+  testWidgets(
     'browser auth can finish while masked; no disarm or extra token refresh',
     (tester) async {
       final commands = <WorkspaceCaptureCommand>[];
