@@ -57,3 +57,8 @@ jobs:
         run: bash scripts/test-admission-case-lock.sh
         env:
           EDUVERSE_QA_PG_SERVICE_ID: ${{ job.services.postgres.id }}
+      - name: Qualify committed guardian provider-off witness on synthetic PostgreSQL
+        if: ${{ !cancelled() && steps.native-postgres-api.outcome == 'success' && github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: bash scripts/qa/qualify-v106-provider-off.sh
+        env:
+          EDUVERSE_QA_PG_SERVICE_ID: ${{ job.services.postgres.id }}

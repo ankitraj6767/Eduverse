@@ -1,0 +1,131 @@
+diff --git a/apps/api/src/test/java/com/eduverse/ReportCardAvailabilityTest.java b/apps/api/src/test/java/com/eduverse/ReportCardAvailabilityTest.java
+index d5880e77d6371a739ccac4c5543f3c537c9ab3ea..24aa5c58a8b8a147a25a35d96e69011d4ea53919 100644
+--- a/apps/api/src/test/java/com/eduverse/ReportCardAvailabilityTest.java
++++ b/apps/api/src/test/java/com/eduverse/ReportCardAvailabilityTest.java
+@@ -7,6 +7,7 @@ import java.sql.DriverManager;
+ import java.time.OffsetDateTime;
+ import java.util.ArrayList;
+ import java.util.List;
++import java.util.Optional;
+ import java.util.UUID;
+ import java.util.concurrent.CountDownLatch;
+ import java.util.concurrent.Executors;
+@@ -38,7 +39,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
+ @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+ @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
+ class ReportCardAvailabilityTest {
+-    private static final UUID MAIN=id(1),OFF=id(2),LEGACY=id(3),RACE=id(4),OVERFLOW=id(5),SCHEDULED=id(6),EXAMS=id(7),OTHER=id(8);
++    private static final UUID MAIN=id(1),OFF=id(2),LEGACY=id(3),RACE=id(4),OVERFLOW=id(5),SCHEDULED=id(6),EXAMS=id(7),OTHER=id(8),
++        SIMULATED_NOTICE=id(9);
+     private static final UUID YEAR=id(10),TERM=id(11),CLS=id(12),STUDENT=id(13),PEER_LEARNER=id(14),TEMPLATE=id(15),ROLE=id(16),
+         EXAM=id(17),SUBJECT=id(18);
+     private static final String OP="synthetic-signal-operator",GUARD="synthetic-signal-guardian",LATE="synthetic-signal-late",
+@@ -54,7 +56,7 @@ class ReportCardAvailabilityTest {
+
+     @BeforeAll
+     void seed()throws Exception{
+-        for(var school:List.of(MAIN,OFF,LEGACY,RACE,OVERFLOW,SCHEDULED,EXAMS,OTHER)){
++        for(var school:List.of(MAIN,OFF,LEGACY,RACE,OVERFLOW,SCHEDULED,EXAMS,OTHER,SIMULATED_NOTICE)){
+             execute("""
+                 insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
+                     values('%1$s','report-signal-%2$s','Synthetic signal school','#164E63','UTC','en-IN',false);
+@@ -236,6 +238,99 @@ class ReportCardAvailabilityTest {
+         req(get(family(EXAMS)),LEARN,null).andExpect(status().isNotFound());
+     }
+
++    @Test
++    void onlyAnExplicitSyntheticObserverReceivesTheCommittedGuardianFixture()throws Exception{
++        var sink=new ProviderOffTestSink();
++        draft(SIMULATED_NOTICE,0);
++        transition(SIMULATED_NOTICE,"APPROVE",0,1);
++        var beforeRelease=readCommittedGuardianFixture(GUARD,1);
++        assertThat(beforeRelease).isEmpty();
++        assertThat(sink.observe(beforeRelease,true)).isEmpty();
++        transition(SIMULATED_NOTICE,"RELEASE",1,1);
++        long auditBefore=audits(SIMULATED_NOTICE);
++        var committed=readCommittedGuardianFixture(GUARD,1);
++        assertThat(committed).hasValueSatisfying(fixture->{
++            assertThat(fixture.card()).isNotNull();
++            assertThat(fixture.version()).isEqualTo(1);
++            assertThat(fixture.optInRevision()).isEqualTo(1);
++            assertThat(fixture.capturedLink()).isEqualTo(OffsetDateTime.parse("2025-01-01T00:00:00Z"));
++        });
++        assertThat(readCommittedGuardianFixture(SIDE,1)).isEmpty();
++        assertThat(readCommittedGuardianFixture(GUARD,2)).isEmpty();
++        signals(SIMULATED_NOTICE,GUARD,STUDENT,1,1);
++        // Neither publishing nor an ordinary read invokes this private fixture.
++        assertThat(sink.receipt).isEmpty();
++        assertThat(sink.observe(committed,false)).isEmpty();
++        assertThat(sink.observe(committed,true)).isEqualTo(committed);
++        assertThat(sink.observe(readCommittedGuardianFixture(GUARD,1),true)).isEqualTo(committed);
++        assertThat(events(SIMULATED_NOTICE)).isOne();
++        assertThat(recipients(SIMULATED_NOTICE)).isEqualTo(2);
++        assertThat(audits(SIMULATED_NOTICE)).isEqualTo(auditBefore);
++
++        execute("update guardian_relationship set revoked_at=now() where school_id='%s' and student_id='%s' and subject='%s'"
++            .formatted(SIMULATED_NOTICE,STUDENT,GUARD));
++        req(get(childRoute(SIMULATED_NOTICE,STUDENT)),GUARD,null).andExpect(status().isNotFound());
++        assertThat(sink.observe(readCommittedGuardianFixture(GUARD,1),true)).isEmpty();
++        assertThat(sink.receipt).isEqualTo(committed);
++    }
++
++    // The fixture-owner query is intentionally pinned to the seeded synthetic school only.
++    // It is test inspection, not an application principal/permission or delivery boundary.
++    private static Optional<CommittedGuardianFixture> readCommittedGuardianFixture(String subject,long version)throws Exception{
++        try(var c=db()){
++            c.setAutoCommit(false);
++            try{
++                try(var mode=c.createStatement()){
++                    mode.execute("set transaction read only");
++                    try(var state=mode.executeQuery("show transaction_read_only")){
++                        if(!state.next()||!"on".equals(state.getString(1)))
++                            throw new AssertionError("Synthetic guardian fixture must be observed read-only");
++                    }
++                }
++                try(var q=c.prepareStatement("""
++                    select card.id,sig.report_version,sig.opt_in_revision,recipient.link_at
++                      from school_report_release_signal sig
++                      join school_report_card card on card.school_id=sig.school_id and card.id=sig.card_id
++                      join school_report_card_review review on review.school_id=sig.school_id and review.card_id=sig.card_id
++                        and review.released_version=sig.report_version and review.signal_version=sig.report_version
++                      join school_report_signal_recipient recipient on recipient.school_id=sig.school_id
++                        and recipient.card_id=sig.card_id and recipient.report_version=sig.report_version
++                        and recipient.recipient_kind='GUARDIAN'
++                      join guardian_relationship link on link.school_id=card.school_id and link.student_id=card.student_id
++                        and link.subject=recipient.recipient_subject and link.verified_at=recipient.link_at and link.revoked_at is null
++                      join school_membership current_member on current_member.school_id=card.school_id
++                        and current_member.subject=recipient.recipient_subject and current_member.active
++                      join school active_school on active_school.id=card.school_id and active_school.active
++                      join school_module_setting opt_in on opt_in.school_id=card.school_id and opt_in.module_key='report_availability'
++                        and opt_in.enabled and opt_in.revision=sig.opt_in_revision
++                      where card.school_id=? and card.student_id=? and card.year_id=? and card.term_id=?
++                        and recipient.recipient_subject=? and sig.report_version=?
++                    """)){
++                    q.setObject(1,SIMULATED_NOTICE);q.setObject(2,STUDENT);q.setObject(3,YEAR);q.setObject(4,TERM);
++                    q.setString(5,subject);q.setLong(6,version);
++                    try(var rows=q.executeQuery()){
++                        if(!rows.next())return Optional.empty();
++                        var exact=new CommittedGuardianFixture(rows.getObject(1,UUID.class),rows.getLong(2),
++                            rows.getLong(3),rows.getObject(4,OffsetDateTime.class));
++                        if(rows.next())throw new AssertionError("Ambiguous synthetic guardian notice witness");
++                        return Optional.of(exact);
++                    }
++                }
++            }finally{c.rollback();}
++        }
++    }
++
++    private record CommittedGuardianFixture(UUID card,long version,long optInRevision,OffsetDateTime capturedLink){}
++
++    private static final class ProviderOffTestSink {
++        private Optional<CommittedGuardianFixture> receipt=Optional.empty();
++        Optional<CommittedGuardianFixture> observe(Optional<CommittedGuardianFixture> exact,boolean simulatedTerminal){
++            if(exact.isEmpty()||!simulatedTerminal)return Optional.empty();
++            if(receipt.isEmpty())receipt=exact;
++            return receipt.equals(exact)?receipt:Optional.empty();
++        }
++    }
++
+     private void signals(UUID school,String actor,UUID child,int count,long knownVersion)throws Exception{
+         var data=json.readTree(req(get(child==null?availability(school):childRoute(school,child)),actor,null)
+             .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
