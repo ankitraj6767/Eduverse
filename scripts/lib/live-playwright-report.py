@@ -15,6 +15,12 @@ _CASES = (
      "auth-boundaries"),
 )
 _UNEXPECTED = {"failed": "failed", "timedOut": "timed-out", "interrupted": "interrupted"}
+_PLATFORM_CHECKPOINTS = (
+    "body-entered", "context-ready", "initial-navigation", "auth-control",
+    "identity-form", "keycloak-submit", "signed-view", "operator-access",
+    "provision-private-tenant", "rotate-owner-invitation", "owner-sign-in",
+    "owner-invitation-rejection", "owner-invitation-claim", "owner-workspace",
+)
 
 
 def _file_match(value, filename):
@@ -46,6 +52,32 @@ def _status(test):
     return None
 
 
+
+def _platform_checkpoints(test):
+    # Playwright 1.65.1 includes explicit test.step results only. Consume a
+    # complete ordered prefix of these top-level exact markers on last attempt;
+    # never render developer-supplied titles, descendants, or any error detail.
+    steps = test["results"][-1].get("steps", [])
+    if type(steps) is not list or len(steps) > len(_PLATFORM_CHECKPOINTS):
+        return "localization unavailable"
+    last_complete = "none-recorded"
+    first_incomplete = "none-recorded"
+    for i, step in enumerate(steps):
+        label = _PLATFORM_CHECKPOINTS[i]
+        if (type(step) is not dict or step.get("title") != "diag:" + label
+                or type(step.get("duration")) is not int or step["duration"] < -1
+                or step.get("steps", []) != []):
+            return "localization unavailable"
+        # Default complete results omit error. An open step has duration -1.
+        # Merely check presence, never inspect or stringify the error value.
+        if "error" in step or step["duration"] == -1:
+            if i != len(steps) - 1:
+                return "localization unavailable"
+            first_incomplete = label
+        else:
+            last_complete = label
+    return f"last complete {last_complete}; first incomplete {first_incomplete}"
+
 def _canonical_rows(report, expected_counts):
     suites = report.get("suites")
     if type(suites) is not list or len(suites) != len(_CASES):
@@ -68,7 +100,9 @@ def _canonical_rows(report, expected_counts):
             return None
         code, wording = result
         counts[code] += 1
-        rows.append((label, wording))
+        checkpoint = (_platform_checkpoints(tests[0])
+                      if label == "platform" and code == "unexpected" else None)
+        rows.append((label, wording, checkpoint))
     if tuple(counts[k] for k in _STATS) != expected_counts:
         return None
     return rows
@@ -89,8 +123,10 @@ def summarize(report, minimum, mode, emit):
         if rows is None:
             emit("Live Playwright browser-test localization unavailable.")
         else:
-            for label, status in rows:
+            for label, status, checkpoint in rows:
                 emit(f"Live Playwright browser-test {label}: {status}.")
+                if checkpoint is not None:
+                    emit(f"Live Playwright browser-test platform checkpoints: {checkpoint}.")
     # Localization is diagnostic only. Preserve existing aggregate result guard.
     return 0 if passed >= minimum and not (failed or skipped or flaky) else 1
 

@@ -9,6 +9,17 @@ SUMMARIZE = NS["summarize"]
 SECRET = "DONT_PUBLISH_41_SYNTHETIC"
 SAFE_COUNTS = "Live Playwright: 1 passed, 3 failed, 0 skipped, 0 flaky."
 UNAVAILABLE = "Live Playwright browser-test localization unavailable."
+STEP_LINE = "Live Playwright browser-test platform checkpoints: "
+NO_STEPS = STEP_LINE + "last complete none-recorded; first incomplete none-recorded."
+CHECKPOINTS = NS["_PLATFORM_CHECKPOINTS"]
+
+
+def attempt(report, suite=1):
+    return report["suites"][suite]["specs"][0]["tests"][0]["results"][-1]
+
+
+def step(index, duration=0, **extra):
+    return dict(title="diag:" + CHECKPOINTS[index], duration=duration, **extra)
 
 
 def fixture():
@@ -39,8 +50,10 @@ class NoRawReporter(unittest.TestCase):
 
     def test_exact_one_pass_three_fail_closed_categories(self):
         r=fixture()
-        expected = [SAFE_COUNTS,*["Live Playwright browser-test "+word+"." for word in (
-            "registrar: passed", "platform: failed", "applicant: timed-out", "auth-boundaries: interrupted")]]
+        expected = [SAFE_COUNTS, "Live Playwright browser-test registrar: passed.",
+            "Live Playwright browser-test platform: failed.", NO_STEPS,
+            "Live Playwright browser-test applicant: timed-out.",
+            "Live Playwright browser-test auth-boundaries: interrupted."]
         self.assertEqual(self.check(r),(1,expected))
         r["suites"].reverse()
         self.assertEqual(self.check(r),(1,expected))
@@ -96,6 +109,50 @@ class NoRawReporter(unittest.TestCase):
         self.assertEqual(status,1)
         self.assertIn("Live Playwright browser-test platform: skipped.",output)
         self.assertIn("Live Playwright browser-test applicant: flaky.",output)
+
+
+    def test_platform_completed_prefix_and_error_value_are_not_rendered(self):
+        r=fixture()
+        attempt(r)["steps"]=[step(0),step(1),step(2),step(3,5,error={"secret":SECRET})]
+        attempt(r,suite=2)["steps"]=[dict(title=SECRET,duration=0)]
+        code,output=self.check(r)
+        self.assertEqual(code,1)
+        self.assertEqual([line for line in output if "checkpoints:" in line],[
+            STEP_LINE + "last complete initial-navigation; first incomplete auth-control."])
+
+    def test_platform_open_step_or_ended_prefix_is_not_a_success(self):
+        r=fixture()
+        attempt(r)["steps"]=[step(0),step(1,-1)]
+        self.assertIn(STEP_LINE+"last complete body-entered; first incomplete context-ready.",self.check(r)[1])
+        attempt(r)["steps"]=[step(0),step(1,1)]
+        self.assertIn(STEP_LINE+"last complete context-ready; first incomplete none-recorded.",self.check(r)[1])
+
+    def test_platform_late_owner_checkpoint_is_distinct(self):
+        r=fixture()
+        attempt(r)["steps"]=[*[step(i) for i in range(len(CHECKPOINTS)-1)],step(len(CHECKPOINTS)-1,-1)]
+        self.assertIn(STEP_LINE+"last complete owner-invitation-claim; first incomplete owner-workspace.",self.check(r)[1])
+
+    def test_platform_unrecognized_ambiguous_or_nested_data_fails_closed(self):
+        for rows in [
+            None, [step(1)], [step(0),step(1,1,error={}),step(2)],
+            [step(0,True)], [step(0,steps=[dict(title=SECRET)])],
+            [dict(title="diag:"+SECRET,duration=0)], [step(0),step(0)],
+            [step(i) for i in range(len(CHECKPOINTS))]+[dict(title=SECRET,duration=0)],
+        ]:
+            r=fixture()
+            attempt(r)["steps"]=rows
+            self.assertIn(STEP_LINE+"localization unavailable.",self.check(r)[1])
+
+    def test_library_and_successful_platform_emit_no_checkpoint(self):
+        r=fixture()
+        attempt(r)["steps"]=[step(0),step(1,-1)]
+        r["stats"].update(expected=2,unexpected=2)
+        attempt(r)["status"]="passed"
+        r["suites"][1]["specs"][0]["tests"][0]["status"]="expected"
+        self.assertFalse(any("checkpoints:" in line for line in self.check(r)[1]))
+        r=fixture()
+        attempt(r)["steps"]=[step(0),step(1,-1)]
+        self.assertFalse(any("checkpoints:" in line for line in self.check(r,m=1,mode="library")[1]))
 
 
 if __name__=="__main__":
