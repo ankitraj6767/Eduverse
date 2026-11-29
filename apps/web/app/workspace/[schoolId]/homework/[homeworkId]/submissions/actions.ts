@@ -63,7 +63,10 @@ export async function changeReviewRelease(scope: ReviewScope, student: string, f
     if (form.get('confirm') !== 'on') return invalid('Confirm the feedback visibility change.');
     const body = releaseInputSchema.safeParse({ published: form.get('published'), expectedRevision: form.get('expectedRevision') });
     if (!body.success) return invalid('Reload the feedback before changing its visibility.');
-    await putFeedbackPublication(auth.token, auth.scope, auth.student, body.data);
+    const prior = await reviewFeedback(auth.token, auth.scope, auth.student);
+    if (!prior) return invalid('The submission or feedback is not available in this class.');
+    if (prior.revision !== body.data.expectedRevision) return stale();
+    await putFeedbackPublication(auth.token, auth.scope, auth.student, body.data, prior);
     revalidatePath(reviewRoute(auth.scope));
     revalidatePath('/workspace/' + auth.scope.schoolId + '/student');
     return { kind: 'success', message: body.data.published ?

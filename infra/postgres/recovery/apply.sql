@@ -22,4 +22,12 @@ do $$ begin
 end $$;
 insert into school_report_card_revision(school_id,card_id,version,template_id,snapshot,created_at)
 select school_id,card_id,version,template_id,snapshot,created_at from recovery_candidate;
+-- Check the persisted target while a mismatch can still abort this transaction.
+do $$ begin
+ if not exists (
+   select 1 from recovery_candidate c join school_report_card_revision r
+    using(school_id,card_id,version)
+   where r.template_id=c.template_id and r.snapshot=c.snapshot and r.created_at=c.created_at
+ ) then raise exception 'historical revision was not restored exactly'; end if;
+end $$;
 commit;

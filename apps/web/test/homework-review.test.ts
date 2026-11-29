@@ -115,7 +115,7 @@ class FixtureApiError extends Error {
   readonly status:number;
   constructor(status:number){super('Untrusted upstream');this.status=status;}
 }
-function draftSaveFixture(payload=verifiedDraft,receiptStatus=200){
+function reviewActionFixture(payload=verifiedDraft,receiptStatus=200,prior:typeof verifiedDraft|number={...verifiedDraft,revision:7}){
   const calls:unknown[][]=[], invalidated:string[]=[];
   const api={
     ApiError:FixtureApiError,
@@ -125,10 +125,15 @@ function draftSaveFixture(payload=verifiedDraft,receiptStatus=200){
     },
     response:async(path:string,key:string,body?:unknown,method?:string)=>{
       calls.push([path,key,body,method]);
-      assert.equal(path,feedbackApi);
       assert.equal(key,token);
-      if(method==='PUT')return Response.json(payload,{status:receiptStatus});
-      return Response.json({...verifiedDraft,revision:7});
+      if(method==='PUT'){
+        assert.ok(path===feedbackApi||path===feedbackApi+'/publication');
+        if(receiptStatus>=400)throw new FixtureApiError(receiptStatus);
+        return Response.json(payload,{status:receiptStatus});
+      }
+      assert.equal(path,feedbackApi);
+      if(typeof prior==='number')throw new FixtureApiError(prior);
+      return Response.json(prior);
     },
   };
   const backend=load<typeof import('../lib/homework-review-api.ts')>('../lib/homework-review-api.ts',name=>{
@@ -153,6 +158,12 @@ function draftSaveFixture(payload=verifiedDraft,receiptStatus=200){
       fields.set(key,value);
     }
     return actions.saveReviewGrade(scope,student,fields);
+  },async visibility(published=true,expectedRevision='7'){
+    const fields=new FormData();
+    fields.set('confirm','on');
+    fields.set('published',String(published));
+    fields.set('expectedRevision',expectedRevision);
+    return actions.changeReviewRelease(scope,student,fields);
   }};
 }
 
@@ -163,7 +174,7 @@ test('an exact reviewed homework draft needs its exact saved score, maximum and 
     [{...verifiedDraft,comment:'Keep this wording'},200],
     [verifiedDraft,202],
   ] as const){
-    const f=draftSaveFixture(response,status);
+    const f=reviewActionFixture(response,status);
     const result=await f.save();
     assert.equal(result.kind,'error');
     assert.match(result.message??'',/could not be confirmed/);
@@ -178,7 +189,7 @@ test('verified exact draft feedback remains saveable using the backend’s estab
     ['  Keep  this wording  ','Keep  this wording'],
     ['\u001f \u00a0Keep  this wording\u0020\u001c','\u00a0Keep  this wording'],
   ] as const){
-    const f=draftSaveFixture({...verifiedDraft,comment:normalized});
+    const f=reviewActionFixture({...verifiedDraft,comment:normalized});
     const result=await f.save(input);
     assert.equal(result.kind,'success');
     assert.match(result.message??'',/saved as a draft/);
@@ -187,4 +198,54 @@ test('verified exact draft feedback remains saveable using the backend’s estab
     },'PUT']]);
     assert.deepEqual(f.invalidated,[review.reviewRoute(scope),'/workspace/'+scope.schoolId+'/student']);
   }
+});
+
+const exactPublication={...verifiedDraft,published:true};
+test('a feedback publication must confirm the same captured submission, grade, comment and time',async()=>{
+  for(const [reply,status] of [
+    [{...exactPublication,submissionRevision:1},200],
+    [{...exactPublication,score:5},200],
+    [{...exactPublication,maxScore:11},200],
+    [{...exactPublication,comment:'Other comment'},200],
+    [{...exactPublication,gradedAt:'2026-11-27T13:30:00Z'},200],
+    [exactPublication,202],
+  ] as const){
+    const f=reviewActionFixture(reply,status);
+    const result=await f.visibility();
+    assert.equal(result.kind,'error');
+    assert.match(result.message??'',/could not be confirmed/);
+    assert.doesNotMatch(result.message??'',/Other comment|Feedback released/);
+    assert.deepEqual(f.calls,[[feedbackApi,token,undefined,undefined],
+      [feedbackApi+'/publication',token,{expectedRevision:7,published:true},'PUT']]);
+    assert.deepEqual(f.invalidated,[]);
+  }
+});
+
+test('exact release and withdrawal preserve the still-authorized captured answer, including older feedback',async()=>{
+  for(const [before,desired] of [
+    [{...verifiedDraft,revision:7},true],
+    [{...verifiedDraft,submissionRevision:1,revision:7,published:true},false],
+  ] as const){
+    const f=reviewActionFixture({...before,revision:8,published:desired},200,before);
+    const result=await f.visibility(desired);
+    assert.equal(result.kind,'success');
+    assert.match(result.message??'',desired?/Feedback released/:/Feedback withdrawn/);
+    assert.deepEqual(f.calls,[[feedbackApi,token,undefined,undefined],
+      [feedbackApi+'/publication',token,{expectedRevision:7,published:desired},'PUT']]);
+    assert.deepEqual(f.invalidated,[review.reviewRoute(scope),'/workspace/'+scope.schoolId+'/student']);
+  }
+});
+
+test('publication does not write after a stale or missing preflight and does not retry a backend conflict',async()=>{
+  for(const [prior,kind] of [[{...verifiedDraft,revision:6},'conflict'],[404,'error'],[403,'error'],[401,'error']] as const){
+    const f=reviewActionFixture(exactPublication,200,prior);
+    assert.equal((await f.visibility()).kind,kind);
+    assert.deepEqual(f.calls,[[feedbackApi,token,undefined,undefined]]);
+    assert.deepEqual(f.invalidated,[]);
+  }
+  const finalConflict=reviewActionFixture(exactPublication,409);
+  assert.equal((await finalConflict.visibility()).kind,'conflict');
+  assert.deepEqual(finalConflict.calls,[[feedbackApi,token,undefined,undefined],
+    [feedbackApi+'/publication',token,{expectedRevision:7,published:true},'PUT']]);
+  assert.deepEqual(finalConflict.invalidated,[]);
 });

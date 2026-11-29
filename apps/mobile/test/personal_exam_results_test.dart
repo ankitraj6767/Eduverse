@@ -323,7 +323,7 @@ void main() {
   });
 
   testWidgets(
-    'large text: explicit result shows precise score, then withheld clears it',
+    'large text: an unavailable exact result drops score and cached schedule title',
     (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(360, 680);
@@ -342,6 +342,8 @@ void main() {
       await tester.scrollUntilVisible(points, 110);
       expect(find.text('Status: Scored'), findsOneWidget);
       expect(find.text('Released version: 42'), findsOneWidget);
+      expect(find.text('Algebra assessment'), findsOneWidget);
+      expect(find.textContaining('Your released result'), findsOneWidget);
       expect(find.text(_examId), findsNothing);
       absent = true;
       await tapInList(tester, 'Refresh result', -110);
@@ -350,6 +352,10 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Points: 78.09 out of 80.50'), findsNothing);
+      expect(find.text('Algebra assessment'), findsNothing);
+      expect(find.textContaining('Your released result'), findsNothing);
+      expect(find.text('Examination result'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path == _result), hasLength(2));
       expect(tester.takeException(), isNull);
     },
   );

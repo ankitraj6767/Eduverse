@@ -1,10 +1,16 @@
 package com.eduverse;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import java.io.IOException;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Locale;
@@ -54,8 +60,17 @@ record FeeDraftSummary(UUID id,UUID planId,UUID studentId,String reference,Strin
     }
 }
 record FeeDraft(FeeDraftSummary invoice,List<FeeLine> lines,long totalMinor) {}
-record IssueInvoice(@NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
-record DraftInvoice(@NotNull @Min(0) @Max(9007199254740991L) Long expectedPlanRevision) {}
+record IssueInvoice(@JsonDeserialize(using=FeeInvoiceRevisionToken.class)
+                    @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+record DraftInvoice(@JsonDeserialize(using=FeeInvoiceRevisionToken.class)
+                    @NotNull @Min(0) @Max(9007199254740991L) Long expectedPlanRevision) {}
+final class FeeInvoiceRevisionToken extends JsonDeserializer<Long> {
+    @Override public Long deserialize(JsonParser parser,DeserializationContext context) throws IOException {
+        if(!parser.hasToken(JsonToken.VALUE_NUMBER_INT))
+            return context.reportInputMismatch(Long.class,"Expected an exact fee invoice revision integer");
+        return parser.getLongValue();
+    }
+}
 record BillablePlan(UUID yearId,UUID classId,String currency,boolean published,long revision) {}
 
 @Service

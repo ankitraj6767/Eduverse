@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { ApiError, response } from './api';
 import {
   homeworkFeedbackSchema, homeworkReviewScope, REVIEW_PAGE, reviewedSubmissionSchema,
-  type GradeInput, type ReleaseInput, type ReviewScope,
+  type GradeInput, type HomeworkFeedback, type ReleaseInput, type ReviewScope,
 } from './homework-review-contracts';
 
 function submissionsPath(scope: ReviewScope) {
@@ -35,9 +35,17 @@ export async function putFeedback(token: string, scope: ReviewScope, student: st
     throw new Error('Unexpected draft feedback receipt');
   return current;
 }
-export async function putFeedbackPublication(token: string, scope: ReviewScope, student: string, body: ReleaseInput) {
-  const current = homeworkFeedbackSchema.parse(await (await response(feedbackPath(scope, student) + '/publication', token, body, 'PUT')).json());
-  if (current.published !== body.published || current.revision !== body.expectedRevision + 1)
-    throw new Error('Unexpected published feedback revision');
+export async function putFeedbackPublication(
+  token: string, scope: ReviewScope, student: string, body: ReleaseInput, prior: HomeworkFeedback,
+) {
+  const receipt = await response(feedbackPath(scope, student) + '/publication', token, body, 'PUT');
+  if (receipt.status !== 200) throw new ApiError(receipt.status);
+  const current = homeworkFeedbackSchema.parse(await receipt.json());
+  // Publication changes only visibility and the feedback revision, including
+  // when withdrawing feedback captured against an older submission.
+  if (current.published !== body.published || current.revision !== body.expectedRevision + 1 ||
+      current.submissionRevision !== prior.submissionRevision || current.score !== prior.score ||
+      current.maxScore !== prior.maxScore || current.comment !== prior.comment || current.gradedAt !== prior.gradedAt)
+    throw new Error('Unexpected feedback visibility receipt');
   return current;
 }

@@ -1,6 +1,8 @@
 part of 'workspace_screen.dart';
 
-typedef _ExamResultPage = ({ReleasedExamResult? result});
+typedef _ExamResultPage = ({
+  ExamReleasePresentation<ReleasedExamResult>? release,
+});
 
 class _PersonalExamResultView extends StatelessWidget {
   const _PersonalExamResultView({
@@ -17,10 +19,9 @@ class _PersonalExamResultView extends StatelessWidget {
   @override
   Widget build(BuildContext context) => _WorkspacePager<_ExamResultPage, Never>(
     load: (_, cancel) async => (
-      result: await runtime.directory.myExamResult(
-        school,
-        selection,
-        cancel: cancel,
+      release: bindExactExamRelease(
+        await runtime.directory.myExamResult(school, selection, cancel: cancel),
+        () => selection.title,
       ),
     ),
     signOut: runtime.session.signOut,
@@ -29,9 +30,12 @@ class _PersonalExamResultView extends StatelessWidget {
       count: 3,
       item: (_, index) {
         if (index == 0) {
+          final released = data.release;
           return _Heading(
-            selection.title,
-            '${school.displayName} · Your released result',
+            released?.title ?? 'Examination result',
+            released == null
+                ? school.displayName
+                : '${school.displayName} · Your released result',
           );
         }
         if (index == 1) {
@@ -41,7 +45,7 @@ class _PersonalExamResultView extends StatelessWidget {
             label: 'Refresh result',
           );
         }
-        return _ReleasedExamDetails(data.result);
+        return _ReleasedExamDetails(data.release?.result);
       },
     ),
   );
