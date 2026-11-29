@@ -13,6 +13,7 @@ const web = fileURLToPath(new URL('../', import.meta.url)), external = createReq
 const source = 'app/workspace/[schoolId]/admissions/[caseId]/test-documents/[docId]/upload-form.tsx';
 const id = (n: number) => '37c941f3-cc20-4cf1-8031-' + String(n).padStart(12, '0');
 const docId = id(3), url = '/workspace/' + id(1) + '/admissions/' + id(2) + '/test-documents/' + docId + '/content';
+const statusUrl = url.slice(0, -'/content'.length) + '?after=' + id(6);
 const fixtureFile = new File(['%PDF-1.7 fictional test bytes'], 'fixture.pdf', {type: 'application/pdf'});
 const alternateFile = new File(['%PDF-1.7 alternate fictional test bytes'], 'fixture-other.pdf', {type: 'application/pdf'});
 const exact = {id: docId, state: 'SCANNING'};
@@ -86,7 +87,7 @@ function fixture(reply = () => Response.json(exact,{status:201})) {
     attest:() => {confirm.checked = true;},
     render() {
       hook = 0;
-      const tree = SyntheticUploadForm({url,docId}) as Element;
+      const tree = SyntheticUploadForm({url,docId,statusUrl}) as Element;
       const file = find(tree, (node) => node.type === 'input' && node.props.name === 'file');
       const submit = tree.props.onSubmit as (event: {preventDefault:()=>void;currentTarget:typeof host})=>Promise<void>;
       const change = file?.props.onChange as ((e: {currentTarget:{form:typeof host}})=>void)|undefined;
@@ -152,4 +153,23 @@ test('explicit content corrections stay editable and a valid exact receipt still
   assert.equal(f.resets(),1);
   assert.match(f.render().html,disabled);
   assert.match(f.render().html,/awaiting a scan verdict; it is not available to download/);
+});
+
+test('a receipt or unconfirmed upload associates the precise next status check, not a download or repeat',async()=>{
+  for(const [reply,receipt] of [[()=>Response.json(exact,{status:201}),true],[()=>new Response(null,{status:503}),false]] as const){
+    const f=fixture(reply);
+    const initial=f.render();
+    assert.ok(initial.html.includes('href="'+statusUrl+'">Refresh slot status</a>'));
+    assert.doesNotMatch(initial.html,/aria-describedby="test-file-upload-result"/);
+    await initial.upload();
+    const result=f.render();
+    assert.equal(result.html.split('Refresh slot status').length-1,1);
+    assert.ok(result.html.includes('href="'+statusUrl+'" aria-describedby="test-file-upload-result">Refresh slot status</a>'));
+    assert.match(result.html,/<p id="test-file-upload-result" role="status">/);
+    assert.equal(result.html.includes('Test file received.'),receipt);
+    assert.doesNotMatch(result.html,/Download exact clean test file|Staff review recorded|Clean verdict|fixture\.pdf/);
+    assert.match(result.html,disabled);
+    await result.upload();
+    assert.equal(f.calls.length,1);
+  }
 });

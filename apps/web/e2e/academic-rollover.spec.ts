@@ -74,7 +74,8 @@ test('known scoped IDs do not add academic directory access, stale reason requir
   await diagnose(page,known);
   await expect(diagnostic(page).getByRole('status')).toContainText('Matching target placement already exists');
   await page.goto(chosen(limited));
-  await expect(page.getByRole('alert')).toContainText('No partial counts or learner diagnostics');
+  const oversizedPreview=page.getByRole('region',{name:'Preview unavailable',exact:true});
+  await expect(oversizedPreview.getByRole('alert')).toContainText('No partial counts or learner diagnostics');
   await expect(page.getByRole('region',{name:'Exact class preview'})).toHaveCount(0);
   await expect(diagnostic(page)).toHaveCount(0);
   const trace=await(await request.get(stats)).json() as {method:string;student?:string;expected?:string;school:string;op:string}[];

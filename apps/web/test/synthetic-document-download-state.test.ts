@@ -61,7 +61,8 @@ function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityS
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
       if(path===resolve(web,scope,'slot-form'))return {SyntheticSlotForm:()=>null};
       if(path===resolve(web,scope,'[docId]/upload-form')){
-        return {SyntheticUploadForm:()=>createElement('p',null,'Existing upload form')};
+        return {SyntheticUploadForm:({statusUrl}:{statusUrl?:string})=>createElement('p',null,'Existing upload form',
+          createElement('a',{href:statusUrl},'Refresh slot status'))};
       }
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
@@ -106,7 +107,7 @@ test('pending, scanning and quarantined states preserve status and never get the
   for(const [state,heading,canUpload] of [['PENDING','Pending upload',true],['SCANNING','Awaiting scan verdict',false],
     ['QUARANTINED','Quarantined',false]] as const){
     const html=await fixture({status:{state,canUpload,canDownload:false}}).render();
-    assert.match(html,new RegExp('<dt>Upload and scan</dt><dd>'+heading+'</dd>'));
+    assert.match(html,new RegExp('<dt>Upload and scan'+(canUpload?' at last check':'')+'</dt><dd>'+heading+'</dd>'));
     assert.ok(!html.includes(noDownload) && html.includes(requiresClean));
     assert.equal(html.includes('Existing upload form'),canUpload);
     assert.doesNotMatch(html,/Download exact clean test file/);
@@ -152,4 +153,14 @@ test('exact slot staff review is not recorded by this tool for a scan verdict, w
   const pending=await fixture({status:{state:'PENDING',canUpload:true,canDownload:false}}).render();
   assert.match(pending,/<dt>Staff review<[/]dt><dd>Not recorded by this synthetic tool<[/]dd>/);
   assert.doesNotMatch(pending,/A clean scan is not|Download exact clean test file/);
+});
+
+test('an upload-capable slot labels its pre-upload snapshot and forwards the exact single refresh route',async()=>{
+  const after=id(9),f=fixture({status:{state:'PENDING',canUpload:true,canDownload:false}});
+  const html=await f.render(after);
+  assert.match(html,/<dt>Upload and scan at last check<[/]dt><dd>Pending upload<[/]dd>/);
+  assert.equal(html.split('Refresh slot status').length-1,1);
+  assert.ok(html.includes('href="'+slot+'?after='+after+'">Refresh slot status</a>'));
+  assert.doesNotMatch(html,/Download exact clean test file|A clean scan is not/);
+  assert.deepEqual(f.calls,[{path:member,query:{}},{path:gate,query:{}},{path:availability,query:{}},{path:list,query:{limit:'17',after}}]);
 });

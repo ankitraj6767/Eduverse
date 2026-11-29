@@ -43,6 +43,7 @@ export default async function SyntheticSlotPage({ params, searchParams }: {
   const availability = availabilityRead.kind === 'verified' ? availabilityRead.value : null;
   const suffix = cursor.data ? '?after=' + cursor.data : '';
   const slotUrl = access.documentsUrl + '/' + id.data;
+  const statusUrl = slotUrl + suffix;
   return <main id="content" tabIndex={-1} className="workspace-main">
     <nav className="breadcrumb" aria-label="Breadcrumb"><Link prefetch={false} href={access.documentsUrl + suffix}>Synthetic admission documents</Link></nav>
     <p className="eyebrow">Staff only · Synthetic testing</p><h1>{label ?? 'Synthetic document slot'}</h1>
@@ -50,19 +51,19 @@ export default async function SyntheticSlotPage({ params, searchParams }: {
     <section className="panel" aria-labelledby="document-slot-status">
       <h2 id="document-slot-status">Test file custody</h2>
       <dl>
-        <dt>Upload and scan</dt><dd>{availability ? documentStates[availability.state] : 'Could not be verified'}</dd>
+        <dt>{availability?.canUpload ? 'Upload and scan at last check' : 'Upload and scan'}</dt><dd>{availability ? documentStates[availability.state] : 'Could not be verified'}</dd>
         <dt>Staff review</dt><dd>Not recorded by this synthetic tool</dd>
       </dl>
       {availability?.state === 'CLEAN' && <p className="hint">A clean scan is not a staff review or an admissions decision.</p>}
       <p className="hint">Exact slot: <code className="[overflow-wrap:anywhere]">{id.data}</code></p>
-      {availability?.canUpload && <SyntheticUploadForm url={slotUrl + '/content'} docId={id.data} />}
+      {availability?.canUpload && <SyntheticUploadForm url={slotUrl + '/content'} docId={id.data} statusUrl={statusUrl} />}
       {!availability ? <p className="hint" role="status">Upload and download are unavailable until the file status can be checked.</p> :
         availability.canDownload ?
         <p><a className="button primary" href={slotUrl + '/content'}>Download exact clean test file</a></p> :
         <p className="hint">{availability.state === 'CLEAN'
           ? 'This slot has a clean scan verdict, but no test file is currently available to download.'
           : 'Only content with a current clean verdict can be downloaded.'} No previews or public links are provided.</p>}
-      <p><a href={slotUrl + suffix}>Refresh slot status</a></p>
+      {!availability?.canUpload && <p><a href={statusUrl}>Refresh slot status</a></p>}
     </section>
   </main>;
 }

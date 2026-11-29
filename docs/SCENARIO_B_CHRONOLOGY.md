@@ -33,12 +33,21 @@ homework and report checks. Those tests prove retained access, not the active-cl
 order above. Do not reorder or change the frozen tests to claim this checkpoint.
 Timestamps alone, matched display labels, and owner-seeded records also do not prove it.
 
-The [main signed retention run](https://github.com/ankitraj6767/Eduverse/actions/runs/46235371231/job/141260101944) now
-proves one bounded portion of this ordering: genuine admission, first
-marks and report release in the original active class, guardian JSON and
-PDF, one later registrar promotion, and unchanged report history and
-PDF content after it. It does not complete the attendance, homework,
-document, payment, or notification checkpoints above.
+The latest [main signed retention run](https://github.com/ankitraj6767/Eduverse/actions/runs/46238764210)
+verifies three isolated variants, including the [same-case attendance, homework
+and report sequence](https://github.com/ankitraj6767/Eduverse/actions/runs/46238764210/job/141270587817).
+That variant uses genuine signed roles. After the original admission and invoice,
+an assigned teacher records attendance and a separate reviewer approves the
+correction. The same newly linked learner submits the assigned original-class
+homework before the teacher's marks and report release. The guardian reads the
+original report and PDF. A single later registrar promotion preserves the exact
+homework and attendance history, marks, report and PDF; independent owner checks
+compare the original and retained state. The report-only and attendance-plus-report
+variants also passed independently.
+
+This is bounded synthetic evidence, not full Scenario B completion. It does
+not include a separately recorded officer review of delivered document bytes,
+guardian payment or delivered notification.
 
 Full Scenario B still requires a verified guardian payment before attendance work and a
 delivered guardian notification after publication and before promotion. An issued

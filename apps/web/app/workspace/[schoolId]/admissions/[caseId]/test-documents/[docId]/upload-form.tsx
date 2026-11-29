@@ -15,7 +15,7 @@ const statusMessage: Partial<Record<number, string>> = {
   413: 'The test file exceeds 10 MiB.',
   415: 'The file does not match a supported PDF, PNG, or JPEG.',
 };
-export function SyntheticUploadForm({ url, docId }: { url: string; docId: string }) {
+export function SyntheticUploadForm({ url, docId, statusUrl }: { url: string; docId: string; statusUrl: string }) {
   const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
   const [result, setResult] = useState('');
   const [state, setState] = useState<'ready' | 'busy' | 'done'>('ready');
@@ -78,6 +78,7 @@ export function SyntheticUploadForm({ url, docId }: { url: string; docId: string
       </label></p>
       <button className="button primary" type="submit">{state === 'busy' ? 'Uploading test file…' : 'Upload to this exact slot'}</button>
     </fieldset>
-    {result && <p role="status">{result}</p>}
+    {result && <p id="test-file-upload-result" role="status">{result}</p>}
+    <p><a href={statusUrl} aria-describedby={state === 'done' ? 'test-file-upload-result' : undefined}>Refresh slot status</a></p>
   </form>;
 }
