@@ -58,6 +58,11 @@ export default async function MyAttendancePage({ params, searchParams }: {
       if (error instanceof ApiError && error.status >= 500 && error.status < 600) return { kind: 'temporary' } as const;
       throw error;
     })) : null;
+  // Do not redisplay a linked name from the earlier chooser response when
+  // the exact attendance read could not confirm the selection's records.
+  const ownerContext = confirmed && (!result || result.kind === 'available')
+    ? selectedChild ? <>Linked child: <strong>{selectedChild.displayName}</strong></> : 'Your own attendance'
+    : null;
   const records = result?.kind === 'available' ? result.rows : null;
   const page = records?.slice(0, FAMILY_ATTENDANCE_PAGE) ?? [];
   const last = page.at(-1);
@@ -90,7 +95,9 @@ export default async function MyAttendancePage({ params, searchParams }: {
         {mode === 'children' ? 'Choose another linked child' : 'Back to attendance choices'}
       </a></p>
       <h2 id="family-attendance-range">Choose a date range</h2>
-      <form method="get" action={root} className={styles.form} aria-label="Choose attendance dates">
+      {ownerContext && <p className="hint" id="family-attendance-date-owner">{ownerContext}</p>}
+      <form method="get" action={root} className={styles.form} aria-label="Choose attendance dates"
+        aria-describedby={ownerContext ? 'family-attendance-date-owner' : undefined}>
         <input type="hidden" name="mode" value={mode} />
         {child && <input type="hidden" name="child" value={child} />}
         {childAfter && <input type="hidden" name="childAfter" value={childAfter} />}
@@ -103,10 +110,11 @@ export default async function MyAttendancePage({ params, searchParams }: {
     </section>}
     {range && result && <section className={'panel ' + styles.panel + ' ' + styles.results} aria-labelledby="family-attendance-results">
       <h2 id="family-attendance-results">Recorded attendance</h2>
+      {ownerContext && <p className="hint" id="family-attendance-result-owner">{ownerContext}</p>}
       <p className="hint"><time dateTime={range.from}>{range.from}</time> to <time dateTime={range.to}>{range.to}</time> · School local dates</p>
       {result.kind === 'temporary' ? <p role="status">Recorded attendance for these dates could not be loaded right now. You can try these dates again.</p> :
         result.kind === 'unavailable' ? <p role="status">Attendance is not available for this workspace.</p> : page.length ?
-        <div className={'table-scroll ' + styles.table} tabIndex={0} role="region" aria-label="Recorded attendance table">
+        <div className={'table-scroll ' + styles.table} tabIndex={0} role="region" aria-label="Recorded attendance table" aria-describedby="family-attendance-result-owner">
           <table><thead><tr><th scope="col">Date</th><th scope="col">Attendance</th><th scope="col">Class</th><th scope="col">Academic year</th></tr></thead>
             <tbody>{page.map((row) => <tr key={row.cursor}><th scope="row"><time dateTime={row.date}>{row.date}</time></th>
               <td>{attendanceStatusLabels[row.status]}</td><td>{row.classLabel} · Section {row.section}</td><td>{row.yearLabel}</td></tr>)}</tbody>

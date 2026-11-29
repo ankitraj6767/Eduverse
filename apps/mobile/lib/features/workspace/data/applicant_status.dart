@@ -73,23 +73,28 @@ extension ApplicantStatusDirectory on SchoolDirectory {
         scope == _applicantStatusScope(address) &&
         !_session.protectedReadsSuspended;
     if (!active()) throw _signedOut;
-    final status = await _read<ApplicantStatus?>(
-      '${_applicantApplicationPath(address)}/verified-status',
-      cancel: cancel,
-      retryUnauthorized: false,
-      onNotFound: () => null,
-      rawJson: true,
-      parse: (raw) {
-        final proof = decodeVerifiedApplicantStatus(raw);
-        final outcome = ApplicantStatusOutcome._parse(proof.outcome);
-        final fields = {'submittedAt': proof.submittedAt};
-        _directoryInstant(fields, 'submittedAt');
-        return ApplicantStatus._(
-          scope,
-          outcome,
-          _field(fields, 'submittedAt', 48),
-        );
-      },
+    if (cancel?.isCancelled ?? false) throw _unavailable;
+
+    final status = await withApplicantStatusTransport(
+      cancel,
+      (transport) => _read<ApplicantStatus?>(
+        '${_applicantApplicationPath(address)}/verified-status',
+        cancel: transport,
+        retryUnauthorized: false,
+        onNotFound: () => null,
+        rawJsonByteLimit: verifiedApplicantStatusMaxBytes,
+        parse: (raw) {
+          final proof = decodeVerifiedApplicantStatus(raw);
+          final outcome = ApplicantStatusOutcome._parse(proof.outcome);
+          final fields = {'submittedAt': proof.submittedAt};
+          _directoryInstant(fields, 'submittedAt');
+          return ApplicantStatus._(
+            scope,
+            outcome,
+            _field(fields, 'submittedAt', 48),
+          );
+        },
+      ),
     );
     if (!active()) throw _signedOut;
     if (cancel?.isCancelled ?? false) throw _unavailable;

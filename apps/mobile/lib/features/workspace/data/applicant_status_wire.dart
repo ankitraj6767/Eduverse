@@ -1,5 +1,8 @@
 import 'dart:convert';
 
+// Generous for two short ASCII values, including JSON escaping/whitespace.
+const verifiedApplicantStatusMaxBytes = 1024;
+
 const _space = r'[ \t\r\n]*';
 const _quoted = r'"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"';
 final _statusBody = RegExp(
@@ -15,7 +18,9 @@ const _invalidStatusBody = FormatException(
 ({String outcome, String submittedAt}) decodeVerifiedApplicantStatus(
   Object? wire,
 ) {
-  if (wire is! String || wire.length > 1024) throw _invalidStatusBody;
+  if (wire is! String || wire.length > verifiedApplicantStatusMaxBytes) {
+    throw _invalidStatusBody;
+  }
   final match = _statusBody.matchAsPrefix(wire);
   if (match == null || match.end != wire.length) throw _invalidStatusBody;
 

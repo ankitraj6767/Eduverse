@@ -99,8 +99,11 @@ class AdmissionEnrollmentService {
             return prior.get();
         }
         var student=schools.add(actor,school,new CreateStudent(body.studentNumber(),candidate.applicantName()));
+        // The retained receipt records linking this learner after the exact admitted case was checked,
+        // not the earlier start of the transaction.
         OffsetDateTime enrolled=db.sql("""
-            insert into admission_enrollment(school_id,case_id,student_id) values(:school,:id,:student)
+            insert into admission_enrollment(school_id,case_id,student_id,enrolled_at)
+            values(:school,:id,:student,statement_timestamp())
             returning enrolled_at
             """).param("school",school).param("id",id).param("student",student.id())
             .query(OffsetDateTime.class).single();

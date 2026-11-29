@@ -11,7 +11,8 @@ import ts from 'typescript';
 
 const web=fileURLToPath(new URL('../',import.meta.url)), external=createRequire(import.meta.url);
 const id=(n:number)=>'3ea0df86-4970-42d8-8ddb-'+String(n).padStart(12,'0');
-const school=id(1), child=id(2), actor='synthetic-family';
+const school=id(1), child=id(2), other=id(12), actor='synthetic-family';
+const childName='Synthetic child',otherName='Other linked child';
 const selection={mode:'children',child,from:'2025-09-01',to:'2025-09-30'};
 const cursor='2025-09-05~'+id(3);
 const next={...selection,after:cursor};
@@ -21,7 +22,9 @@ const noAccess=new Error('Synthetic not-found'), signIn=new Error('Synthetic sig
 const historic={cursor:'2025-09-04~'+id(4),date:'2025-09-04',status:'PRESENT',classLabel:'Grade 4',section:'A',yearLabel:'2025–26'};
 type Query=Record<string,string|string[]|undefined>;
 
-function fixture({status=200,rows=[historic] as unknown[],linked=true}: {status?:number;rows?:unknown[];linked?:boolean}={}){
+function fixture({status=200,rows=[historic] as unknown[],linked=true,own=false}: {
+  status?:number;rows?:unknown[];linked?:boolean;own?:boolean;
+}={}){
   const calls:string[]=[];
   const g=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(input,init)=>{
@@ -30,7 +33,7 @@ function fixture({status=200,rows=[historic] as unknown[],linked=true}: {status?
     assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+actor);
     calls.push(input.pathname+input.search);
     if(input.pathname==='/api/v1/me/schools')return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions:[]}]);
-    assert.equal(input.pathname,scope);
+    assert.ok([scope,scope.replace(child,other),'/api/v1/schools/'+school+'/my-attendance'].includes(input.pathname));
     return status===200?Response.json(rows):new Response(null,{status});
   };
   function load(file:string):Record<string,unknown>{
@@ -49,9 +52,12 @@ function fixture({status=200,rows=[historic] as unknown[],linked=true}: {status?
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor};
       if(path===resolve(web,'lib/guardian-api'))return {linkedChildren:async(token:string,selected:string)=>{
         assert.deepEqual([token,selected],[actor,school]);
-        return linked?[{studentId:child,displayName:'Synthetic child'}]:[];
+        return linked?[{studentId:child,displayName:childName},{studentId:other,displayName:otherName}]:[];
       }};
-      if(path===resolve(web,'lib/student-homework-api'))return {ownStudent:()=>{throw Error('Guardian path must not query self records');}};
+      if(path===resolve(web,'lib/student-homework-api'))return {ownStudent:async()=>{
+        if(!own)throw Error('Guardian path must not query self records');
+        return {displayName:'Own student profile'};
+      }};
       if(path===resolve(web,'app/workspace/[schoolId]/my-report-cards/print-controls'))return {RevalidatePrivatePage:()=>null};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
@@ -111,4 +117,39 @@ test('revoked child, wrong school, auth, other rejections and malformed history 
       (error)=>status===401?error===signIn:status===404?error===noAccess:(error as {status?:number}).status===status);
   }
   await assert.rejects(fixture({rows:[{...historic,status:'UNKNOWN'}]}).render(),{name:'ZodError'});
+});
+
+
+test('attendance date form and exact results identify only the selected linked learner',async()=>{
+  for(const [selected,name,notSelected] of [[child,childName,otherName],[other,otherName,childName]]){
+    const f=fixture();
+    const withoutDates=await f.render({mode:'children',child:selected});
+    assert.match(withoutDates,new RegExp('id="family-attendance-date-owner">Linked child: <strong>'+name+'</strong>'));
+    assert.match(withoutDates,/aria-describedby="family-attendance-date-owner"/);
+    assert.doesNotMatch(withoutDates,new RegExp(notSelected+'|family-attendance-result-owner'));
+    assert.deepEqual(f.calls,['/api/v1/me/schools']);
+    const withDates=await f.render({...selection,child:selected});
+    assert.match(withDates,new RegExp('id="family-attendance-result-owner">Linked child: <strong>'+name+'</strong>'));
+    assert.match(withDates,/aria-label="Recorded attendance table" aria-describedby="family-attendance-result-owner"/);
+    assert.doesNotMatch(withDates,new RegExp(notSelected));
+    assert.deepEqual(f.calls.slice(1),['/api/v1/me/schools',scope.replace(child,selected)+'?'+new URLSearchParams({
+      from:selection.from,to:selection.to,limit:'25',
+    })]);
+  }
+  const availableEmpty=await fixture({rows:[]}).render();
+  assert.match(availableEmpty,/family-attendance-result-owner">Linked child: <strong>Synthetic child/);
+  assert.match(availableEmpty,/No attendance marks are recorded for this range/);
+  const own=await fixture({own:true}).render({mode:'student',from:selection.from,to:selection.to});
+  assert.match(own,/family-attendance-result-owner">Your own attendance/);
+  assert.doesNotMatch(own,/Linked child:|Own student profile/);
+});
+
+test('a past chooser name is not repeated on an unavailable exact attendance read and retry parameters remain',async()=>{
+  for(const status of [403,503]){
+    const html=await fixture({status}).render({...next,child:other,childAfter:id(10)});
+    assert.doesNotMatch(html,/family-attendance-date-owner|family-attendance-result-owner|Linked child:|Other linked child|Synthetic child/);
+    assert.match(html,new RegExp('name="child" value="'+other+'"'));
+    assert.match(html,new RegExp('name="childAfter" value="'+id(10)+'"'));
+    assert.match(html,/name="from"[^>]*value="2025-09-01"/);
+  }
 });

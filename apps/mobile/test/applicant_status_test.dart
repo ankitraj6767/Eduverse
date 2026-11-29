@@ -7,6 +7,7 @@ import 'package:eduverse_mobile/features/schools/data/public_school_transport.da
 import 'package:eduverse_mobile/features/schools/data/school_providers.dart';
 import 'package:eduverse_mobile/features/schools/domain/school_brand.dart';
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/applicant_status_wire.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -251,6 +252,65 @@ void main() {
         'GET',
       });
       expect(auth.refreshes, isEmpty);
+    },
+  );
+
+  test(
+    'oversized proof aborts only its bounded transport, not its caller',
+    () async {
+      final adapter = _RawStatusAdapter();
+      final valid = adapter.wire;
+      adapter.wire = '${' ' * verifiedApplicantStatusMaxBytes}$valid';
+      final caller = CancelToken();
+      await start(adapter, signed: true);
+
+      await expectLater(
+        directory.verifiedApplicantStatus(address, cancel: caller),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      final rejected = adapter.requests.single;
+      expect(rejected.path, _status);
+      expect(rejected.responseType, ResponseType.stream);
+      expect(rejected.receiveDataWhenStatusError, isFalse);
+      expect(rejected.cancelToken, isNot(same(caller)));
+      expect(rejected.cancelToken?.isCancelled, isTrue);
+      expect(caller.isCancelled, isFalse);
+
+      adapter.wire = valid;
+      expect(
+        (await directory.verifiedApplicantStatus(
+          address,
+          cancel: caller,
+        ))?.outcome,
+        ApplicantStatusOutcome.open,
+      );
+      expect(adapter.requests.map((r) => r.path), [_status, _status]);
+      expect(adapter.requests.last.cancelToken?.isCancelled, isFalse);
+      expect(auth.refreshes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'oversized status finishes with an explicit retry, not a stuck spinner',
+    (tester) async {
+      final adapter = _RawStatusAdapter();
+      final valid = adapter.wire;
+      adapter.wire = '${' ' * verifiedApplicantStatusMaxBytes}$valid';
+      await open(tester, adapter, signed: true);
+
+      await tap(tester, _manual);
+      expect(
+        find.text('The application status could not be checked. Try again.'),
+        findsOneWidget,
+      );
+      expect(find.text('Under review'), findsNothing);
+      expect(adapter.requests, hasLength(1));
+
+      adapter.wire = valid;
+      await tap(tester, _manual);
+      expect(find.text('Under review'), findsOneWidget);
+      expect(adapter.requests.map((r) => r.path), [_status, _status]);
+      expect(tester.takeException(), isNull);
     },
   );
 

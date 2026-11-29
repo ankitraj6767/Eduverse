@@ -67,11 +67,23 @@ final class AdmissionEnrollmentReplayContractTest {
         assertEquals(REPLAY, fixture.calls);
     }
 
+    @Test void unadmittedCaseCannotCreateLearnerOrStampAnyReceipt() {
+        var fixture = new RecordedJdbc();
+        fixture.outcome = "OPEN";
+        var denied = assertThrows(ResponseStatusException.class,
+            () -> fixture.service.enroll(ACTOR,SCHOOL,CASE,new EnrollAdmission(NUMBER,2L)));
+        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY,denied.getStatusCode());
+        assertEquals(CANDIDATE,fixture.calls);
+        assertNull(fixture.learner);
+        assertNull(fixture.saved);
+    }
+
     private static final class RecordedJdbc {
         final List<String> calls = new ArrayList<>();
         final JdbcClient db = this::statement;
         final AdmissionEnrollmentService service = new AdmissionEnrollmentService(db, new SchoolService(db));
         UUID learner;
+        String outcome = "ADMITTED";
         AdmissionEnrollment saved;
 
         private JdbcClient.StatementSpec statement(String source) {
@@ -87,8 +99,12 @@ final class AdmissionEnrollmentReplayContractTest {
             else if (sql.contains("admission_enrollment e join student s on s.school_id=e.school_id and s.id=e.student_id")
                     && sql.endsWith("e.school_id=:school and e.case_id=:id")) operation = "receipt";
             else if (sql.startsWith("insert into student(")) operation = "new learner";
-            else if (sql.startsWith("insert into admission_enrollment(school_id,case_id,student_id)")
-                    && sql.endsWith("returning enrolled_at")) operation = "case link";
+            else if (sql.startsWith("insert into admission_enrollment(school_id,case_id,student_id")) {
+                assertEquals("insert into admission_enrollment(school_id,case_id,student_id,enrolled_at) "
+                    + "values(:school,:id,:student,statement_timestamp()) returning enrolled_at",sql,
+                    "the immutable enrollment receipt must be stamped after the locked case check");
+                operation = "case link";
+            }
             else if (sql.startsWith("insert into audit_event(") && sql.contains("'student.created'")) operation = "learner audit";
             else if (sql.startsWith("insert into audit_event(") && sql.contains("'admissions.case.enrolled'")) operation = "enrollment audit";
             else throw new AssertionError("Unexpected enrollment statement");
@@ -130,7 +146,7 @@ final class AdmissionEnrollmentReplayContractTest {
                             assertEquals(EnrollmentCandidate.class, type);
                             assertEquals(Map.of("school", SCHOOL, "id", CASE), parameters);
                             calls.add(operation);
-                            yield Optional.of(new EnrollmentCandidate(APPLICANT, 2L, "ADMITTED"));
+                            yield Optional.of(new EnrollmentCandidate(APPLICANT, 2L, outcome));
                         }
                         case "receipt/optional" -> {
                             assertEquals(AdmissionEnrollment.class, type);

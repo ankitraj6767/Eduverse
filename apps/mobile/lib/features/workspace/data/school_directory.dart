@@ -9,6 +9,7 @@ import '../../schools/domain/school_brand.dart';
 import '../auth/workspace_session.dart';
 import 'admission_pipeline_directions.dart';
 import 'admission_progress_consistency.dart';
+import 'applicant_status_transport.dart';
 import 'applicant_status_wire.dart';
 import 'attendance_status.dart';
 import 'bounded_utf8_body.dart';
