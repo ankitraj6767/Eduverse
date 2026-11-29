@@ -150,6 +150,8 @@ class HomeworkFeedbackService {
     private long submission(UUID school,UUID year,UUID cls,UUID id,UUID student,boolean lock) {
         return key("""
             select w.revision from homework_submission w join class_homework h on h.school_id=w.school_id and h.id=w.homework_id
+            join student_placement p on p.school_id=h.school_id and p.year_id=h.year_id and p.class_id=h.class_id
+                and p.student_id=w.student_id
             where w.school_id=:school and w.homework_id=:id and w.student_id=:student and h.year_id=:year and h.class_id=:class
             """+(lock?" for share of w":""),school,id,student).param("year",year).param("class",cls).query(Long.class)
             .optional().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));

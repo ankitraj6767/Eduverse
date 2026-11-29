@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { ApiError, memberships } from '../../../../../lib/api';
 import { key, sessionToken } from '../../../../../lib/auth';
-import { academicPlacementPath, canOpenAcademicPlacement, sealAcademicPlacement } from '../../../../../lib/academic-placement-entry';
+import { academicPlacementPath, admissionPlacementReturnPath, canOpenAcademicPlacement, openAcademicPlacement, sealAcademicPlacement } from '../../../../../lib/academic-placement-entry';
 import { cursorSchema, schoolIdSchema } from '../../../../../lib/contracts';
 import { GUARDIAN_MANAGE } from '../../../../../lib/guardian-contracts';
 import { getGraduationCapabilities } from '../../../../../lib/graduation-api';
@@ -26,12 +26,13 @@ export const metadata: Metadata = { title: 'Student record', robots: { index: fa
 
 export default async function StudentProfile({ params, searchParams }: {
   params: Promise<{ schoolId: string; studentId: string }>;
-  searchParams: Promise<{ from?: string }>;
+  searchParams: Promise<{ from?: string; placement?: string | string[] }>;
 }) {
   const path = await params;
   const schoolId = schoolIdSchema.safeParse(path.schoolId);
   const studentId = schoolIdSchema.safeParse(path.studentId);
-  const from = cursorSchema.safeParse((await searchParams).from ?? '');
+  const query = await searchParams;
+  const from = cursorSchema.safeParse(query.from ?? '');
   if (!schoolId.success || !studentId.success || !from.success) notFound();
   const token = await sessionToken();
   if (!token) redirect('/workspace');
@@ -62,8 +63,13 @@ export default async function StudentProfile({ params, searchParams }: {
   const canOpenGraduation = GRADUATION_GRANTS.some((grant) => school.permissions.includes(grant)) &&
     await getGraduationCapabilities(token,school.id).then((cap) =>
       Object.values(graduationGrants(school.permissions,cap)).some(Boolean)).catch(() => false);
-  const placementPath = canOpenAcademicPlacement(school.permissions)
-    ? academicPlacementPath(school.id, await sealAcademicPlacement(key(), token, school.id, record.id)) : null;
+  const canPlace = canOpenAcademicPlacement(school.permissions);
+  const receivedSelection = typeof query.placement === 'string' ? query.placement : null;
+  const entry = canPlace && receivedSelection && school.permissions.includes('admissions.read')
+    ? await openAcademicPlacement(key(), receivedSelection, token, school.id) : null;
+  const admissionReturn = entry?.student === record.id && !entry.target ? entry.admissionReturn : undefined;
+  const placementPath = canPlace
+    ? academicPlacementPath(school.id, (admissionReturn && receivedSelection) || await sealAcademicPlacement(key(), token, school.id, record.id)) : null;
   const directoryPath = '/workspace/' + school.id + (from.data ? '?' + new URLSearchParams({ after: from.data }) : '');
 
   return <div className="page-shell">
@@ -74,6 +80,8 @@ export default async function StudentProfile({ params, searchParams }: {
         <span aria-hidden="true">/</span><Link href={directoryPath}>Student directory</Link>
       </nav>
       <p className="eyebrow">{school.displayName} · Student record</p><h1>{record.displayName}</h1>
+      {admissionReturn && <p><Link className="text-link" href={admissionPlacementReturnPath(school.id, admissionReturn)}
+        prefetch={false}>Back to this admission case</Link></p>}
       {(placementPath || canOpenGraduation || canOpenRecognition || canOpenCertificates || canAllocateHostel || canAssignTransport || [GUARDIAN_MANAGE, STUDENT_ACCOUNT_MANAGE].some((key) => school.permissions.includes(key))) && <nav className="workspace-tools" aria-label="Student record tools">
         {placementPath && <Link className="button secondary" href={placementPath} prefetch={false}>Place this student <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(GUARDIAN_MANAGE) && <Link className="button secondary" href={'/workspace/' + school.id + '/students/' + record.id + '/guardians'}>Guardian access <span aria-hidden="true">→</span></Link>}

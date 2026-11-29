@@ -11,6 +11,23 @@ Use a qualified, disposable stack and synthetic records only.
 | Before the first promotion | After the guardian's read, take one consistent independent verification of the same learner, source placement, issued invoice, attendance, homework submission, released marks and report. **Both** an outgoing promotion from this placement and a successor placement of this learner must be absent. Keep a redacted result and the evidence needed for exact comparison, not raw rows or personal data. |
 | Promotion and history | Use the ordinary authorized promotion action. Verify one successor placement and one matching promotion record, not a standalone future placement. Compare the pre-promotion records to the post-promotion history: the exact original enrollment, placement, attendance, homework, marks, report and invoice must remain intact. |
 
+## Qualifying the first case's document review
+
+For a fresh synthetic case, verify the same school and submitted case, bound document,
+immutable version and checksum before approval. An independent owner check must
+match the fresh CLEAN verdict to the intended scanner's private attribution under
+V117. A legacy verdict with no scanner attribution or an exact replay by another
+scanner is not evidence of who recorded the original verdict. Keep only the
+redacted owner result; do not expose scanner identity in staff responses or reports.
+
+Keep scanner and officer evidence separate. If testing with the encrypted fixture,
+the `admissions.document.clean-download-requested` audit shows an authorized
+document request, not successful delivery or that an officer verified the
+document. Verify the exact version's delivered bytes and independent officer
+review before management moves the same case. If review cannot be evidenced,
+stop at custody; a CLEAN verdict or allowed disposition alone cannot pass.
+Recheck that this is the case enrolled into the original active placement.
+
 The existing V102 test records attendance and promotes before the V103 and V104
 homework and report checks. Those tests prove retained access, not the active-class
 order above. Do not reorder or change the frozen tests to claim this checkpoint.

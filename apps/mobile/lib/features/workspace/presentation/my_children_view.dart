@@ -8,6 +8,7 @@ class _MyChildrenView extends StatefulWidget {
     required this.openFees,
     required this.openHomework,
     required this.openExams,
+    required this.openReports,
     super.key,
   });
 
@@ -17,15 +18,14 @@ class _MyChildrenView extends StatefulWidget {
   final ValueChanged<FamilyAccess> openFees;
   final ValueChanged<FamilyAccess> openHomework;
   final ValueChanged<FamilyAccess> openExams;
+  final ValueChanged<ReportCardChild> openReports;
 
   @override
   State<_MyChildrenView> createState() => _MyChildrenViewState();
 }
 
 class _MyChildrenViewState extends State<_MyChildrenView> {
-  List<LinkedChild> _children = const [];
-  LinkedChildCursor? _next;
-  FamilyAccess? _familyAccess;
+  LinkedChildPage? _linked;
   LinkedChildCursor? _requestedAfter;
   Object? _error;
   CancelToken? _request;
@@ -39,9 +39,7 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
 
   void _clearScope() {
     _request?.cancel();
-    _children = const [];
-    _next = null;
-    _familyAccess = null;
+    _linked = null;
     _requestedAfter = null;
     _error = null;
   }
@@ -65,9 +63,7 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
     final readEpoch = session.protectedReadEpoch;
     setState(() {
       // Do not keep older pages visible: a link may have been revoked.
-      _children = const [];
-      _next = null;
-      _familyAccess = null;
+      _linked = null;
       _error = null;
       _requestedAfter = after;
       _page = page;
@@ -88,9 +84,7 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
       );
       if (!current()) return;
       setState(() {
-        _children = result.children;
-        _next = result.next;
-        _familyAccess = result.familyAccess;
+        _linked = result;
         _request = null;
       });
     } catch (error) {
@@ -139,13 +133,16 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
         ),
       );
     }
-    final next = _next;
-    final family = _familyAccess;
+    final page = _linked;
+    if (page == null) return const _Busy();
+    final next = page.next;
+    final family = page.familyAccess;
+    final children = page.children;
     final childOffset = family == null ? 2 : 5;
     return KeyedSubtree(
       key: ValueKey(_page),
       child: _List(
-        count: _children.length + childOffset + 1,
+        count: children.length + childOffset + 1,
         item: (_, index) {
           if (index == 0) {
             return _Heading(
@@ -194,11 +191,32 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
               ),
             );
           }
-          if (index < _children.length + childOffset) {
+          if (index < children.length + childOffset) {
+            final child = children[index - childOffset];
             return Card(
               child: ListTile(
                 leading: const Icon(Icons.person_outline),
-                title: Text(_children[index - childOffset].displayName),
+                title: Text(child.displayName),
+                subtitle: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton(
+                    onPressed: () {
+                      if (!mounted ||
+                          _request != null ||
+                          !identical(page, _linked)) {
+                        return;
+                      }
+                      final reportChild = widget.runtime.directory
+                          .reportCardChildFromLinkedPage(
+                            widget.school,
+                            page,
+                            child,
+                          );
+                      if (reportChild != null) widget.openReports(reportChild);
+                    },
+                    child: const Text('View released report cards'),
+                  ),
+                ),
               ),
             );
           }
@@ -208,7 +226,7 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
               Semantics(
                 liveRegion: true,
                 child: Text(
-                  _children.isEmpty
+                  children.isEmpty
                       ? _page == 1
                             ? 'No children are linked to your account at this school.'
                             : 'No more linked children were found.'

@@ -317,6 +317,33 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
     _session.protectedReadEpoch,
   );
 
+  /// Reuse the existing report route without granting a read. It rechecks
+  /// this exact child at the original authenticated page before any report.
+  ReportCardChild? reportCardChildFromLinkedPage(
+    SchoolMembership school,
+    LinkedChildPage page,
+    LinkedChild selected,
+  ) {
+    final familyScope = _familyScope(school);
+    if (!canLinkReportFromCurrentChildPage(
+      live:
+          _session.phase == SessionPhase.signedIn &&
+          !_session.protectedReadsSuspended,
+      issuedScope: page.familyAccess?._scope,
+      currentScope: familyScope,
+      issuedRows: page.children,
+      selected: selected,
+    )) {
+      return null;
+    }
+    return ReportCardChild._(
+      _reportScope(school),
+      selected._studentId,
+      page._after,
+      selected.displayName,
+    );
+  }
+
   Future<ReportCardChildrenPage> reportCardChildren(
     SchoolMembership school, {
     ReportCardChildCursor? after,

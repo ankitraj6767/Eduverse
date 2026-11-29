@@ -1221,6 +1221,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   }
 
   Widget _familyPage(SchoolMembership school) {
+    if (_reportChild != null) return _reportCardsPage(school, guardian: true);
     final exams = _familyExams;
     if (exams != null) return _personalExaminations(school, asGuardian: exams);
     final homework = _familyHomework;
@@ -1238,23 +1239,24 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       final session = widget.runtime.session;
       final account = session.generation;
       final epoch = session.protectedReadEpoch;
+      bool currentChildrenView() =>
+          mounted &&
+          identical(_school, school) &&
+          _area == _WorkspaceArea.children &&
+          _familyFees == null &&
+          _familyHomework == null &&
+          _familyExams == null &&
+          _reportChild == null &&
+          session.phase == SessionPhase.signedIn &&
+          session.generation == account &&
+          session.protectedReadEpoch == epoch &&
+          !session.protectedReadsSuspended;
       return _MyChildrenView(
         key: ValueKey(('children', school.id)),
         school: school,
         runtime: widget.runtime,
         chooseAnotherSchool: () {
-          if (!mounted ||
-              !identical(_school, school) ||
-              _area != _WorkspaceArea.children ||
-              _familyFees != null ||
-              _familyHomework != null ||
-              _familyExams != null ||
-              session.phase != SessionPhase.signedIn ||
-              session.generation != account ||
-              session.protectedReadEpoch != epoch ||
-              session.protectedReadsSuspended) {
-            return;
-          }
+          if (!currentChildrenView()) return;
           setState(() {
             _area = null;
             _school = null;
@@ -1264,6 +1266,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         openFees: (family) => setState(() => _familyFees = family),
         openHomework: (family) => setState(() => _familyHomework = family),
         openExams: (family) => setState(() => _familyExams = family),
+        openReports: (child) {
+          if (currentChildrenView()) setState(() => _reportChild = child);
+        },
       );
     }
     if (invoice == null) {

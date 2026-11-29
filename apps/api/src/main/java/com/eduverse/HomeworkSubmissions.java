@@ -138,10 +138,13 @@ class HomeworkSubmissionService {
         String sql="""
             select w.student_id,s.display_name as student_name,w.answer,w.revision,w.submitted_at
             from homework_submission w join student s on s.school_id=w.school_id and s.id=w.student_id
-            where w.school_id=:school and w.homework_id=:id
+            join class_homework h on h.school_id=w.school_id and h.id=w.homework_id
+            join student_placement p on p.school_id=h.school_id and p.year_id=h.year_id and p.class_id=h.class_id
+                and p.student_id=w.student_id
+            where w.school_id=:school and w.homework_id=:id and h.year_id=:year and h.class_id=:class
             """;
         var query=db.sql(sql+(after==null?"":" and w.student_id>:after")+" order by w.student_id limit :limit")
-            .param("school",school).param("id",id).param("limit",limit);
+            .param("school",school).param("id",id).param("year",year).param("class",cls).param("limit",limit);
         if(after!=null) query.param("after",after);
         return query.query(ReviewedHomeworkAnswer.class).list();
     }

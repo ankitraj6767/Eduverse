@@ -45,11 +45,11 @@ export default async function AdmissionCasePage({params, searchParams}: {
   ]).catch(onAdmissionError);
   // An unavailable receipt cannot be used as proof there is no enrollment.
   const enrolled = enrollmentRead?.kind === 'loaded' ? enrollmentRead.enrolled : null;
-  const placementLink = enrolled && canOpenAcademicPlacement(school.permissions)
-    ? academicPlacementPath(school.id, await sealAdmissionPlacement(key(), token, school.id, enrolled.studentId, {
+  const placementSelection = enrolled && canOpenAcademicPlacement(school.permissions)
+    ? await sealAdmissionPlacement(key(), token, school.id, enrolled.studentId, {
       caseId:record.id, caseListAfter:returnCursor.success ? returnCursor.data : undefined,
-    }))
-    : null;
+    }) : null;
+  const placementLink = placementSelection ? academicPlacementPath(school.id, placementSelection) : null;
   const {stages, moveStatus, enrollmentStatus: verifiedEnrollmentStatus} = admissionNextSteps(record, workflow, user, enrolled !== null);
   const enrollmentStatus = enrollmentRead?.kind === 'unavailable' ? 'unavailable' : verifiedEnrollmentStatus;
   const labels = new Map(workflow.stages.map((stage) => [stage.key, stage.label]));
@@ -78,7 +78,8 @@ export default async function AdmissionCasePage({params, searchParams}: {
           <p>Pipeline: <Link href={workflowHref} prefetch={false}>{workflow.label}</Link></p>
           {syntheticDocumentsEnabled && <p><Link href={href + '/test-documents'} prefetch={false}>Synthetic document testing</Link></p>}
           {enrolled && <>
-            <p>Enrolled as <Link href={'/workspace/' + school.id + '/students/' + enrolled.studentId}>{enrolled.studentNumber}</Link>.</p>
+            <p>Enrolled as <Link prefetch={placementSelection ? false : undefined} href={'/workspace/' + school.id + '/students/' + enrolled.studentId +
+              (placementSelection ? '?' + new URLSearchParams({placement:placementSelection}) : '')}>{enrolled.studentNumber}</Link>.</p>
             <p className="hint">Enrollment recorded at <time dateTime={enrolled.enrolledAt}>{date(enrolled.enrolledAt, 'medium')}</time>.</p>
           </>}
           {placementLink && <p><Link className="button secondary" href={placementLink} prefetch={false}>Continue to class placement</Link></p>}

@@ -42,11 +42,17 @@ class LinkedChildCursor {
 }
 
 class LinkedChildPage {
-  const LinkedChildPage._(this.children, this.next, this.familyAccess);
+  const LinkedChildPage._(
+    this.children,
+    this.next,
+    this.familyAccess,
+    this._after,
+  );
 
   final List<LinkedChild> children;
   final LinkedChildCursor? next;
   final FamilyAccess? familyAccess;
+  final LinkedChildCursor? _after;
 }
 
 extension LinkedChildrenDirectory on SchoolDirectory {
@@ -101,6 +107,7 @@ extension LinkedChildrenDirectory on SchoolDirectory {
             )
           : null,
       children.isEmpty ? null : FamilyAccess._(familyScope),
+      after,
     );
   }
 }

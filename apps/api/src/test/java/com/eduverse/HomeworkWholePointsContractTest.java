@@ -2,8 +2,12 @@ package com.eduverse;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
 import java.lang.reflect.Proxy;
 import java.time.OffsetDateTime;
@@ -30,8 +34,9 @@ final class HomeworkWholePointsContractTest {
     private static final String ACTOR="synthetic-homework-grader";
     private static final UUID SCHOOL=new UUID(0,1), YEAR=new UUID(0,2), CLS=new UUID(0,3),
         HOMEWORK=new UUID(0,4), STUDENT=new UUID(0,5);
-    private static final String PATH="/api/v1/schools/"+SCHOOL+"/academic-years/"+YEAR+"/classes/"+CLS+
-        "/homework/"+HOMEWORK+"/submissions/"+STUDENT+"/feedback";
+    private static final String SUBMISSIONS="/api/v1/schools/"+SCHOOL+"/academic-years/"+YEAR+"/classes/"+CLS+
+        "/homework/"+HOMEWORK+"/submissions";
+    private static final String PATH=SUBMISSIONS+"/"+STUDENT+"/feedback";
     private static final List<String> ACCESS=List.of("academics.submissions.read","academics.submissions.grade","class","submission");
 
     @Test void rawNonIntegerGradeTokensCannotBeTurnedIntoDifferentScores() {
@@ -80,6 +85,26 @@ final class HomeworkWholePointsContractTest {
         assertEquals(List.of("academics.submissions.read","academics.submissions.grade"),denied.calls);
     }
 
+    @Test void existingOriginalYearSubmissionRemainsInExactScopedStaffRoster() throws Exception {
+        var fixture=new Fixture();
+        fixture.list().andExpect(status().isOk()).andExpect(jsonPath("$[0].studentId").value(STUDENT.toString()))
+            .andExpect(jsonPath("$[0].answer").value("Original class answer"))
+            .andExpect(jsonPath("$[0].revision").value(2));
+        assertEquals(List.of("academics.submissions.read","class","homework","submission-list"),fixture.calls);
+    }
+
+    @Test void successorPlacementAloneDoesNotProvideOriginalClassEvidenceForGradeOrRoster() throws Exception {
+        var notOriginal=new Fixture();
+        notOriginal.originalPlacement=false;
+        notOriginal.request("8","9",2,0).andExpect(status().isNotFound());
+        assertEquals(ACCESS,notOriginal.calls);
+        assertNull(notOriginal.scoreBind);
+        var roster=new Fixture();
+        roster.originalPlacement=false;
+        roster.list().andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        assertEquals(List.of("academics.submissions.read","class","homework","submission-list"),roster.calls);
+    }
+
     private static void bad(String score,String maximum) throws Exception {
         var fixture=new Fixture();
         var result=fixture.request(score,maximum,2,0).andReturn().getResponse();
@@ -92,6 +117,8 @@ final class HomeworkWholePointsContractTest {
         final MockMvc mvc;
         Map<String,Object> scoreBind;
         boolean mayGrade=true;
+        // Prescribed positive and absent original placement projections; no placement mutation or DB.
+        boolean originalPlacement=true;
 
         Fixture() {
             JdbcClient db=this::statement;
@@ -109,7 +136,8 @@ final class HomeworkWholePointsContractTest {
                     return false;
                 }
             };
-            mvc=MockMvcBuilders.standaloneSetup(new HomeworkFeedbacks(new HomeworkFeedbackService(db,schools,homework)))
+            mvc=MockMvcBuilders.standaloneSetup(new HomeworkFeedbacks(new HomeworkFeedbackService(db,schools,homework)),
+                new HomeworkSubmissions(new HomeworkSubmissionService(db,schools,homework)))
                 .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver()).build();
         }
 
@@ -123,11 +151,21 @@ final class HomeworkWholePointsContractTest {
             } finally { SecurityContextHolder.clearContext(); }
         }
 
+        ResultActions list() throws Exception {
+            var jwt=Jwt.withTokenValue("synthetic-not-a-credential").header("alg","none").subject(ACTOR).build();
+            SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt));
+            try {
+                return mvc.perform(get(SUBMISSIONS));
+            } finally { SecurityContextHolder.clearContext(); }
+        }
+
         JdbcClient.StatementSpec statement(String sql) {
             var bound=new HashMap<String,Object>();
             var statement=sql.stripLeading();
             final String kind;
             if(statement.startsWith("select w.revision"))kind="submission";
+            else if(statement.startsWith("select w.student_id,s.display_name"))kind="submission-list";
+            else if(statement.startsWith("select exists(select 1 from class_homework"))kind="homework";
             else if(statement.startsWith("insert into homework_feedback"))kind="insert";
             else if(statement.startsWith("update homework_feedback"))kind="update";
             else if(statement.startsWith("insert into audit_event"))kind="audit";
@@ -143,8 +181,18 @@ final class HomeworkWholePointsContractTest {
                     }
                     case "query" -> {
                         calls.add(kind);
-                        if(kind.equals("submission"))
+                        if(kind.equals("submission")) {
                             assertEquals(Map.of("school",SCHOOL,"id",HOMEWORK,"student",STUDENT,"year",YEAR,"class",CLS),bound);
+                            assertTrue(sql.contains("for share of w"));
+                        }
+                        if(kind.equals("homework"))assertEquals(Map.of("school",SCHOOL,"id",HOMEWORK,"year",YEAR,"class",CLS),bound);
+                        if(kind.equals("submission-list"))assertEquals(Map.of("school",SCHOOL,"id",HOMEWORK,"year",YEAR,"class",CLS,"limit",50),bound);
+                        if(kind.equals("submission")||kind.equals("submission-list")) {
+                            var compact=sql.strip().replaceAll("\\s+"," ");
+                            assertTrue(compact.contains("join student_placement p on p.school_id=h.school_id and p.year_id=h.year_id "
+                                + "and p.class_id=h.class_id and p.student_id=w.student_id"));
+                            assertTrue(compact.contains("h.year_id=:year and h.class_id=:class"));
+                        }
                         yield query(kind);
                     }
                     default -> throw new AssertionError("Unexpected grade JDBC operation: "+method.getName());
@@ -154,7 +202,10 @@ final class HomeworkWholePointsContractTest {
         Object query(String kind) {
             return Proxy.newProxyInstance(getClass().getClassLoader(),new Class<?>[]{JdbcClient.MappedQuerySpec.class},
                 (proxy,method,args)->switch(kind+"/"+method.getName()) {
-                    case "submission/optional" -> Optional.of(2L);
+                    case "homework/single" -> true;
+                    case "submission/optional" -> originalPlacement?Optional.of(2L):Optional.empty();
+                    case "submission-list/list" -> originalPlacement?List.of(new ReviewedHomeworkAnswer(STUDENT,"Exact learner",
+                        "Original class answer",2L,OffsetDateTime.parse("2027-01-01T09:30:00Z"))):List.of();
                     case "view/optional" -> Optional.of(new HomeworkFeedback(2L,(Integer)scoreBind.get("score"),(Integer)scoreBind.get("max"),
                         (String)scoreBind.get("comment"),false,(Long)scoreBind.getOrDefault("expected",0L)+1,
                         OffsetDateTime.parse("2027-01-01T09:30:00Z")));

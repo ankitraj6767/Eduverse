@@ -12,3 +12,17 @@ String? verifiedLinkedReportChildName({
   }
   return null;
 }
+
+/// Match an exact in-memory row from the issued child page. Labels, even
+/// identical names, cannot select another row. This only allows navigation;
+/// the directory must still revalidate the exact child on the source page.
+bool canLinkReportFromCurrentChildPage<T extends Object, S extends Object>({
+  required bool live,
+  required S? issuedScope,
+  required S currentScope,
+  required Iterable<T> issuedRows,
+  required T selected,
+}) =>
+    live &&
+    issuedScope == currentScope &&
+    issuedRows.any((row) => identical(row, selected));

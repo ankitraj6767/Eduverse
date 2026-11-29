@@ -420,6 +420,90 @@ void main() {
   );
 
   test(
+    'linked child shortcut binds the exact issued page and still rechecks that child',
+    () async {
+      final secondTarget = '$_cards/children/${child(51)['studentId']}';
+      final sourceCursor = child(50)['studentId'];
+      var revoked = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          childrenPath when r.queryParameters['after'] == null => (
+            200,
+            List.generate(50, (i) => child(i + 1)),
+          ),
+          childrenPath when r.queryParameters['after'] == sourceCursor => (
+            200,
+            [revoked ? child(52) : child(51)],
+          ),
+          _ when r.path == secondTarget => (200, [_summary(1)]),
+          _ => standard(r),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final first = await directory.myChildren(school);
+      final second = await directory.myChildren(school, after: first.next);
+      final selected = second.children.single;
+      final before = adapter.requests.length;
+      expect(
+        directory.reportCardChildFromLinkedPage(school, first, selected),
+        isNull,
+      );
+      expect(
+        directory.reportCardChildFromLinkedPage(
+          SchoolMembership.fromJson(otherMember),
+          second,
+          selected,
+        ),
+        isNull,
+      );
+      expect(
+        SchoolDirectory(
+          dio,
+          session,
+        ).reportCardChildFromLinkedPage(school, second, selected),
+        isNull,
+      );
+      final target = directory.reportCardChildFromLinkedPage(
+        school,
+        second,
+        selected,
+      )!;
+      expect(adapter.requests, hasLength(before));
+      expect(
+        (await directory.releasedReportCards(
+          school,
+          child: target,
+        )).verifiedChildName,
+        'Linked child 51',
+      );
+      expect(adapter.requests[before].queryParameters['after'], sourceCursor);
+      expect(adapter.requests.last.path, secondTarget);
+
+      revoked = true;
+      await expectLater(
+        directory.releasedReportCards(school, child: target),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests.last.path, childrenPath);
+      final epoch = session.suspendProtectedReads();
+      expect(
+        directory.reportCardChildFromLinkedPage(school, second, selected),
+        isNull,
+      );
+      await session.resumeProtectedReads(epoch, revalidate: false);
+      expect(
+        directory.reportCardChildFromLinkedPage(school, second, selected),
+        isNull,
+      );
+      expect(
+        adapter.requests.where((r) => r.path == secondTarget),
+        hasLength(1),
+      );
+    },
+  );
+
+  test(
     'linked report page uses the freshly authorized name but details stay historical',
     () async {
       var renamed = false;
@@ -510,6 +594,56 @@ void main() {
         adapter.requests.where((r) => r.path == _familyCards),
         hasLength(2),
       );
+    },
+  );
+
+  testWidgets(
+    'My children goes straight to exact linked reports and Back cancels a pending proof',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      var held = false;
+      var reads = 0;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == childrenPath) {
+          if (++reads == 2) {
+            held = true;
+            return pending.future;
+          }
+          return (200, [child(1)]);
+        }
+        return standard(r);
+      });
+      await mount(tester, adapter);
+      await tapInList(tester, 'My children');
+      final shortcut = find.text('View released report cards').hitTestable();
+      await tester.scrollUntilVisible(shortcut, 125);
+      await tester.tap(shortcut);
+      await tester.pump();
+      for (var i = 0; i < 10 && !held; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(held, isTrue);
+      final proof = adapter.requests.last;
+      expect(proof.path, childrenPath);
+      expect(find.text('Choose a linked child'), findsNothing);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(proof.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, [child(1)]));
+      await tester.pumpAndSettle();
+      expect(find.text('My children'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path == _familyCards), isEmpty);
+
+      await tapInList(tester, 'View released report cards');
+      expect(find.text('Oak Grove · Linked child 1'), findsOneWidget);
+      expect(find.text('Choose a linked child'), findsNothing);
+      expect(
+        adapter.requests.where((r) => r.path == _familyCards),
+        hasLength(1),
+      );
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('My children'), findsOneWidget);
     },
   );
 
