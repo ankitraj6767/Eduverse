@@ -7,7 +7,9 @@ permissions:
   contents: read
 jobs:
   synthetic-browser:
-    runs-on: ubuntu-latest
+    # Temporary: the Ubuntu 26.04 hosted image cannot start the signed Chromium sandbox.
+    # Replace this published image before its April 17, 2027 retirement; keep the sandbox check.
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
