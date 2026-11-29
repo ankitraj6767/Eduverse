@@ -184,6 +184,22 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     });
   }
 
+  bool _canRefreshOrdinary(DateTime? selected) => ordinaryAttendanceCanRefresh(
+    sameSelectedDay: selected != null && _date == selected,
+    current:
+        mounted &&
+        widget.session.phase == SessionPhase.signedIn &&
+        !widget.session.protectedReadsSuspended,
+    ready:
+        _request == null &&
+        _error == null &&
+        !_showBatch &&
+        _chosenCorrection == null &&
+        !_showCorrectionRequests,
+    hasCorrectionRefresh: widget.corrections != null && _correctionDay != null,
+    hasReviewedReceipt: _reviewedReceipt != null,
+  );
+
   Future<void> _refreshOfficialMarks({
     ReviewedAttendanceReceipt? receipt,
   }) async {
@@ -443,6 +459,13 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
               if (tools != null && correctionDay != null && _request == null)
                 TextButton(
                   onPressed: _refreshOfficialMarks,
+                  child: const Text('Refresh official attendance'),
+                ),
+              if (_canRefreshOrdinary(date))
+                TextButton(
+                  onPressed: () {
+                    if (_canRefreshOrdinary(date)) _refreshOfficialMarks();
+                  },
                   child: const Text('Refresh official attendance'),
                 ),
               if (_entries.isNotEmpty) ...[

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {compileFunction} from 'node:vm';
+import {createElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 import * as correctionContracts from '../lib/attendance-correction-contracts.ts';
@@ -145,4 +146,82 @@ test('lost correction response offers manual reload without issuing a queued dup
     assert.match(ui,/<button class="button(?: secondary)?" type="submit" disabled=""/);
     assert.match(ui,/role="alert"/);
   }
+});
+
+
+const other='266ec2d9-d684-49d8-8c9b-ab8410aff409';
+const after='266ec2d9-d684-49d8-8c9b-ab8410aff401';
+const markAfter='266ec2d9-d684-49d8-8c9b-ab8410aff402';
+const pendingNotice=/A correction for this student on this date is already awaiting review/;
+const denied=new Error('Synthetic not found');
+const chooserQuery={year:id,class:id,date:scope.date,student:id,after,markAfter};
+function correctionPage(rows:object[],opts:{canRequest?:boolean;canDecide?:boolean}={}){
+  const canRequest=opts.canRequest??true,canDecide=opts.canDecide??false;
+  const permissions=[...(canRequest?[correctionContracts.CORRECTIONS_REQUEST]:[]),
+    ...(canDecide?[correctionContracts.CORRECTIONS_DECIDE]:[])];
+  const calls:string[]=[];
+  const api={
+    ApiError:FixtureApiError,
+    response:async (url:string,key:string)=>{
+      assert.equal(key,token);
+      calls.push(url);
+      if(url===path+'/capabilities')return Response.json({canRequest,canDecide,requiresApprovalForExisting:true,
+        classLabel:'Grade 6',section:'C',yearLabel:'2026'});
+      if(url.startsWith(path+'?')) return Response.json(rows);
+      assert.ok(url.startsWith(path+'/source-marks?'));
+      return Response.json([{studentId:id,studentName:view.studentName,status:'LATE',revision:5}]);
+    },
+  };
+  const deps=(name:string):unknown=>{
+    if(name==='server-only'||name.endsWith('.module.css'))return {};
+    if(name.endsWith('/api'))return api;
+    if(name.endsWith('/attendance-contracts'))return attendanceContracts;
+    if(name.endsWith('/attendance-correction-contracts'))return correctionContracts;
+    if(name==='next/navigation')return {notFound:()=>{throw denied;}};
+    if(name.endsWith('/academic-view'))return {academicView:(request:Promise<unknown>)=>request,
+      signedSchool:async(requested:string)=>{assert.equal(requested,id);return {school:{id,displayName:'Synthetic school',permissions},token};}};
+    if(name==='../../homework/frame')return {HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',null,children)};
+    if(name==='./forms')return {RequestMarkCorrection:()=>createElement('form',{'aria-label':'Exact request editor'}),
+      DecideMarkCorrection:()=>createElement('span',null,'Existing decision component')};
+    return external(name);
+  };
+  const correctionApi=load('../lib/attendance-correction-api.ts',deps);
+  const page=load<typeof import('../app/workspace/[schoolId]/attendance/corrections/page.tsx')>(root+'page.tsx',
+    name=>name.endsWith('/attendance-correction-api')?correctionApi:deps(name));
+  return {calls,async render(query:Record<string,string|undefined>=chooserQuery){
+    return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:id}),searchParams:Promise.resolve(query)}));
+  }};
+}
+
+test('a visible pending request blocks only the duplicate editor for the same selected mark, even after the mark revision moves',async()=>{
+  for(const canDecide of [false,true]){
+    const f=correctionPage([view],{canDecide});
+    const html=await f.render();
+    assert.match(html,/Recorded as Late · Revision 5/);
+    assert.match(html,pendingNotice);
+    assert.match(html,/href="#attendance-correction-requests">See correction requests/);
+    assert.match(html,/id="attendance-correction-requests"/);
+    assert.match(html,/Existing decision component/);
+    assert.doesNotMatch(html,/Exact request editor/);
+    assert.deepEqual(f.calls,[path+'/capabilities',path+'?limit=21&after='+after,
+      path+'/source-marks?limit=21&after='+markAfter]);
+  }
+});
+
+test('terminal, different-learner and invisible lookahead requests do not suppress the exact request form',async()=>{
+  const terminal={...view,state:'REJECTED',revision:1,decisionReason:'Checked'};
+  const visible=Array.from({length:20},(_,i)=>({...terminal,
+    id:'266ec2d9-d684-49d8-8c9b-'+String(490+i).padStart(12,'0'),studentId:other}));
+  for(const rows of [[],[terminal],[{...view,studentId:other}],
+    [...visible,{...view,reason:'Private fixture lookahead'}]]){
+    const html=await correctionPage(rows).render();
+    assert.match(html,/Exact request editor/);
+    assert.doesNotMatch(html,pendingNotice);
+    assert.doesNotMatch(html,/Private fixture lookahead/);
+  }
+  const decide=correctionPage([view],{canRequest:false,canDecide:true});
+  await assert.rejects(decide.render(),denied);
+  const page=await decide.render({...chooserQuery,student:undefined,markAfter:undefined});
+  assert.doesNotMatch(page,/Exact request editor|A correction for this student/);
+  assert.ok(decide.calls.every(url=>!url.includes('/source-marks')));
 });

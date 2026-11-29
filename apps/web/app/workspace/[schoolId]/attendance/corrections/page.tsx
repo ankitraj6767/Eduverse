@@ -47,6 +47,9 @@ export default async function AttendanceCorrectionsPage({ params, searchParams }
   const source = marks.slice(0, CORRECTION_PAGE);
   const selected = student ? source.find((row) => row.studentId === student) : null;
   if (student && !selected) notFound();
+  // This is only a positive observation from the authorized, visible page.
+  // Pending requests on other pages or outside a requester's view still use the API guard.
+  const hasVisiblePending = selected && page.some((row) => row.studentId === selected.studentId && row.state === 'PENDING');
   const lastMark = source.at(-1);
   const lastCorrection = page.at(-1);
   const workspace = '/workspace/' + school.id;
@@ -63,7 +66,9 @@ export default async function AttendanceCorrectionsPage({ params, searchParams }
         {selected ? <>
           <p>{selected.studentName} · Recorded as {attendanceStatusLabels[selected.status]} · Revision {selected.revision}</p>
           <p><a className="button secondary" href={correctionsUrl(scope, { after, markAfter })}>Choose another recorded mark</a></p>
-          {selected.revision >= Number.MAX_SAFE_INTEGER ? <p>This mark reached its revision limit and cannot be corrected.</p> :
+          {hasVisiblePending ? <p>A correction for this student on this date is already awaiting review.{' '}
+            <a className="text-link" href="#attendance-correction-requests">See correction requests</a></p> :
+            selected.revision >= Number.MAX_SAFE_INTEGER ? <p>This mark reached its revision limit and cannot be corrected.</p> :
             <RequestMarkCorrection key={selected.studentId + ':' + selected.revision} scope={scope} mark={selected} />}
         </> : <>
           <p className="hint">Choose an existing mark. A request does not change attendance.</p>
@@ -76,8 +81,8 @@ export default async function AttendanceCorrectionsPage({ params, searchParams }
             next={marks.length > CORRECTION_PAGE && lastMark ? correctionsUrl(scope, { after, markAfter: lastMark.studentId }) : undefined} />
         </>}
       </section>}
-      <section className={'panel ' + styles.panel}>
-        <h2>{mayDecide ? 'Correction requests in this class' : 'My correction requests'}</h2>
+      <section className={'panel ' + styles.panel} aria-labelledby="attendance-correction-requests">
+        <h2 id="attendance-correction-requests">{mayDecide ? 'Correction requests in this class' : 'My correction requests'}</h2>
         {page.length ? <ul className={styles.list}>{page.map((row) => <li key={row.id} className={styles.card}>
           <p className="eyebrow">{states[row.state]}</p><h3>{row.studentName}</h3>
           <dl>

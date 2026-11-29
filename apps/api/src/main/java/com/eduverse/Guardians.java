@@ -83,6 +83,8 @@ class GuardianService {
             select g.student_id,s.display_name
             from guardian_relationship g
             join student s on s.school_id=g.school_id and s.id=g.student_id
+            join school_membership m on m.school_id=g.school_id and m.subject=g.subject and m.active
+            join school sh on sh.id=g.school_id and sh.active
             where g.school_id=:school and g.subject=:subject and g.revoked_at is null
             """;
         var query=db.sql(sql+(after==null?"":" and g.student_id>:after")+" order by g.student_id limit :limit")

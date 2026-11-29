@@ -144,6 +144,12 @@ run_case 1 'symlink in synthetic SQL source path' bash "$candidate" --preflight-
 rm "$fixture"
 mv "$tmp/recovery elsewhere" "$fixture"
 
+for unsupported in R__inert_control.sql V122_inert.sql; do
+  printf '%s\n' '-- inert unsupported migration kind' >"$migrations/$unsupported"
+  run_case 1 'invalid synthetic migration filename' bash "$candidate" --preflight-only
+  rm -- "$migrations/$unsupported"
+done
+
 cp "$migrations/V17__inert.sql" "$migrations/V17__duplicate.sql"
 run_case 1 'duplicate synthetic migration version' bash "$candidate" --preflight-only
 rm "$migrations/V17__duplicate.sql"
@@ -158,4 +164,4 @@ if cmp -s "$tmp/first" "$tmp/result"; then
   exit 1
 fi
 run_case 1 'reviewed synthetic SQL inventory differs from the current checkout' bash "$candidate" --apply-reviewed-synthetic "$reviewed"
-echo '24 mock-only recovery preflight cases passed; no PostgreSQL process or rehearsal was started.'
+echo '26 mock-only recovery preflight cases passed; no PostgreSQL process or rehearsal was started.'

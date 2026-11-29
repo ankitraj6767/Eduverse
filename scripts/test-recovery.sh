@@ -87,7 +87,9 @@ for fixture in before.sql assert.sql current.sql preview.sql apply.sql; do
 done
 for source in "${sources[@]}"; do safe_source "$source"; done
 shopt -s nullglob
-migration_inputs=("$migrations"/V[0-9]*__*.sql)
+# Refuse SQL kinds this native runner cannot replay, rather than sealing an
+# inventory that silently drops a repeatable or malformed migration.
+migration_inputs=("$migrations"/*.sql)
 shopt -u nullglob
 ((${#migration_inputs[@]} >= 41)) || die 'fixture requires V41 or later migrations'
 mapfile -d '' -t ordered < <(printf '%s\0' "${migration_inputs[@]}" | LC_ALL=C sort -zV)

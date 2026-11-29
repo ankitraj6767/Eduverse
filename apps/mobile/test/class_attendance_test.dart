@@ -314,6 +314,46 @@ void main() {
   );
 
   testWidgets(
+    'ordinary read-only roster refreshes the same selected date without writing',
+    (tester) async {
+      var marked = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          '/api/v1/me/schools' => (200, [attendanceMember]),
+          yearsPath => (200, [attendanceYear]),
+          firstClassesPath => (200, [firstClass]),
+          projection28 => (
+            200,
+            [marked ? entry(1, status: 'PRESENT', revision: 1) : entry(1)],
+          ),
+          _ => (404, null),
+        },
+      );
+      await openClass(tester, adapter);
+      await tester.tap(find.text('Class attendance'));
+      await tester.pumpAndSettle();
+      expect(find.text('Refresh official attendance'), findsNothing);
+      await pick(tester, '28');
+      await tester.pumpAndSettle();
+      expect(find.text('Attendance: Not marked'), findsOneWidget);
+      final refresh = find.text('Refresh official attendance');
+      expect(refresh, findsOneWidget);
+      marked = true;
+      await tester.ensureVisible(refresh);
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      expect(find.text('Attendance: Present'), findsOneWidget);
+      expect(find.text('Attendance: Not marked'), findsNothing);
+      expect(
+        adapter.requests.where((r) => r.path == projection28),
+        hasLength(2),
+      );
+      expect(adapter.requests.last.queryParameters, {'limit': 50});
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
     'unmarked roster filter is local, preserves counts and resets on date change',
     (tester) async {
       final adapter = DirectoryAdapter(
