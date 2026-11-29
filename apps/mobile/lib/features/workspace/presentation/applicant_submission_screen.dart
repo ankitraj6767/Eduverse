@@ -280,9 +280,9 @@ class _ApplicationComposerState extends State<_ApplicationComposer> {
           child: const Text('Go to my application status'),
         ),
         if (submitting)
-          const Semantics(
+          Semantics(
             liveRegion: true,
-            child: Text(
+            child: const Text(
               'Wait for the school’s response before checking status here. Leaving this screen does not confirm whether the school received the application.',
             ),
           ),
