@@ -28,5 +28,8 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
+      - name: Check signed Chromium before starting synthetic services
+        working-directory: apps/web
+        run: timeout -k 3s 25s node scripts/signed-browser-preflight.ts
       - name: Run synthetic PostgreSQL, Keycloak and browser acceptance
         run: bash scripts/test-live.sh
