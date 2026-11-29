@@ -81,6 +81,8 @@ final class ReportGuardianLinkReadContractTest {
                             "and exists(select 1 from guardian_relationship link",
                             "link.school_id=card.school_id and link.student_id=card.student_id",
                             "link.subject=:actor and link.revoked_at is null",
+                            "delivery.school_id=card.school_id and delivery.student_id=card.student_id",
+                            "e.year_id=card.year_id and e.term_id=card.term_id and e.class_id=card.class_id",
                             "and card.id>:after order by card.id limit :limit"),
                     Map.of("school", SCHOOL, "student", CHILD, "actor", GUARDIAN, "attendance", true,
                             "exams", true, "after", AFTER, "limit", 11), FamilyReportSummary.class, "list", rows);

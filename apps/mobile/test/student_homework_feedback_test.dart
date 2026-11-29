@@ -275,12 +275,68 @@ void main() {
     withdrawn = true;
     await tapInList(tester, 'Refresh feedback');
     expect(
-      find.text('No feedback has been released for the current submission.'),
+      find.text('No released feedback is available for this submission.'),
       findsOneWidget,
     );
     expect(find.text('Score: 8 out of 10'), findsNothing);
     expect(find.text('My saved answer 3'), findsOneWidget);
   });
+
+  testWidgets(
+    'feedback 404 rechecks exact answer and surfaces a concurrent revision instead',
+    (tester) async {
+      var changed = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _submit) return (200, _answer(changed ? 4 : 3));
+        if (r.path == _feedback) {
+          changed = true;
+          return (404, null);
+        }
+        return standard(r);
+      });
+      await openTask(tester, adapter);
+      final before = adapter.requests.length;
+      await tapInList(tester, 'Check feedback');
+      expect(
+        find.textContaining('The submitted answer changed elsewhere'),
+        findsOneWidget,
+      );
+      expect(find.text('My saved answer 4'), findsOneWidget);
+      expect(find.text('My saved answer 3'), findsNothing);
+      expect(
+        find.text('No released feedback is available for this submission.'),
+        findsNothing,
+      );
+      expect(adapter.requests.skip(before).map((r) => (r.method, r.path)), [
+        ('GET', _submit),
+        ('GET', _feedback),
+        ('GET', _submit),
+      ]);
+    },
+  );
+
+  testWidgets(
+    'feedback 404 with revoked exact answer clears old private content',
+    (tester) async {
+      var blocked = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _submit && blocked) return (404, null);
+        if (r.path == _feedback) {
+          blocked = true;
+          return (404, null);
+        }
+        return standard(r);
+      });
+      await openTask(tester, adapter);
+      await tapInList(tester, 'Check feedback');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('My saved answer 3'), findsNothing);
+      expect(
+        find.text('No released feedback is available for this submission.'),
+        findsNothing,
+      );
+    },
+  );
 
   testWidgets(
     'if answer changed elsewhere old feedback is cleared and no grade is read',

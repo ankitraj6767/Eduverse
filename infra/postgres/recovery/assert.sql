@@ -66,14 +66,23 @@ begin
     then raise exception 'current quarantine was modified'; end if;
 end $$;
 set local eduverse.school_id='ab100000-0000-4000-8000-000000000002';
-do $$ begin
+do $$
+declare
+  willow_expected boolean:=current_setting('eduverse.drill.willow')::boolean;
+  willow_preserved boolean;
+begin
   if exists(select 1 from school_report_card_revision)
    or exists(select 1 from admission_document_blob)
    or exists(select 1 from guardian_relationship)
    then raise exception 'Willow sees Cedar'; end if;
-  if (exists(select 1 from class_attendance where school_id='ab100000-0000-4000-8000-000000000002'
-     and student_id='ab710000-0000-4000-8000-000000000003' and session_date='2025-05-30'
-     and status='EXCUSED' and revision=7)) is distinct from current_setting('eduverse.drill.willow')::boolean
+  select status='EXCUSED' and revision=7 into willow_preserved
+    from class_attendance where school_id='ab100000-0000-4000-8000-000000000002'
+      and year_id='ab720000-0000-4000-8000-000000000003'
+      and class_id='ab730000-0000-4000-8000-000000000003'
+      and student_id='ab710000-0000-4000-8000-000000000003' and session_date='2025-05-30';
+  -- No row yields NULL; a row at this key with changed values is FALSE.
+  if (willow_preserved is not null) is distinct from willow_expected
+     or (willow_expected and willow_preserved is distinct from true)
    then raise exception 'newer Willow attendance changed'; end if;
   if not exists(select 1 from school_membership m
     join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject

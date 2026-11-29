@@ -11,6 +11,9 @@ function submissionsPath(scope: ReviewScope) {
   return '/api/v1/schools/' + schoolId + '/academic-years/' + yearId + '/classes/' + classId +
     '/homework/' + homeworkId + '/submissions';
 }
+// A saved draft is compared to the Java service's String.strip() normalization.
+const javaWhitespace = String.raw`[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]`;
+const stripEdges = new RegExp(`^${javaWhitespace}+|${javaWhitespace}+$`, 'gu');
 const feedbackPath = (scope: ReviewScope, student: string) => submissionsPath(scope) + '/' + z.uuid().parse(student) + '/feedback';
 
 export async function reviewSubmissions(token: string, scope: ReviewScope, after?: string) {
@@ -24,9 +27,12 @@ export async function reviewFeedback(token: string, scope: ReviewScope, student:
   catch (cause) { if (cause instanceof ApiError && cause.status === 404) return null; throw cause; }
 }
 export async function putFeedback(token: string, scope: ReviewScope, student: string, body: GradeInput) {
-  const current = homeworkFeedbackSchema.parse(await (await response(feedbackPath(scope, student), token, body, 'PUT')).json());
-  if (current.published || current.submissionRevision !== body.submissionRevision || current.revision !== body.expectedRevision + 1)
-    throw new Error('Unexpected draft feedback revision');
+  const receipt = await response(feedbackPath(scope, student), token, body, 'PUT');
+  if (receipt.status !== 200) throw new ApiError(receipt.status);
+  const current = homeworkFeedbackSchema.parse(await receipt.json());
+  if (current.published || current.submissionRevision !== body.submissionRevision || current.revision !== body.expectedRevision + 1 ||
+      current.score !== body.score || current.maxScore !== body.maxScore || current.comment !== body.comment.replace(stripEdges, ''))
+    throw new Error('Unexpected draft feedback receipt');
   return current;
 }
 export async function putFeedbackPublication(token: string, scope: ReviewScope, student: string, body: ReleaseInput) {

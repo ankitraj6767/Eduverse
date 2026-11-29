@@ -106,3 +106,85 @@ test('equal and historical feedback keep their existing distinct copy and editor
     assert.doesNotMatch(html,/Reload this submission/);
   }
 });
+
+const actionPath='./../app/workspace/[schoolId]/homework/[homeworkId]/submissions/actions.ts';
+const verifiedDraft={submissionRevision:2,score:4,maxScore:10,comment:'Keep  this wording',published:false,revision:8,gradedAt:time};
+const feedbackApi='/api/v1/schools/'+scope.schoolId+'/academic-years/'+scope.yearId+'/classes/'+scope.classId+
+  '/homework/'+scope.homeworkId+'/submissions/'+student+'/feedback';
+class FixtureApiError extends Error {
+  readonly status:number;
+  constructor(status:number){super('Untrusted upstream');this.status=status;}
+}
+function draftSaveFixture(payload=verifiedDraft,receiptStatus=200){
+  const calls:unknown[][]=[], invalidated:string[]=[];
+  const api={
+    ApiError:FixtureApiError,
+    memberships:async(key:string)=>{
+      assert.equal(key,token);
+      return [{id:scope.schoolId,permissions:[review.SUBMISSIONS_READ,review.SUBMISSIONS_GRADE]}];
+    },
+    response:async(path:string,key:string,body?:unknown,method?:string)=>{
+      calls.push([path,key,body,method]);
+      assert.equal(path,feedbackApi);
+      assert.equal(key,token);
+      if(method==='PUT')return Response.json(payload,{status:receiptStatus});
+      return Response.json({...verifiedDraft,revision:7});
+    },
+  };
+  const backend=load<typeof import('../lib/homework-review-api.ts')>('../lib/homework-review-api.ts',name=>{
+    if(name==='server-only')return {};
+    if(name==='./api')return api;
+    if(name==='./homework-review-contracts')return review;
+    return external(name);
+  });
+  const actions=load<typeof import('../app/workspace/[schoolId]/homework/[homeworkId]/submissions/actions.ts')>(actionPath,name=>{
+    if(name==='next/headers')return {headers:async()=>new Headers({origin:'https://eduverse.invalid'})};
+    if(name==='next/cache')return {revalidatePath:(path:string)=>invalidated.push(path)};
+    if(name===libPath+'api')return api;
+    if(name===libPath+'auth')return {appOrigin:()=> 'https://eduverse.invalid',sessionToken:async()=>token};
+    if(name===libPath+'homework-review-api')return backend;
+    if(name===libPath+'homework-review-contracts')return review;
+    if(name===libPath+'contracts')return {schoolIdSchema:review.homeworkReviewScope.shape.schoolId};
+    return external(name);
+  });
+  return {calls,invalidated,async save(comment='  '+verifiedDraft.comment+'  '){
+    const fields=new FormData();
+    for(const [key,value] of Object.entries({submissionRevision:'2',expectedRevision:'7',score:'4',maxScore:'10',comment})){
+      fields.set(key,value);
+    }
+    return actions.saveReviewGrade(scope,student,fields);
+  }};
+}
+
+test('an exact reviewed homework draft needs its exact saved score, maximum and comment, not just matching revisions',async()=>{
+  for(const [response,status] of [
+    [{...verifiedDraft,score:5},200],
+    [{...verifiedDraft,maxScore:11},200],
+    [{...verifiedDraft,comment:'Keep this wording'},200],
+    [verifiedDraft,202],
+  ] as const){
+    const f=draftSaveFixture(response,status);
+    const result=await f.save();
+    assert.equal(result.kind,'error');
+    assert.match(result.message??'',/could not be confirmed/);
+    assert.doesNotMatch(result.message??'',/Untrusted upstream|Keep this|Feedback saved/);
+    assert.equal(f.calls.length,2);
+    assert.deepEqual(f.invalidated,[]);
+  }
+});
+
+test('verified exact draft feedback remains saveable using the backend’s established strip behavior',async()=>{
+  for(const [input,normalized] of [
+    ['  Keep  this wording  ','Keep  this wording'],
+    ['\u001f \u00a0Keep  this wording\u0020\u001c','\u00a0Keep  this wording'],
+  ] as const){
+    const f=draftSaveFixture({...verifiedDraft,comment:normalized});
+    const result=await f.save(input);
+    assert.equal(result.kind,'success');
+    assert.match(result.message??'',/saved as a draft/);
+    assert.deepEqual(f.calls,[[feedbackApi,token,undefined,undefined],[feedbackApi,token,{
+      submissionRevision:2,expectedRevision:7,score:4,maxScore:10,comment:input.trim(),
+    },'PUT']]);
+    assert.deepEqual(f.invalidated,[review.reviewRoute(scope),'/workspace/'+scope.schoolId+'/student']);
+  }
+});

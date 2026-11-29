@@ -106,6 +106,17 @@ final class ReportReleasedRevisionWithdrawalContractTest {
         assertEquals(List.of("scope"),fixture.calls);
     }
 
+    @Test void originalCardWithoutAnExactMatchingExamSourceIsNotDelivered() {
+        var fixture=new Fixture();
+        fixture.familyLookup(Optional.of(new CardReleaseIdentity(STUDENT,CARD,2,1)));
+        fixture.snapshot(RELEASED);
+        fixture.authorizedSources(0);
+        // The fixture supplies no same-year/term/class row from the exact predicate, not a DB case.
+        assertEquals(HttpStatus.NOT_FOUND,assertThrows(ResponseStatusException.class,fixture::family).getStatusCode());
+        assertTrue(fixture.steps.isEmpty());
+        assertEquals(List.of("scope"),fixture.calls);
+    }
+
     private static final class Fixture {
         record Step(List<String> pins, Map<String, Object> binds, Class<?> type, String mode, Object answer) {}
         final ArrayDeque<Step> steps = new ArrayDeque<>();
@@ -171,7 +182,9 @@ final class ReportReleasedRevisionWithdrawalContractTest {
                     CardReleaseIdentity.class, "optional", selected);
         }
 
-        void authorizedSources() {
+        void authorizedSources() { authorizedSources(1); }
+
+        void authorizedSources(long expectedMatches) {
             for (String module : List.of("attendance", "exams")) {
                 sql(List.of("as module_lock"), Map.of("key", "eduverse:school-module:" + SCHOOL + ":" + module),
                         Integer.class, "single", 1);
@@ -179,9 +192,12 @@ final class ReportReleasedRevisionWithdrawalContractTest {
                         Boolean.class, "single", true);
             }
             sql(List.of("delivery.mark_version=selected.\"markVersion\"", "delivery.withdrawn_at is null",
-                            "revision.version=:version", "e.state='PUBLISHED'"), Map.of("school", SCHOOL, "card", CARD,
-                            "student", STUDENT, "version", 1L, "requireLatest", false),
-                    Long.class, "single", 1L);
+                            "revision.version=:version", "e.state='PUBLISHED'",
+                            "card.school_id=revision.school_id and card.id=revision.card_id",
+                            "m.student_id=card.student_id", "card.student_id=:student",
+                            "e.year_id=card.year_id and e.term_id=card.term_id and e.class_id=card.class_id"),
+                    Map.of("school", SCHOOL, "card", CARD, "student", STUDENT, "version", 1L, "requireLatest", false),
+                    Long.class, "single", expectedMatches);
         }
 
         void sql(List<String> pins, Map<String, Object> binds, Class<?> type, String mode, Object answer) {

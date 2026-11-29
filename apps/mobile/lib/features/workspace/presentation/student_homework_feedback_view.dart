@@ -79,42 +79,44 @@ class _StudentFeedbackPanelState extends State<_StudentFeedbackPanel> {
       _failed = false;
     });
     try {
-      // Recheck that the answer displayed above is still the active revision
-      // before looking up any grade. Never attach a new score to old work.
-      final latest = await directory.myHomeworkAnswer(
-        school,
-        student,
-        task,
-        cancel: request,
+      final result = await readBoundHomeworkFeedback(
+        shown: saved,
+        stamp: (answer) => (
+          revision: answer.revision,
+          answer: answer.answer,
+          submittedAt: answer.submittedAt,
+        ),
+        readAnswer: () =>
+            directory.myHomeworkAnswer(school, student, task, cancel: request),
+        readFeedback: (answer) => directory.myHomeworkFeedback(
+          school,
+          student,
+          task,
+          answer,
+          cancel: request,
+        ),
+        isCurrent: current,
       );
-      if (!current()) return;
-      if (latest.revision < saved.revision ||
-          (latest.revision == saved.revision &&
-              latest.answer != saved.answer)) {
-        throw const DirectoryFailure(DirectoryFailureKind.invalidResponse);
-      }
-      if (latest.revision > saved.revision) {
+      if (result == null || !current()) return;
+      if (result.changedAnswer case final latest?) {
         setState(_forget);
         widget.onChangedAnswer(latest);
         return;
       }
-      final feedback = await directory.myHomeworkFeedback(
-        school,
-        student,
-        task,
-        latest,
-        cancel: request,
-      );
-      if (!current()) return;
       setState(() {
         _request = null;
-        _feedback = feedback;
+        _feedback = result.feedback;
         _checked = true;
       });
-    } on DirectoryFailure catch (error) {
+    } catch (error) {
+      if (error is! DirectoryFailure &&
+          error is! HomeworkFeedbackSubmissionInconsistent) {
+        rethrow;
+      }
       if (!current()) return;
-      if (error.kind == DirectoryFailureKind.forbidden ||
-          error.kind == DirectoryFailureKind.signInRequired) {
+      if (error is DirectoryFailure &&
+          (error.kind == DirectoryFailureKind.forbidden ||
+              error.kind == DirectoryFailureKind.signInRequired)) {
         setState(_forget);
         widget.onAccessLost(error);
         return;
@@ -159,7 +161,7 @@ class _StudentFeedbackPanelState extends State<_StudentFeedbackPanel> {
           Semantics(
             liveRegion: true,
             child: const Text(
-              'No feedback has been released for the current submission.',
+              'No released feedback is available for this submission.',
             ),
           )
         else if (feedback != null)

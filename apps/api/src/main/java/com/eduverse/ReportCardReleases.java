@@ -103,6 +103,7 @@ class ReportCardReleaseService {
           and delivery.mark_version=selected."markVersion"
         """;
     private static final String PUBLISHED_EXAM="e.state='PUBLISHED'";
+    private static final String ORIGINAL_REPORT_EXAM_SCOPE="e.year_id=card.year_id and e.term_id=card.term_id and e.class_id=card.class_id";
     private static final String EXACT_SOURCE_REVIEW="""
         select card.school_id,card.year_id,card.term_id,card.class_id,card.student_id,card.id as card_id,revision.version,
              revision.snapshot->'sections' as sections,revision.snapshot->'exams' as exam_refs
@@ -126,7 +127,9 @@ class ReportCardReleaseService {
                         join exam_session e on e.school_id=delivery.school_id and e.id=delivery.exam_id and e.state='PUBLISHED'
                         where delivery.school_id=card.school_id and delivery.student_id=card.student_id
                             and delivery.exam_id=selected."examId" and delivery.mark_version=selected."markVersion"
-                            and delivery.withdrawn_at is null))
+                            and delivery.withdrawn_at is null and
+            """+ORIGINAL_REPORT_EXAM_SCOPE+"\n"+"""
+                        ))
             """;
     private final JdbcClient db;
     private final SchoolService schools;
@@ -409,15 +412,18 @@ class ReportCardReleaseService {
         long matched=key("""
             with accepted as (
                 select m.exam_id from school_report_card_revision revision
+                join school_report_card card on card.school_id=revision.school_id and card.id=revision.card_id
                 cross join lateral jsonb_to_recordset(revision.snapshot->'exams') as selected("examId" uuid,"markVersion" bigint)
                 join exam_mark m on m.school_id=revision.school_id and m.exam_id=selected."examId"
-                    and m.student_id=:student
+                    and m.student_id=card.student_id
                 join exam_mark_delivery delivery on
             """+PINNED_DELIVERY+"""
                     and delivery.withdrawn_at is null
                 join exam_session e on e.school_id=m.school_id and e.id=m.exam_id and
             """+PUBLISHED_EXAM+"\n"+"""
                 where revision.school_id=:school and revision.card_id=:card and revision.version=:version
+                    and card.student_id=:student and
+            """+ORIGINAL_REPORT_EXAM_SCOPE+"\n"+"""
                     and (not :requireLatest or m.released_version=selected."markVersion")
                 order by m.exam_id
             """+(lock?" for share of m,e,delivery":"")+"""
