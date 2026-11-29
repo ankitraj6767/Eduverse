@@ -16,13 +16,14 @@ const temporarilyUnavailable = (error: unknown) =>
 
 export default async function SyntheticSlotPage({ params, searchParams }: {
   params: Promise<{schoolId: string; caseId: string; docId: string}>;
-  searchParams: Promise<{after?: string | string[]}>;
+  searchParams: Promise<{after?: string | string[]; caseListAfter?: string | string[]}>;
 }) {
   const { schoolId, caseId, docId } = await params;
-  const { after } = await searchParams;
+  const { after, caseListAfter } = await searchParams;
   const id = schoolIdSchema.safeParse(docId);
   const cursor = schoolIdSchema.optional().safeParse(after);
-  if (!id.success || !cursor.success) notFound();
+  const queueCursor = schoolIdSchema.optional().safeParse(caseListAfter);
+  if (!id.success || !cursor.success || !queueCursor.success) notFound();
   const access = await syntheticCase(schoolId, caseId);
   const [availabilityRead, documents] = await Promise.all([
     syntheticDocumentAvailability(access.token, access.school.id, access.caseId, id.data)
@@ -41,7 +42,9 @@ export default async function SyntheticSlotPage({ params, searchParams }: {
   // Metadata can corroborate the exact slot, but never its current scanner or file eligibility.
   if (availabilityRead.kind === 'unavailable' && !label) throw availabilityRead.error;
   const availability = availabilityRead.kind === 'verified' ? availabilityRead.value : null;
-  const suffix = cursor.data ? '?after=' + cursor.data : '';
+  const values = new URLSearchParams({ ...(cursor.data ? { after: cursor.data } : {}),
+    ...(queueCursor.data ? { caseListAfter: queueCursor.data } : {}) });
+  const suffix = values.size ? '?' + values : '';
   const slotUrl = access.documentsUrl + '/' + id.data;
   const statusUrl = slotUrl + suffix;
   return <main id="content" tabIndex={-1} className="workspace-main">

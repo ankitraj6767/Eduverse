@@ -13,9 +13,13 @@ const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(i
 const id=(n:number)=>'a8f43c41-8efe-48b0-ac88-'+String(n).padStart(12,'0');
 const school={id:id(1),slug:'synthetic-school',displayName:'Synthetic school'};
 const caseId=id(2),docId=id(3),token='synthetic-staff',origin='http://127.0.0.1:8080';
-const app='/workspace/'+school.id+'/admissions/'+caseId+'/test-documents',slot=app+'/'+docId;
+const caseApp='/workspace/'+school.id+'/admissions/'+caseId;
+const app=caseApp+'/test-documents',slot=app+'/'+docId;
 const scope='app/workspace/[schoolId]/admissions/[caseId]/test-documents';
 const member='/api/v1/me/schools',exact='/api/v1/schools/'+school.id+'/admission-cases/'+caseId;
+const pipelineId=id(11),pipelineApi='/api/v1/schools/'+school.id+'/admission-pipelines/'+pipelineId;
+type Cursor=string|string[];
+type ReturnQuery={after?:Cursor;caseListAfter?:Cursor};
 const gate=exact+'/document-content-capability',list=exact+'/documents',availability=list+'/'+docId+'/content/availability';
 const noDownload='This slot has a clean scan verdict, but no test file is currently available to download.';
 const requiresClean='Only content with a current clean verdict can be downloaded.';
@@ -38,6 +42,14 @@ function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityS
     const path=url.pathname;
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===member)return Response.json([{...school,permissions:['admissions.read',...(role?['admissions.documents.manage']:[])]}]);
+    if(path===exact)return Response.json({id:caseId,pipelineId,revision:0,reference:'SYNTHETIC-CASE',applicantName:'Fictional applicant',
+      stageKey:'intake',stageLabel:'Intake',outcome:'OPEN'});
+    if(path===pipelineApi)return Response.json({id:pipelineId,label:'Synthetic admissions',createdAt:'2026-11-27T00:00:00Z',
+      stages:[{key:'intake',label:'Intake',entryPoint:true,outcome:'OPEN'},
+        {key:'approved',label:'Approved',entryPoint:false,outcome:'ADMITTED'}],
+      transitions:[{fromStage:'intake',toStage:'approved'}]});
+    if(path===exact+'/history')return Response.json([]);
+    if(path===exact+'/form-answers')return new Response(null,{status:404});
     if(path===gate)return gateStatus===200?Response.json({enabled:true}):new Response(null,{status:gateStatus});
     if(path===list){
       if(currentListStatus instanceof Error)throw currentListStatus;
@@ -63,6 +75,7 @@ function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityS
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
+      if(path===resolve(web,'app/workspace/[schoolId]/admissions/forms'))return {AdmissionUpdateForm:()=>assert.fail('No case write role')};
       if(path===resolve(web,scope,'slot-form'))return {SyntheticSlotForm:()=>null};
       if(path===resolve(web,scope,'[docId]/upload-form')){
         return {SyntheticUploadForm:({statusUrl}:{statusUrl?:string})=>createElement('p',null,'Existing upload form',
@@ -76,15 +89,19 @@ function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityS
   }
   const entry=load(resolve(web,scope,'[docId]/page.tsx')) as {
     default:(request:{params:Promise<{schoolId:string;caseId:string;docId:string}>;
-      searchParams:Promise<{after?:string|string[]}>})=>Promise<ReactNode>;
+      searchParams:Promise<ReturnQuery>})=>Promise<ReactNode>;
   };
-  return {calls,restoreList:()=>{currentListStatus=200;},paths:()=>calls.map(({path})=>path),async renderList(after?:string){
+  return {calls,restoreList:()=>{currentListStatus=200;},paths:()=>calls.map(({path})=>path),async renderList(after?:string,caseListAfter?:Cursor){
     const {default:Page}=load(resolve(web,scope,'page.tsx')) as
       typeof import('../app/workspace/[schoolId]/admissions/[caseId]/test-documents/page');
-    return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:school.id,caseId}),searchParams:Promise.resolve({after})}));
-  },async render(after?:string|string[]){
+    return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:school.id,caseId}),searchParams:Promise.resolve({after,caseListAfter})}));
+  },async render(after?:Cursor,caseListAfter?:Cursor){
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id,caseId,docId}),
-      searchParams:Promise.resolve({after})}));
+      searchParams:Promise.resolve({after,caseListAfter})}));
+  },async renderCase(caseListAfter?:Cursor){
+    const {default:Page}=load(resolve(web,scope,'../page.tsx')) as
+      typeof import('../app/workspace/[schoolId]/admissions/[caseId]/page');
+    return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:school.id,caseId}),searchParams:Promise.resolve({caseListAfter})}));
   }};
 }
 
@@ -220,4 +237,53 @@ test('case list recovery does not catch denied, missing, malformed or unauthoriz
   const role=fixture({role:false,listStatus:503});
   await assert.rejects(role.renderList(),denied);
   assert.deepEqual(role.paths(),[member]);
+});
+
+function href(html:string,label:string){
+  const raw=[...html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/g)].find(([, , text])=>text===label)?.[1];
+  assert.ok(raw,'Missing exact link '+label);
+  const url=new URL(raw.replaceAll('&amp;','&'),origin);
+  return {path:url.pathname,query:Object.fromEntries(url.searchParams)};
+}
+
+test('a paged admission case keeps its queue position across a gated existing slot round trip',async()=>{
+  const caseListAfter=id(19),after=id(0),f=fixture();
+  const fromCase=href(await f.renderCase(caseListAfter),'Synthetic document testing');
+  assert.deepEqual(fromCase,{path:app,query:{caseListAfter}});
+  const listPage=await f.renderList(after,fromCase.query.caseListAfter);
+  const selected=href(listPage,'Synthetic empty slot');
+  assert.deepEqual(selected,{path:slot,query:{after,caseListAfter}});
+  const before=f.calls.length;
+  const detail=await f.render(selected.query.after,selected.query.caseListAfter);
+  assert.deepEqual(href(detail,'Refresh slot status'),selected);
+  assert.deepEqual(f.calls.slice(before),[{path:member,query:{}},{path:gate,query:{}},{path:availability,query:{}},{path:list,query:{limit:'17',after}}]);
+  const back=href(detail,'Synthetic admission documents');
+  assert.deepEqual(back,{path:app,query:{after,caseListAfter}});
+  const documents=await f.renderList(back.query.after,back.query.caseListAfter);
+  assert.deepEqual(href(documents,'First page'),{path:app,query:{caseListAfter}});
+  const backToCase=href(documents,'Admission case');
+  assert.deepEqual(backToCase,{path:caseApp,query:{caseListAfter}});
+  assert.deepEqual(href(await f.renderCase(backToCase.query.caseListAfter),'Admissions'),
+    {path:'/workspace/'+school.id+'/admissions',query:{after:caseListAfter}});
+  assert.ok(!f.calls.some(({query})=>'caseListAfter' in query));
+
+  const listed=Array.from({length:17},(_,i)=>({id:id(40+i),label:'Fictional slot '+i,state:'PENDING'}));
+  const paged=await fixture({listed}).renderList(after,caseListAfter);
+  assert.deepEqual(href(paged,'Next page'),{path:app,query:{after:listed[15]!.id,caseListAfter}});
+  const outage=await fixture({listStatus:503}).renderList(after,caseListAfter);
+  assert.deepEqual(href(outage,'Reload this document list'),{path:app,query:{after,caseListAfter}});
+});
+
+test('document read still refuses invalid duplicate queue context and requires the same document scope',async()=>{
+  const after=id(0),caseListAfter=id(19);
+  const malformed=fixture();
+  await assert.rejects(malformed.renderList(after,[caseListAfter,caseListAfter]),denied);
+  await assert.rejects(malformed.render(after,[caseListAfter,caseListAfter]),denied);
+  assert.deepEqual(malformed.calls,[]);
+  const deniedRole=fixture({role:false});
+  await assert.rejects(deniedRole.render(after,caseListAfter),denied);
+  assert.deepEqual(deniedRole.paths(),[member]);
+  const lostCapability=fixture({gateStatus:404});
+  await assert.rejects(lostCapability.renderList(after,caseListAfter),denied);
+  assert.deepEqual(lostCapability.paths(),[member,gate]);
 });

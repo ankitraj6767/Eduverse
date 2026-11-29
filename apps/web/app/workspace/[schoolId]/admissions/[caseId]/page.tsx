@@ -88,7 +88,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
         <section className="panel" aria-labelledby="case-stage">
           <h2 id="case-stage">Current stage</h2><p><strong>{record.stageLabel}</strong> · {outcomeLabels[record.outcome]}</p>
           <p>Pipeline: <Link href={workflowHref} prefetch={false}>{workflow.label}</Link></p>
-          {syntheticDocumentsEnabled && <p><Link href={href + '/test-documents'} prefetch={false}>Synthetic document testing</Link></p>}
+          {syntheticDocumentsEnabled && <p><Link href={href + '/test-documents' + (returnCursor.success ? '?' + new URLSearchParams({caseListAfter: returnCursor.data}) : '')} prefetch={false}>Synthetic document testing</Link></p>}
           {enrolled && <>
             <p>Enrolled as <Link prefetch={placementSelection ? false : undefined} href={'/workspace/' + school.id + '/students/' + enrolled.studentId +
               (placementSelection ? '?' + new URLSearchParams({placement:placementSelection}) : '')}>{enrolled.studentNumber}</Link>.</p>
