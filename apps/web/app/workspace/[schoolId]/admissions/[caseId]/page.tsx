@@ -57,6 +57,10 @@ export default async function AdmissionCasePage({params, searchParams}: {
   const enrollmentStatus = enrollmentRead?.kind === 'unavailable' ? 'unavailable' : verifiedEnrollmentStatus;
   const labels = new Map(workflow.stages.map((stage) => [stage.key, stage.label]));
   const rows = events.slice(0, CASE_PAGE);
+  const nextHistoryAfter = events.length > CASE_PAGE ? rows.at(-1)?.revision : undefined;
+  // History is ascending and exclusive. The case revision is the latest
+  // recorded stage; use it only to jump forward past the ordinary next page.
+  const recentHistoryAfter = record.revision - CASE_PAGE;
   const href = url + '/' + record.id;
   const returnToCases = returnCursor.success ? url + '?' + new URLSearchParams({after: returnCursor.data}) : url;
   function historyUrl(revisionAfter?: number) {
@@ -123,7 +127,9 @@ export default async function AdmissionCasePage({params, searchParams}: {
         </li>)}</ol> : <p>There are no events on this page.</p>}
         {(after >= 0 || events.length > CASE_PAGE) && <nav className="workspace-tools academic-pages" aria-label="History pages">
           {after >= 0 && <Link className="button secondary" href={historyUrl()}>First history page</Link>}
-          {events.length > CASE_PAGE && <Link className="button secondary" href={historyUrl(rows.at(-1)!.revision)}>Next history page</Link>}
+          {nextHistoryAfter !== undefined && <Link className="button secondary" href={historyUrl(nextHistoryAfter)}>Next history page</Link>}
+          {nextHistoryAfter !== undefined && recentHistoryAfter > Math.max(after, nextHistoryAfter) &&
+            <Link className="button secondary" href={historyUrl(recentHistoryAfter)} prefetch={false}>Jump to recent stage changes</Link>}
         </nav>}
       </section>
       </>}

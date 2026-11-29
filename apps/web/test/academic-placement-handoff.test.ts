@@ -26,6 +26,7 @@ const assignedElsewhere={...classroom,id:id(6),section:'B'};
 const admission={id:id(8),pipelineId:id(9),reference:'CASE-PLACEMENT',applicantName:'Synthetic admitted applicant',revision:3,
   stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED'};
 const admissionTime='2026-11-27T10:20:00Z';
+const stageTime=(revision:number)=>new Date(Date.UTC(2026,10,27,10,revision)).toISOString();
 const admissionGrants=['admissions.read',...['academics.read','academics.manage','students.read']];
 
 const placed=(room=classroom)=>({classId:room.id,yearId:room.yearId,classLabel:room.label,section:room.section});
@@ -50,10 +51,10 @@ const pagedRoster=academicRows('ROSTER',600),pagedCandidates=academicRows('OPTIO
 const denied=new Error('Synthetic unavailable');
 const full=['academics.read','academics.manage','students.read','attendance.read'];
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
-function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,academicPaging=false,provenanceRoster=false}:{
+function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
   classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error;writeStatus?:number;
-  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;academicPaging?:boolean;provenanceRoster?:boolean;
+  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;academicPaging?:boolean;provenanceRoster?:boolean;stageEventCount?:number;caseRevision?:number;
 }={}){
   const calls:{path:string;query:Record<string,string>;method:string;body?:string}[]=[],revalidated:string[]=[],prepared:Change[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -74,16 +75,27 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
     assert.equal(options?.method,'GET');
     assert.equal(options?.body,undefined);
     if(path===member)return Response.json([{...school,permissions}]);
-    if(path===caseApi)return caseStatus===200?Response.json({...admission,outcome:caseOutcome,
+    if(path===caseApi)return caseStatus===200?Response.json({...admission,outcome:caseOutcome,revision:caseRevision,
       stageKey:caseOutcome==='ADMITTED'?'approved':'intake'}):new Response(null,{status:caseStatus});
     if(path===caseApi+'/enrollment')return enrollmentStatus===200?Response.json({
       caseId:receiptCase,studentId:enrolledStudentId,studentNumber:student.studentNumber,enrolledAt:admissionTime,
     }):new Response(null,{status:enrollmentStatus});
-    if(path===caseApi+'/history')return Response.json([]);
+    if(path===caseApi+'/history'){
+      const after=Number(url.searchParams.get('after')),limit=Number(url.searchParams.get('limit'));
+      const key=(revision:number)=>revision%2===0?'intake':'review';
+      const events=Array.from({length:stageEventCount},(_,revision)=>({
+        revision,occurredAt:stageTime(revision),previousStage:revision===0?null:key(revision-1),
+        nextStage:revision===stageEventCount-1?'approved':key(revision),
+      }));
+      return Response.json(events.filter(({revision})=>revision>after).slice(0,limit));
+    }
     if(path===caseApi+'/form-answers')return new Response(null,{status:404});
     if(path===pipelineApi)return Response.json({id:admission.pipelineId,label:'Synthetic pipeline',createdAt:admissionTime,
-      stages:[{key:'intake',label:'Intake',entryPoint:true,outcome:'OPEN'},{key:'approved',label:'Approved',entryPoint:false,outcome:'ADMITTED'}],
-      transitions:[{fromStage:'intake',toStage:'approved'}]});
+      stages:[{key:'intake',label:'Intake',entryPoint:true,outcome:'OPEN'},{key:'approved',label:'Approved',entryPoint:false,outcome:'ADMITTED'},
+        ...(stageEventCount?[{key:'review',label:'Review',entryPoint:false,outcome:'OPEN'}]:[])],
+      transitions:[{fromStage:'intake',toStage:'approved'},
+        ...(stageEventCount?[{fromStage:'intake',toStage:'review'},{fromStage:'review',toStage:'intake'},
+          {fromStage:'review',toStage:'approved'}]:[])]});
     if(path===years)return Response.json([year]);
     if(path===classes)return Response.json(classOptions??[readClass]);
     if(path===detail)return studentStatus===200?Response.json(readStudent):new Response(null,{status:studentStatus});
@@ -848,4 +860,48 @@ test('a generic, unplaced or different-class academic entry never attaches an ad
     const item=selectPlacementEvidence(classView,student.displayName);
     assert.doesNotMatch(await f.provenance(item.query),/Back to this admission case/);
   }
+});
+
+const recentHistoryLabel='Jump to recent stage changes';
+
+test('an exact long case can jump from old events to current stage history without losing the case-list cursor',async()=>{
+  const caseListAfter=id(97),f=fixture({permissions:['admissions.read'],stageEventCount:61,caseRevision:60});
+  const first=await f.admission({caseListAfter});
+  assert.match(first,new RegExp(stageTime(0)));
+  assert.ok(!first.includes(stageTime(60)));
+  assert.deepEqual(extract(first,'Next history page').query,{caseListAfter,revisionAfter:'23'});
+  const recent=extract(first,recentHistoryLabel);
+  assert.deepEqual(recent,{path:directory+'/admissions/'+admission.id,query:{caseListAfter,revisionAfter:'36'}});
+  const tail=await f.admission(recent.query);
+  assert.ok(tail.includes(stageTime(37)));
+  assert.ok(tail.includes(stageTime(60)));
+  assert.ok(!tail.includes(stageTime(36)));
+  assert.doesNotMatch(tail,/Next history page|Jump to recent stage changes/);
+  assert.deepEqual(extract(tail,'First history page').query,{caseListAfter});
+  assert.deepEqual(f.calls.filter(({path})=>path===caseApi+'/history').map(({query,method})=>({query,method})),[
+    {query:{limit:'25',after:'-1'},method:'GET'}, {query:{limit:'25',after:'36'},method:'GET'},
+  ]);
+  assert.ok(f.calls.every(({method})=>method==='GET'));
+});
+
+test('short or out-of-range history and a race never offer a premature recent shortcut',async()=>{
+  const grants=['admissions.read'],caseListAfter=id(97);
+  const short=fixture({permissions:grants,stageEventCount:24,caseRevision:23});
+  assert.doesNotMatch(await short.admission({caseListAfter}),/Jump to recent stage changes|Next history page/);
+  const exactlyOneJump=fixture({permissions:grants,stageEventCount:48,caseRevision:47});
+  const first=await exactlyOneJump.admission({caseListAfter});
+  assert.doesNotMatch(first,/Jump to recent stage changes/);
+  assert.deepEqual(extract(first,'Next history page').query,{caseListAfter,revisionAfter:'23'});
+
+  const long=fixture({permissions:grants,stageEventCount:61,caseRevision:60});
+  const beyond=await long.admission({caseListAfter,revisionAfter:'999'});
+  assert.match(beyond,/There are no events on this page/);
+  assert.doesNotMatch(beyond,/Jump to recent stage changes|Next history page/);
+  assert.deepEqual(extract(beyond,'First history page').query,{caseListAfter});
+
+  const raced=fixture({permissions:grants,stageEventCount:62,caseRevision:60});
+  const racedTail=await raced.admission({caseListAfter,revisionAfter:'36'});
+  assert.match(racedTail,/Case status could not be verified/);
+  assert.doesNotMatch(racedTail,/Jump to recent stage changes|Stage history|Continue to class placement/);
+  assert.deepEqual(extract(racedTail,'Reload this case').query,{caseListAfter,revisionAfter:'36'});
 });
