@@ -8,11 +8,12 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 repo=$PWD
 web=$repo/apps/web
 die() { printf 'Live acceptance: %s\n' "$*" >&2; exit 1; }
-usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--library | --verified-applicant-status | --admission-lifecycle [--include-report-release [--include-report-pdf-v1] | --include-active-report [--include-active-report-retention]]]' \
+usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--library | --verified-applicant-status | --standard-transport-lifecycle | --admission-lifecycle [--include-report-release [--include-report-pdf-v1] | --include-active-report [--include-active-report-retention]]]' \
   '  No option: run the four default live acceptance scenarios.' \
   '  --preflight-only: check prerequisites without probing test ports or starting services.' \
   '  --library: run the standalone synthetic checkout, history, and return gate.' \
   '  --verified-applicant-status: run only the synthetic Flutter signed-wire applicant status gate.' \
+  '  --standard-transport-lifecycle: exact private hosted transport lifecycle gate.' \
   '  --admission-lifecycle: run the ordered synthetic V101–V103 signed lifecycle.' \
   '  --include-report-release: opt in to same-stack V104 after successful V103.' \
   '  --include-active-report-homework: add an exact same-learner homework before original report and retention.' \
@@ -60,7 +61,7 @@ for option in "$@"; do
       [[ $include_report_release == false ]] || die 'pass --include-report-release at most once.'
       include_report_release=true
       ;;
-    --library|--verified-applicant-status|--admission-lifecycle)
+    --library|--verified-applicant-status|--admission-lifecycle|--standard-transport-lifecycle)
       [[ $mode == canonical ]] || die 'select at most one acceptance mode.'
       mode=${option#--}
       ;;
@@ -183,11 +184,41 @@ if [[ $with_report_pdf == true ]]; then
   fi
 fi
 
+transport_lifecycle_files=(
+  compose.yaml infra/keycloak/eduverse-realm.json infra/postgres/01-role.sh infra/postgres/demo-school.sql
+  scripts/lib/live-keycloak-fixtures.py scripts/lib/live-report-card-fixtures.py
+  scripts/lib/live-admission-lifecycle.sh scripts/lib/live-transport-lifecycle.sh
+  infra/postgres/live-transport.sql
+  infra/postgres/live-transport-owner-audit.sql apps/web/qa-transport-live/transport-lifecycle.test.mjs
+)
+transport_lifecycle_manifest=scripts/lib/live-transport-lifecycle.sha256
+transport_lifecycle_manifest_pin=35a6a64ff2ac4536178be5618672ddda9b52b9114aaa3ee6c79674b145912149
+check_transport_lifecycle_files() {
+  printf '%s  %s\n' "$transport_lifecycle_manifest_pin" "$transport_lifecycle_manifest" | sha256sum --check --status &&
+    sha256sum --check --status "$transport_lifecycle_manifest"
+}
+if [[ $mode == standard-transport-lifecycle ]]; then
+  [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_EVENT_NAME:-} == push &&
+     ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+     ${GITHUB_REF:-} == refs/heads/acceptance/standard-transport-lifecycle &&
+     ${GITHUB_WORKFLOW_REF:-} == ankitraj6767/Eduverse/.github/workflows/transport-lifecycle-signed.yml@refs/heads/acceptance/standard-transport-lifecycle ]] ||
+    die 'transport lifecycle requires its exact disposable hosted branch and workflow.'
+  ((EUID != 0)) || die 'transport lifecycle requires a non-root runner.'
+  transport_head=$(/usr/bin/git rev-parse --verify HEAD) || die 'expected a reviewed checkout.'
+  [[ $transport_head == "${GITHUB_SHA:-}" &&
+     $(/usr/bin/git cat-file commit "$transport_head" | sed -n -e '/^$/q' -e 's/^parent //p') == e7bc58a245fa7714928d3bc8ad294c629efac195 &&
+     $(/usr/bin/git rev-parse "$transport_head:apps/api") == 76ee5861351c03f06e9584cfb25a9315ea557cab ]] ||
+    die 'transport lifecycle checkout, parent or API source tree is not the exact reviewed base.'
+  /usr/bin/git diff --quiet "$transport_head" -- scripts/test-live.sh ||
+    die 'transport lifecycle launcher changed after checkout.'
+  check_transport_lifecycle_files >/dev/null 2>&1 || die 'exact transport lifecycle fixture changed.'
+fi
+
 tools=(docker java mvn python3 openssl timeout curl)
 signed_local=false
 case $mode in
   verified-applicant-status) signed_local=true; tools+=(flutter) ;;
-  admission-lifecycle) signed_local=true; tools+=(node sha256sum) ;;
+  admission-lifecycle|standard-transport-lifecycle) signed_local=true; tools+=(node sha256sum) ;;
   *) tools+=(npm node) ;;
 esac
 for tool in "${tools[@]}"; do
@@ -265,6 +296,14 @@ PY_ADMISSION_DAY
   fi
 fi
 
+if [[ $mode == standard-transport-lifecycle ]]; then
+  node_bin=$(type -P node) || die 'install Node.js 24.22.3.'
+  [[ $node_bin = /* ]] || die 'use an absolute trusted Node.js 24.22.3 binary in PATH.'
+  node_version=$(timeout -k 2s 10s env -i PATH=/usr/bin:/bin "$node_bin" --version) ||
+    die 'could not verify the transport lifecycle Node runtime.'
+  [[ $node_version == v24.22.3 ]] || die 'transport lifecycle requires Node.js 24.22.3.'
+fi
+
 # A `java` command alone can be a JRE, and Maven can choose a different JVM.
 # These version checks never run a Maven goal or load a project or user RC.
 java_bin=$(type -P java)
@@ -331,7 +370,7 @@ if [[ $mode == verified-applicant-status ]]; then
   api_port=18080
   kc_port=18081
   check_ports "$pg_port" "$api_port" "$kc_port"
-elif [[ $mode == admission-lifecycle ]]; then
+elif [[ $mode == admission-lifecycle || $mode == standard-transport-lifecycle ]]; then
   # Frozen Node specs/helpers require the original 8080/8081 pair.
   pg_port=15432
   check_ports "$pg_port" "$api_port" "$kc_port"
@@ -355,9 +394,15 @@ else
 fi
 started=0
 pids=()
+transport_lifecycle_success=false
+compose_root=$repo
+if [[ $mode == standard-transport-lifecycle ]]; then
+  transport_lifecycle_fixture="$tmp/transport-lifecycle-fixture"
+  compose_root=$transport_lifecycle_fixture
+fi
 compose=(env -u DOCKER_CONTEXT -u DOCKER_HOST docker --host "$docker_host" compose
-  --project-name "$project" --project-directory "$repo" --env-file "$tmp/compose.env"
-  -f "$repo/compose.yaml" -f "$tmp/compose.override.yaml")
+  --project-name "$project" --project-directory "$compose_root" --env-file "$tmp/compose.env"
+  -f "$compose_root/compose.yaml" -f "$tmp/compose.override.yaml")
 cleanup() {
   local status=$?
   trap - EXIT
@@ -370,11 +415,29 @@ cleanup() {
     status=1
   fi
   rm -rf -- "$tmp"
+  if [[ $status == 0 && $transport_lifecycle_success == true ]]; then
+    printf '%s\n' 'Signed transport lifecycle: 1 passed; owner audit verified; scoped teardown command succeeded.'
+  fi
   exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+if [[ $mode == standard-transport-lifecycle ]]; then
+  mkdir -m 700 -- "$transport_lifecycle_fixture"
+  for file in "${transport_lifecycle_files[@]}" "$transport_lifecycle_manifest"; do
+    [[ -f $file && ! -L $file ]] || die 'expected regular transport lifecycle sources.'
+    mkdir -p -m 700 -- "$(dirname -- "$transport_lifecycle_fixture/$file")"
+    # These two non-secret repository inputs are read via the daemon's read-only binds.
+    file_mode=400
+    case $file in infra/keycloak/eduverse-realm.json|infra/postgres/01-role.sh) file_mode=444 ;; esac
+    cp -- "$file" "$transport_lifecycle_fixture/$file" && chmod "$file_mode" -- "$transport_lifecycle_fixture/$file" ||
+      die 'could not privately freeze the transport lifecycle fixture.'
+  done
+  (cd "$transport_lifecycle_fixture" && check_transport_lifecycle_files) >/dev/null 2>&1 ||
+    die 'exact transport lifecycle files changed after preflight.'
+fi
 
 if [[ $mode == verified-applicant-status ]]; then
   # Prepare only locked offline mobile dependencies and an empty tool home
@@ -442,6 +505,17 @@ if [[ $with_report_pdf == true ]]; then
     "${pdf_v1_clean[@]}" timeout -k 5s 6m "${maven_env[@]}" "$mvn_bin" -o -B -f pom.xml -DskipTests clean package
   ) >"$tmp/pdf-v1-api-build.log" 2>&1 || die 'preload the exact API Maven dependencies for the private offline build.'
   artifacts=("$api_build"/target/school-api-*.jar)
+elif [[ $mode == standard-transport-lifecycle ]]; then
+  mkdir -m 700 -- "$tmp/api-build"
+  if ! (/usr/bin/git archive --format=tar "$transport_head" apps/api |
+    /usr/bin/tar --extract --directory="$tmp/api-build" --no-same-owner --no-same-permissions) >/dev/null 2>&1; then
+    die 'could not privately freeze the exact transport lifecycle API source.'
+  fi
+  (
+    cd "$tmp/api-build/apps/api"
+    timeout -k 5s 6m "${maven_env[@]}" "$mvn_bin" -B -f pom.xml -DskipTests clean package
+  ) >"$tmp/transport-lifecycle-api-build.log" 2>&1 || die 'could not build the exact transport lifecycle API.'
+  artifacts=("$tmp/api-build/apps/api"/target/school-api-*.jar)
 else
   timeout -k 5s 6m mvn -B -f apps/api/pom.xml -DskipTests clean package
   artifacts=("$repo"/apps/api/target/school-api-*.jar)
@@ -459,7 +533,7 @@ if [[ $signed_local == true ]]; then
   signed_log_driver=local
   # The hosted lifecycle runner reported a logging configuration failure. Keep identical
   # rotation bounds with the Engine's built-in JSON-file driver in this mode.
-  [[ $mode != admission-lifecycle ]] || signed_log_driver=json-file
+  [[ $mode != admission-lifecycle && $mode != standard-transport-lifecycle ]] || signed_log_driver=json-file
   cat >"$tmp/compose.override.yaml" <<YAML
 services:
   postgres:
@@ -500,7 +574,7 @@ if [[ $signed_local == true ]]; then
     >"$tmp/status-compose-resolved.json" 2>"$tmp/status-compose-config.log"; then
     die 'could not resolve the isolated signed Compose configuration.'
   fi
-  if ! python3 - "$tmp/status-compose-resolved.json" "$mode" 2>/dev/null <<'PY_STATUS_PORTS'
+  if ! python3 - "$tmp/status-compose-resolved.json" "$mode" "$compose_root" 2>/dev/null <<'PY_STATUS_PORTS'
 import json, sys
 from pathlib import Path
 try:
@@ -508,7 +582,7 @@ try:
     services = config["services"]
     if set(services) != {"postgres", "keycloak"}:
         sys.exit(1)
-    keycloak_port = {"verified-applicant-status": 18081, "admission-lifecycle": 8081}[sys.argv[2]]
+    keycloak_port = {"verified-applicant-status": 18081, "admission-lifecycle": 8081, "standard-transport-lifecycle": 8081}[sys.argv[2]]
     for name, published, target in (("postgres", 15432, 5432), ("keycloak", keycloak_port, 8080)):
         item = services[name]
         ports = item["ports"]
@@ -516,6 +590,15 @@ try:
                 or int(ports[0]["published"]) != published or int(ports[0]["target"]) != target
                 or ports[0].get("protocol", "tcp") != "tcp"):
             sys.exit(1)
+    if sys.argv[2] == "standard-transport-lifecycle":
+        for svc, source, target in (
+            ("postgres", "infra/postgres/01-role.sh", "/docker-entrypoint-initdb.d/01-role.sh"),
+            ("keycloak", "infra/keycloak/eduverse-realm.json", "/opt/keycloak/data/import/eduverse-realm.json"),
+        ):
+            binds = [v for v in services[svc]["volumes"] if v["type"] == "bind"]
+            if (len(binds) != 1 or binds[0]["source"] != str(Path(sys.argv[3]) / source)
+                    or binds[0]["target"] != target or binds[0].get("read_only") is not True):
+                sys.exit(1)
 except (OSError, KeyError, IndexError, TypeError, ValueError):
     sys.exit(1)
 PY_STATUS_PORTS
@@ -608,7 +691,7 @@ if [[ $signed_local == true ]]; then
 fi
 if ! identities=$(export KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD EDUVERSE_SMOKE_PASSWORD EDUVERSE_SMOKE_INVITE_PASSWORD \
   EDUVERSE_SMOKE_OPERATOR_PASSWORD EDUVERSE_SMOKE_OWNER_PASSWORD TMPDIR="$tmp"
-  timeout -k 5s 2m python3 scripts/lib/live-keycloak-fixtures.py "$tmp/jwt-fixtures.json" "${fixture_args[@]}" 2>"$tmp/keycloak-setup.log"
+  timeout -k 5s 2m python3 "$compose_root/scripts/lib/live-keycloak-fixtures.py" "$tmp/jwt-fixtures.json" "${fixture_args[@]}" 2>"$tmp/keycloak-setup.log"
 ); then die 'could not provision disposable Keycloak accounts or the JWT fixture.'; fi
 read -r registrar operator willow_registrar <<< "$identities"
 
@@ -619,7 +702,12 @@ check_ports "$api_port"
   unset "${!SPRING_@}" "${!EDU_@}" "${!EDUVERSE_@}" "${!SERVER_@}" JDK_JAVA_OPTIONS JAVA_TOOL_OPTIONS _JAVA_OPTIONS
   export EDU_DB_URL="jdbc:postgresql://127.0.0.1:$pg_port/eduverse" EDU_DB_USER=edu_app
   export EDU_MIGRATION_USER=edu_migrate EDU_DB_PASSWORD=$db_password EDU_MIGRATION_PASSWORD=$migration_password
-  export EDU_OIDC_ISSUER=$issuer EDU_PLATFORM_PROVISIONER_SUBJECTS=$operator
+  export EDU_OIDC_ISSUER=$issuer
+  if [[ $mode == standard-transport-lifecycle ]]; then
+    export EDU_PLATFORM_PROVISIONER_SUBJECTS=
+  else
+    export EDU_PLATFORM_PROVISIONER_SUBJECTS=$operator
+  fi
   export EDU_HTTP_BIND=127.0.0.1 SERVER_PORT=$api_port
   export SPRING_CONFIG_LOCATION=classpath:/application.yml
   if [[ $with_report_pdf == true ]]; then
@@ -638,7 +726,7 @@ seed() {
     sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -X -qAt --host 127.0.0.1 --username edu_migrate --dbname eduverse -v ON_ERROR_STOP=1 "$@"' sh \
     -v "registrar_subject=$registrar" "$@"
 }
-seed < infra/postgres/demo-school.sql >"$tmp/seed.log" 2>&1 || die 'could not load the synthetic school fixture.'
+seed < "$compose_root/infra/postgres/demo-school.sql" >"$tmp/seed.log" 2>&1 || die 'could not load the synthetic school fixture.'
 if [[ $mode == canonical ]]; then
   { seed < infra/postgres/demo-academic-access.sql &&
     seed -v "willow_subject=$willow_registrar" < infra/postgres/live-auth-matrix.sql; } \
@@ -656,6 +744,14 @@ if [[ $mode == admission-lifecycle ]]; then
     fi
   fi
   run_admission_lifecycle
+  exit 0
+fi
+if [[ $mode == standard-transport-lifecycle ]]; then
+  ready 'Public school fixture' "http://$probe_host:$api_port/api/v1/public/schools/cedar-school" "$api_pid"
+  source "$transport_lifecycle_fixture/scripts/lib/live-admission-lifecycle.sh"
+  source "$transport_lifecycle_fixture/scripts/lib/live-transport-lifecycle.sh"
+  run_transport_lifecycle || exit 1
+  transport_lifecycle_success=true
   exit 0
 fi
 if [[ $mode == verified-applicant-status ]]; then

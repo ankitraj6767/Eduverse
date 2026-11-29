@@ -1,0 +1,28 @@
+name: Private signed transport lifecycle acceptance
+on:
+  push:
+    branches:
+      - acceptance/standard-transport-lifecycle
+permissions:
+  contents: read
+jobs:
+  exact-transport-lifecycle:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/acceptance/standard-transport-lifecycle' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.3'
+      - name: Check pinned disposable runner, no services
+        run: bash scripts/test-live.sh --standard-transport-lifecycle --preflight-only
+      - name: Run one signed transport lifecycle case and closed owner audit
+        run: bash scripts/test-live.sh --standard-transport-lifecycle
