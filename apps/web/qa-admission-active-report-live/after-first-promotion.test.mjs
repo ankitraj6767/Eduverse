@@ -163,7 +163,7 @@ async function privateWrite(workspace,name,record) {
   } catch {throw new Error('Private one-shot boundary could not be recorded.');}
 }
 
-function checkPdf(data) {
+function checkPdf(data,withAttendance=false) {
   assert.ok(startsPdf(data)&&data.length>500&&data.length<=pdfLimit,'Bounded private report PDF required.');
   const poppler=(tool,args,cap)=>{
     const result=spawnSync('/usr/bin/'+tool,args,{input:data,timeout:4_000,maxBuffer:cap,
@@ -177,6 +177,9 @@ function checkPdf(data) {
     [...text.matchAll(/\bRevision (\d+)\b/g)].map(m=>m[1]).join(',')==='1'&&
     !/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|APP-[A-F0-9]{32}/i.test(text),
     'Retained first report PDF content required.');
+  if(withAttendance) assert.ok(/\bAttendance\b/.test(text)&&
+    [...text.matchAll(/\bPresent\s+(\d+)\b/g)].map(m=>m[1]).join(',')==='1'&&
+    !/\b(?:Absent|Late|Excused)\s+\d+\b/.test(text),'Historical PDF must retain only the one approved school-day.');
   // Raw PDF metadata can vary on every independent FOP render. Compare full
   // extracted text and complete rendered page bytes, not CreationDate bytes.
   const pixels=poppler('pdftoppm',['-scale-to','384','-'],2*1024*1024);
@@ -230,6 +233,15 @@ test('one original registrar promotes the exact learner; linked historical repor
   if(process.env.EDUVERSE_SMOKE_ACTIVE_REPORT_PROMOTION_OPT_IN!=='1'||
     ['NODE_OPTIONS','NODE_DEBUG','NODE_DEBUG_NATIVE','NODE_V8_COVERAGE','NODE_USE_ENV_PROXY'].some(k=>process.env[k]!==undefined))
     throw new Error('Explicit private active-report promotion opt-in with clean Node environment required.');
+  const retainAttendance=process.env.EDUVERSE_SMOKE_ACTIVE_REPORT_RETENTION_EXPECT_ATTENDANCE;
+  if(retainAttendance!==undefined&&retainAttendance!=='1')
+    throw new Error('Invalid optional retained attendance expectation.');
+  // No attendance write selection is accepted in this independent process.
+  if(process.env.EDUVERSE_SMOKE_ACTIVE_REPORT_ATTENDANCE_OPT_IN!==undefined)
+    throw new Error('Use only the distinct attendance retention expectation.');
+  const withAttendance=retainAttendance==='1';
+  const reportSections=withAttendance?[...sectionList,{kind:'ATTENDANCE_SUMMARY',heading:'Attendance'}]:sectionList;
+  const reportAttendance=withAttendance?[{status:'PRESENT',recordedDays:1}]:[];
   const workspace=await requirePrivateWorkspace(process.env.EDUVERSE_SMOKE_ACTIVE_REPORT_WORKSPACE);
   const {data:b,digest}=await authorizedBoundary(workspace);
   const actors=await signerMap(workspace);
@@ -254,8 +266,8 @@ test('one original registrar promotes the exact learner; linked historical repor
   const listRoute=cedar+'/my-report-cards/children/'+b.learner;
   const placementRoute=cedar+'/students/'+b.learner+'/placements';
   const expected={version:1,studentName:learnerName,classLabel,section,termLabel,templateLabel,
-    sections:sectionList,exams:[{examTitle:title,subjectLabel,status:'SCORED',points:77.5,maximumPoints:100,gradeLabel:null}],
-    attendance:[],teacherRemarks:null,principalRemarks:null};
+    sections:reportSections,exams:[{examTitle:title,subjectLabel,status:'SCORED',points:77.5,maximumPoints:100,gradeLabel:null}],
+    attendance:reportAttendance,teacherRemarks:null,principalRemarks:null};
   const expectedList=[{cursor:b.card,yearId:year,termId:term,termLabel,templateLabel,version:1}];
   async function readPdf(actor,path,version,status){
     let reply;
@@ -269,7 +281,7 @@ test('one original registrar promotes the exact learner; linked historical repor
     assert.ok(reply.status===200&&reply.type==='application/pdf'&&noStore(reply.cache)&&reply.nosniff==='nosniff'&&
       reply.disposition==='attachment; filename="Eduverse-Report-Card.pdf"',
       'Exact historical no-store report attachment required.');
-    return checkPdf(reply.bytes);
+    return checkPdf(reply.bytes,withAttendance);
   }
   const beforePlacements=await get('registrar',placementRoute,200,'Original placement only');
   assert.ok(Array.isArray(beforePlacements)&&beforePlacements.length===1&&beforePlacements[0].yearId===year&&

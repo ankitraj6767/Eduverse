@@ -11,6 +11,11 @@ case ${GITHUB_REF:-} in
   refs/heads/main)
     (( $# == 0 )) && [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_WORKFLOW_REF:-} == ankitraj6767/Eduverse/.github/workflows/active-report-retention.yml@refs/heads/main ]] || exit 64
     flags=(--include-active-report --include-active-report-retention)
+    case ${EDUVERSE_QA_ACTIVE_REPORT_ATTENDANCE:-0} in
+      0) ;;
+      1) flags+=(--include-active-report-attendance) ;;
+      *) exit 64 ;;
+    esac
     ;;
   *) exit 64 ;;
 esac

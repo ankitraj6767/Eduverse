@@ -14,20 +14,27 @@ admission_lifecycle_active_report() {
     return 1
   }
   local phase_time school_day prior selectors state seed_timeout
-  local -a selected
+  local -a selected extra_test_env=()
   local seed_path="$active_report_fixture/infra/postgres/live-admission-active-report.sql"
   local audit_path="$active_report_fixture/infra/postgres/live-admission-active-report-owner-audit.sql"
   local test_spec="$active_report_fixture/apps/web/qa-admission-active-report-live/before-first-promotion.test.mjs"
   local decoder="$active_report_fixture/scripts/lib/active-admission-report-boundary.py"
   local term='ae0b0000-0000-4000-8001-000000000001'
   # 12s setup, 8s baseline, 80s signed step, 8s audit and a fixed cleanup margin.
-  ((chain_deadline - SECONDS >= 122)) || {
+  local minimum_active_window=122
+  if [[ ${include_active_report_attendance:-false} == true ]]; then minimum_active_window=135; fi
+  ((chain_deadline - SECONDS >= minimum_active_window)) || {
     die 'original signed time window is insufficient for the active report phase.'
     return 1
   }
   school_day=$(env -i PATH=/usr/bin:/bin LANG=C TZ=Asia/Kolkata /usr/bin/date +%F) || return 1
   [[ $school_day =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}$ ]] || return 1
   admission_lifecycle_seed ACTIVE_REPORT "$seed_path" -v "active_report_local_day=$school_day" || return 1
+  if [[ ${include_active_report_attendance:-false} == true ]]; then
+    admission_lifecycle_seed ACTIVE_REPORT_ATTENDANCE "$active_report_fixture/infra/postgres/live-admission-active-attendance-setup.sql"       -v "active_report_local_day=$school_day" || return 1
+    audit_path="$active_report_fixture/infra/postgres/live-admission-active-attendance-owner-audit.sql"
+    extra_test_env+=(EDUVERSE_SMOKE_ACTIVE_REPORT_ATTENDANCE_OPT_IN=1)
+  fi
   seed_timeout=$(admission_lifecycle_budget 8) || return 1
   local statement="select case when count(*)=13 then encode(sha256(convert_to(jsonb_agg(to_jsonb(a) order by id)::text,'UTF8')),'hex') else 'unverified' end from public.audit_event a;"
   if ! prior=$(seed 2>"$tmp/active-report-baseline.log" <<< "$statement") ||
@@ -35,7 +42,7 @@ admission_lifecycle_active_report() {
     die 'could not retain the exact pre-report owner audit marker.'
     return 1
   fi
-  admission_lifecycle_test ACTIVE_REPORT 1 "$test_spec"     EDUVERSE_SMOKE_ACTIVE_REPORT_OPT_IN=1 "EDUVERSE_SMOKE_ACTIVE_REPORT_WORKSPACE=$tmp"     "EDUVERSE_SMOKE_ACTIVE_REPORT_LOCAL_DAY=$school_day" || return 1
+  admission_lifecycle_test ACTIVE_REPORT 1 "$test_spec"     EDUVERSE_SMOKE_ACTIVE_REPORT_OPT_IN=1 "EDUVERSE_SMOKE_ACTIVE_REPORT_WORKSPACE=$tmp"     "EDUVERSE_SMOKE_ACTIVE_REPORT_LOCAL_DAY=$school_day" "${extra_test_env[@]}" || return 1
   phase_time=$(admission_lifecycle_budget 4) || return 1
   # Stdout holds canonical synthetic selectors, not a verdict. Never log it.
   if ! selectors=$(timeout -k 1s "$phase_time" /usr/bin/python3 -I -B "$decoder"        "$tmp" "$term" "$school_day" "$guardian" "$publisher" 2>"$tmp/active-report-selector.log"); then
@@ -55,7 +62,11 @@ admission_lifecycle_active_report() {
     return 1
   fi
   admission_lifecycle_budget 1 >/dev/null || return 1
-  printf '%s\n' 'Signed active-class report: 1 passed; owner verified exact first release before promotion.'
+  if [[ ${include_active_report_attendance:-false} == true ]]; then
+    printf '%s\n' 'Signed active-class attendance and report: 1 passed; owner verified corrected attendance and exact release before promotion.'
+  else
+    printf '%s\n' 'Signed active-class report: 1 passed; owner verified exact first release before promotion.'
+  fi
   if [[ ${include_active_report_retention:-false} == true ]]; then
     admission_lifecycle_active_report_retention "$school_day" "$term" "${owner_args[@]}" || return 1
   fi

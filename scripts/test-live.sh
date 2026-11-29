@@ -15,6 +15,7 @@ usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--
   '  --verified-applicant-status: run only the synthetic Flutter signed-wire applicant status gate.' \
   '  --admission-lifecycle: run the ordered synthetic V101–V103 signed lifecycle.' \
   '  --include-report-release: opt in to same-stack V104 after successful V103.' \
+  '  --include-active-report-attendance: include one independently approved attendance correction in the exact main retention job.' \
   '  --include-active-report-retention: test one later promotion and the same historical report in the exact main CI job.' \
   '  --include-active-report: isolated signed report release before any promotion (exact CI branch only).' \
   '  --include-report-pdf-v1: opt in to read-only first report PDF after audited same-stack V104.' \
@@ -25,12 +26,17 @@ include_report_release=false
 include_report_pdf_v1=false
 include_active_report=false
 include_active_report_retention=false
+include_active_report_attendance=false
 if (($# == 1)) && [[ $1 == -h || $1 == --help ]]; then usage; exit 0; fi
 for option in "$@"; do
   case $option in
     --preflight-only)
       [[ $preflight_only == false ]] || die 'pass --preflight-only at most once.'
       preflight_only=true
+      ;;
+    --include-active-report-attendance)
+      [[ $include_active_report_attendance == false ]] || die 'pass --include-active-report-attendance at most once.'
+      include_active_report_attendance=true
       ;;
     --include-active-report-retention)
       [[ $include_active_report_retention == false ]] || die 'pass --include-active-report-retention at most once.'
@@ -59,6 +65,9 @@ if [[ $include_report_release == true && $mode != admission-lifecycle ]]; then
   die '--include-report-release requires --admission-lifecycle.'
 fi
 
+if [[ $include_active_report_attendance == true && $include_active_report_retention != true ]]; then
+  die 'active report attendance requires signed report retention.'
+fi
 if [[ $include_active_report_retention == true && $include_active_report != true ]]; then
   die 'active report retention requires active report acceptance.'
 fi
@@ -100,7 +109,7 @@ if [[ $with_report_pdf == true ]]; then
   pdf_v1_resources=("$pdf_v1_spec" "$pdf_v1_helper" "$pdf_v1_manifest")
   if [[ $include_active_report == true ]]; then
     pdf_v1_manifest=scripts/lib/live-admission-active-report.sha256
-    pdf_v1_manifest_pin=667153a495b8f8a6c9d0a1e17153753f75c9de9fd33a32f0b8791933fa506742
+    pdf_v1_manifest_pin=403359a70c36dcd843dc59baba880869fe74c78e2e92c374148f1c52ea983acd
     pdf_v1_spec=apps/web/qa-admission-active-report-live/before-first-promotion.test.mjs
     pdf_v1_resources=(
       scripts/lib/synthetic-report-fonts.py
@@ -114,6 +123,10 @@ if [[ $with_report_pdf == true ]]; then
       infra/postgres/live-admission-active-report-retention-setup.sql
       infra/postgres/live-admission-active-report-retention-owner-audit.sql
       apps/web/qa-admission-active-report-live/after-first-promotion.test.mjs
+      infra/postgres/live-admission-active-attendance-setup.sql
+      infra/postgres/live-admission-active-attendance-owner-audit.sql
+      infra/postgres/live-admission-active-attendance-retention-setup.sql
+      infra/postgres/live-admission-active-attendance-retention-owner-audit.sql
       scripts/lib/live-admission-active-report.sha256
     )
   fi

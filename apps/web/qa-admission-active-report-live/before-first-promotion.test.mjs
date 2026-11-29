@@ -161,7 +161,7 @@ async function privateWrite(workspace,name,record) {
   } catch {throw new Error('Private one-shot boundary could not be recorded.');}
 }
 
-function checkPdf(data) {
+function checkPdf(data,withAttendance=false) {
   assert.ok(startsPdf(data)&&data.length>500&&data.length<=pdfLimit,'Bounded private report PDF required.');
   const parsed=spawnSync('/usr/bin/pdftotext',['-layout','-','-'],{input:data,timeout:4_000,maxBuffer:jsonLimit,
     env:{PATH:'/usr/bin:/bin',LANG:'C.UTF-8'}});
@@ -172,12 +172,24 @@ function checkPdf(data) {
     [...text.matchAll(/\bRevision (\d+)\b/g)].map(m=>m[1]).join(',')==='1'&&
     !/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|APP-[A-F0-9]{32}/i.test(text),
     'First active-class report PDF content must match exactly.');
+  if(withAttendance) assert.ok(/\bAttendance\b/.test(text)&&
+    [...text.matchAll(/\bPresent\s+(\d+)\b/g)].map(m=>m[1]).join(',')==='1'&&
+    !/\b(?:Absent|Late|Excused)\s+\d+\b/.test(text),'Captured PDF attendance must show only the separately approved day.');
 }
 
 test('signed active-class report and guardian PDF precede any learner promotion', {timeout:75_000}, async()=>{
   if(process.env.EDUVERSE_SMOKE_ACTIVE_REPORT_OPT_IN!=='1'||
     ['NODE_OPTIONS','NODE_DEBUG','NODE_DEBUG_NATIVE','NODE_V8_COVERAGE','NODE_USE_ENV_PROXY'].some(k=>process.env[k]!==undefined))
     throw new Error('Explicit private active-report opt-in with clean Node environment required.');
+  const attendanceMode=process.env.EDUVERSE_SMOKE_ACTIVE_REPORT_ATTENDANCE_OPT_IN;
+  if(attendanceMode!==undefined&&attendanceMode!=='1')
+    throw new Error('Invalid optional active-report attendance selection.');
+  const withAttendance=attendanceMode==='1';
+  // This standalone extension is not qualified with the exam-only V24/PDF sidecar.
+  if(withAttendance&&process.env.EDUVERSE_SMOKE_ACTIVE_REPORT_PROMOTION_OPT_IN!==undefined)
+    throw new Error('Attendance capture and historical promotion require separate qualification.');
+  const reportSections=withAttendance?[...sectionList,{kind:'ATTENDANCE_SUMMARY',heading:'Attendance'}]:sectionList;
+  const reportAttendance=withAttendance?[{status:'PRESENT',recordedDays:1}]:[];
   const workspace=await requirePrivateWorkspace(process.env.EDUVERSE_SMOKE_ACTIVE_REPORT_WORKSPACE);
   const day=process.env.EDUVERSE_SMOKE_ACTIVE_REPORT_LOCAL_DAY;
   assert.ok(typeof day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(day)&&day===schoolDay(),
@@ -198,7 +210,7 @@ test('signed active-class report and guardian PDF precede any learner promotion'
     catch {throw new Error(step+': invalid captured JSON.');}
   }
   const get=(actor,path,status,step,privateReceipt=false)=>json(actor,'GET',path,status,step,undefined,privateReceipt);
-  const post=(actor,path,status,step,body)=>json(actor,'POST',path,status,step,body);
+  const post=(actor,path,status,step,body,privateReceipt=false)=>json(actor,'POST',path,status,step,body,privateReceipt);
   const put=(actor,path,status,step,body,privateReceipt=false)=>json(actor,'PUT',path,status,step,body,privateReceipt);
   async function pdf(actor,route,version,expected) {
     let reply;
@@ -212,7 +224,7 @@ test('signed active-class report and guardian PDF precede any learner promotion'
     assert.ok(reply.status===200&&reply.type==='application/pdf'&&noStore(reply.cache)&&reply.nosniff==='nosniff'&&
       reply.disposition==='attachment; filename="Eduverse-Report-Card.pdf"',
       'Exact private PDF envelope required.');
-    checkPdf(reply.bytes);
+    checkPdf(reply.bytes,withAttendance);
   }
   const receipt=await get('guardian',publicReceipt,200,'Original verified application');
   assert.ok(receipt?.outcome==='ADMITTED'&&typeof receipt.reference==='string'&&/^APP-[A-F0-9]{32}$/.test(receipt.reference),
@@ -235,6 +247,49 @@ test('signed active-class report and guardian PDF precede any learner promotion'
       'Exact learner must remain in original active class only.');
   }
   await onlyOriginalPlacement();
+  if(withAttendance) {
+    // Record and formally correct the single reviewed day before any score or
+    // report writes. Do not manufacture attendance report counts.
+    const dayRoute=cedar+'/academic-years/'+year+'/classes/'+cls+'/attendance/'+day;
+    const correction=dayRoute+'/corrections';
+    const familyDay=cedar+'/my-attendance/children/'+learner+'?from='+day+'&to='+day;
+    const requestReason='Synthetic same-day attendance correction';
+    const decisionReason='Reviewed original active-class attendance';
+    const exactFamily=(status)=>[{cursor:day+'~'+year,date:day,status,classLabel,section,yearLabel:'QA V101 Billing Year'}];
+    const teacherCap=await get('teacher',correction+'/capabilities',200,'Exact same-day teacher correction capability',true);
+    const reviewerCap=await get('reviewer',correction+'/capabilities',200,'Exact same-day review capability',true);
+    assert.ok(teacherCap.canRequest===true&&teacherCap.canDecide===false&&
+      reviewerCap.canRequest===false&&reviewerCap.canDecide===true&&
+      teacherCap.classLabel===classLabel&&reviewerCap.classLabel===classLabel&&
+      teacherCap.section===section&&reviewerCap.section===section,'Separate exact class record and review authority required.');
+    const readFamily=()=>get('guardian',familyDay,200,'Exact linked current attendance',true);
+    same(await readFamily(),[],'First exact original-class attendance must not be preseeded.');
+    const attempt={status:'ABSENT',expectedRevision:0};
+    await put('guardian',dayRoute+'/'+learner,403,'Guardian may not record attendance',attempt);
+    const first=await put('teacher',dayRoute+'/'+learner,200,'Assigned teacher records original ABSENT',attempt);
+    same(first,{studentId:learner,status:'ABSENT',revision:1},'Exact initial teacher mark and revision one required.');
+    const pending=await post('teacher',correction,201,'Exact same-day correction request',{
+      studentId:learner,expectedMarkRevision:1,requestedStatus:'PRESENT',reason:requestReason,
+    },true);
+    const correctionId=exactId(pending.id,'Exact original pending correction required.');
+    assert.ok(pending.studentId===learner&&pending.originalStatus==='ABSENT'&&pending.originalRevision===1&&
+      pending.requestedStatus==='PRESENT'&&pending.state==='PENDING'&&pending.revision===0&&
+      pending.reason===requestReason&&pending.decisionReason===null&&pending.canDecide===false,
+      'Pending correction must bind the exact original revision without applying.');
+    same(await readFamily(),exactFamily('ABSENT'),'Proposed state must not replace the existing family mark.');
+    const approve={expectedRevision:0,decision:'APPROVE',reason:decisionReason};
+    const decisionPath=correction+'/'+correctionId+'/decision';
+    await put('teacher',decisionPath,403,'Original requester cannot approve own correction',approve);
+    const reviewed=await put('reviewer',decisionPath,200,'Separate scoped reviewer approves exact correction',approve,true);
+    assert.ok(reviewed.id===correctionId&&reviewed.studentId===learner&&reviewed.originalStatus==='ABSENT'&&
+      reviewed.originalRevision===1&&reviewed.requestedStatus==='PRESENT'&&reviewed.state==='APPROVED'&&
+      reviewed.revision===1&&reviewed.reason===requestReason&&reviewed.decisionReason===decisionReason&&
+      reviewed.canDecide===false,'Exact single approved correction and revision required.');
+    same(await get('teacher',dayRoute,200,'Exact applied original-class mark'),
+      [{studentId:learner,status:'PRESENT',revision:2}],'Approved correction must be the only applied attendance change.');
+    same(await readFamily(),exactFamily('PRESENT'),'Same guardian must see only the final approved current day.');
+    await get('wrong',familyDay,404,'Other linked guardian must not see original learner attendance');
+  }
   const classTerm=cedar+'/academic-years/'+year+'/terms/'+term;
   const staffCard=classTerm+'/students/'+learner+'/report-card';
   const reviewRoute=staffCard+'/review';
@@ -277,7 +332,7 @@ test('signed active-class report and guardian PDF precede any learner promotion'
   same(await get('guardian',resultRoute,200,'Original guardian sees exact mark',true),result,'Exact minimal guardian result required.');
 
   const template=await post('reviewer',cedar+'/report-card-templates',201,'Exam-only versioned report template',
-    {key:'qa-active-original-class',label:templateLabel,expectedVersion:0,sections:sectionList});
+    {key:'qa-active-original-class',label:templateLabel,expectedVersion:0,sections:reportSections});
   const templateId=exactId(template.id,'Exact created report template required.');
   assert.ok(template.version===1&&template.label===templateLabel,'Exact first report template required.');
   const cardDraft=await put('teacher',staffCard,200,'Original assigned teacher captures first report',
@@ -287,8 +342,9 @@ test('signed active-class report and guardian PDF precede any learner promotion'
     'Exact first captured report required.');
   const examLine={examTitle:title,subjectLabel,status:'SCORED',points:77.5,maximumPoints:100,gradeLabel:null};
   same(cardDraft.content.exams,[{...examLine,examId:exam,markVersion:1}],'Draft must pin exact released mark version.');
-  same(cardDraft.content.sections,sectionList,'Draft must use exact exam-only selection.');
-  same(cardDraft.content.attendance,[],'Attendance evidence must not be implied by this slice.');
+  same(cardDraft.content.sections,reportSections,'Draft must use the exact authorized template sections.');
+  same(cardDraft.content.attendance,reportAttendance,withAttendance?
+    'Draft must capture one exact reviewed PRESENT school-day.':'Attendance evidence must not be implied by this slice.');
   const change=(actor,action,revision,status,step)=>put(actor,reviewRoute,status,step,
     {action,expectedReviewRevision:revision,version:1},status===200);
   await change('teacher','APPROVE',0,403,'Report author cannot approve');
@@ -299,8 +355,8 @@ test('signed active-class report and guardian PDF precede any learner promotion'
   await change('reviewer','RELEASE',1,403,'Reviewer cannot release');
   const publishedCard=await change('publisher','RELEASE',1,200,'Manual direct report release');
   same(publishedCard.review,{reviewRevision:2,approvedVersion:1,releasedVersion:1},'Exact first report release required.');
-  const report={version:1,studentName:learnerName,classLabel,section,termLabel,templateLabel,sections:sectionList,
-    exams:[examLine],attendance:[],teacherRemarks:null,principalRemarks:null};
+  const report={version:1,studentName:learnerName,classLabel,section,termLabel,templateLabel,sections:reportSections,
+    exams:[examLine],attendance:reportAttendance,teacherRemarks:null,principalRemarks:null};
   same(await get('guardian',guardianRoute,200,'Verified exact original guardian JSON',true),report,
     'Guardian report must identify same original lesson and score without staff/source IDs.');
   same(await get('guardian',cardList,200,'Exact linked released report listing',true),
