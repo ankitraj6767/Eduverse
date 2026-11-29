@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useRef, useState, useSyncExternalStore } from 'react';
+import { useActionState, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { z } from 'zod';
 import type { pipelineSummary } from '../../../../../lib/admission-contracts';
 import { checkManagedForm, type ManagedForm } from '../../../../../lib/managed-admission-form-contracts';
@@ -25,11 +25,18 @@ function Messages({ state }: { state: FormState }) {
 export function FormEditor({ schoolId, pipelines }: { schoolId: string; pipelines: Array<z.infer<typeof pipelineSummary>> }) {
   const ready = useSyncExternalStore(subscribe, hydratedSnapshot, serverSnapshot);
   const next = useRef(1);
+  const draftForm = useRef<HTMLFormElement>(null);
+  const focusAfterEdit = useRef<string | null>(null);
   const [title, setTitle] = useState('');
   const [formKey, setKey] = useState('');
   const [pipelineId, setPipeline] = useState('');
   const [guidance, setGuidance] = useState('');
   const [questions, setQuestions] = useState<Question[]>([]);
+  useLayoutEffect(() => {
+    const id = focusAfterEdit.current;
+    focusAfterEdit.current = null;
+    if (id) draftForm.current?.querySelector<HTMLElement>('#' + id)?.focus();
+  }, [questions]);
   const [state, action, pending] = useActionState<FormState, FormData>(async () => {
     const checked = checkManagedForm({
       title, formKey, pipelineId, guidance,
@@ -47,7 +54,7 @@ export function FormEditor({ schoolId, pipelines }: { schoolId: string; pipeline
     setQuestions((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item));
   }
 
-  return <form className={'panel ' + styles.panel} action={action} noValidate onReset={(event) => event.preventDefault()} aria-label="Create admissions form">
+  return <form ref={draftForm} className={'panel ' + styles.panel} action={action} noValidate onReset={(event) => event.preventDefault()} aria-label="Create admissions form">
     <h2>Create an admissions form</h2>
     <p className="hint">New forms start closed. Use multiple-choice questions only. Do not ask for sensitive applicant details.</p>
     <fieldset className={styles.fields} aria-label="Form definition" disabled={!ready || pending}>
@@ -75,24 +82,33 @@ export function FormEditor({ schoolId, pipelines }: { schoolId: string; pipeline
             <div><label htmlFor={'choice-' + option.id}>Option {i + 1}</label><input id={'choice-' + option.id} required maxLength={60}
               value={option.value} onChange={(e) => update(question.id, { options: question.options.map((row) => row.id === option.id ? { ...row, value: e.target.value } : row) })} /></div>
             {question.options.length > 2 && <button type="button" className="button secondary" aria-label={'Remove option ' + (i + 1)}
-              onClick={() => update(question.id, { options: question.options.filter((row) => row.id !== option.id) })}>Remove</button>}
+              onClick={() => {
+                const neighbour = question.options[i + 1] ?? question.options[i - 1];
+                if (!neighbour) return;
+                focusAfterEdit.current = 'choice-' + neighbour.id;
+                update(question.id, { options: question.options.filter((row) => row.id !== option.id) });
+              }}>Remove</button>}
           </div>)}
           <div className={styles.buttons}>
             <button type="button" className="button secondary" disabled={question.options.length >= 10} onClick={() => {
               const id = next.current++;
+              focusAfterEdit.current = 'choice-' + id;
               update(question.id, { options: [...question.options, { id, value: '' }] });
-              requestAnimationFrame(() => document.getElementById('choice-' + id)?.focus());
             }}>Add option</button>
-            <button type="button" className="button secondary" onClick={() => setQuestions((items) => items.filter((item) => item.id !== question.id))}>
+            <button type="button" className="button secondary" onClick={() => {
+              const neighbour = questions[index + 1] ?? questions[index - 1];
+              focusAfterEdit.current = neighbour ? 'question-label-' + neighbour.id : 'admission-add-question';
+              setQuestions((items) => items.filter((item) => item.id !== question.id));
+            }}>
               Remove question {index + 1}
             </button>
           </div>
         </fieldset>)}
-        <div><button type="button" className="button secondary" disabled={questions.length >= 8} onClick={() => {
+        <div><button id="admission-add-question" type="button" className="button secondary" disabled={questions.length >= 8} onClick={() => {
           const id = next.current++;
           const options = [{ id: next.current++, value: '' }, { id: next.current++, value: '' }];
+          focusAfterEdit.current = 'question-label-' + id;
           setQuestions((items) => [...items, { id, key: '', label: '', required: false, options }]);
-          requestAnimationFrame(() => document.getElementById('question-label-' + id)?.focus());
         }}>Add question</button></div>
       </section>
     </fieldset>

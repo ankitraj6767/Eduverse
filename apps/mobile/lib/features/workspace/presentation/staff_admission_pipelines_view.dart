@@ -81,8 +81,8 @@ class _StaffAdmissionPipelinesViewState
             signOut: runtime.session.signOut,
             errorTitle: 'Admissions pipeline could not be loaded',
             content: (pipeline, page, first, _) => _List(
-              count: pipeline.stages.length + pipeline.transitions.length + 4,
-              item: (_, index) {
+              count: pipeline.stages.length + 3,
+              item: (context, index) {
                 if (index == 0) {
                   return _Heading(
                     pipeline.label,
@@ -97,32 +97,48 @@ class _StaffAdmissionPipelinesViewState
                   );
                 }
                 if (index == 2) {
-                  return const _Heading('Stages', 'Shown in configured order.');
-                }
-                if (index < pipeline.stages.length + 3) {
-                  final stage = pipeline.stages[index - 3];
-                  return Card(
-                    child: ListTile(
-                      title: Text(pipeline.stageLabel(stage)),
-                      subtitle: Text(
-                        [
-                          if (stage.entry) 'Starting stage',
-                          'Outcome: ${stage.outcome.label}',
-                        ].join(' · '),
-                      ),
-                    ),
-                  );
-                }
-                if (index == pipeline.stages.length + 3) {
                   return const _Heading(
-                    'Allowed transitions',
-                    'Configured directions, not applicant activity.',
+                    'Stages',
+                    'Configured order and next stages. This does not show '
+                        'applicant activity or let you move a case.',
                   );
                 }
-                final (from, to) =
-                    pipeline.transitions[index - pipeline.stages.length - 4];
-                return Text(
-                  'From ${pipeline.stageLabel(from)} to ${pipeline.stageLabel(to)}',
+                final stage = pipeline.stages[index - 3];
+                final destinations = pipeline.configuredNextStages(stage);
+                final theme = Theme.of(context);
+                return Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 6,
+                      children: [
+                        Semantics(
+                          header: true,
+                          child: Text(
+                            pipeline.stageLabel(stage),
+                            style: theme.textTheme.titleMedium,
+                          ),
+                        ),
+                        Text(
+                          [
+                            if (stage.entry) 'Starting stage',
+                            'Outcome: ${stage.outcome.label}',
+                          ].join(' · '),
+                        ),
+                        if (destinations.isEmpty)
+                          const Text('No next stage in this workflow.')
+                        else ...[
+                          Text(
+                            'Configured next stages',
+                            style: theme.textTheme.labelLarge,
+                          ),
+                          for (final destination in destinations)
+                            Text('To ${pipeline.stageLabel(destination)}'),
+                        ],
+                      ],
+                    ),
+                  ),
                 );
               },
             ),

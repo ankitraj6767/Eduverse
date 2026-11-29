@@ -192,6 +192,12 @@ void main() {
         ('Staff review', 'Offer'),
         ('Staff review', 'Received'),
       ]);
+      final review = detail.stages[1];
+      expect(detail.configuredNextStages(review).map(detail.stageLabel), [
+        'Received',
+        'Offer',
+      ]);
+      expect(detail.configuredNextStages(detail.stages.last), isEmpty);
       revoked = true;
       await expectLater(
         directory.staffAdmissionPipeline(a, row.link, cancel: CancelToken()),
@@ -396,17 +402,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Starting stage · Outcome: Not decided'), findsOneWidget);
     await tester.scrollUntilVisible(
-      find.text('Allowed transitions'),
+      find.text('To Offer'),
       115,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('Allowed transitions'), findsOneWidget);
+    expect(find.text('To Offer'), findsOneWidget);
+    expect(find.text('To Received'), findsOneWidget);
     await tester.scrollUntilVisible(
-      find.text('From Staff review to Offer'),
+      find.text('No next stage in this workflow.'),
       115,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('From Staff review to Offer'), findsOneWidget);
+    expect(find.text('No next stage in this workflow.'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Refresh pipeline'),
       -120,

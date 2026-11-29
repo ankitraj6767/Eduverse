@@ -9,6 +9,7 @@ import { key, sessionToken } from '../../../../lib/auth';
 import { cursorSchema, schoolIdSchema } from '../../../../lib/contracts';
 import { attendanceCorrectionOptions } from '../../../../lib/attendance-correction-api';
 import { CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionsUrl } from '../../../../lib/attendance-correction-contracts';
+import { readAttendanceWriteCapabilities } from '../../../../lib/attendance-batch-api';
 import { attendanceBatchUrl } from '../../../../lib/attendance-batch-contracts';
 import { EduverseMark } from '../../../mark';
 import { MarkEditor } from './row';
@@ -54,13 +55,23 @@ export default async function ClassAttendance({ params, searchParams }: {
     throw error;
   }) : null;
   const scope = date ? { schoolId: school.id, yearId: year.id, classId: classRecord.id, date } : null;
-  const correctionPolicy = scope && roster && [CORRECTIONS_REQUEST, CORRECTIONS_DECIDE].some((key) => school.permissions.includes(key)) ?
-    await checked(attendanceCorrectionOptions(token, scope)) : null;
+  const canMark = school.permissions.includes(ATTENDANCE_MANAGE);
+  const [correctionPolicy, writeCapabilities] = await Promise.all([
+    scope && roster && [CORRECTIONS_REQUEST, CORRECTIONS_DECIDE].some((key) => school.permissions.includes(key)) ?
+      checked(attendanceCorrectionOptions(token, scope)) : null,
+    // The direct writer's policy is independent of permission to request or decide a correction.
+    scope && roster && canMark ?
+      readAttendanceWriteCapabilities(token, { ...scope, after: '', view: 'school' }).catch((error: unknown) => {
+        if (error instanceof ApiError && error.status === 401) redirect('/workspace');
+        return null;
+      }) : null,
+  ]);
   const correctionOptions = correctionPolicy?.kind === 'available' ? correctionPolicy.capabilities : null;
   const correctionPolicyUnavailable = correctionPolicy?.kind === 'temporarily-unavailable';
-  const canEditRecorded = !correctionPolicyUnavailable && !correctionOptions?.requiresApprovalForExisting;
+  const requiresApproval = writeCapabilities?.requiresApprovalForExisting || correctionOptions?.requiresApprovalForExisting;
+  const canMarkDate = canMark && !!writeCapabilities && !writeCapabilities.closed;
+  const canEditRecorded = !correctionPolicyUnavailable && !requiresApproval;
   const pageRows = (roster ?? []).slice(0, DIRECTORY_LIMIT);
-  const canMark = school.permissions.includes(ATTENDANCE_MANAGE);
   const classQuery = { year: year.id, class: classRecord.id };
   const workspace = '/workspace/' + school.id;
   const rawReturn = attendancePlacementReturnToken.safeParse(query.fromPlacement);
@@ -102,21 +113,25 @@ export default async function ClassAttendance({ params, searchParams }: {
       </section>}
       {date && roster && <section className="panel attendance-roster" aria-labelledby="attendance-heading">
         <h2 id="attendance-heading">Attendance for <time dateTime={date}>{date}</time></h2>
-        {scope && canMark && !correctionPolicyUnavailable && <p><a className="button secondary" href={attendanceBatchUrl(scope, 'school')}>Batch attendance</a></p>}
+        {scope && canMarkDate && !correctionPolicyUnavailable && <p><a className="button secondary" href={attendanceBatchUrl(scope, 'school')}>Batch attendance</a></p>}
         {scope && correctionOptions && <p><a className="button secondary" href={correctionsUrl(scope)}>Attendance corrections</a></p>}
-        {correctionPolicyUnavailable && <p className="hint" role="status">
+        {canMarkDate && correctionPolicyUnavailable && <p className="hint" role="status">
           The correction policy could not be loaded. Recorded marks are read-only here until it is available.{' '}
           <a href={pageUrl(date, cursor.data)}>Reload attendance</a>
         </p>}
-        {correctionOptions?.requiresApprovalForExisting && <p className="hint">Existing marks require an approved correction. New marks still use the attendance form.</p>}
-        {!school.permissions.includes(ATTENDANCE_MANAGE) && <p className="hint">Your account can view attendance but cannot edit it.</p>}
+        {canMarkDate && requiresApproval && <p className="hint">Existing marks require an approved correction. New marks still use the attendance form.</p>}
+        {writeCapabilities?.closed && <p className="hint" role="status">Attendance marking is closed for this day. The roster is read-only.</p>}
+        {canMark && !writeCapabilities && <p className="hint" role="status">Attendance marking availability could not be verified. The roster is read-only.{' '}
+          <a href={pageUrl(date, cursor.data)}>Reload attendance</a>
+        </p>}
+        {!canMark && <p className="hint">Your account can view attendance but cannot edit it.</p>}
         {pageRows.length ? <ul className="attendance-list">{pageRows.map((row) => {
           const mark = row.status === null ? undefined : { studentId: row.studentId, status: row.status, revision: row.revision };
           return <li key={row.studentId}>
             <div><strong>{row.displayName}</strong><p className="hint">Student number: {row.studentNumber}</p></div>
             <div><p className="attendance-status">{mark ? attendanceStatusLabels[mark.status] : 'Not marked'}</p>
-              {canMark && (!mark || canEditRecorded) && <MarkEditor key={date + ':' + row.studentId} studentName={row.displayName + ' (' + row.studentNumber + ')'}
-                context={{ schoolId: school.id, yearId: year.id, classId: classRecord.id, date, studentId: row.studentId }} current={mark} initialOnly={correctionPolicyUnavailable} />}
+              {canMarkDate && (!mark || canEditRecorded) && <MarkEditor key={date + ':' + row.studentId} studentName={row.displayName + ' (' + row.studentNumber + ')'}
+                context={{ schoolId: school.id, yearId: year.id, classId: classRecord.id, date, studentId: row.studentId }} current={mark} initialOnly={!canEditRecorded} />}
             </div>
           </li>;
         })}</ul> : <p className="hint">No students are listed on this roster page.</p>}

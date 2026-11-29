@@ -41,6 +41,9 @@ final class StaffAdmissionPipeline {
   final List<StaffAdmissionStage> stages;
   final List<(StaffAdmissionStage, StaffAdmissionStage)> transitions;
 
+  List<StaffAdmissionStage> configuredNextStages(StaffAdmissionStage stage) =>
+      configuredAdmissionDestinations(stages, transitions, stage);
+
   String stageLabel(StaffAdmissionStage stage) =>
       stages.where((item) => item.label == stage.label).length > 1
       ? '${stage.label} (${stage._key})'

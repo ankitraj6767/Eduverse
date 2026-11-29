@@ -2,10 +2,14 @@ package com.eduverse;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import java.lang.reflect.Proxy;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -15,6 +19,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.converter.json.Jackson2ObjectMapperBuilder;
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -69,6 +75,44 @@ final class FamilyAttendanceCursorRangeContractTest {
         assertEquals(List.of("scope","link","module-lock","available"),disabled.calls);
     }
 
+    @Test void exactCompositeCursorKeepsBothSameDatePlacementsAcrossPages() throws Exception {
+        var sameDate=FROM.plusDays(1); // leap day
+        var moreRecentCursor=sameDate+"~"+YEAR;
+        var earlierYear=new UUID(0,0x2);
+        var secondCursor=sameDate+"~"+earlierYear;
+        // Synthetic database return values, not a PostgreSQL execution or a new placement.
+        var marked=List.of(new FamilyAttendanceEntry(moreRecentCursor,sameDate,"LATE","First class","A","2028"),
+            new FamilyAttendanceEntry(secondCursor,sameDate,"PRESENT","Other class","B","2027–28"));
+        for(boolean guardian : List.of(false,true)) {
+            var fixture=new Fixture(guardian);
+            fixture.fixturePages=marked;
+            var first=fixture.request(null,1).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$[0].date").value(sameDate.toString()))
+                .andExpect(jsonPath("$[0].status").value("LATE"))
+                .andReturn().getResponse().getContentAsString();
+            var after=new ObjectMapper().readTree(first).get(0).get("cursor").asText();
+            assertEquals(moreRecentCursor,after);
+            assertEquals(Map.of("school",SCHOOL,"actor",ACTOR,"student",STUDENT,"from",FROM,"to",TO,"limit",1),
+                fixture.boundEntries);
+
+            var second=fixture.request(after,1).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$[0].date").value(sameDate.toString()))
+                .andExpect(jsonPath("$[0].status").value("PRESENT"))
+                .andExpect(jsonPath("$[0].classLabel").value("Other class"))
+                .andReturn().getResponse().getContentAsString();
+            var next=new ObjectMapper().readTree(second).get(0).get("cursor").asText();
+            assertEquals(secondCursor,next);
+            assertEquals(sameDate,fixture.boundEntries.get("cursorDay"));
+            assertEquals(YEAR,fixture.boundEntries.get("cursorYear"));
+            fixture.request(next,1).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            assertEquals(sameDate,fixture.boundEntries.get("cursorDay"));
+            assertEquals(earlierYear,fixture.boundEntries.get("cursorYear"));
+            assertEquals(java.util.Collections.nCopies(3,READ).stream().flatMap(List::stream).toList(),fixture.calls);
+        }
+    }
+
     private static void rejected(boolean guardian,LocalDate date) throws Exception {
         var fixture=new Fixture(guardian);
         fixture.request(cursor(date)).andExpect(status().isBadRequest());
@@ -83,6 +127,7 @@ final class FamilyAttendanceCursorRangeContractTest {
         final boolean guardian;
         boolean linked=true,available=true;
         Map<String,Object> boundEntries;
+        List<FamilyAttendanceEntry> fixturePages=List.of();
 
         Fixture(boolean guardian) {
             this.guardian=guardian;
@@ -91,14 +136,20 @@ final class FamilyAttendanceCursorRangeContractTest {
                 @Override void scope(UUID school) { assertEquals(SCHOOL,school); calls.add("scope"); }
             };
             mvc=MockMvcBuilders.standaloneSetup(new FamilyAttendance(new FamilyAttendanceService(db,schools)))
-                .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver()).build();
+                .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
+                .setMessageConverters(new MappingJackson2HttpMessageConverter(Jackson2ObjectMapperBuilder.json()
+                    .featuresToDisable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS).build()))
+                .build();
         }
 
-        ResultActions request(String after) throws Exception {
+        ResultActions request(String after) throws Exception { return request(after,50); }
+
+        ResultActions request(String after,int limit) throws Exception {
             var jwt=Jwt.withTokenValue("synthetic-not-a-credential").header("alg","none").subject(ACTOR).build();
             SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt));
             try {
-                var request=get(guardian?PATH+"/children/"+STUDENT:PATH).param("from",FROM.toString()).param("to",TO.toString());
+                var request=get(guardian?PATH+"/children/"+STUDENT:PATH)
+                    .param("from",FROM.toString()).param("to",TO.toString()).param("limit",Integer.toString(limit));
                 if(after!=null)request.param("after",after);
                 return mvc.perform(request);
             } finally { SecurityContextHolder.clearContext(); }
@@ -125,6 +176,9 @@ final class FamilyAttendanceCursorRangeContractTest {
                         if(kind.equals("module-lock"))assertEquals(Map.of("key","eduverse:school-module:"+SCHOOL+":attendance"),bound);
                         if(kind.equals("entries")) {
                             assertEquals(guardian,sql.contains("guardian_relationship"));
+                            assertTrue(sql.contains("a.school_id=:school and a.student_id=:student and a.session_date between :from and :to"));
+                            assertTrue(sql.contains("order by a.session_date desc,a.year_id desc limit :limit"));
+                            assertEquals(bound.containsKey("cursorDay"),sql.contains("(a.session_date,a.year_id)<(:cursorDay,:cursorYear)"));
                             boundEntries=Map.copyOf(bound);
                         }
                         yield query(kind);
@@ -139,9 +193,18 @@ final class FamilyAttendanceCursorRangeContractTest {
                     case "link/optional" -> linked?Optional.of(STUDENT):Optional.empty();
                     case "module-lock/single" -> 1;
                     case "available/single" -> available;
-                    case "entries/list" -> List.of();
+                    case "entries/list" -> page();
                     default -> throw new AssertionError("Unexpected family read query: "+kind+"/"+method.getName());
                 });
+        }
+        List<FamilyAttendanceEntry> page() {
+            if(fixturePages.isEmpty())return List.of();
+            var day=(LocalDate)boundEntries.get("cursorDay");
+            var year=(UUID)boundEntries.get("cursorYear");
+            return fixturePages.stream().filter(row -> {
+                var exact=FamilyAttendanceCursor.parse(row.cursor());
+                return day==null||row.date().isBefore(day)||(row.date().equals(day)&&exact.year().compareTo(year)<0);
+            }).limit((int)boundEntries.get("limit")).toList();
         }
     }
 }

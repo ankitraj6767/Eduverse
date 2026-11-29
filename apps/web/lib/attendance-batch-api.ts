@@ -33,9 +33,13 @@ export async function proveAttendanceBatch(token: string, context: AttendanceBat
   return { schoolName: school.displayName, classLabel: group.label, section: group.section, yearLabel: year.label, canRequestCorrection };
 }
 
+export async function readAttendanceWriteCapabilities(token: string, context: AttendanceBatchContext) {
+  return attendanceBatchCapabilities.parse(await (await response(path(context) + '/batch/capabilities', token)).json());
+}
+
 export async function loadBatchPage(token: string, context: AttendanceBatchContext) {
   const scope = path(context);
-  const caps = attendanceBatchCapabilities.parse(await (await response(scope + '/batch/capabilities', token)).json());
+  const caps = await readAttendanceWriteCapabilities(token, context);
   const query = new URLSearchParams({ after: context.after, limit: String(ATTENDANCE_BATCH_LIMIT + 1) });
   const page = attendanceBatchRoster.parse(await (await response(scope + '/roster?' + query, token)).json());
   const rows = page.slice(0, ATTENDANCE_BATCH_LIMIT);
