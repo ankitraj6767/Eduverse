@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import {
   DOCUMENT_BYTES, DOCUMENT_CONFIRM_HEADER, documentMime, documentUploadReceipt, matchesDocumentSignature,
 } from '../../../../../../../lib/admission-document-content-contracts';
@@ -18,8 +18,22 @@ const statusMessage: Partial<Record<number, string>> = {
 export function SyntheticUploadForm({ url, docId, statusUrl }: { url: string; docId: string; statusUrl: string }) {
   const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
   const started = useRef(false);
+  const uploadField = useRef<HTMLInputElement>(null);
+  const refreshLink = useRef<HTMLAnchorElement>(null);
+  const focusOnResult = useRef<{form: HTMLFormElement; target: 'file' | 'refresh'} | null>(null);
   const [result, setResult] = useState('');
   const [state, setState] = useState<'ready' | 'busy' | 'done'>('ready');
+  useEffect(() => {
+    const focus = focusOnResult.current;
+    if (!focus || state === 'busy' || !result) return;
+    focusOnResult.current = null;
+    const target = focus.target === 'file' ? uploadField.current : refreshLink.current;
+    const { ownerDocument } = focus.form;
+    // Disabling the busy fieldset can drop focus to the body. Do not pull
+    // someone back from another control while the transfer was pending.
+    if (target && focus.form.contains(target) &&
+        (ownerDocument.activeElement === ownerDocument.body || focus.form.contains(ownerDocument.activeElement))) target.focus();
+  }, [result, state]);
   async function upload(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!hydrated || started.current || state !== 'ready') return;
@@ -35,15 +49,20 @@ export function SyntheticUploadForm({ url, docId, statusUrl }: { url: string; do
       setResult('Confirm that the selected file contains no real personal information.');
       return;
     }
+    const startedInsideForm = form.contains(form.ownerDocument.activeElement);
+    function finish(outcome: 'ready' | 'done', message: string) {
+      if (startedInsideForm) focusOnResult.current = { form, target: outcome === 'ready' ? 'file' : 'refresh' };
+      setResult(message);
+      setState(outcome);
+    }
     // Close the event-to-render gap before reading the file or sending any request.
     started.current = true;
     setState('busy');
     setResult('');
     try {
       if (!matchesDocumentSignature(mime.data, new Uint8Array(await file.slice(0, 8).arrayBuffer()))) {
-        setResult('The file bytes do not match the selected PDF, PNG, or JPEG type.');
         started.current = false;
-        setState('ready');
+        finish('ready', 'The file bytes do not match the selected PDF, PNG, or JPEG type.');
         return;
       }
       const response = await fetch(url, {
@@ -55,25 +74,24 @@ export function SyntheticUploadForm({ url, docId, statusUrl }: { url: string; do
         const receipt = documentUploadReceipt.parse(await response.json());
         if (receipt.id !== docId) throw new Error('Unexpected document receipt');
         form.reset();
-        setState('done');
-        setResult('Test file received. The slot is awaiting a scan verdict; it is not available to download.');
+        finish('done', 'Test file received. The slot is awaiting a scan verdict; it is not available to download.');
       } else {
         // Only explicit body/type rejections allow a correction in this mounted slot.
         const correctable = response.status === 400 || response.status === 413 || response.status === 415;
         if (correctable) started.current = false;
         else form.reset();
-        setState(correctable ? 'ready' : 'done');
-        setResult(statusMessage[response.status] ?? 'Upload could not be confirmed. Refresh the slot before trying again.');
+        finish(correctable ? 'ready' : 'done',
+          statusMessage[response.status] ?? 'Upload could not be confirmed. Refresh the slot before trying again.');
       }
     } catch {
       form.reset();
-      setState('done');
-      setResult('Upload could not be confirmed. Refresh the slot before trying again.');
+      finish('done', 'Upload could not be confirmed. Refresh the slot before trying again.');
     }
   }
   return <form className="attendance-roster synthetic-document-upload" aria-label="Upload test file" onSubmit={upload}>
     <fieldset disabled={!hydrated || state !== 'ready'}>
-      <p><label>Choose test PDF, PNG, or JPEG (up to 10 MiB) <input name="file" type="file" accept="application/pdf,image/png,image/jpeg" required
+      <p><label>Choose test PDF, PNG, or JPEG (up to 10 MiB) <input ref={uploadField} name="file" type="file" accept="application/pdf,image/png,image/jpeg" required
+        aria-describedby={state === 'ready' && result ? 'test-file-upload-result' : undefined}
         onChange={(event) => {
           const confirmation = event.currentTarget.form?.querySelector<HTMLInputElement>('input[name="synthetic"]');
           if (confirmation) confirmation.checked = false;
@@ -84,6 +102,6 @@ export function SyntheticUploadForm({ url, docId, statusUrl }: { url: string; do
       <button className="button primary" type="submit">{state === 'busy' ? 'Uploading test file…' : 'Upload to this exact slot'}</button>
     </fieldset>
     {result && <p id="test-file-upload-result" role="status">{result}</p>}
-    <p><a href={statusUrl} aria-describedby={state === 'done' ? 'test-file-upload-result' : undefined}>Refresh slot status</a></p>
+    <p><a ref={refreshLink} href={statusUrl} aria-describedby={state === 'done' ? 'test-file-upload-result' : undefined}>Refresh slot status</a></p>
   </form>;
 }

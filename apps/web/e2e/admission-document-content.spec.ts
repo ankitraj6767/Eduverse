@@ -51,7 +51,8 @@ test('synthetic admissions gates hide disabled case controls and require an exac
   await submit.click();
   expect(requests).toEqual([]);
   await attestation.check();
-  await submit.click();
+  await submit.focus();
+  await page.keyboard.press('Enter');
   await expect(page.getByRole('status')).toContainText('awaiting a scan verdict');
   expect(requests).toEqual([slot + '/content']);
   const custody = page.getByRole('region', { name: 'Test file custody' });
@@ -60,6 +61,7 @@ test('synthetic admissions gates hide disabled case controls and require an exac
   await expect(refresh).toHaveCount(1);
   await expect(refresh).toHaveAttribute('href', new URL(slot).pathname + new URL(slot).search);
   await expect(refresh).toHaveAccessibleDescription(/Test file received.*awaiting a scan verdict/);
+  await expect(refresh).toBeFocused();
   await expect(custody.getByRole('link', { name: 'Download exact clean test file' })).toHaveCount(0);
   await refresh.click();
   await expect(custody.getByText('Awaiting scan verdict', { exact: true })).toBeVisible();

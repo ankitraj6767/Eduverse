@@ -34,7 +34,14 @@ function fixture(reply:()=>Response|Promise<Response> = () => Response.json(exac
   let selected: File | null = fixtureFile, resetCount = 0, hook = 0;
   const confirm = {checked:true};
   const calls: RequestInit[] = [], state: unknown[] = [];
-  const started = {current:false};
+  const refs:Array<{current:unknown}>=[];
+  const effects:Array<()=>void>=[];
+  const focusEvents:Array<{target:string;rendered:string}>=[];
+  const touchedSubmit={},unrelatedControl={},body={};
+  const ownerDocument:{body:object;activeElement:object}={body,activeElement:body};
+  let refHook=0,rendered='';
+  const fileControl={focus:()=>{ownerDocument.activeElement=fileControl;focusEvents.push({target:'file',rendered});}};
+  const refreshControl={focus:()=>{ownerDocument.activeElement=refreshControl;focusEvents.push({target:'refresh',rendered});}};
   const entries = () => {
     const fields = new FormData();
     if (selected) fields.set('file', selected);
@@ -42,6 +49,8 @@ function fixture(reply:()=>Response|Promise<Response> = () => Response.json(exac
     return fields;
   };
   const host = {
+    ownerDocument,
+    contains:(node:unknown)=>node===touchedSubmit||node===fileControl||node===refreshControl,
     reset: () => { resetCount++; selected = null; confirm.checked = false; },
     querySelector: (query: string) => { assert.equal(query, 'input[name="synthetic"]'); return confirm; },
   };
@@ -67,7 +76,8 @@ function fixture(reply:()=>Response|Promise<Response> = () => Response.json(exac
     const from = (name: string): unknown => {
       if (name === 'react') return {
         useSyncExternalStore: () => true,
-        useRef: () => started,
+        useRef(value:unknown) {return refs[refHook++]??(refs[refHook-1]={current:value});},
+        useEffect(effect:()=>void) {effects.push(effect);},
         useState(value: unknown) {
           const slot = hook++;
           if (slot >= state.length) state[slot] = value;
@@ -87,14 +97,26 @@ function fixture(reply:()=>Response|Promise<Response> = () => Response.json(exac
     typeof import('../app/workspace/[schoolId]/admissions/[caseId]/test-documents/[docId]/upload-form');
   return {calls, resets: () => resetCount, attested: () => confirm.checked, selected: () => selected,
     attest:() => {confirm.checked = true;},
+    focusEvents,
+    focusSubmit:()=>{ownerDocument.activeElement=touchedSubmit;},
+    focusBody:()=>{ownerDocument.activeElement=body;},
+    focusElsewhere:()=>{ownerDocument.activeElement=unrelatedControl;},
     render() {
       hook = 0;
+      refHook = 0;
       const tree = SyntheticUploadForm({url,docId,statusUrl}) as Element;
       const file = find(tree, (node) => node.type === 'input' && node.props.name === 'file');
       const submit = tree.props.onSubmit as (event: {preventDefault:()=>void;currentTarget:typeof host})=>Promise<void>;
       const change = file?.props.onChange as ((e: {currentTarget:{form:typeof host}})=>void)|undefined;
+      const refresh=find(tree,(node)=>node.type==='a'&&node.props.href===statusUrl);
+      const setHost=(element:Element|undefined,hostNode:object)=>{
+        if(element?.props.ref)(element.props.ref as {current:object}).current=hostNode;
+      };
+      setHost(file,fileControl);setHost(refresh,refreshControl);
+      rendered=renderToStaticMarkup(tree);
+      for(const effect of effects.splice(0))effect();
       return {
-        html:renderToStaticMarkup(tree),
+        html:rendered,
         async upload(){let intercepted=false; await submit({preventDefault:()=>{intercepted=true;},currentTarget:host});assert.ok(intercepted);},
         replace(value:File){selected=value;change?.({currentTarget:{form:host}});},
       };
@@ -218,4 +240,50 @@ test('a rejected local file signature and one definite 415 allow fresh verified 
   await f.render().upload();
   assert.equal(f.calls.length,2);
   assert.match(f.render().html,/awaiting a scan verdict/);
+});
+
+test('terminal and uncertain keyboard uploads focus the exact described status action only after the result renders',async()=>{
+  for(const [make,notice] of [
+    [()=>Response.json(exact,{status:201}),/Test file received/],
+    [()=>new Response(null,{status:503}),/Upload could not be confirmed/],
+  ] as const){
+    const f=fixture(make);
+    f.focusSubmit();
+    await f.render().upload();
+    f.focusBody(); // Model a focused button becoming disabled in the browser.
+    assert.equal(f.focusEvents.length,0);
+    f.render();
+    assert.equal(f.focusEvents.length,1);
+    assert.equal(f.focusEvents[0]?.target,'refresh');
+    const markup=f.focusEvents[0]?.rendered??'';
+    assert.match(markup,notice);
+    assert.ok(markup.includes('href="'+statusUrl+'" aria-describedby="test-file-upload-result"'));
+    f.render();
+    assert.equal(f.focusEvents.length,1);
+    assert.equal(f.calls.length,1);
+  }
+});
+
+test('definite rejection returns focus to file selection and pending transfers never seize external focus',async()=>{
+  const wrongType=fixture(()=>new Response(null,{status:415}));
+  wrongType.focusSubmit();
+  await wrongType.render().upload();
+  wrongType.focusBody();
+  wrongType.render();
+  assert.equal(wrongType.focusEvents[0]?.target,'file');
+  assert.match(wrongType.focusEvents[0]?.rendered??'',/does not match a supported PDF/);
+  assert.match(wrongType.focusEvents[0]?.rendered??'',/<input(?=[^>]*name="file")(?=[^>]*aria-describedby="test-file-upload-result")[^>]*>/);
+
+  let posted!:()=>void,settle!:()=>void;
+  const entered=new Promise<void>((resolve)=>{posted=resolve;});
+  const wait=new Promise<void>((resolve)=>{settle=resolve;});
+  const f=fixture(async()=>{posted();await wait;return new Response(null,{status:503});});
+  f.focusSubmit();
+  const upload=f.render().upload();
+  await entered;
+  f.focusElsewhere();
+  settle();
+  await upload;
+  assert.match(f.render().html,/Upload could not be confirmed/);
+  assert.equal(f.focusEvents.length,0);
 });
