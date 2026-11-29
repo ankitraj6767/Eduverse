@@ -18,17 +18,38 @@ const installmentDate='2026-03-01';
 const after = '24d52735-497f-468f-8065-1bd0d08924ba';
 const alert = 'This may include installments that are not yet due. Check the dates on the issued invoice.';
 
+const fixtureOrigin='http://127.0.0.1:8080';
+
 class FixtureApiError extends Error {
   readonly status:number;
   constructor(status:number) { super('fixture API error'); this.status=status; }
 }
 
-type Errors = { invoiceDetail?:boolean; invoiceStatus?:number; receiptStatus?:number; invalidLedger?:boolean; invoiceAfter?:string; calls?:string[] };
+type Errors = { invoiceDetail?:boolean; invoiceStatus?:number; invoiceTimeout?:boolean; wrongInvoice?:boolean; receiptStatus?:number; invalidLedger?:boolean; invoiceAfter?:string|string[]; calls?:string[] };
 
 async function renderFixture(remainingMinor: number, cursor?: string, errors:Errors={}) {
   const modules = new Map<string, Record<string, unknown>>();
   const calls = errors.calls ?? [];
   const session = 'synthetic-guardian';
+  const fetchFixture:typeof fetch=async (url,options)=>{
+    assert.ok(errors.invoiceDetail);
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,fixtureOrigin);
+    assert.equal(url.search,'');
+    assert.deepEqual([options?.method,options?.cache,options?.redirect,options?.body],['GET','no-store','error',undefined]);
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+session);
+    if(url.pathname==='/api/v1/me/schools'){
+      calls.push('school');
+      return Response.json([{...school,slug:'synthetic-school',permissions:[]}]);
+    }
+    assert.equal(url.pathname,'/api/v1/schools/'+school.id+'/my-fee-invoices/'+invoice.id);
+    calls.push('invoice');
+    if(errors.invoiceTimeout)throw new DOMException('Synthetic private timeout','TimeoutError');
+    if(errors.invoiceStatus)return new Response('Private fixture invoice error body',{status:errors.invoiceStatus});
+    return Response.json({invoice:{...invoice,id:errors.wrongInvoice?after:invoice.id,studentName:'Synthetic learner',issuedAt:exactIssuedAt,
+      totalMinor:1234,currencyMinorDigits:3,currency:'KWD'},
+      lines:[{label:'Spring installment',dueOn:installmentDate,amountMinor:1234}]});
+  };
   const paths = {
     api:resolve(web,'lib/api'),
     auth:resolve(web,'lib/auth'),
@@ -37,7 +58,8 @@ async function renderFixture(remainingMinor: number, cursor?: string, errors:Err
     runtime:resolve(web,'app/workspace/[schoolId]/my-report-cards/print-controls'),
   };
   // Evaluate the actual server route, frame, cursor parser and currency
-  // formatter. Substitute Next bindings and the already-authorized responses.
+  // formatter. Detail uses real signed-school and HTTP adapters; ledger copy
+  // checks keep their independent signed fixture responses.
   function load(file: string): Record<string, unknown> {
     const cached = modules.get(file);
     if (cached) return cached;
@@ -60,18 +82,9 @@ async function renderFixture(remainingMinor: number, cursor?: string, errors:Err
       if (!name.startsWith('.')) return requireExternal(name);
       const path = resolve(dirname(file),name);
       if (path === paths.auth) return {sessionToken:async () => session};
-      if (path === paths.api) return {
+      if (path === paths.api && !errors.invoiceDetail) return {
         ApiError:FixtureApiError,
         memberships:async (token:string) => {assert.equal(token,session); calls.push('school'); return [school];},
-        response:async (path:string, token:string, body?:unknown, method='GET') => {
-          assert.ok(errors.invoiceDetail);
-          assert.deepEqual([path,token,body,method],['/api/v1/schools/'+school.id+'/my-fee-invoices/'+invoice.id,session,undefined,'GET']);
-          calls.push('invoice');
-          if(errors.invoiceStatus)throw new FixtureApiError(errors.invoiceStatus);
-          return Response.json({invoice:{...invoice,studentName:'Synthetic learner',issuedAt:exactIssuedAt,
-            totalMinor:1234,currencyMinorDigits:3,currency:'KWD'},
-            lines:[{label:'Spring installment',dueOn:installmentDate,amountMinor:1234}]});
-        },
       };
       if (path === paths.invoice && !errors.invoiceDetail) return {
         familyInvoice:async (token:string,schoolId:string,invoiceId:string) => {
@@ -95,11 +108,12 @@ async function renderFixture(remainingMinor: number, cursor?: string, errors:Err
       if (path === paths.runtime) return {RevalidatePrivatePage:() => null};
       return load([path,path + '.ts',path + '.tsx'].find(existsSync) ?? path);
     };
-    compileFunction(outputText,['require','module','exports'],{filename:file})(imports,module,module.exports);
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      imports,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:fixtureOrigin}});
     return module.exports;
   }
 
-  type Props = {params:Promise<{schoolId:string;invoiceId:string}>;searchParams:Promise<{after?:string;invoiceAfter?:string}>};
+  type Props = {params:Promise<{schoolId:string;invoiceId:string}>;searchParams:Promise<{after?:string;invoiceAfter?:string|string[]}>};
   const route = load(resolve(web,'app/workspace/[schoolId]/my-invoices/[invoiceId]',errors.invoiceDetail?'page.tsx':'receipts/page.tsx')) as {
     default:(props:Props)=>Promise<ReactNode>;
   };
@@ -177,4 +191,37 @@ test('an exact invoice denial never returns an issuance instant or reads its rec
     await assert.rejects(renderFixture(0,undefined,{invoiceStatus,invoiceDetail:true,calls}),failure);
     assert.deepEqual(calls,['school','invoice']);
   }
+});
+
+
+test('the exact family invoice detail retries transient GET failures without presenting an issued invoice',async()=>{
+  const invoiceAfter='1e55254a-d379-4297-8c57-85ff992588ac';
+  const parent='/workspace/'+school.id+'/my-invoices';
+  const target=parent+'/'+invoice.id;
+  for(const failure of [{invoiceStatus:502},{invoiceStatus:503},{invoiceStatus:504},{invoiceTimeout:true}]){
+    const outage=await renderFixture(0,undefined,{...failure,invoiceDetail:true,invoiceAfter});
+    assert.match(outage,/Invoice details are temporarily unavailable/);
+    assert.match(outage,/role="alert">The invoice details could not be checked/);
+    assert.ok(outage.includes('href="'+target+'?invoiceAfter='+invoiceAfter+'">Retry this invoice'));
+    assert.ok(outage.includes('href="'+parent+'?after='+invoiceAfter+'">My invoices'));
+    assert.doesNotMatch(outage,/Issued invoice|INV-SYNTHETIC|Synthetic learner|KWD|Installments|View recorded fee receipts|Private fixture invoice error body|Synthetic private timeout/);
+  }
+  const first=await renderFixture(0,undefined,{invoiceStatus:503,invoiceDetail:true});
+  assert.ok(first.includes('href="'+target+'">Retry this invoice'));
+  const restored=await renderFixture(0,undefined,{invoiceDetail:true,invoiceAfter});
+  assert.match(restored,/INV-SYNTHETIC/);
+  assert.match(restored,/View recorded fee receipts/);
+  assert.doesNotMatch(restored,/Invoice details are temporarily unavailable/);
+});
+
+test('invoice detail recovery does not disguise hard denial, wrong records or invalid pagination',async()=>{
+  for(const invoiceStatus of [429,500]){
+    const calls:string[]=[];
+    await assert.rejects(renderFixture(0,undefined,{invoiceDetail:true,invoiceStatus,calls}),{message:'Eduverse API request failed'});
+    assert.deepEqual(calls,['school','invoice']);
+  }
+  await assert.rejects(renderFixture(0,undefined,{invoiceDetail:true,wrongInvoice:true}),/Unexpected family invoice/);
+  const calls:string[]=[];
+  await assert.rejects(renderFixture(0,undefined,{invoiceDetail:true,invoiceAfter:[after,after],calls}),/fixture:notFound/);
+  assert.deepEqual(calls,[]);
 });
