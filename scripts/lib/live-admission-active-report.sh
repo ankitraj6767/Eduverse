@@ -45,10 +45,18 @@ admission_lifecycle_active_report() {
   mapfile -t selected <<< "$selectors"
   [[ ${#selected[@]} == 14 ]] || return 1
   seed_timeout=$(admission_lifecycle_budget 8) || return 1
-  if ! state=$(seed -v "school=${selected[0]}" -v "case_id=${selected[1]}" -v "learner=${selected[2]}"        -v "source_year=${selected[3]}" -v "source_class=${selected[4]}" -v "source_term=${selected[5]}"        -v "card=${selected[6]}" -v "report_version=${selected[7]}" -v "exam=${selected[8]}"        -v "mark_version=${selected[9]}" -v "guardian_subject=${selected[10]}" -v "publisher_subject=${selected[11]}"        -v "school_today=${selected[12]}" -v "time_zone=${selected[13]}" -v "prior_audit_digest=$prior"        < "$audit_path" 2>"$tmp/active-report-owner.log") || [[ $state != validated ]]; then
+  local -a owner_args=(-v "school=${selected[0]}" -v "case_id=${selected[1]}" -v "learner=${selected[2]}"
+       -v "source_year=${selected[3]}" -v "source_class=${selected[4]}" -v "source_term=${selected[5]}"
+       -v "card=${selected[6]}" -v "report_version=${selected[7]}" -v "exam=${selected[8]}"
+       -v "mark_version=${selected[9]}" -v "guardian_subject=${selected[10]}" -v "publisher_subject=${selected[11]}"
+       -v "school_today=${selected[12]}" -v "time_zone=${selected[13]}" -v "prior_audit_digest=$prior")
+  if ! state=$(seed "${owner_args[@]}" < "$audit_path" 2>"$tmp/active-report-owner.log") || [[ $state != validated ]]; then
     die 'independent active report owner audit failed.'
     return 1
   fi
   admission_lifecycle_budget 1 >/dev/null || return 1
   printf '%s\n' 'Signed active-class report: 1 passed; owner verified exact first release before promotion.'
+  if [[ ${include_active_report_retention:-false} == true ]]; then
+    admission_lifecycle_active_report_retention "$school_day" "$term" "${owner_args[@]}" || return 1
+  fi
 }

@@ -8,13 +8,14 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 repo=$PWD
 web=$repo/apps/web
 die() { printf 'Live acceptance: %s\n' "$*" >&2; exit 1; }
-usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--library | --verified-applicant-status | --admission-lifecycle [--include-report-release [--include-report-pdf-v1] | --include-active-report]]' \
+usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--library | --verified-applicant-status | --admission-lifecycle [--include-report-release [--include-report-pdf-v1] | --include-active-report [--include-active-report-retention]]]' \
   '  No option: run the four default live acceptance scenarios.' \
   '  --preflight-only: check prerequisites without probing test ports or starting services.' \
   '  --library: run the standalone synthetic checkout, history, and return gate.' \
   '  --verified-applicant-status: run only the synthetic Flutter signed-wire applicant status gate.' \
   '  --admission-lifecycle: run the ordered synthetic V101–V103 signed lifecycle.' \
   '  --include-report-release: opt in to same-stack V104 after successful V103.' \
+  '  --include-active-report-retention: test one later promotion and the same historical report in the exact main CI job.' \
   '  --include-active-report: isolated signed report release before any promotion (exact CI branch only).' \
   '  --include-report-pdf-v1: opt in to read-only first report PDF after audited same-stack V104.' \
   '  For the PDF opt-in, provide the reviewed absolute font source in EDUVERSE_QA_PDF_FONT_SOURCE.'; }
@@ -23,12 +24,17 @@ preflight_only=false
 include_report_release=false
 include_report_pdf_v1=false
 include_active_report=false
+include_active_report_retention=false
 if (($# == 1)) && [[ $1 == -h || $1 == --help ]]; then usage; exit 0; fi
 for option in "$@"; do
   case $option in
     --preflight-only)
       [[ $preflight_only == false ]] || die 'pass --preflight-only at most once.'
       preflight_only=true
+      ;;
+    --include-active-report-retention)
+      [[ $include_active_report_retention == false ]] || die 'pass --include-active-report-retention at most once.'
+      include_active_report_retention=true
       ;;
     --include-active-report)
       [[ $include_active_report == false ]] || die 'pass --include-active-report at most once.'
@@ -53,12 +59,22 @@ if [[ $include_report_release == true && $mode != admission-lifecycle ]]; then
   die '--include-report-release requires --admission-lifecycle.'
 fi
 
+if [[ $include_active_report_retention == true && $include_active_report != true ]]; then
+  die 'active report retention requires active report acceptance.'
+fi
 if [[ $include_active_report == true ]]; then
   [[ $mode == admission-lifecycle && $include_report_release == false && $include_report_pdf_v1 == false &&
      ${GITHUB_ACTIONS:-} == true && ${GITHUB_EVENT_NAME:-} == push &&
-     ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse &&
-     ${GITHUB_REF:-} == refs/heads/acceptance/active-class-first-report ]] ||
+     ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse ]] ||
     die 'active report acceptance requires its exclusive exact disposable CI branch and mode.'
+  if [[ $include_active_report_retention == true ]]; then
+    [[ ${GITHUB_REF:-} == refs/heads/main && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+       ${GITHUB_WORKFLOW_REF:-} == ankitraj6767/Eduverse/.github/workflows/active-report-retention.yml@refs/heads/main ]] ||
+      die 'report retention requires its exclusive exact main CI workflow.'
+  else
+    [[ ${GITHUB_REF:-} == refs/heads/acceptance/active-class-first-report ]] ||
+      die 'first report acceptance requires its exclusive exact CI branch.'
+  fi
 fi
 with_report_pdf=false
 if [[ $include_report_pdf_v1 == true || $include_active_report == true ]]; then with_report_pdf=true; fi
@@ -84,7 +100,7 @@ if [[ $with_report_pdf == true ]]; then
   pdf_v1_resources=("$pdf_v1_spec" "$pdf_v1_helper" "$pdf_v1_manifest")
   if [[ $include_active_report == true ]]; then
     pdf_v1_manifest=scripts/lib/live-admission-active-report.sha256
-    pdf_v1_manifest_pin=821c92b77779cb2fee82ac05b8fe74a44589d9d6facf5bb0909185f631f0037d
+    pdf_v1_manifest_pin=667153a495b8f8a6c9d0a1e17153753f75c9de9fd33a32f0b8791933fa506742
     pdf_v1_spec=apps/web/qa-admission-active-report-live/before-first-promotion.test.mjs
     pdf_v1_resources=(
       scripts/lib/synthetic-report-fonts.py
@@ -93,6 +109,11 @@ if [[ $with_report_pdf == true ]]; then
       infra/postgres/live-admission-active-report.sql
       infra/postgres/live-admission-active-report-owner-audit.sql
       apps/web/qa-admission-active-report-live/before-first-promotion.test.mjs
+      scripts/lib/active-admission-report-retention.py
+      scripts/lib/live-admission-active-report-retention.sh
+      infra/postgres/live-admission-active-report-retention-setup.sql
+      infra/postgres/live-admission-active-report-retention-owner-audit.sql
+      apps/web/qa-admission-active-report-live/after-first-promotion.test.mjs
       scripts/lib/live-admission-active-report.sha256
     )
   fi
@@ -591,6 +612,9 @@ if [[ $mode == admission-lifecycle ]]; then
   source scripts/lib/live-admission-lifecycle.sh
   if [[ $include_active_report == true ]]; then
     source "$active_report_fixture/scripts/lib/live-admission-active-report.sh"
+    if [[ $include_active_report_retention == true ]]; then
+      source "$active_report_fixture/scripts/lib/live-admission-active-report-retention.sh"
+    fi
   fi
   run_admission_lifecycle
   exit 0

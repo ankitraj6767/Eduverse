@@ -8,6 +8,10 @@ umask 077
 case ${GITHUB_REF:-} in
   refs/heads/acceptance/signed-admission-lifecycle) (( $# == 0 )) || exit 64; flags=(--include-report-release --include-report-pdf-v1) ;;
   refs/heads/acceptance/active-class-first-report) (( $# == 0 )) || exit 64; flags=(--include-active-report) ;;
+  refs/heads/main)
+    (( $# == 0 )) && [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_WORKFLOW_REF:-} == ankitraj6767/Eduverse/.github/workflows/active-report-retention.yml@refs/heads/main ]] || exit 64
+    flags=(--include-active-report --include-active-report-retention)
+    ;;
   *) exit 64 ;;
 esac
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."

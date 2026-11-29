@@ -1,0 +1,43 @@
+name: Signed report retention
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/active-report-retention.yml
+      - scripts/test-live.sh
+      - scripts/lib/run-hosted-admission-pdf.sh
+      - scripts/lib/live-admission-active-report*.sh
+      - scripts/lib/live-admission-active-report.sha256
+      - scripts/lib/active-admission-report-*.py
+      - infra/postgres/live-admission-active-report*.sql
+      - apps/web/qa-admission-active-report-live/*.test.mjs
+permissions:
+  contents: read
+jobs:
+  signed-report-retention:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require isolated reviewed runner inputs before preparing tools
+        shell: bash
+        run: |
+          [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_EVENT_NAME:-} == push &&
+             ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse && ${GITHUB_REF:-} == refs/heads/main &&
+             ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_WORKFLOW_REF:-} == ankitraj6767/Eduverse/.github/workflows/active-report-retention.yml@refs/heads/main &&
+             ${GITHUB_WORKFLOW_SHA:-} == ${GITHUB_SHA:-} && $(git rev-parse --verify HEAD) == ${GITHUB_SHA:-} ]] || exit 64
+          [[ $(git rev-parse --verify 'HEAD:apps/api') == 76ee5861351c03f06e9584cfb25a9315ea557cab ]] ||
+            { printf '%s\n' 'Review and pin the exact API snapshot before running the isolated acceptance.' >&2; exit 1; }
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.3'
+      - name: Verify exact report before and after one synthetic promotion
+        run: bash scripts/lib/run-hosted-admission-pdf.sh
