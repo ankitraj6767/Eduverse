@@ -18,11 +18,13 @@ function Result({state,url}:{state:HelpdeskSave;url:string}){
   </>;
 }
 export function CategoryForm({school,row,after}:{school:string;row?:StaffHelpdeskCategory;after?:string}){
+  // Review depends on React state: don't accept input before its handlers can retain it.
+  const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [reviewed,setReviewed]=useState(false);
   const [state,submit,busy]=useActionState<HelpdeskSave,FormData>((_state,data)=>row?
     saveReviewedCategory(school,row.id,after,data):createReviewedCategory(school,data),idle);
   return <form className={styles.form} action={submit} aria-label={row?'Edit category '+row.code:'Create helpdesk category'}>
-    <fieldset className={styles.form} disabled={busy||stopped(state)} onChange={event=>{
+    <fieldset className={styles.form} disabled={!ready||busy||stopped(state)} onChange={event=>{
       const node=event.target;
       if(!(node instanceof HTMLInputElement)||node.name!=='confirmed')setReviewed(false);
     }}>
