@@ -6,6 +6,7 @@ on:
       - verify/fresh-admission-custody
     paths:
       - '.github/workflows/fresh-admission-custody-signed.yml'
+      - 'scripts/test-live.sh'
       - 'scripts/lib/live-fresh-custody*'
       - 'scripts/lib/live-custody-signers.py'
       - 'apps/web/qa-admission-fresh-custody-live/**'

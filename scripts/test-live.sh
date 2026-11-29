@@ -107,10 +107,16 @@ active_report_font_dir=
 # font configuration may reach the normal runner or the test JVM.
 report_pdf_v1_font_dir=
 report_pdf_v1_spec=
+# Only main's explicitly hosted signed gates use this reviewed descendant.
+# The historical branch and V104 PDF proofs retain their original tree.
+main_signed_api_tree=284f87b3aa3ad40bde33d8d5530dbc9505d34825
 if [[ $with_report_pdf == true ]]; then
   [[ $mode == admission-lifecycle && ( $include_active_report == true || $include_report_release == true ) ]] ||
     die '--include-report-pdf-v1 requires --admission-lifecycle --include-report-release.'
   pdf_v1_api_tree=76ee5861351c03f06e9584cfb25a9315ea557cab
+  if [[ $include_active_report_retention == true ]]; then
+    pdf_v1_api_tree=$main_signed_api_tree
+  fi
   pdf_v1_font_source=${EDUVERSE_QA_PDF_FONT_SOURCE:-}
   [[ -n $pdf_v1_font_source ]] || die 'provide the reviewed absolute synthetic PDF font source.'
   pdf_v1_clean=(env -i PATH=/usr/bin:/bin LANG=C.UTF-8)
@@ -269,9 +275,13 @@ if [[ $transport_signed == true ]]; then
      ${GITHUB_WORKFLOW_REF:-} == "ankitraj6767/Eduverse/$transport_workflow@$GITHUB_REF" ]] ||
     die 'transport acceptance requires its own disposable hosted workflow.'
   ((EUID != 0)) || die 'transport acceptance requires a non-root runner.'
+  transport_api_tree=76ee5861351c03f06e9584cfb25a9315ea557cab
+  if [[ $GITHUB_REF == refs/heads/main ]]; then
+    transport_api_tree=$main_signed_api_tree
+  fi
   transport_head=$(/usr/bin/git rev-parse --verify HEAD) || die 'expected a reviewed transport checkout.'
   [[ $transport_head == "${GITHUB_SHA:-}" && $transport_head == "${GITHUB_WORKFLOW_SHA:-}" &&
-     $(/usr/bin/git rev-parse "$transport_head:apps/api") == 76ee5861351c03f06e9584cfb25a9315ea557cab ]] ||
+     $(/usr/bin/git rev-parse "$transport_head:apps/api") == "$transport_api_tree" ]] ||
     die 'transport checkout or API tree does not match the reviewed source.'
   /usr/bin/git diff --quiet "$transport_head" -- scripts/test-live.sh ||
     die 'transport launcher changed after checkout.'
