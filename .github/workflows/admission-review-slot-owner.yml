@@ -1,0 +1,20 @@
+name: Held admission selection PostgreSQL qualification
+on:
+  push:
+    branches: [verify/admission-review-slot-owner]
+permissions:
+  contents: read
+jobs:
+  postgres-owner:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/verify/admission-review-slot-owner' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact sealed branch with no services
+        run: bash infra/postgres/held-admission-review-slot/run.sh --preflight-only
+      - name: Run disposable private PostgreSQL mechanics
+        run: bash infra/postgres/held-admission-review-slot/run.sh
