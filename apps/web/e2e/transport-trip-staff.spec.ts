@@ -36,7 +36,9 @@ test('trip planner reviews an exact school-local date and direction, and alone m
   await expect(page.getByText('This trip can only start on its school-local service date.')).toBeVisible();
   const action=page.getByRole('form',{name:'Review exact trip action'});
   await expect(action.getByRole('option',{name:'Start trip'})).toHaveCount(0);
-  await action.getByLabel('Trip action').selectOption('CANCELLED');
+  const tripAction=action.getByLabel('Trip action');
+  await expect(tripAction).toBeEnabled();
+  await tripAction.selectOption('CANCELLED');
   await expect(action.getByRole('button',{name:'Cancel trip'})).toBeDisabled();
   await action.getByLabel('I confirm: Cancel this exact trip permanently.').check();
   await action.getByRole('button',{name:'Cancel trip'}).click();
@@ -61,7 +63,9 @@ test('scoped same-day start freezes exact rider, stale marks fail, end closes wr
   await expect(page.getByText('No riders are shown before the trip starts.')).toBeVisible();
   const action=page.getByRole('form',{name:'Review exact trip action'});
   await expect(action.getByRole('option',{name:'Cancel trip'})).toHaveCount(0);
-  await action.getByLabel('Trip action').selectOption('STARTED');
+  const tripAction=action.getByLabel('Trip action');
+  await expect(tripAction).toBeEnabled();
+  await tripAction.selectOption('STARTED');
   await expect(action.getByRole('button',{name:'Start trip'})).toBeDisabled();
   await action.getByLabel('I confirm: Start this exact trip and freeze').check();
   await action.getByRole('button',{name:'Start trip'}).click();

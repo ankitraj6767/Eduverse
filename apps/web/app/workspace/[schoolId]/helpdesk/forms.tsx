@@ -1,10 +1,13 @@
 'use client';
-import {useActionState,useState} from 'react';
+import {useActionState,useState,useSyncExternalStore} from 'react';
 import {HELPDESK_LABELS,helpdeskRevision,staffHelpdeskId,staffHelpdeskPath,staffHelpdeskResolution,type HelpdeskOperation,
   type StaffHelpdeskCategory} from '../../../../lib/staff-helpdesk-contracts';
 import styles from '../homework/homework.module.css';
 import {createReviewedCategory,performReviewedHelpdeskAction,saveReviewedCategory,type HelpdeskSave} from './actions';
 
+const subscribe=()=>()=>{};
+const clientReady=()=>true;
+const serverReady=()=>false;
 const idle:HelpdeskSave={kind:'idle'};
 const stopped=(state:HelpdeskSave)=>state.kind==='saved'||state.kind==='stale';
 function Result({state,url}:{state:HelpdeskSave;url:string}){
@@ -38,6 +41,7 @@ export function CategoryForm({school,row,after}:{school:string;row?:StaffHelpdes
   </form>;
 }
 export function HelpdeskActionForm({school,guided}:{school:string;guided?:{id:string;operation:HelpdeskOperation;revision:number}}){
+  const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [operation,setOperation]=useState<HelpdeskOperation>('claim');
   const [ticket,setTicket]=useState('');
   const [revision,setRevision]=useState('');
@@ -55,7 +59,7 @@ export function HelpdeskActionForm({school,guided}:{school:string;guided?:{id:st
   const title=resolve?'Resolve reviewed ticket':'Claim reviewed ticket';
   const url=guided?staffHelpdeskPath(school,'queue',guided.id):staffHelpdeskPath(school);
   return <form className={styles.form} action={submit} aria-label={guided?title:'Act on a known ticket without reading its details'}>
-    <fieldset className={styles.form} disabled={busy||stopped(state)}>
+    <fieldset className={styles.form} disabled={(!guided&&!ready)||busy||stopped(state)}>
       {guided?<p><strong>Reviewed revision:</strong> {guided.revision}.</p>:<>
         <label>Known ticket ID<input name="ticketId" required maxLength={36} autoComplete="off" value={ticket}
           onChange={event=>{setTicket(event.target.value);setChecked(false);}}/></label>

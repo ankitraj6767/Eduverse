@@ -824,8 +824,27 @@ actions were added. See the [signed test](../apps/web/qa-admission-exam-report-c
 and [owner audit](../infra/postgres/live-admission-exam-report-continuity.sql).
 This is retrospective synthetic continuity after the recorded promotion.
 It does not prove source-class active enrollment, normal chronological
-completion of Scenario B, PDF delivery, provider checkout or document
-verification. No notification was sent.
+completion of Scenario B, provider checkout or document verification.
+No notification was sent.
+
+### Hosted signed historical report PDF and exact JSON
+
+The [dedicated synthetic run](https://github.com/ankitraj6767/Eduverse/actions/runs/46232001874/job/141249647469)
+on `49095f388d19c7c9c5f42796d88de831f9cd3b3b` passed V101 (2), V102
+(1), V103 (1), V104 (1), and the opt-in V104 PDF v1 check (1) in the
+same disposable PostgreSQL and Keycloak stack. The linked student read
+the selected report through the exact cursor-and-version JSON route.
+The student and the authorized linked guardian could retrieve the
+current report PDF. Stale or wrong selections and unrelated identities
+were rejected. The dedicated verification checked the expected PDF text
+and raster output without publishing PDF artifacts. Both owner audits
+remained unchanged across the reads.
+
+The run verifies the retained historical report after promotion at this
+private acceptance branch snapshot. It does not establish a release while
+the source-class placement was still active, independent officer review,
+a recorded payment in this same journey, external notification delivery,
+or production readiness.
 
 ## Exact private report availability
 

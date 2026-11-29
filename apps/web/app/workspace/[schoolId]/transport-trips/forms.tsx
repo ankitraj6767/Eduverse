@@ -1,6 +1,6 @@
 'use client';
 
-import {useActionState,useState} from 'react';
+import {useActionState,useState,useSyncExternalStore} from 'react';
 import styles from '../homework/homework.module.css';
 import {
   staffTripPath,tripCalendarShift,tripDirectionLabel,tripMarkLabel,tripPlanningDay,
@@ -37,6 +37,9 @@ export function PlanTripForm({scope,route,today,url}:{scope:TripScope;route:Trip
     {state.tripId&&state.day&&<p><a href={staffTripPath(scope.school,scope.route,state.tripId,{routeAfter:scope.routeAfter,from:state.day,to:state.day})}>Open planned trip</a></p>}
   </form>;
 }
+const subscribe=()=>()=>{};
+const clientReady=()=>true;
+const serverReady=()=>false;
 const actions={STARTED:'Start trip',ENDED:'End trip',CANCELLED:'Cancel trip'} as const;
 const warning={
   STARTED:'Start this exact trip and freeze the eligible rider roster.',
@@ -44,11 +47,12 @@ const warning={
   CANCELLED:'Cancel this exact trip permanently. It cannot be resumed.',
 };
 export function TripStateForm({scope,trip,route,available,url}:{scope:TripScope;trip:TripRecord;route:TripRoute;available:TripTransition[];url:string}){
+  const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [chosen,setChosen]=useState<TripTransition|''>('');
   const [confirmed,setConfirmed]=useState(false);
   const [state,send,busy]=useActionState<TripSave,FormData>((_prior,form)=>saveReviewedTripState(scope,trip.id,form),idle);
   return <form action={send} className={styles.form} aria-label="Review exact trip action">
-    <fieldset className={styles.form} disabled={busy||state.kind==='stale'||state.kind==='success'}>
+    <fieldset className={styles.form} disabled={!ready||busy||state.kind==='stale'||state.kind==='success'}>
       <p><strong>Exact trip:</strong> {route.label} · {trip.serviceOn} · {tripDirectionLabel[trip.direction]}</p>
       <label>Trip action<select name="state" value={chosen} required onChange={(e)=>{
         setChosen(e.target.value as typeof chosen);setConfirmed(false);

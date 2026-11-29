@@ -35,8 +35,12 @@ test('student explicitly chooses an authoritative school-local date, with histor
     await page.getByRole('link', { name: 'View my stop' }).click();
     await expect(page.getByText('Current fixture stop')).toBeVisible();
     milestone('stop-visible');
-    await page.getByRole('link', { name: 'Recorded transport trips' }).click();
-    await page.getByRole('link', { name: 'View my trips' }).click();
+    // The already selected student remains in self scope when opening trip history.
+    const history = page.getByRole('link', { name: 'Recorded transport trips' });
+    await expect(history).toHaveAttribute('href', base + '?view=self');
+    await history.click();
+    await expect(page.getByRole('heading', { name: 'My recorded trips' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'View my trips' })).toHaveCount(0);
     const picker = page.getByLabel('School-local service date');
     await expect(picker).toHaveValue('');
     await expect(picker).toHaveAttribute('min', '2026-10-27');

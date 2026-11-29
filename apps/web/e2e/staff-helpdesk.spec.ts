@@ -74,6 +74,7 @@ test('manage-only uses exact write receipts and makes no queue reads',async({pag
   });
   const action=page.getByRole('form',{name:'Act on a known ticket without reading its details'});
   await step('prepare claim',async()=>{
+    await expect(action.getByLabel('Known ticket ID')).toBeEnabled();
     await action.getByLabel('Known ticket ID').fill(ticket);
     await action.getByLabel('Known revision').fill('0');
     await expect(action.getByRole('button',{name:'Claim reviewed ticket'})).toBeDisabled();
@@ -89,11 +90,18 @@ test('manage-only uses exact write receipts and makes no queue reads',async({pag
     await action.getByRole('link',{name:'Refresh helpdesk work'}).click();
   });
   await step('prepare resolution',async()=>{
+    // The refreshed document keeps controls disabled until React can retain
+    // the exact review input. Select the mode before entering reviewed fields.
+    await expect(action.getByLabel('Ticket action')).toBeEnabled();
+    await expect(action.getByLabel('Known ticket ID')).toHaveValue('');
+    await action.getByLabel('Ticket action').selectOption('resolution');
+    await expect(action.getByLabel('In-app resolution note')).toBeVisible();
     await action.getByLabel('Known ticket ID').fill(ticket);
     await action.getByLabel('Known revision').fill('1');
-    await action.getByLabel('Ticket action').selectOption('resolution');
     await action.getByLabel('In-app resolution note').fill('Fictional manage-only note');
+    await expect(action.getByText('Review: Resolve ticket '+ticket+' at revision 1.',{exact:true})).toBeVisible();
     await action.getByRole('checkbox').check();
+    await expect(action.getByRole('button',{name:'Resolve reviewed ticket'})).toBeEnabled();
   });
   await step('submit resolution',async()=>{
     await action.getByRole('button',{name:'Resolve reviewed ticket'}).click();
