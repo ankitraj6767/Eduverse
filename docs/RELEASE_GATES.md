@@ -868,9 +868,19 @@ rasterized appearance. The final owner audit matched the persisted
 promotion to its exact receipt, the single successor placement, the
 original placement and report, and the earlier audit events.
 
-Same-run active-class attendance and homework, independent document
-custody, verified payment, delivered notifications, and production
-readiness remain open. No deployment occurred.
+At `96de98c419a3b3a9df24e8e80c8a689b1cb227d8` the
+[direct-main signed retention workflow](https://github.com/ankitraj6767/Eduverse/actions/runs/46315994791)
+passed all four scenarios: report only, attendance and report, attendance
+with homework and report, and attendance with homework and the original
+learner’s own report. In that fourth scenario the same verified learner
+could select the original private report after exactly one promotion.
+The rendered PDF matched the original guardian’s earlier copy. The
+independent owner verified the original sources remained unchanged and
+the disposable workflow completed.
+
+This does not qualify admissions custody or payment in the same journey.
+It does not verify outbound notifications, real school data, native
+release sign-in, or production readiness. No deployment occurred.
 
 ## Exact private report availability
 
@@ -904,6 +914,15 @@ The owner confirmed two first-release records, five exact audience
 bindings and fifteen expected workflow actions, with an unchanged
 archived report and no outbound changes. See the [signed test](../apps/web/qa-report-card-availability-live/exact-linked-release.test.mjs)
 and [owner audit](../infra/postgres/live-report-card-availability.sql).
+
+At `c1452164264d8499d1a5b23313c0a4e803cc9845` the
+[isolated PostgreSQL test](https://github.com/ankitraj6767/Eduverse/actions/runs/46317974825/job/141519207537)
+ran six report-availability cases, with no failures or skips. Its
+read-only synthetic observer could confirm an exact guardian witness only
+after release committed. A wrong guardian, wrong version or revoked
+link did not match, and the run verified that the disposable database
+was removed. The observer is test-only: there was no external provider,
+delivery attempt, permission change, or production enablement.
 
 V107 adds a deliberate check inside an already authorized web report list.
 It matches the current session and exact selected scope, validates a small
