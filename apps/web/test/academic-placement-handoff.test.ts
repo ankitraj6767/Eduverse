@@ -36,6 +36,7 @@ const placements=detail+'/placements';
 const caseApi=root+'/admission-cases/'+admission.id,pipelineApi=root+'/admission-pipelines/'+admission.pipelineId;
 
 const roster=classes+'/'+classroom.id+'/students',apply=years+'/'+year.id+'/students/'+student.id+'/placement';
+const provenanceApi=(learner:string)=>roster+'/'+learner+'/placement-provenance';
 const directory='/workspace/'+school.id,profile=directory+'/students/'+student.id,academics=directory+'/academics';
 const attendance=directory+'/attendance', attendanceDay='2026-11-27';
 const attendanceRows=Array.from({length:25},(_,i)=>({studentId:id(300+i),studentNumber:'AT-'+String(i).padStart(3,'0'),
@@ -49,10 +50,10 @@ const pagedRoster=academicRows('ROSTER',600),pagedCandidates=academicRows('OPTIO
 const denied=new Error('Synthetic unavailable');
 const full=['academics.read','academics.manage','students.read','attendance.read'];
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
-function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,academicPaging=false}:{
+function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,academicPaging=false,provenanceRoster=false}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
   classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error;writeStatus?:number;
-  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;academicPaging?:boolean;
+  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;academicPaging?:boolean;provenanceRoster?:boolean;
 }={}){
   const calls:{path:string;query:Record<string,string>;method:string;body?:string}[]=[],revalidated:string[]=[],prepared:Change[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -95,7 +96,11 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       const limit=Number(url.searchParams.get('limit'));
       return Response.json((path===roster ? pagedRoster : pagedCandidates).filter(row=>row.studentNumber>after).slice(0,limit));
     }
-    if(path===roster||path===classes+'/'+assignedElsewhere.id+'/students')return Response.json([other]);
+    if(path===roster||path===classes+'/'+assignedElsewhere.id+'/students')return Response.json(provenanceRoster?[student,other]:[other]);
+    if(provenanceRoster&&(path===provenanceApi(student.id)||path===provenanceApi(other.id)))return Response.json({
+      schoolToday:'2026-11-27',timezone:'Asia/Kolkata',academicYearStartsOn:year.startsOn,academicYearEndsOn:year.endsOn,
+      placementRecordedAt:'2026-09-27T13:05:02+05:30',outgoingPromotionRecordedAt:null,
+    });
     if(path.endsWith('/attendance/'+attendanceDay+'/roster')) {
       assert.ok([classroom.id,assignedElsewhere.id].some(classId=>path===classes+'/'+classId+'/attendance/'+attendanceDay+'/roster'));
       if(attendancePagingTarget){
@@ -130,6 +135,7 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {key:()=>secret,sessionToken:async()=>token,appOrigin:()=>origin};
+      if(path===resolve(web,'app/workspace/[schoolId]/my-report-cards/print-controls'))return {RevalidatePrivatePage:()=>null};
       if(path===resolve(web,'app/workspace/[schoolId]/admissions/forms'))return {
         AdmissionUpdateForm:()=>assert.fail('Fixture must not display a case write'),};
       if(path===resolve(web,'app/workspace/[schoolId]/academics/form'))return {
@@ -153,6 +159,7 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
   };
   return {calls,revalidated,prepared,paths:()=>calls.map(({path})=>path),student:(query?:Query)=>page('students/[studentId]',query),academics:(query:Query)=>page('academics',query),
     attendance:(query:Query)=>page('attendance',query),admission:(query?:Query)=>page('admissions/[caseId]',query),
+    provenance:(query:Query)=>page('academics/placement-provenance',query),
     renderPlacementForm(change:Change,state:AcademicState={kind:'idle'}){
       placementView=state;reducer=undefined;
       const {AcademicForm}=load(formModulePath) as typeof import('../app/workspace/[schoolId]/academics/form');
@@ -780,4 +787,65 @@ test('class setup never relays candidate paging to a read-only registrar or exac
   assert.deepEqual(extract(selected,'Next roster page'),{path:academics,query:{...scope,placement,after:'ROSTER-048'}});
   assert.doesNotMatch(selected,/Placement candidate pages|studentAfter=/);
   assert.ok(!exact.paths().includes(students));
+});
+
+const provenanceGrants=[...admissionGrants,'placement_provenance.read'];
+
+function selectPlacementEvidence(html:string,name:string){
+  const row=Array.from(html.matchAll(/<tr>.*?<[/]tr>/g)).find(([markup])=>markup.includes(name))?.[0];
+  assert.ok(row);
+  return extract(row,'View placement provenance');
+}
+
+test('only the admitted learner’s exact recorded placement evidence returns to the originating case and cursor',async()=>{
+  const f=fixture({permissions:provenanceGrants,existingPlacements:[placed()],provenanceRoster:true});
+  const caseListAfter=id(91),casePath=directory+'/admissions/'+admission.id;
+  const origin=extract(await f.admission({caseListAfter}),'Continue to class placement');
+  const scope={year:year.id,class:classroom.id};
+  const classView=await f.academics({...origin.query,...scope});
+  for(const learner of [other,student]){
+    const selected=selectPlacementEvidence(classView,learner.displayName);
+    assert.deepEqual(Object.keys(selected.query),['selection']);
+    assert.ok(!selected.query.selection.includes(origin.query.placement));
+    assert.ok(!selected.query.selection.includes(admission.id));
+    const reads=f.calls.length;
+    const evidence=await f.provenance(selected.query);
+    assert.match(evidence,/Recorded evidence/);
+    assert.deepEqual(extract(evidence,'Back to selected class'),{path:academics,query:scope});
+    assert.doesNotMatch(evidence,/placement=|Synthetic enrolled learner|S-ENROLLED/);
+    assert.deepEqual(f.calls.slice(reads).map(({path})=>path),[member,provenanceApi(learner.id)]);
+    if(learner===other)assert.doesNotMatch(evidence,/Back to this admission case/);
+    else{
+      const back=extract(evidence,'Back to this admission case');
+      assert.deepEqual(back,{path:casePath,query:{caseListAfter}});
+      assert.match(await f.admission(back.query),/Synthetic admitted applicant/);
+      const revoked=fixture({permissions:provenanceGrants.filter(key=>key!=='admissions.read'),provenanceRoster:true});
+      assert.doesNotMatch(await revoked.provenance(selected.query),/Back to this admission case/);
+      assert.deepEqual(revoked.paths(),[member,provenanceApi(student.id)]);
+      await assert.rejects(revoked.admission(back.query),denied);
+      assert.ok(!revoked.paths().includes(caseApi));
+      const missingProvenance=fixture({permissions:admissionGrants,provenanceRoster:true});
+      await assert.rejects(missingProvenance.provenance(selected.query),denied);
+      assert.deepEqual(missingProvenance.paths(),[member]);
+      const otherSession=fixture({permissions:provenanceGrants,provenanceRoster:true,token:'different synthetic registrar'});
+      await assert.rejects(otherSession.provenance(selected.query),denied);
+      assert.deepEqual(otherSession.paths(),[member]);
+    }
+  }
+  assert.ok(f.calls.every(({method})=>method==='GET'));
+});
+
+test('a generic, unplaced or different-class academic entry never attaches an admission origin to provenance',async()=>{
+  const permissions=provenanceGrants;
+  const mint=fixture({permissions});
+  const admissionEntry=extract(await mint.admission(),'Continue to class placement').query;
+  const privateEntry=extract(await mint.student(),'Place this student').query;
+  for(const [entry,existingPlacements] of [
+    [{},[placed()]], [privateEntry,[placed()]], [admissionEntry,[]], [admissionEntry,[placed(assignedElsewhere)]],
+  ] as const){
+    const f=fixture({permissions,existingPlacements:[...existingPlacements],provenanceRoster:true,classOptions:[classroom,assignedElsewhere]});
+    const classView=await f.academics({...entry,year:year.id,class:classroom.id});
+    const item=selectPlacementEvidence(classView,student.displayName);
+    assert.doesNotMatch(await f.provenance(item.query),/Back to this admission case/);
+  }
 });

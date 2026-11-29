@@ -57,6 +57,49 @@ test('staff save a first private draft, preserve stale remarks and reopen an imm
   await expect(stale.getByRole('region', { name: 'Draft version 2' }).getByText('Second private remarks', { exact: true })).toBeVisible();
   await stale.getByRole('link', { name: 'Earlier draft version' }).click();
   await expect(stale.getByText('<em>Initial written remarks</em>', { exact: true })).toBeVisible();
+
+  await test.step('An exact historical draft never presents the newly edited learner name as saved', async () => {
+    const profile = await context.newPage();
+    const profilePath = orchard + '/students/' + student;
+    const originalName = 'Synthetic Learner';
+    const updatedName = 'Renamed Report Fixture Learner';
+    const editor = profile.getByRole('form', { name: 'Edit display name' });
+    const nameField = editor.getByLabel('Student display name', { exact: true });
+    try {
+      await profile.goto(profilePath);
+      await expect(nameField).toHaveValue(originalName);
+      await nameField.fill(updatedName);
+      await editor.getByRole('button', { name: 'Save display name' }).click();
+      await expect(editor.getByRole('status')).toHaveText('Display name saved.');
+      await expect(profile.getByRole('heading', { name: updatedName, exact: true })).toBeVisible();
+
+      // Use fresh document requests, not a client-prefetched or earlier visited snapshot.
+      await stale.goto(path);
+      await expect(stale.getByText(updatedName + ' · Grade 1 · Section A · Fixture report term', { exact: true })).toBeVisible();
+      await expect(stale.getByText(/^Term dates:/)).toBeVisible();
+      await stale.goto(path + '?version=1');
+      await expect(stale.getByText('Read-only saved draft. The details below are as recorded in this version.', { exact: true })).toBeVisible();
+      const saved = stale.getByRole('region', { name: 'Draft version 1', exact: true });
+      await expect(saved.getByText('Synthetic scoped learner · Grade 1 · Section A', { exact: true })).toBeVisible();
+      await expect(saved.getByText('<em>Initial written remarks</em>', { exact: true })).toBeVisible();
+      await expect(stale.getByText(updatedName, { exact: false })).toHaveCount(0);
+      await expect(stale.getByText(/^Term dates:/)).toHaveCount(0);
+      await expect(stale.getByRole('button', { name: 'Save private draft' })).toHaveCount(0);
+    } finally {
+      try {
+        await profile.goto(profilePath);
+        await expect(nameField).toBeEnabled();
+        if (await nameField.inputValue() === updatedName) {
+          await nameField.fill(originalName);
+          await editor.getByRole('button', { name: 'Save display name' }).click();
+          await expect(editor.getByRole('status')).toHaveText('Display name saved.');
+        }
+        await expect(profile.getByRole('heading', { name: originalName, exact: true })).toBeVisible();
+      } finally {
+        await profile.close();
+      }
+    }
+  });
 });
 
 test('assigned drafter is blocked outside the exact target and cannot remove existing principal remarks', async ({ page, request }) => {

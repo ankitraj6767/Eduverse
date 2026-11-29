@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {randomBytes} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
+import {EncryptJWT} from 'jose';
 import test from 'node:test';
 import {canReadPlacementProvenance,placementProvenance,placementProvenancePath,placementProvenanceQuery,recordedInstantLabel} from '../lib/placement-provenance-contracts.ts';
 import {openPlacementProvenance,sealPlacementProvenance} from '../lib/placement-provenance-ticket.ts';
@@ -38,4 +39,22 @@ test('opaque link binds current actor and exact school/year/class/learner tuple 
   assert.equal(await openPlacementProvenance(key,'synthetic-a',id(9),ticket),null);
   assert.equal(await openPlacementProvenance(key,'synthetic-b',scope.school,ticket),null);
   assert.equal(await openPlacementProvenance(key,'synthetic-a',scope.school,ticket+'change'),null);
+});
+
+test('case navigation stays opaque and bound to the same provenance school, actor and expiry',async()=>{
+  const key=randomBytes(32),token='synthetic-admission-provenance';
+  const admissionReturn={caseId:id(12),caseListAfter:id(13)};
+  const ticket=await sealPlacementProvenance(key,token,scope,admissionReturn);
+  assert.ok(ticket.length<1800);
+  assert.ok(!placementProvenancePath(scope.school,ticket).includes(admissionReturn.caseId));
+  assert.ok(!placementProvenancePath(scope.school,ticket).includes(admissionReturn.caseListAfter));
+  assert.deepEqual(await openPlacementProvenance(key,token,scope.school,ticket),{...scope,admissionReturn});
+  assert.equal(await openPlacementProvenance(key,token,id(14),ticket),null);
+  assert.equal(await openPlacementProvenance(key,'synthetic-other-actor',scope.school,ticket),null);
+  assert.equal(placementProvenanceQuery.safeParse({selection:ticket,admissionReturn}).success,false);
+  const now=Math.floor(Date.now()/1000),actor=createHash('sha256').update(token).digest('hex');
+  const old=await new EncryptJWT({actor,scope,admissionReturn}).setProtectedHeader({alg:'dir',enc:'A256GCM'})
+    .setIssuer('eduverse-web').setAudience('eduverse-placement-provenance-v1')
+    .setIssuedAt(now-600).setExpirationTime(now+60).encrypt(key);
+  assert.equal(await openPlacementProvenance(key,token,scope.school,old),null);
 });

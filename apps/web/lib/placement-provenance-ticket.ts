@@ -4,11 +4,15 @@ import {z} from 'zod';
 import {placementProvenanceScope,type PlacementProvenanceScope} from './placement-provenance-contracts.ts';
 
 const issuer='eduverse-web',audience='eduverse-placement-provenance-v1',ttl='8m';
-const envelope=z.object({actor:z.string().regex(/^[0-9a-f]{64}$/),scope:placementProvenanceScope});
+// Navigation only. The destination reauthorizes the case; never carry a placement token.
+const admissionOrigin=z.strictObject({caseId:z.uuid(),caseListAfter:z.uuid().optional()});
+const envelope=z.object({actor:z.string().regex(/^[0-9a-f]{64}$/),scope:placementProvenanceScope,
+  admissionReturn:admissionOrigin.optional()});
 const hash=(token:string)=>createHash('sha256').update(token).digest('hex');
 
-export async function sealPlacementProvenance(key:Uint8Array,token:string,scope:PlacementProvenanceScope) {
-  return new EncryptJWT(envelope.parse({actor:hash(token),scope})).setProtectedHeader({alg:'dir',enc:'A256GCM'})
+export async function sealPlacementProvenance(key:Uint8Array,token:string,scope:PlacementProvenanceScope,
+  admissionReturn?:z.input<typeof admissionOrigin>) {
+  return new EncryptJWT(envelope.parse({actor:hash(token),scope,admissionReturn})).setProtectedHeader({alg:'dir',enc:'A256GCM'})
     .setIssuer(issuer).setAudience(audience).setIssuedAt().setExpirationTime(ttl).encrypt(key);
 }
 export async function openPlacementProvenance(key:Uint8Array,token:string,school:string,value:string) {
@@ -17,6 +21,7 @@ export async function openPlacementProvenance(key:Uint8Array,token:string,school
     const {payload}=await jwtDecrypt(value,key,{issuer,audience,keyManagementAlgorithms:['dir'],contentEncryptionAlgorithms:['A256GCM'],
       requiredClaims:['iat','exp'],maxTokenAge:ttl});
     const result=envelope.parse(payload);
-    return result.actor===hash(token)&&result.scope.school===school?result.scope:null;
+    if(result.actor!==hash(token)||result.scope.school!==school)return null;
+    return {...result.scope,...(result.admissionReturn?{admissionReturn:result.admissionReturn}:{})};
   }catch{return null;}
 }

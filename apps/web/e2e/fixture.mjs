@@ -890,7 +890,8 @@ let rotationRequests = 0;
 const codes = new Map();
 const { publicKey, privateKey } = await generateKeyPair('RS256');
 const jwk = { ...await exportJWK(publicKey), kid: 'fixture-key', alg: 'RS256', use: 'sig' };
-const students = new Map([['CASE-1', { id: 'f4140406-c255-4030-832e-9e09760a5dbc', studentNumber: 'CASE-1', displayName: 'Synthetic Learner' }]]);
+const fixtureLearnerOriginalName = 'Synthetic Learner';
+const students = new Map([['CASE-1', { id: fixtureStudentId, studentNumber: 'CASE-1', displayName: fixtureLearnerOriginalName }]]);
 const schoolProfile = { id: '2549d821-b379-45b5-8185-b5037e7d7b74', studentNumber: 'PROFILE-1', displayName: 'Synthetic Profile Learner', revision: 0 };
 const mapleProfile = { id: 'f3b262be-254c-47b0-a8a1-955d63ad944c', studentNumber: 'MAPLE-1', displayName: 'Maple Learner', revision: 0 };
 students.set(schoolProfile.studentNumber, schoolProfile);
@@ -3830,8 +3831,11 @@ const requestHandler = async (request, response) => {
     const allowed = term === draftTerms.id && ((tenant === school && targetYear === seedYear && student === fixtureStudentId) ||
       (instructor && targetYear === instructorYear && student === instructorReportStudent));
     if (!allowed) return json(404, {});
+    // Keep the existing scoped fixture label until this exact learner's profile name is edited.
+    const currentName = students.get('CASE-1')?.displayName;
+    const scopedName = currentName && currentName !== fixtureLearnerOriginalName ? currentName : 'Synthetic scoped learner';
     const target = { classId: instructor ? instructorClasses[0].classId : seedGrade, classLabel: 'Grade 1',
-      section: 'A', studentName: instructor ? 'Synthetic assigned learner' : 'Synthetic scoped learner',
+      section: 'A', studentName: instructor ? 'Synthetic assigned learner' : scopedName,
       termLabel: draftTerms.termLabel, startsOn: draftTerms.startsOn, endsOn: draftTerms.endsOn };
     response.setHeader('Cache-Control', 'no-store');
     if (context) return request.method === 'GET' ? json(200, { ...target, email: 'Do not show contact' }) : json(405, {});
