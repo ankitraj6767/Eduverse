@@ -334,6 +334,10 @@ void main() {
         [_certificate(1), _certificate(1)],
         [_certificate(2), _certificate(1)],
         [
+          _certificate(1),
+          {..._certificate(2), 'reference': _certificate(1)['reference']},
+        ],
+        [
           {..._certificate(1), 'kind': 'OTHER'},
         ],
         [
@@ -429,6 +433,65 @@ void main() {
       expect(find.text(_id(1)), findsNothing);
       expect(find.text('Download PDF'), findsNothing);
       expect(adapter.requests.where((r) => r.path.contains('/pdf')), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'ambiguous guardian certificate page shows no choices and can retry the same scope',
+    (tester) async {
+      var ambiguous = true;
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _linked(1)
+            ? (
+                200,
+                [
+                  _certificate(1),
+                  if (ambiguous)
+                    {
+                      ..._certificate(2),
+                      'reference': _certificate(1)['reference'],
+                    }
+                  else
+                    _certificate(2),
+                ],
+              )
+            : _standard(r),
+      );
+      await open(tester, adapter);
+      await tapList(tester, 'Linked child’s certificates');
+      await tapList(tester, 'Linked child 1');
+      expect(
+        find.text('School certificates could not be loaded'),
+        findsOneWidget,
+      );
+      expect(find.text('Bonafide · BONA-2028/1'), findsNothing);
+      expect(find.text('Bonafide · BONA-2028/2'), findsNothing);
+      expect(find.text('Verified captured learner'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _linked(1)), hasLength(1));
+
+      ambiguous = false;
+      await tapList(tester, 'Try again');
+      expect(find.text('Bonafide · BONA-2028/1'), findsOneWidget);
+      expect(find.text('Bonafide · BONA-2028/2'), findsOneWidget);
+      expect(find.text('Verified captured learner'), findsNothing);
+      expect(
+        adapter.requests
+            .where((r) => r.path == _linked(1))
+            .map((r) => r.queryParameters),
+        [
+          {'limit': 50},
+          {'limit': 50},
+        ],
+      );
+      expect(
+        adapter.requests.where(
+          (r) =>
+              r.path == _root ||
+              r.path.startsWith('${_linked(1)}/') ||
+              r.path.contains('/pdf'),
+        ),
+        isEmpty,
+      );
     },
   );
 

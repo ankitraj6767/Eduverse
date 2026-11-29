@@ -268,13 +268,12 @@ extension MemberCertificatesDirectory on SchoolDirectory {
       parse: (row) => ReleasedBonafide._parse(scope, child?._student, row),
     );
     if (scope != _certificateScope(school)) throw _forbidden;
-    if (rows.length > SchoolDirectory.pageSize) throw _invalid;
-    var last = after?._last;
-    for (final entry in rows) {
-      if (last != null && entry._certificateId.compareTo(last) <= 0) {
-        throw _invalid;
-      }
-      last = entry._certificateId;
+    if (rows.length > SchoolDirectory.pageSize ||
+        !releasedCertificatePageHasCoherentIdentity(
+          rows.map((row) => (id: row._certificateId, reference: row.reference)),
+          afterId: after?._last,
+        )) {
+      throw _invalid;
     }
     return MemberCertificatesPage._(
       name,
