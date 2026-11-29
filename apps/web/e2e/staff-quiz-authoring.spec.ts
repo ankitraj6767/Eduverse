@@ -44,7 +44,9 @@ test('authorized teacher appends ordered choices, stale paper cannot publish, th
   await expect(page.getByRole('heading',{name:'Fictional formative quiz',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Publish and freeze quiz'})).toHaveCount(0);
   const append=page.getByRole('form',{name:'Append ordered quiz question'});
-  await append.getByLabel('Question prompt').fill('Which state <b>flows</b>?');
+  const prompt=append.getByLabel('Question prompt');
+  await expect(prompt).toBeEnabled();
+  await prompt.fill('Which state <b>flows</b>?');
   await append.getByLabel('Choice 1',{exact:true}).fill('Solid');
   await append.getByLabel('Choice 2',{exact:true}).fill(' solid ');
   await append.getByRole('radio',{name:'Choice 2 is correct'}).check();
@@ -62,7 +64,9 @@ test('authorized teacher appends ordered choices, stale paper cannot publish, th
   const old=await context.newPage();
   await old.goto(page.url());
   const stale=old.getByRole('form',{name:'Review and publish exact quiz'});
-  await stale.getByRole('checkbox').check();
+  const staleConfirmation=stale.getByRole('checkbox');
+  await expect(staleConfirmation).toBeEnabled();
+  await staleConfirmation.check();
   await append.getByLabel('Question prompt').fill('What is brighter?');
   await append.getByLabel('Choice 1',{exact:true}).fill('Moon');
   await append.getByLabel('Choice 2',{exact:true}).fill('Sun');

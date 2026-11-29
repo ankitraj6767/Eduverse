@@ -1,5 +1,5 @@
 'use client';
-import {useActionState,useState} from 'react';
+import {useActionState,useState,useSyncExternalStore} from 'react';
 import type {z} from 'zod';
 import {MAX_QUIZ_CHOICES,MIN_QUIZ_CHOICES,newStaffQuizQuestion,staffQuizPath,type quizCourseContext,type StaffQuizCourseScope}
   from '../../../../../../lib/staff-quiz-contracts';
@@ -7,6 +7,10 @@ import styles from '../../../homework/homework.module.css';
 import {appendQuizQuestion,createQuizDraft,publishReviewedQuiz,type QuizSave} from './actions';
 
 const idle:QuizSave={kind:'idle'};
+const subscribe=()=>()=>{};
+const clientReady=()=>true;
+const serverReady=()=>false;
+const useReady=()=>useSyncExternalStore(subscribe,clientReady,serverReady);
 function Result({state,url}:{state:QuizSave;url:string}){
   return <>
     {state.message&&<p role={state.kind==='saved'?'status':'alert'}>{state.message}</p>}
@@ -25,6 +29,7 @@ export function QuizDraftForm({scope}:{scope:StaffQuizCourseScope}){
   </form>;
 }
 export function QuizQuestionForm({scope,quiz,revision}:{scope:StaffQuizCourseScope;quiz:string;revision:number}){
+  const ready=useReady();
   const [prompt,setPrompt]=useState('');
   const [values,setValues]=useState(['','']);
   const [correct,setCorrect]=useState('');
@@ -35,7 +40,7 @@ export function QuizQuestionForm({scope,quiz,revision}:{scope:StaffQuizCourseSco
   },idle);
   const valid=newStaffQuizQuestion.safeParse({prompt,choices:values,correctIndex:correct,expectedRevision:String(revision)}).success;
   return <form className={styles.form} action={submit} aria-label="Append ordered quiz question">
-    <fieldset className={styles.form} disabled={busy||state.kind==='stale'}>
+    <fieldset className={styles.form} disabled={!ready||busy||state.kind==='stale'}>
       <input name="expectedRevision" type="hidden" value={revision}/>
       <label>Question prompt<input name="prompt" maxLength={1000} required value={prompt} onChange={event=>setPrompt(event.target.value)}/></label>
       <fieldset className={styles.form}>
@@ -69,6 +74,7 @@ export function QuizQuestionForm({scope,quiz,revision}:{scope:StaffQuizCourseSco
 export function QuizPublicationForm({scope,quiz,revision,context,title,quantity,audience}:{
   scope:StaffQuizCourseScope;quiz:string;revision:number;context:z.output<typeof quizCourseContext>;title:string;quantity:number;audience:string;
 }){
+  const ready=useReady();
   const [confirmed,setConfirmed]=useState(false);
   const [state,submit,busy]=useActionState<QuizSave,FormData>((_state,data)=>publishReviewedQuiz(scope,quiz,context,data),idle);
   return <form className={styles.form} action={submit} aria-label="Review and publish exact quiz">
@@ -76,7 +82,7 @@ export function QuizPublicationForm({scope,quiz,revision,context,title,quantity,
     <p><strong>Course:</strong> {context.courseTitle} · {audience}</p>
     <p>Publishing permanently freezes the order, wording, choices and answer key. Learners see only the published questions; linked guardians can see only their learner’s submitted score.</p>
     {context.courseState==='DRAFT'&&<p>The course is still a private draft. The frozen quiz becomes available to eligible learners only once the course is published.</p>}
-    <fieldset className={styles.form} disabled={busy||state.kind==='stale'||state.kind==='saved'}>
+    <fieldset className={styles.form} disabled={!ready||busy||state.kind==='stale'||state.kind==='saved'}>
       <input name="expectedRevision" type="hidden" value={revision}/>
       <label className="role-checkbox"><input name="confirmed" type="checkbox" value="yes" checked={confirmed} required
         onChange={event=>setConfirmed(event.target.checked)}/> I reviewed this exact paper, answer key, and class. Publish it.</label>

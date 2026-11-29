@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
 import {test} from 'node:test';
+import {compileFunction} from 'node:vm';
+import * as React from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+import * as quizContracts from '../lib/staff-quiz-contracts.ts';
 import {canAppendQuiz,canPublishQuiz,quizCourseContext,newStaffQuizQuestion,staffQuizPaper,staffQuizPath,staffQuizExactFilter}
   from '../lib/staff-quiz-contracts.ts';
 const schoolId='042541f0-fe3a-4733-ace7-4d5e5250202a',yearId='22ae9cbb-1cee-4ef1-9240-0f758cf19753',
@@ -35,4 +42,55 @@ test('quiz navigation keeps class and course context and capability has no quest
   const context={courseTitle:'Synthetic course',courseState:'DRAFT',classLabel:'Fictional class',section:'A',yearLabel:'Synthetic year'};
   assert(quizCourseContext.safeParse(context).success);
   assert(!quizCourseContext.safeParse({...context,questions:[question]}).success);
+});
+
+test('controlled quiz authoring remains read-only until the exact form can capture answers and confirmation',()=>{
+  const file=new URL('../app/workspace/[schoolId]/learning-courses/[courseId]/quizzes/forms.tsx',import.meta.url);
+  const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{
+    fileName:file.pathname,reportDiagnostics:true,compilerOptions:{
+      module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,ignoreDeprecations:'6.0',
+    },
+  });
+  assert.deepEqual(diagnostics,[]);
+  const require=createRequire(import.meta.url);
+  const scope={schoolId,yearId,classId,courseId};
+  const appendProps={scope,quiz:quizId,revision:2};
+  const publishProps={...appendProps,title:quiz.title,quantity:2,audience:'Fictional class',context:{
+    courseTitle:'Synthetic course',courseState:'DRAFT' as const,classLabel:'Fictional class',section:'A',yearLabel:'Synthetic year',
+  }};
+  const disabledFieldset=/<fieldset[^>]* disabled=""/;
+  const unexpectedWrite=()=>assert.fail('Rendering a quiz must not dispatch any write');
+  function implementation(clientState?:unknown[]){
+    const exports={} as typeof import('../app/workspace/[schoolId]/learning-courses/[courseId]/quizzes/forms.tsx');
+    const read=(name:string)=>{
+      if(name.endsWith('.module.css'))return {};
+      if(name==='./actions')return {appendQuizQuestion:unexpectedWrite,createQuizDraft:unexpectedWrite,publishReviewedQuiz:unexpectedWrite};
+      if(name.endsWith('/staff-quiz-contracts'))return quizContracts;
+      if(name==='react'){
+        if(!clientState)return React;
+        return {...React,useSyncExternalStore:(_subscribe:unknown,client:()=>boolean)=>client(),
+          useState:()=>[clientState.shift(),unexpectedWrite],useActionState:()=>[{kind:'idle'},unexpectedWrite,false]};
+      }
+      return require(name);
+    };
+    compileFunction(outputText,['require','exports'],{filename:file.pathname})(read,exports);
+    return exports;
+  }
+  const renderAppend=(states?:unknown[])=>renderToStaticMarkup(React.createElement(implementation(states).QuizQuestionForm,appendProps));
+  const renderPublish=(states?:unknown[])=>renderToStaticMarkup(React.createElement(implementation(states).QuizPublicationForm,publishProps));
+  assert.match(renderAppend(),disabledFieldset);
+  assert.match(renderPublish(),disabledFieldset);
+  const duplicate=renderAppend(['Which state flows?',['Solid',' solid '],'1']);
+  assert.doesNotMatch(duplicate,disabledFieldset);
+  assert.match(duplicate,/role="status">Choices must be distinct, ignoring case and surrounding spaces/);
+  assert.match(duplicate,/<button[^>]* disabled="">Append question<\/button>/);
+  const needsAnswer=renderAppend(['Which state flows?',['Solid','Liquid'],'']);
+  assert.doesNotMatch(needsAnswer,/Choices must be distinct/);
+  assert.match(needsAnswer,/<button[^>]* disabled="">Append question<\/button>/);
+  assert.match(renderAppend(['Which state flows?',['Solid','Liquid'],'1']),
+    /<button class="button primary" type="submit">Append question<\/button>/);
+  const readyToReview=renderPublish([false]);
+  assert.doesNotMatch(readyToReview,disabledFieldset);
+  assert.match(readyToReview,/<button[^>]* disabled="">Publish and freeze quiz<\/button>/);
+  assert.match(renderPublish([true]),/<button class="button primary" type="submit">Publish and freeze quiz<\/button>/);
 });
