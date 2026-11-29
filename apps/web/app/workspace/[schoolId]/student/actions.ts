@@ -6,9 +6,9 @@ import { ApiError } from '../../../../lib/api';
 import { appOrigin, sessionToken } from '../../../../lib/auth';
 import { schoolIdSchema } from '../../../../lib/contracts';
 import { saveOwnHomeworkAnswer } from '../../../../lib/student-homework-api';
-import { ownHomeworkAnswerInput, type OwnHomeworkAnswer } from '../../../../lib/student-homework-contracts';
+import { ownHomeworkAnswerInput, UNCONFIRMED_STUDENT_ANSWER, type OwnHomeworkAnswer } from '../../../../lib/student-homework-contracts';
 
-export type AnswerState = { kind: 'idle' | 'error' | 'conflict' | 'closed' | 'success'; message?: string; saved?: OwnHomeworkAnswer };
+export type AnswerState = { kind: 'idle' | 'error' | 'conflict' | 'closed' | 'unconfirmed' | 'success'; message?: string; saved?: OwnHomeworkAnswer };
 
 export async function submitAnswer(rawSchool: string, rawWork: string, form: FormData): Promise<AnswerState> {
   if ((await headers()).get('origin') !== appOrigin()) return { kind: 'error', message: 'Request not permitted.' };
@@ -32,6 +32,6 @@ export async function submitAnswer(rawSchool: string, rawWork: string, form: For
       if (error.status === 422) return { kind: 'closed', message: 'The school’s submission deadline has passed. Your changes were not saved.' };
       if (error.status === 400) return { kind: 'error', message: 'Check your answer, then try again.' };
     }
-    return { kind: 'error', message: 'We could not confirm the submission. Reload and check your saved answer before trying again.' };
+    return { kind: 'unconfirmed', message: UNCONFIRMED_STUDENT_ANSWER };
   }
 }

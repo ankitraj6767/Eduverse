@@ -3,6 +3,7 @@ import { familyHomeworkSchema } from './homework-contracts.ts';
 
 const positiveRevision = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 export const STUDENT_ANSWER_LIMIT = 4000;
+export const UNCONFIRMED_STUDENT_ANSWER = 'We could not confirm the submission. Copy your draft if needed, then reload and check your saved answer before trying again.';
 
 export const ownStudentSchema = z.object({ displayName: z.string().trim().min(1).max(160) });
 export const ownHomeworkSchema = familyHomeworkSchema.extend({ submissionRevision: positiveRevision.nullable() });

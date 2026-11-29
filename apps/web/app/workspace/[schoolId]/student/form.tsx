@@ -2,24 +2,35 @@
 
 import { useActionState, useState } from 'react';
 import { studentFeedbackRoute } from '../../../../lib/student-feedback-contracts';
-import { STUDENT_ANSWER_LIMIT, type OwnHomeworkAnswer } from '../../../../lib/student-homework-contracts';
+import { STUDENT_ANSWER_LIMIT, UNCONFIRMED_STUDENT_ANSWER, type OwnHomeworkAnswer } from '../../../../lib/student-homework-contracts';
 import styles from '../homework/homework.module.css';
 import { submitAnswer, type AnswerState } from './actions';
+
+function needsReload(state: AnswerState) {
+  return state.kind === 'conflict' || state.kind === 'unconfirmed';
+}
 
 export function StudentAnswerForm({ schoolId, workId, initial, feedbackBase, assignmentFingerprint, after }: {
   schoolId: string; workId: string; initial?: OwnHomeworkAnswer; feedbackBase: string; assignmentFingerprint: string; after?: string;
 }) {
   const [answer, setAnswer] = useState(initial?.answer ?? '');
   const [saved, setSaved] = useState(initial);
-  const [state, action, pending] = useActionState<AnswerState, FormData>(async (_previous, form) => {
-    const result = await submitAnswer(schoolId, workId, form);
-    if (result.saved) {
+  const [state, action, pending] = useActionState<AnswerState, FormData>(async (previous, form) => {
+    if (needsReload(previous) || previous.kind === 'closed') return previous;
+    let result: AnswerState;
+    try {
+      result = await submitAnswer(schoolId, workId, form);
+    } catch {
+      return { kind: 'unconfirmed', message: UNCONFIRMED_STUDENT_ANSWER };
+    }
+    if (result.kind === 'success' && result.saved) {
       setSaved(result.saved);
       setAnswer(result.saved.answer);
     }
     return result;
   }, { kind: 'idle' });
-  const locked = state.kind === 'conflict' || state.kind === 'closed';
+  const reload = needsReload(state);
+  const locked = reload || state.kind === 'closed';
   return <form className={styles.form} action={action} onReset={(event) => event.preventDefault()} aria-labelledby="written-answer">
     <h2 id="written-answer">Your written answer</h2>
     {saved && <p className="hint">Last submitted: <time dateTime={saved.submittedAt}>{new Date(saved.submittedAt).toISOString().slice(0, 16).replace('T', ' ')} UTC</time></p>}
@@ -30,9 +41,9 @@ export function StudentAnswerForm({ schoolId, workId, initial, feedbackBase, ass
     <p className="hint" id="student-answer-limit">{answer.length} / {STUDENT_ANSWER_LIMIT} characters. Your teacher can read answers you submit.</p>
     <div className={styles.inlineActions}>
       <button type="submit" className="button" disabled={pending || locked}>{pending ? 'Submitting…' : saved ? 'Submit revised answer' : 'Submit answer'}</button>
-      {saved && !pending && state.kind !== 'conflict' && <a className="button secondary"
+      {saved && !pending && !reload && <a className="button secondary"
         href={studentFeedbackRoute(feedbackBase, workId, assignmentFingerprint, saved.revision, after)}>View feedback</a>}
-      {state.kind === 'conflict' && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload latest answer</button>}
+      {reload && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload latest answer</button>}
     </div>
     {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
   </form>;

@@ -18,8 +18,17 @@ export async function ownHomework(token: string, school: string, after?: string)
 export async function ownHomeworkAnswer(token: string, school: string, work: string) {
   return ownHomeworkAnswerSchema.parse(await (await response(answerPath(school, work), token)).json());
 }
+// Match the producer's String.strip() (Java Character.isWhitespace) after the web input's trim.
+const producerEdgeWhitespace = /^[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+$/g;
+
 export async function saveOwnHomeworkAnswer(token: string, school: string, work: string, input: OwnHomeworkAnswerInput) {
-  const saved = ownHomeworkAnswerSchema.parse(await (await response(answerPath(school, work), token, input, 'PUT')).json());
-  if (saved.revision !== input.expectedRevision + 1) throw new Error('Unexpected submission revision');
+  const result = await response(answerPath(school, work), token, input, 'PUT');
+  if (result.status !== 200) {
+    await result.body?.cancel().catch(() => {});
+    throw new Error('Unexpected homework submission receipt');
+  }
+  const saved = ownHomeworkAnswerSchema.parse(await result.json());
+  if (saved.revision !== input.expectedRevision + 1 || saved.answer !== input.answer.replace(producerEdgeWhitespace, ''))
+    throw new Error('Unexpected homework submission receipt');
   return saved;
 }
