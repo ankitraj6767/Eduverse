@@ -1,0 +1,28 @@
+name: Private signed family exam revision acceptance
+on:
+  push:
+    branches:
+      - acceptance/family-exam-revision
+permissions:
+  contents: read
+jobs:
+  exact-family-exam-revision:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/acceptance/family-exam-revision' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.3'
+      - name: Check pinned disposable runner, no services
+        run: bash scripts/test-live.sh --family-exam-revision --preflight-only
+      - name: Run one signed family exam revision case and closed owner audit
+        run: bash scripts/test-live.sh --family-exam-revision
