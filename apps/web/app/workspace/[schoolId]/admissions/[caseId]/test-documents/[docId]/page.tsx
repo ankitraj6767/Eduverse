@@ -10,6 +10,10 @@ import { syntheticCase } from '../access';
 import { SyntheticUploadForm } from './upload-form';
 
 export const metadata: Metadata = {title: 'Synthetic document slot', robots: {index: false, follow: false}};
+const temporarilyUnavailable = (error: unknown) =>
+  (error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
+  (error instanceof DOMException && error.name === 'TimeoutError');
+
 export default async function SyntheticSlotPage({ params, searchParams }: {
   params: Promise<{schoolId: string; caseId: string; docId: string}>;
   searchParams: Promise<{after?: string | string[]}>;
@@ -20,16 +24,23 @@ export default async function SyntheticSlotPage({ params, searchParams }: {
   const cursor = schoolIdSchema.optional().safeParse(after);
   if (!id.success || !cursor.success) notFound();
   const access = await syntheticCase(schoolId, caseId);
-  const [availability, documents] = await Promise.all([
-    syntheticDocumentAvailability(access.token, access.school.id, access.caseId, id.data),
+  const [availabilityRead, documents] = await Promise.all([
+    syntheticDocumentAvailability(access.token, access.school.id, access.caseId, id.data)
+      .then((value) => ({ kind: 'verified' as const, value }))
+      .catch((error: unknown) => {
+        if (temporarilyUnavailable(error)) return { kind: 'unavailable' as const, error };
+        throw error;
+      }),
     syntheticDocuments(access.token, access.school.id, access.caseId, cursor.data).catch((error: unknown) => {
       // This page's title is optional; only the exact slot availability controls file actions.
-      if ((error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
-          (error instanceof DOMException && error.name === 'TimeoutError')) return [];
+      if (temporarilyUnavailable(error)) return [];
       throw error;
     }),
   ]).catch(onAdmissionError);
   const label = documents.slice(0, DOCUMENT_PAGE_SIZE).find((row) => row.id === id.data)?.label;
+  // Metadata can corroborate the exact slot, but never its current scanner or file eligibility.
+  if (availabilityRead.kind === 'unavailable' && !label) throw availabilityRead.error;
+  const availability = availabilityRead.kind === 'verified' ? availabilityRead.value : null;
   const suffix = cursor.data ? '?after=' + cursor.data : '';
   const slotUrl = access.documentsUrl + '/' + id.data;
   return <main id="content" tabIndex={-1} className="workspace-main">
@@ -39,13 +50,14 @@ export default async function SyntheticSlotPage({ params, searchParams }: {
     <section className="panel" aria-labelledby="document-slot-status">
       <h2 id="document-slot-status">Test file custody</h2>
       <dl>
-        <dt>Upload and scan</dt><dd>{documentStates[availability.state]}</dd>
+        <dt>Upload and scan</dt><dd>{availability ? documentStates[availability.state] : 'Could not be verified'}</dd>
         <dt>Staff review</dt><dd>Not recorded by this synthetic tool</dd>
       </dl>
-      {availability.state === 'CLEAN' && <p className="hint">A clean scan is not a staff review or an admissions decision.</p>}
+      {availability?.state === 'CLEAN' && <p className="hint">A clean scan is not a staff review or an admissions decision.</p>}
       <p className="hint">Exact slot: <code className="[overflow-wrap:anywhere]">{id.data}</code></p>
-      {availability.canUpload && <SyntheticUploadForm url={slotUrl + '/content'} docId={id.data} />}
-      {availability.canDownload ?
+      {availability?.canUpload && <SyntheticUploadForm url={slotUrl + '/content'} docId={id.data} />}
+      {!availability ? <p className="hint" role="status">Upload and download are unavailable until the file status can be checked.</p> :
+        availability.canDownload ?
         <p><a className="button primary" href={slotUrl + '/content'}>Download exact clean test file</a></p> :
         <p className="hint">{availability.state === 'CLEAN'
           ? 'This slot has a clean scan verdict, but no test file is currently available to download.'

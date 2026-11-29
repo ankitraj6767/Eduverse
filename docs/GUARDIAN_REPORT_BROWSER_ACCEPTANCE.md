@@ -15,4 +15,10 @@ A real browser must open the exact released report of the linked synthetic learn
 
 A pass record contains only the reviewed commit/provenance, checkpoint name, normalized pass/fail result, exact before/after audit statuses, and confirmation that all private scratch, downloads, browser state, and disposable services were removed. Do not log or retain raw page/response contents, tokens, passwords, private URLs, screenshots, traces, failure dumps, or reports.
 
+Discard Playwright stdout and stderr without retaining a log. The test's
+normalized errors do not cover every worker, fixture or timeout diagnostic.
+Record only whether the browser command exited successfully, then require
+both owner-audit statuses and verified cleanup independently. Do not turn a
+failed browser exit into a pass by filtering its output.
+
 Two independently passed checkpoints show the final state at each revision. They do **not** prove uninterrupted same-session behavior between draft, approval and release. That requires a separate, reviewed orchestration, including proof that v1 remains current until explicit v2 release. Type checks, fixture-only tests, Playwright discovery, and an isolated PDF renderer cannot close either live gate.

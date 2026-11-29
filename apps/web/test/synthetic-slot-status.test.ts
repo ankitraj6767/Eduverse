@@ -27,11 +27,12 @@ const clean: State = {state: 'CLEAN', canUpload: false, canDownload: true};
 const pending: State = {state: 'PENDING', canUpload: true, canDownload: false};
 
 function fixture({listCode = 200, badList = false, timedOut = false, state = scanning, availabilityCode = 200,
-  gateCode = 200, permissions = access, token = 'fictional-staff', rawCursor = after}: {
-  listCode?: number; badList?: boolean; timedOut?: boolean; state?: State; availabilityCode?: number;
-  gateCode?: number; permissions?: string[]; token?: string; rawCursor?: string | string[];
+  gateCode = 200, permissions = access, token = 'fictional-staff', rawCursor = after, exactRow = 'visible', rowState = 'PENDING'}: {
+  listCode?: number; badList?: boolean; timedOut?: boolean; state?: State; availabilityCode?: number|Error;
+  gateCode?: number; permissions?: string[]; token?: string; rawCursor?: string | string[]; exactRow?: 'visible'|'missing'|'sentinel'; rowState?: string;
 } = {}) {
   const calls: string[] = [];
+  let exactResponse = availabilityCode;
   const localFetch: typeof fetch = async (url, options) => {
     assert.ok(url instanceof URL);
     assert.equal(url.origin, origin);
@@ -42,11 +43,17 @@ function fixture({listCode = 200, badList = false, timedOut = false, state = sca
     calls.push(path);
     if (path === membership) return Response.json([{id: schoolId, slug: 'test-school', displayName: 'Fixture', permissions}]);
     if (path === capability) return gateCode === 200 ? Response.json({enabled: true}) : new Response(null, {status: gateCode});
-    if (path === availability) return availabilityCode === 200 ? Response.json(state) : new Response(null, {status: availabilityCode});
+    if (path === availability) {
+      if(exactResponse instanceof Error)throw exactResponse;
+      return exactResponse === 200 ? Response.json(state) : new Response(null, {status: exactResponse});
+    }
     assert.equal(path, list);
     if (timedOut) throw new DOMException('Fixture deadline', 'TimeoutError');
     if (listCode !== 200) return new Response(null, {status: listCode});
-    return Response.json(badList ? [{id: 'bad'}] : [{id: docId, label: 'Fictional test slot', state: 'PENDING'}]);
+    const exact = {id:docId,label:'Fictional test slot',state:rowState};
+    const unrelated = Array.from({length:16},(_,index)=>({id:id(50+index),label:'Other fictional slot',state:'PENDING'}));
+    return Response.json(badList ? [{id:'bad'}] : exactRow==='visible' ? [exact] :
+      exactRow==='sentinel' ? [...unrelated,exact] : unrelated);
   };
   const cache = new Map<string, unknown>();
   function load(path: string): unknown {
@@ -77,7 +84,7 @@ function fixture({listCode = 200, badList = false, timedOut = false, state = sca
     default: (props: {params: Promise<{schoolId: string; caseId: string; docId: string}>;
       searchParams: Promise<{after: string | string[]}>}) => Promise<ReactNode>;
   }).default;
-  return {calls, render: async () => renderToStaticMarkup(await Page({params: Promise.resolve({schoolId, caseId, docId}),
+  return {calls, restoreAvailability:()=>{exactResponse=200;}, render: async () => renderToStaticMarkup(await Page({params: Promise.resolve({schoolId, caseId, docId}),
     searchParams: Promise.resolve({after: rawCursor})}))};
 }
 
@@ -132,4 +139,37 @@ test('invalid cursor and anonymous, non-document staff or provider-disabled case
     await assert.rejects(f.render(), error);
     assert.deepEqual(f.calls, calls);
   }
+});
+
+
+test('a temporary exact file status outage preserves only a verified slot and its explicit same-cursor recheck',async()=>{
+  for(const availabilityCode of [503,new DOMException('Private deadline','TimeoutError')]){
+    const f=fixture({state:clean,availabilityCode,rowState:'CLEAN'});
+    const blocked=await f.render();
+    assert.match(blocked,/<h1>Fictional test slot<[/]h1>/);
+    assert.match(blocked,/<dt>Upload and scan<[/]dt><dd>Could not be verified<[/]dd>/);
+    assert.match(blocked,/Upload and download are unavailable until the file status can be checked/);
+    assert.match(blocked,/Not recorded by this synthetic tool/);
+    assert.doesNotMatch(blocked,/Clean verdict|Download exact clean test file|Upload to this exact slot|Private deadline|\/content"/);
+    assert.ok(blocked.includes('href="'+docList+'?after='+after+'"'));
+    assert.ok(blocked.includes('href="'+slot+'?after='+after+'">Refresh slot status'));
+    assert.deepEqual(f.calls,[membership,capability,availability,list]);
+
+    f.restoreAvailability();
+    const refreshed=await f.render();
+    assert.match(refreshed,/Clean verdict/);
+    assert.ok(refreshed.includes('href="'+slot+'/content">Download exact clean test file'));
+    assert.doesNotMatch(refreshed,/Upload and download are unavailable/);
+    assert.equal(f.calls.filter(path=>path===availability).length,2);
+  }
+});
+
+test('a mismatched or non-visible list slot cannot corroborate an availability outage',async()=>{
+  for(const exactRow of ['missing','sentinel'] as const){
+    const f=fixture({exactRow,availabilityCode:503});
+    await assert.rejects(f.render(),{status:503});
+    assert.deepEqual(f.calls,[membership,capability,availability,list]);
+  }
+  await assert.rejects(fixture({availabilityCode:403,rowState:'CLEAN'}).render(),notFound);
+  await assert.rejects(fixture({availabilityCode:503,badList:true}).render(),{name:'ZodError'});
 });

@@ -6,19 +6,25 @@ class AssignedLessonDate {
   final TimetablePeriod period;
   final DateTime day;
 
+  static AssignedLessonDays? matchingDays(
+    AssignedTimetableTerm term,
+    TimetablePeriod period,
+  ) => identical(period._term, term)
+      ? AssignedLessonDays.within(term.startsOn, term.endsOn, period.weekday)
+      : null;
+
   static AssignedLessonDate? review(
     AssignedTimetableTerm term,
     TimetablePeriod period,
     String input,
   ) {
-    if (!identical(period._term, term)) return null;
+    final days = matchingDays(term, period);
+    if (days == null) return null;
     try {
       final day = _date({'day': input.trim()}, 'day');
-      return !day.isBefore(term.startsOn) &&
-              !day.isAfter(term.endsOn) &&
-              day.weekday == period.weekday
-          ? AssignedLessonDate._(term, period, day)
-          : null;
+      return days.indexOf(day) == null
+          ? null
+          : AssignedLessonDate._(term, period, day);
     } on DirectoryFailure {
       return null;
     }

@@ -4,6 +4,7 @@ import {notFound,redirect} from 'next/navigation';
 import {ApiError} from '../../../../../../lib/api';
 import {loadBatchPage,proveAttendanceBatch} from '../../../../../../lib/attendance-batch-api';
 import {attendanceBatchContext,attendanceBatchQuery,attendanceBatchUrl} from '../../../../../../lib/attendance-batch-contracts';
+import {reviewedAttendanceUrl} from '../../../../../../lib/reviewed-attendance-contracts';
 import {requireReviewedAttendance} from '../../../../../../lib/reviewed-attendance-api';
 import {reviewedAttendanceSession} from '../../../../../../lib/reviewed-attendance-session';
 import {EduverseMark} from '../../../../../mark';
@@ -48,7 +49,7 @@ export default async function ReviewedAttendancePage({params,searchParams}:{
       <p className="eyebrow">{proof.yearLabel} · {proof.classLabel} · Section {proof.section}</p>
       <h1>Receipt-enabled batch attendance</h1>
       <p>Attendance date: <time dateTime={date}>{date}</time> (school local).</p>
-      <ReviewedAttendanceEditor context={scope.data} snapshot={snapshot} canRequestCorrection={proof.canRequestCorrection}/>
+      <ReviewedAttendanceEditor key={reviewedAttendanceUrl(scope.data)} context={scope.data} snapshot={snapshot} canRequestCorrection={proof.canRequestCorrection}/>
     </main>
   </div>;
 }

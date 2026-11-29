@@ -141,10 +141,10 @@ class AdmissionDocumentService {
           ||!row.objectVersion().equals(event.objectVersion())||!row.sha256().equals(event.sha256()))
             throw new ResponseStatusException(HttpStatus.CONFLICT);
         int fresh=db.sql("""
-            insert into admission_document_verdict(school_id,document_id,event_id,object_version,sha256,verdict)
-            values(:school,:doc,:event,:version,:digest,:verdict) on conflict do nothing
+            insert into admission_document_verdict(school_id,document_id,event_id,object_version,sha256,verdict,scanner_subject)
+            values(:school,:doc,:event,:version,:digest,:verdict,:scanner) on conflict do nothing
             """).param("school",school).param("doc",doc).param("event",event.eventId()).param("version",event.objectVersion())
-            .param("digest",event.sha256()).param("verdict",event.verdict()).update();
+            .param("digest",event.sha256()).param("verdict",event.verdict()).param("scanner",actor).update();
         if(fresh==0) {
             var stored=db.sql("""
                 select object_version,sha256,verdict from admission_document_verdict

@@ -25,6 +25,8 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
   final _date = TextEditingController();
   AssignedLessonDate? _selection;
   bool _invalid = false;
+  int? _browseOffset;
+  static const _datesPerPage = 8;
 
   String get _weekday => _weekdays[widget.period.weekday - 1];
 
@@ -37,6 +39,7 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
   void _changeDate() => setState(() {
     _selection = null;
     _invalid = false;
+    _browseOffset = null;
   });
 
   void _reviewDate() {
@@ -53,7 +56,94 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
     setState(() {
       _selection = selected;
       _invalid = false;
+      _browseOffset = null;
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant _AssignedLessonPlanView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.term != widget.term ||
+        oldWidget.period != widget.period ||
+        oldWidget.school.id != widget.school.id) {
+      _date.clear();
+      _selection = null;
+      _invalid = false;
+      _browseOffset = null;
+    }
+  }
+
+  Widget _browseMatchingDates(BuildContext context, AssignedLessonDays days) {
+    final offset = _browseOffset;
+    if (offset == null) {
+      return Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: OutlinedButton(
+          onPressed: () {
+            final current = AssignedLessonDate.review(
+              widget.term,
+              widget.period,
+              _date.text,
+            );
+            final index = current == null ? 0 : days.indexOf(current.day) ?? 0;
+            FocusScope.of(context).unfocus();
+            setState(
+              () => _browseOffset = index ~/ _datesPerPage * _datesPerPage,
+            );
+          },
+          child: const Text('Browse matching school dates'),
+        ),
+      );
+    }
+    final next = offset + _datesPerPage;
+    final end = next < days.length ? next : days.length;
+    final labels = MaterialLocalizations.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 4,
+      children: [
+        Semantics(
+          liveRegion: true,
+          child: Text(
+            'Matching dates ${offset + 1} to $end of ${days.length}.',
+          ),
+        ),
+        const Text('Choosing a date only fills the field above.'),
+        for (var i = offset; i < end; i++)
+          TextButton(
+            onPressed: () {
+              final day = days.at(i);
+              _date.text = day.toIso8601String().split('T').first;
+              setState(() {
+                _invalid = false;
+                _browseOffset = null;
+              });
+            },
+            child: Text('Use ${labels.formatFullDate(days.at(i))}'),
+          ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            if (offset > 0)
+              TextButton(
+                onPressed: () =>
+                    setState(() => _browseOffset = offset - _datesPerPage),
+                child: const Text('Earlier matching dates'),
+              ),
+            if (end < days.length)
+              TextButton(
+                onPressed: () => setState(() => _browseOffset = end),
+                child: const Text('Later matching dates'),
+              ),
+            TextButton(
+              onPressed: () => setState(() => _browseOffset = null),
+              child: const Text('Close date choices'),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 
   @override
@@ -74,8 +164,9 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
     final timetable =
         '${widget.assigned.label} · ${term.label} · ${period.subjectLabel}';
     if (selection == null) {
+      final days = AssignedLessonDate.matchingDays(term, period);
       return _List(
-        count: 7,
+        count: 8,
         item: (context, index) => switch (index) {
           0 => _Heading('Check own lesson plan', timetable),
           1 => const Text(_qualification),
@@ -109,10 +200,14 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
                     ),
                   )
                 : const SizedBox.shrink(),
-          _ => FilledButton(
-            onPressed: _reviewDate,
+          6 => FilledButton(
+            onPressed: days == null ? null : _reviewDate,
             child: const Text('View the exact dated plan'),
           ),
+          _ =>
+            days == null
+                ? Text('No $_weekday school dates fall within this term.')
+                : _browseMatchingDates(context, days),
         },
       );
     }

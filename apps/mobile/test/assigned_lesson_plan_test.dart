@@ -418,6 +418,36 @@ void main() {
   );
 
   testWidgets(
+    'date choices fill the exact school day but never request a plan on their own',
+    (tester) async {
+      final adapter = DirectoryAdapter(_standard);
+      await open(tester, adapter);
+      final before = adapter.requests.length;
+      await tap(tester, 'Browse matching school dates');
+      expect(find.text('Matching dates 1 to 1 of 1.'), findsOneWidget);
+      expect(find.text('Later matching dates'), findsNothing);
+      expect(adapter.requests, hasLength(before));
+      await tap(tester, 'Use Monday, February 28, 2028');
+
+      final input = find.byType(TextField);
+      await tester.scrollUntilVisible(
+        input.hitTestable(),
+        -125,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(tester.widget<TextField>(input).controller!.text, _day);
+      expect(adapter.requests, hasLength(before));
+      await tap(tester, 'View the exact dated plan');
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _context,
+        _planPath,
+        _context,
+      ]);
+      expect(find.text('Private lesson plan'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'reader without original-assigned grant sees normal timetable only',
     (tester) async {
       final adapter = DirectoryAdapter(

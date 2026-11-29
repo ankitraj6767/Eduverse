@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomBytes} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {compileFunction} from 'node:vm';
+import {createElement,isValidElement,type ReactElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+import * as attendanceContracts from '../lib/attendance-contracts.ts';
+import * as batchContracts from '../lib/attendance-batch-contracts.ts';
+import * as correctionContracts from '../lib/attendance-correction-contracts.ts';
+import * as reviewedContracts from '../lib/reviewed-attendance-contracts.ts';
 import {matchingReviewedReceipt,reviewedAttendanceCapability,reviewedAttendanceInput,reviewedAttendanceUrl,
   reviewedAttendanceVerification,type ReviewedAttendanceAttempt} from '../lib/reviewed-attendance-contracts.ts';
 import {openReviewedAttendance,sealReviewedAttendance} from '../lib/reviewed-attendance-ticket.ts';
@@ -44,4 +54,128 @@ test('opaque exact signed review accepts a full capped batch only in the exact b
   assert.equal(await openReviewedAttendance(key,b,ticket),null);
   assert.equal(await openReviewedAttendance(randomBytes(32),a,ticket),null);
   assert.equal(await openReviewedAttendance(key,a,ticket+'tamper'),null);
+});
+
+const external=createRequire(import.meta.url);
+const editorPath='../app/workspace/[schoolId]/attendance/batch/reviewed/';
+const lib='../../../../../../lib/';
+function load<T>(loc:string,imports:Record<string,unknown>):T {
+  const file=new URL(loc,import.meta.url);
+  const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{
+    fileName:file.pathname,reportDiagnostics:true,
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true},
+  });
+  assert.deepEqual(diagnostics,[]);
+  const exports={} as T;
+  compileFunction(outputText,['require','exports'])((name:string)=>Object.hasOwn(imports,name)?imports[name]:external(name),exports);
+  return exports;
+}
+type Snapshot=import('../app/workspace/[schoolId]/attendance/batch/actions.ts').BatchSnapshot;
+const roster:Snapshot={
+  next:undefined,
+  caps:{closed:false,requiresApprovalForExisting:false},
+  rows:[
+    {studentId:id(10),displayName:'First learner',studentNumber:'S-01',status:'PRESENT',revision:4},
+    {studentId:id(11),displayName:'Second learner',studentNumber:'S-02',status:null,revision:null},
+  ],
+};
+type Props={children?:ReactNode;id?:string;type?:string;'aria-label'?:string;
+  onChange?:(event:{target:{value:string;checked:boolean}})=>void;
+  onSubmit?:(event:{preventDefault:()=>void})=>void};
+function find(node:ReactNode,match:(node:ReactElement<Props>)=>boolean):ReactElement<Props>|undefined {
+  if(Array.isArray(node))return node.map(child=>find(child,match)).find(Boolean);
+  if(!isValidElement<Props>(node))return undefined;
+  return match(node)?node:find(node.props.children,match);
+}
+function editorFixture(){
+  const states:unknown[]=[],refs:{current:unknown}[]=[],work:Promise<void>[]=[],calls:unknown[][]=[];
+  const ticket='synthetic-selected-marks';
+  let hook=0,ref=0;
+  const module=load<typeof import('../app/workspace/[schoolId]/attendance/batch/reviewed/editor.tsx')>(editorPath+'editor.tsx',{
+    [lib+'attendance-contracts']:attendanceContracts,[lib+'attendance-batch-contracts']:batchContracts,
+    [lib+'attendance-correction-contracts']:correctionContracts,[lib+'reviewed-attendance-contracts']:reviewedContracts,
+    '../editor.module.css':{},
+    './actions':{
+      prepareReviewedAttendance:async (...args:unknown[])=>{calls.push(['prepare',...args]);return {kind:'review',ticket};},
+      submitReviewedAttendance:async (...args:unknown[])=>{calls.push(['submit',...args]);return {kind:'confirmed',count:2,historical:false};},
+      checkReviewedAttendance:()=>assert.fail('Unexpected check of a prepared batch'),
+    },
+    react:{
+      useId:()=>'synthetic-editor',
+      useState:(initial:unknown)=>{
+        const index=hook++;
+        if(!(index in states))states[index]=initial;
+        return [states[index],(update:unknown)=>{states[index]=typeof update==='function'?update(states[index]):update;}];
+      },
+      useRef:(initial:unknown)=>refs[ref++]??(refs[ref-1]={current:initial}),
+      useTransition:()=>[false,(fn:()=>Promise<void>)=>{work.push(fn());}],
+      useSyncExternalStore:()=>true,
+    },
+  });
+  const view=(snapshot=roster)=>{hook=0;ref=0;return module.ReviewedAttendanceEditor({context,snapshot,canRequestCorrection:false});};
+  const pick=(student:string,status:string)=>{
+    const field=find(view(),node=>node.type==='select'&&node.props.id==='synthetic-editor-'+student);
+    assert.ok(field?.props.onChange);
+    field.props.onChange({target:{value:status,checked:false}});
+  };
+  async function apply(tree:ReactNode,label:string){
+    const field=find(tree,node=>node.type==='form'&&node.props['aria-label']===label);
+    assert.ok(field?.props.onSubmit);
+    field.props.onSubmit({preventDefault:()=>{}});
+    await Promise.all(work.splice(0));
+  }
+  return {view,pick,apply,calls,ticket};
+}
+test('review shows before and selected status for the exact sealed attendance selections after a same-scope roster refresh',async()=>{
+  const f=editorFixture();
+  f.pick(id(10),'ABSENT');
+  f.pick(id(11),'LATE');
+  await f.apply(f.view(),'Select reviewed attendance changes');
+  assert.deepEqual(f.calls,[['prepare',context,{marks:[
+    {studentId:id(10),expectedRevision:4,status:'ABSENT'},{studentId:id(11),expectedRevision:0,status:'LATE'},
+  ]}]]);
+  const updated:Snapshot={...roster,rows:[{...roster.rows[0],displayName:'Refreshed learner name',status:'ABSENT',revision:5}]};
+  for(const snapshot of [updated,roster]){
+    const html=renderToStaticMarkup(f.view(snapshot));
+    assert.match(html,/Review 2 attendance changes/);
+    assert.match(html,/First learner.*Before: Present\. Selected: Absent\./);
+    assert.match(html,/Second learner.*Before: Not marked\. Selected: Late\./);
+    assert.match(html,/Confirm exactly 2 attendance changes for this class and date/);
+    assert.doesNotMatch(html,/Refreshed learner name|Review 0 attendance changes/);
+  }
+  const check=find(f.view(updated),node=>node.type==='input'&&node.props.type==='checkbox');
+  assert.ok(check?.props.onChange);
+  check.props.onChange({target:{value:'on',checked:true}});
+  await f.apply(f.view(updated),'Save exact attendance review');
+  assert.deepEqual(f.calls[1],['submit',f.ticket,true]);
+  assert.match(renderToStaticMarkup(f.view(updated)),/This batch applied 2 attendance marks/);
+});
+
+test('the exact reviewed editor identity changes on another class date or roster page, not a same-scope refresh',async()=>{
+  const StubEditor=()=>null;
+  const page=load<typeof import('../app/workspace/[schoolId]/attendance/batch/reviewed/page.tsx')>(editorPath+'page.tsx',{
+    'next/link':({children}:{children:ReactNode})=>createElement('a',{},children),
+    'next/navigation':{notFound:()=>assert.fail('Unexpected denial'),redirect:()=>assert.fail('Unexpected redirect')},
+    [lib+'api']:{ApiError:Error},
+    [lib+'attendance-batch-api']:{proveAttendanceBatch:async()=>({schoolName:'Synthetic school',yearLabel:'Year',classLabel:'Class 7',section:'A'}),loadBatchPage:async()=>roster},
+    [lib+'attendance-batch-contracts']:batchContracts,
+    [lib+'reviewed-attendance-api']:{requireReviewedAttendance:async()=>null},
+    [lib+'reviewed-attendance-contracts']:reviewedContracts,
+    [lib+'reviewed-attendance-session']:{reviewedAttendanceSession:async()=>({token:'fixture-token'})},
+    '../../../../../mark':{EduverseMark:()=>null},
+    '../../../my-report-cards/print-controls':{RevalidatePrivatePage:()=>null},
+    './editor':{ReviewedAttendanceEditor:StubEditor},
+  });
+  const identity=async(scope=context)=>{
+    const tree=await page.default({params:Promise.resolve({schoolId:scope.schoolId}),
+      searchParams:Promise.resolve({year:scope.yearId,class:scope.classId,date:scope.date,after:scope.after,view:scope.view})});
+    const value=find(tree,node=>node.type===StubEditor);
+    assert.ok(value);
+    return value.key;
+  };
+  const original=await identity();
+  assert.ok(original);
+  assert.equal(await identity(),original);
+  for(const next of [{...context,date:'2026-04-13'},{...context,classId:id(6)},{...context,after:'OTHER'}])
+    assert.notEqual(await identity(next),original);
 });

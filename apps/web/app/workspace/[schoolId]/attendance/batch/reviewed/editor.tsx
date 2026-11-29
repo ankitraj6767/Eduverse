@@ -2,7 +2,7 @@
 
 import {useId,useRef,useState,useSyncExternalStore,useTransition} from 'react';
 import {attendanceStatusLabels,type AttendanceStatus} from '../../../../../../lib/attendance-contracts';
-import {eligibleForBatch,prepareBatch,type AttendanceBatchContext,type AttendanceDraft} from '../../../../../../lib/attendance-batch-contracts';
+import {eligibleForBatch,prepareBatch,type AttendanceBatchContext,type AttendanceBatchRow,type AttendanceDraft} from '../../../../../../lib/attendance-batch-contracts';
 import {correctionsUrl} from '../../../../../../lib/attendance-correction-contracts';
 import {reviewedAttendanceUrl} from '../../../../../../lib/reviewed-attendance-contracts';
 import {checkReviewedAttendance,prepareReviewedAttendance,submitReviewedAttendance,type ReviewedOutcome} from './actions';
@@ -16,9 +16,11 @@ const unavailable='We couldn’t confirm whether this batch saved. Check this ex
 const confirmationCount=(count:number)=>count===1?'1 attendance change':count+' attendance changes';
 const appliedCount=(count:number)=>count===1?'1 attendance mark':count+' attendance marks';
 
+type ReviewRow = Pick<AttendanceBatchRow,'studentId'|'displayName'|'studentNumber'|'status'> & {selected:AttendanceStatus};
+
 type Review =
   | {phase:'select';message?:string}
-  | {phase:'review';ticket:string}
+  | {phase:'review';ticket:string;summary:readonly ReviewRow[]}
   | {phase:'uncertain';ticket:string;message:string}
   | {phase:'confirmed';outcome:Extract<ReviewedOutcome,{kind:'confirmed'}>}
   | {phase:'stopped';message:string};
@@ -54,10 +56,16 @@ export function ReviewedAttendanceEditor({context,snapshot,canRequestCorrection}
   }
   function prepare() {
     if(review.phase!=='select'||caps.closed||!marks.length)return;
+    // Keep the human review tied to the same roster selection used to prepare the ticket.
+    const selections=new Map(marks.map((mark)=>[mark.studentId,mark.status]));
+    const summary=rows.flatMap(({studentId,displayName,studentNumber,status})=>{
+      const selected=selections.get(studentId);
+      return selected?[{studentId,displayName,studentNumber,status,selected}]:[];
+    });
     work(async()=>{
       try{
         const result=await prepareReviewedAttendance(context,{marks});
-        setReview(result.kind==='review'?{phase:'review',ticket:result.ticket}:{phase:'stopped',message:result.message});
+        setReview(result.kind==='review'?{phase:'review',ticket:result.ticket,summary}:{phase:'stopped',message:result.message});
       }catch{
         setReview({phase:'select',message:'We could not prepare this review. No changes were sent.'});
       }
@@ -128,16 +136,17 @@ export function ReviewedAttendanceEditor({context,snapshot,canRequestCorrection}
       </nav>}
     </>}
     {review.phase==='review'&&<section aria-labelledby={uid+'-confirm'}>
-      <h3 id={uid+'-confirm'}>Review {confirmationCount(marks.length)}</h3>
-      <ul className="academic-list">{marks.map((mark)=>{
-        const row=rows.find((item)=>item.studentId===mark.studentId);
-        return <li key={mark.studentId}>{row?.displayName} ({row?.studentNumber}): {attendanceStatusLabels[mark.status]}</li>;
-      })}</ul>
+      <h3 id={uid+'-confirm'}>Review {confirmationCount(review.summary.length)}</h3>
+      <p className="hint">These are the before and selected marks from this review, not a live roster.</p>
+      <ul className="academic-list">{review.summary.map((row)=><li key={row.studentId}>
+        <div><strong>{row.displayName} ({row.studentNumber})</strong>
+          <p className="hint">Before: {row.status?attendanceStatusLabels[row.status]:'Not marked'}. Selected: {attendanceStatusLabels[row.selected]}.</p></div>
+      </li>)}</ul>
       <form aria-label="Save exact attendance review" onSubmit={(event)=>{event.preventDefault();submit();}}>
         <fieldset className={styles.selection} disabled={!hydrated||pending}>
           <legend className="sr-only">Confirm reviewed attendance</legend>
           <div className={styles.confirm}>
-            <label><input type="checkbox" checked={confirmed} onChange={(event)=>setConfirmed(event.target.checked)}/> Confirm exactly {confirmationCount(marks.length)} for this class and date</label>
+            <label><input type="checkbox" checked={confirmed} onChange={(event)=>setConfirmed(event.target.checked)}/> Confirm exactly {confirmationCount(review.summary.length)} for this class and date</label>
             <button type="submit" className="button" disabled={!confirmed}>Save reviewed marks</button>
             <button type="button" className="button secondary" onClick={()=>{if(inFlight.current)return;setConfirmed(false);setReview({phase:'select'});}}>Change selections</button>
           </div>
