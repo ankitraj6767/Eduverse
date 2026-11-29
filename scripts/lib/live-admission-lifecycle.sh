@@ -97,6 +97,11 @@ run_admission_lifecycle() {
   admission_lifecycle_audit V101 qa_v101_admission_invoice_bridge_audit
   printf 'Admission lifecycle V101: 2 passed; owner audit unchanged.\n'
 
+  if [[ ${include_active_report:-false} == true ]]; then
+    admission_lifecycle_active_report
+    return $?
+  fi
+
   admission_lifecycle_seed V102 "$repo/infra/postgres/live-admission-invoice-continuity.sql"
   admission_lifecycle_test V102 1 "$web/qa-admission-invoice-continuity-live/historical.test.mjs" \
     "EDUVERSE_SMOKE_ADMISSION_INVOICE_CONTINUITY_FIXTURE=$legacy"

@@ -1,0 +1,114 @@
+-- Disposable owner only. Values come from the validated signed test selector
+-- and the independently captured post-V101/pre-report audit digest.
+-- This checks the first release while the original placement is still active.
+-- It does not perform promotion or claim any receipt, attendance or delivery.
+begin isolation level repeatable read read only;
+with chosen as (
+  select :'school'::uuid school, :'case_id'::uuid case_id, :'learner'::uuid learner,
+         :'source_year'::uuid source_year, :'source_class'::uuid source_class,
+         :'source_term'::uuid source_term, :'card'::uuid card, :'report_version'::bigint report_version,
+         :'exam'::uuid exam, :'mark_version'::bigint mark_version,
+         :'guardian_subject'::text guardian_subject, :'publisher_subject'::text publisher_subject,
+         :'school_today'::date local_day, :'time_zone'::text zone, :'prior_audit_digest'::text prior_audit_digest
+), actors as (
+  select (select subject from public.qa_v101_actors where actor='registrar') approver,
+         (select subject from public.qa_v101_actors where actor='decision') author,
+         (select subject from public.qa_v101_actors where actor='finance') publisher,
+         (select subject from public.qa_v101_actors where actor='guardian') guardian
+), actual as (
+  select i.*,r.approver,r.author,r.publisher,t.id template_id
+  from chosen i cross join actors r
+  join school s on s.id=i.school and s.active and s.timezone=i.zone
+  join admission_case a on (a.school_id,a.id)=(i.school,i.case_id)
+  join public_admission_submission sub on (sub.school_id,sub.case_id,sub.applicant_subject)=(a.school_id,a.id,r.guardian)
+  join admission_enrollment en on (en.school_id,en.case_id,en.student_id)=(a.school_id,a.id,i.learner)
+  join student learner on (learner.school_id,learner.id)=(en.school_id,en.student_id)
+  join student_placement sp on (sp.school_id,sp.student_id,sp.year_id,sp.class_id)=(i.school,i.learner,i.source_year,i.source_class)
+  join academic_year yr on (yr.school_id,yr.id)=(sp.school_id,sp.year_id)
+  join academic_term tr on (tr.school_id,tr.year_id,tr.id)=(yr.school_id,yr.id,i.source_term)
+  join guardian_relationship gr on (gr.school_id,gr.student_id,gr.subject)=(i.school,i.learner,r.guardian)
+      and gr.revoked_at is null and isfinite(gr.verified_at)
+  join school_membership gm on (gm.school_id,gm.subject)=(gr.school_id,gr.subject) and gm.active
+  join exam_session ex on (ex.school_id,ex.year_id,ex.term_id,ex.class_id,ex.id)=(i.school,i.source_year,i.source_term,i.source_class,i.exam)
+  join exam_mark_policy pol on (pol.school_id,pol.exam_id)=(ex.school_id,ex.id)
+  join exam_mark m on (m.school_id,m.exam_id,m.student_id)=(ex.school_id,ex.id,i.learner)
+  join exam_mark_version mv on (mv.school_id,mv.exam_id,mv.student_id,mv.version)=(m.school_id,m.exam_id,m.student_id,m.released_version)
+  join exam_mark_delivery md on (md.school_id,md.exam_id,md.student_id,md.mark_version)=(mv.school_id,mv.exam_id,mv.student_id,mv.version)
+  join school_report_card c on (c.school_id,c.student_id,c.year_id,c.term_id,c.class_id,c.id)
+      =(i.school,i.learner,i.source_year,i.source_term,i.source_class,i.card)
+  join school_report_card_review w on (w.school_id,w.card_id)=(c.school_id,c.id)
+  join school_report_card_revision b on (b.school_id,b.card_id,b.version)=(c.school_id,c.id,w.released_version)
+  join report_card_template t on (t.school_id,t.id)=(b.school_id,b.template_id)
+  join audit_event release_event on (release_event.school_id,release_event.action,release_event.resource_id,
+        release_event.target_resource_id,release_event.actor_subject)=(c.school_id,'reports.cards.release',c.id,c.student_id,r.publisher)
+  where current_user='edu_migrate' and session_user='edu_migrate' and current_database()='eduverse'
+    and i.school='ab100000-0000-4000-8000-000000000001'
+    and i.source_year='ae010000-0000-4000-8001-000000000001'
+    and i.source_class='ae010000-0000-4000-8002-000000000001'
+    and i.source_term='ae0b0000-0000-4000-8001-000000000001'
+    and i.zone='Asia/Kolkata' and i.report_version=1 and i.mark_version=1
+    and i.guardian_subject=r.guardian and i.publisher_subject=r.publisher
+    and (select count(distinct actor) from unnest(array[r.author,r.approver,r.publisher,r.guardian]) actor)=4
+    and a.stage_key='admitted' and a.revision=2 and learner.student_number='QA-V101-NEW-LEARNER'
+    and sub.form_id='ae010000-0000-4000-8007-000000000001'
+    and (statement_timestamp() at time zone s.timezone)::date=i.local_day
+    and i.local_day between yr.starts_on and yr.ends_on
+    and tr.starts_on=i.local_day and tr.ends_on=i.local_day
+    and isfinite(release_event.occurred_at) and gr.verified_at<=release_event.occurred_at
+    and sp.placed_at<=release_event.occurred_at
+    and (release_event.occurred_at at time zone s.timezone)::date=i.local_day
+    and ex.subject_id='ae0b0000-0000-4000-8002-000000000001'
+    and ex.exam_on=i.local_day and ex.title='Synthetic active-class assessment'
+    and ex.starts_minute=540 and ex.ends_minute=600 and ex.state='PUBLISHED' and ex.revision=1
+    and pol.maximum_points=100 and pol.grading_scale_id is null
+    and m.revision=3 and m.current_version=1 and m.approved_version=1 and m.released_version=1
+    and mv.mark_status='SCORED' and mv.points=77.5 and md.withdrawn_at is null
+    and c.revision=1 and w.review_revision=2 and w.approved_version=1 and w.released_version=1
+    and t.template_key='qa-active-original-class' and t.version=1 and t.label='Synthetic active-class report'
+    and b.snapshot->>'studentName'=learner.display_name
+    and b.snapshot->>'classLabel'='QA V101 Receiving Class' and b.snapshot->>'section'='A'
+    and b.snapshot->>'termLabel'='Synthetic active source term' and b.snapshot->>'templateLabel'=t.label
+    and b.snapshot->'sections'='[{"kind":"EXAM_RESULTS","heading":"Exam results"}]'::jsonb
+    and b.snapshot->'attendance'='[]'::jsonb
+    and b.snapshot->'exams'=jsonb_build_array(jsonb_build_object(
+      'examId',ex.id,'markVersion',1,'examTitle',ex.title,'subjectLabel','Synthetic active-source subject',
+      'status','SCORED','points',77.5,'maximumPoints',100,'gradeLabel',null))
+    and (select count(*) from student_placement other where (other.school_id,other.student_id)=(i.school,i.learner))=1
+    and not exists(select 1 from student_promotion other where (other.school_id,other.student_id)=(i.school,i.learner))
+), expected as (
+  select a.school,e.actor_subject,e.action,e.resource_id,e.target_resource_id
+  from actual a cross join lateral (values
+    (a.approver,'exams.session.created',a.exam,null::uuid),
+    (a.approver,'exams.session.published',a.exam,null),
+    (a.approver,'exams.marks.policy-created',a.exam,null),
+    (a.author,'exams.marks.recorded',a.exam,a.learner),
+    (a.approver,'exams.marks.approve',a.exam,a.learner),
+    (a.publisher,'exams.marks.release',a.exam,a.learner),
+    (a.approver,'reports.cards.template.version-created',a.template_id,null),
+    (a.author,'reports.cards.draft-version-created',a.card,a.learner),
+    (a.approver,'reports.cards.approve',a.card,a.learner),
+    (a.publisher,'reports.cards.release',a.card,a.learner)
+  ) e(actor_subject,action,resource_id,target_resource_id)
+), observed as (
+  select e.* from audit_event e cross join actual a where e.resource_id in(a.exam,a.card,a.template_id)
+), observed_roles as (
+  select school_id,actor_subject,action,resource_id,target_resource_id from observed
+  where target_subject is null and attendance_session_date is null and attendance_status is null and attendance_revision is null
+), prior as (
+  select e.* from audit_event e where not exists(select 1 from observed n where n.id=e.id)
+)
+select case when
+  (select count(*) from actual)=1
+  and (select count(*) from observed)=10
+  and (select count(*) from prior)=13
+  and (select prior_audit_digest from actual)=
+      (select encode(sha256(convert_to(jsonb_agg(to_jsonb(p) order by id)::text,'UTF8')),'hex') from prior p)
+  and not exists((select * from expected except all select * from observed_roles)
+        union all (select * from observed_roles except all select * from expected))
+  and (select count(*) from exam_session)=1
+  and (select count(*) from exam_mark_version)=1
+  and (select count(*) from school_report_card_revision)=1
+  and not exists(select 1 from fee_recorded_payment)
+  and not exists(select 1 from fee_recorded_payment_reversal)
+  then 'validated' else 'unverified' end;
+commit;

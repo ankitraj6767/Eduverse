@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   synthetic-browser:
-    name: ${{ github.event_name == 'push' && github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/acceptance/signed-admission-lifecycle' && 'Synthetic signed admissions V101–V103' || 'synthetic-browser' }}
+    name: ${{ github.event_name == 'push' && github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/acceptance/signed-admission-lifecycle' && 'Synthetic signed admissions V101–V103' || github.event_name == 'push' && github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/acceptance/active-class-first-report' && 'Signed active-class report before promotion' || 'synthetic-browser' }}
     # Temporary: the Ubuntu 26.04 hosted image cannot start the signed Chromium sandbox.
     # Replace this published image before its April 17, 2027 retirement; keep the sandbox check.
     runs-on: ubuntu-22.04
@@ -30,6 +30,20 @@ jobs:
             printf '%s\n' 'Unexpected synthetic acceptance branch parent.' >&2
             exit 1
           fi
+      - name: Require the separately reviewed active report branch parent
+        if: ${{ github.event_name == 'push' && github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/acceptance/active-class-first-report' }}
+        shell: bash
+        run: |
+          if [[ ${GITHUB_EVENT_NAME:-} != push || ${GITHUB_REPOSITORY:-} != ankitraj6767/Eduverse ||
+                ${GITHUB_REF:-} != refs/heads/acceptance/active-class-first-report ]]; then
+            printf '%s\n' 'Unexpected active report acceptance branch context.' >&2
+            exit 1
+          fi
+          parent=$(git cat-file commit HEAD | sed -n -e '/^$/q' -e 's/^parent //p')
+          if [[ $parent != f5bd1618cf120577882d9689e2ad9b5693a5daec ]]; then
+            printf '%s\n' 'Unexpected active report acceptance branch parent.' >&2
+            exit 1
+          fi
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -41,18 +55,21 @@ jobs:
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
       - name: Install web dependencies and Chromium
-        if: ${{ github.event_name != 'push' || github.repository != 'ankitraj6767/Eduverse' || github.ref != 'refs/heads/acceptance/signed-admission-lifecycle' }}
+        if: ${{ github.event_name != 'push' || github.repository != 'ankitraj6767/Eduverse' || (github.ref != 'refs/heads/acceptance/signed-admission-lifecycle' && github.ref != 'refs/heads/acceptance/active-class-first-report') }}
         working-directory: apps/web
         run: |
           npm ci
           npx playwright install --with-deps chromium
       - name: Check signed Chromium before starting synthetic services
-        if: ${{ github.event_name != 'push' || github.repository != 'ankitraj6767/Eduverse' || github.ref != 'refs/heads/acceptance/signed-admission-lifecycle' }}
+        if: ${{ github.event_name != 'push' || github.repository != 'ankitraj6767/Eduverse' || (github.ref != 'refs/heads/acceptance/signed-admission-lifecycle' && github.ref != 'refs/heads/acceptance/active-class-first-report') }}
         working-directory: apps/web
         run: timeout -k 3s 25s node scripts/signed-browser-preflight.ts
       - name: Run synthetic PostgreSQL, Keycloak and browser acceptance
-        if: ${{ github.event_name != 'push' || github.repository != 'ankitraj6767/Eduverse' || github.ref != 'refs/heads/acceptance/signed-admission-lifecycle' }}
+        if: ${{ github.event_name != 'push' || github.repository != 'ankitraj6767/Eduverse' || (github.ref != 'refs/heads/acceptance/signed-admission-lifecycle' && github.ref != 'refs/heads/acceptance/active-class-first-report') }}
         run: bash scripts/test-live.sh
       - name: Run ordered synthetic signed admissions on one disposable stack
         if: ${{ github.event_name == 'push' && github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/acceptance/signed-admission-lifecycle' }}
+        run: bash scripts/lib/run-hosted-admission-pdf.sh
+      - name: Run signed first report before promotion in the disposable stack
+        if: ${{ github.event_name == 'push' && github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/acceptance/active-class-first-report' }}
         run: bash scripts/lib/run-hosted-admission-pdf.sh

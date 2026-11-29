@@ -8,25 +8,31 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 repo=$PWD
 web=$repo/apps/web
 die() { printf 'Live acceptance: %s\n' "$*" >&2; exit 1; }
-usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--library | --verified-applicant-status | --admission-lifecycle [--include-report-release [--include-report-pdf-v1]]]' \
+usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--library | --verified-applicant-status | --admission-lifecycle [--include-report-release [--include-report-pdf-v1] | --include-active-report]]' \
   '  No option: run the four default live acceptance scenarios.' \
   '  --preflight-only: check prerequisites without probing test ports or starting services.' \
   '  --library: run the standalone synthetic checkout, history, and return gate.' \
   '  --verified-applicant-status: run only the synthetic Flutter signed-wire applicant status gate.' \
   '  --admission-lifecycle: run the ordered synthetic V101–V103 signed lifecycle.' \
   '  --include-report-release: opt in to same-stack V104 after successful V103.' \
+  '  --include-active-report: isolated signed report release before any promotion (exact CI branch only).' \
   '  --include-report-pdf-v1: opt in to read-only first report PDF after audited same-stack V104.' \
   '  For the PDF opt-in, provide the reviewed absolute font source in EDUVERSE_QA_PDF_FONT_SOURCE.'; }
 mode=canonical
 preflight_only=false
 include_report_release=false
 include_report_pdf_v1=false
+include_active_report=false
 if (($# == 1)) && [[ $1 == -h || $1 == --help ]]; then usage; exit 0; fi
 for option in "$@"; do
   case $option in
     --preflight-only)
       [[ $preflight_only == false ]] || die 'pass --preflight-only at most once.'
       preflight_only=true
+      ;;
+    --include-active-report)
+      [[ $include_active_report == false ]] || die 'pass --include-active-report at most once.'
+      include_active_report=true
       ;;
     --include-report-pdf-v1)
       [[ $include_report_pdf_v1 == false ]] || die 'pass --include-report-pdf-v1 at most once.'
@@ -47,12 +53,24 @@ if [[ $include_report_release == true && $mode != admission-lifecycle ]]; then
   die '--include-report-release requires --admission-lifecycle.'
 fi
 
+if [[ $include_active_report == true ]]; then
+  [[ $mode == admission-lifecycle && $include_report_release == false && $include_report_pdf_v1 == false &&
+     ${GITHUB_ACTIONS:-} == true && ${GITHUB_EVENT_NAME:-} == push &&
+     ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse &&
+     ${GITHUB_REF:-} == refs/heads/acceptance/active-class-first-report ]] ||
+    die 'active report acceptance requires its exclusive exact disposable CI branch and mode.'
+fi
+with_report_pdf=false
+if [[ $include_report_pdf_v1 == true || $include_active_report == true ]]; then with_report_pdf=true; fi
+active_report_fixture=
+active_report_font_dir=
+
 # The held PDF extension has no equivalent environment-flag opt-in. No ambient
 # font configuration may reach the normal runner or the test JVM.
 report_pdf_v1_font_dir=
 report_pdf_v1_spec=
-if [[ $include_report_pdf_v1 == true ]]; then
-  [[ $mode == admission-lifecycle && $include_report_release == true ]] ||
+if [[ $with_report_pdf == true ]]; then
+  [[ $mode == admission-lifecycle && ( $include_active_report == true || $include_report_release == true ) ]] ||
     die '--include-report-pdf-v1 requires --admission-lifecycle --include-report-release.'
   pdf_v1_api_tree=76ee5861351c03f06e9584cfb25a9315ea557cab
   pdf_v1_font_source=${EDUVERSE_QA_PDF_FONT_SOURCE:-}
@@ -60,16 +78,32 @@ if [[ $include_report_pdf_v1 == true ]]; then
   pdf_v1_clean=(env -i PATH=/usr/bin:/bin LANG=C.UTF-8)
   pdf_v1_git=("${pdf_v1_clean[@]}" HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 /usr/bin/git)
   pdf_v1_manifest=scripts/lib/live-admission-v104-pdf-v1.sha256
+  pdf_v1_manifest_pin=5f559876e70b60d314edb0e7c9128ff35741b06a9fe5bd7e0be2efd88fcf8b91
   pdf_v1_helper=scripts/lib/synthetic-report-fonts.py
   pdf_v1_spec=apps/web/qa-admission-exam-report-continuity-live/same-learner-v1-pdf.test.mjs
+  pdf_v1_resources=("$pdf_v1_spec" "$pdf_v1_helper" "$pdf_v1_manifest")
+  if [[ $include_active_report == true ]]; then
+    pdf_v1_manifest=scripts/lib/live-admission-active-report.sha256
+    pdf_v1_manifest_pin=821c92b77779cb2fee82ac05b8fe74a44589d9d6facf5bb0909185f631f0037d
+    pdf_v1_spec=apps/web/qa-admission-active-report-live/before-first-promotion.test.mjs
+    pdf_v1_resources=(
+      scripts/lib/synthetic-report-fonts.py
+      scripts/lib/live-admission-active-report.sh
+      scripts/lib/active-admission-report-boundary.py
+      infra/postgres/live-admission-active-report.sql
+      infra/postgres/live-admission-active-report-owner-audit.sql
+      apps/web/qa-admission-active-report-live/before-first-promotion.test.mjs
+      scripts/lib/live-admission-active-report.sha256
+    )
+  fi
   check_pdf_v1_manifest() {
-    printf '%s  %s\n' 5f559876e70b60d314edb0e7c9128ff35741b06a9fe5bd7e0be2efd88fcf8b91 "$pdf_v1_manifest" |
+    printf '%s  %s\n' "$pdf_v1_manifest_pin" "$pdf_v1_manifest" |
       "${pdf_v1_clean[@]}" sha256sum --check --status - ||
       return 1
     "${pdf_v1_clean[@]}" sha256sum --check --status "$pdf_v1_manifest"
   }
   if ! check_pdf_v1_manifest >/dev/null 2>&1; then
-    die 'exact V104 PDF adapter or font helper changed.'
+    die 'exact reviewed PDF fixtures or font helper changed.'
   fi
   for executable in /usr/bin/python3 /usr/bin/pdftotext /usr/bin/pdftoppm /usr/bin/git /usr/bin/tar; do
     [[ -f $executable && -x $executable ]] || die 'the V104 PDF gate needs the trusted absolute local tools.'
@@ -311,14 +345,15 @@ PY_STATUS_VERSION
 fi
 
 printf 'Building the API test artifact.\n'
-if [[ $include_report_pdf_v1 == true ]]; then
+if [[ $with_report_pdf == true ]]; then
   # The inherited cleanup trap is installed. Revalidate source bytes before
   # any credentials, Compose or API listeners, and give the JVM only frozen copies.
   pdf_v1_fixture="$tmp/pdf-v1-fixture"
-  mkdir -p -m 700 -- "$pdf_v1_fixture/${pdf_v1_spec%/*}" "$pdf_v1_fixture/${pdf_v1_helper%/*}" >/dev/null 2>&1 ||
-    die 'could not prepare the private V104 PDF fixture.'
-  for file in "$pdf_v1_spec" "$pdf_v1_helper" "$pdf_v1_manifest"; do
-    [[ -f $file && ! -L $file ]] || die 'expected regular V104 PDF scenario sources.'
+  if [[ $include_active_report == true ]]; then pdf_v1_fixture="$tmp/active-report-fixture"; fi
+  mkdir -m 700 -- "$pdf_v1_fixture" >/dev/null 2>&1 || die 'could not prepare the private PDF fixture.'
+  for file in "${pdf_v1_resources[@]}"; do
+    mkdir -p -m 700 -- "$pdf_v1_fixture/${file%/*}" >/dev/null 2>&1 || die 'could not prepare the private PDF source path.'
+    [[ -f $file && ! -L $file ]] || die 'expected regular PDF scenario sources.'
     cp -- "$file" "$pdf_v1_fixture/$file" >/dev/null 2>&1 &&
       chmod 400 -- "$pdf_v1_fixture/$file" >/dev/null 2>&1 ||
       die 'could not protect the private V104 PDF fixture.'
@@ -332,6 +367,10 @@ if [[ $include_report_pdf_v1 == true ]]; then
   fi
   report_pdf_v1_font_dir="$tmp/report-fonts"
   report_pdf_v1_spec="$pdf_v1_fixture/$pdf_v1_spec"
+  if [[ $include_active_report == true ]]; then
+    active_report_fixture=$pdf_v1_fixture
+    active_report_font_dir=$report_pdf_v1_font_dir
+  fi
   mkdir -m 700 "$tmp/api-build" >/dev/null 2>&1 || die 'could not prepare the private V104 PDF API copy.'
   if ! ( "${pdf_v1_git[@]}" archive --format=tar "$pdf_v1_head" apps/api |
       "${pdf_v1_clean[@]}" /usr/bin/tar --extract --directory="$tmp/api-build" --no-same-owner --no-same-permissions ) >/dev/null 2>&1; then
@@ -523,7 +562,7 @@ check_ports "$api_port"
   export EDU_OIDC_ISSUER=$issuer EDU_PLATFORM_PROVISIONER_SUBJECTS=$operator
   export EDU_HTTP_BIND=127.0.0.1 SERVER_PORT=$api_port
   export SPRING_CONFIG_LOCATION=classpath:/application.yml
-  if [[ $include_report_pdf_v1 == true ]]; then
+  if [[ $with_report_pdf == true ]]; then
     [[ $report_pdf_v1_font_dir == "$tmp/report-fonts" ]] || die 'missing private verified report fonts.'
     export EDU_REPORT_PDF_FONT_DIR=$report_pdf_v1_font_dir
   fi
@@ -550,6 +589,9 @@ if [[ $mode == admission-lifecycle ]]; then
   # This helper only orchestrates exact checked-in phases; startup, seed,
   # non-owner API privileges, and cleanup stay in this common launcher.
   source scripts/lib/live-admission-lifecycle.sh
+  if [[ $include_active_report == true ]]; then
+    source "$active_report_fixture/scripts/lib/live-admission-active-report.sh"
+  fi
   run_admission_lifecycle
   exit 0
 fi
