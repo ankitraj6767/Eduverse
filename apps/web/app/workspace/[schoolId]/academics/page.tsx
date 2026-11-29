@@ -111,6 +111,11 @@ export default async function AcademicSetup({ params, searchParams }: {
   const url = (values: Record<string, string>) => base + '?' + new URLSearchParams({ ...values, ...(placement ? { placement } : {}) });
   const yearQuery = year ? { year: year.id } : null;
   const classQuery = year && selectedClass ? { year: year.id, class: selectedClass.id } : null;
+  // The roster and the ordinary placement options advance independently.
+  const pagedClassUrl = (scope: { year: string; class: string }, rosterAfter: string, candidateAfter: string) =>
+    url({ ...scope, ...(rosterAfter ? { after: rosterAfter } : {}),
+      ...(candidateAfter ? { studentAfter: candidateAfter } : {}) });
+  const visibleCandidateCursor = canManage && !placement ? studentAfter.data : '';
   const canReadAttendance = canAccessAttendance(school.permissions);
   const canViewAttendance = classQuery && canReadAttendance;
   const recordedClassQuery = year && !selectedClass && currentClassChoice ? { year: year.id, class: currentClassChoice.id } : null;
@@ -211,8 +216,8 @@ export default async function AcademicSetup({ params, searchParams }: {
               </tbody></table>
             </div> : <p className="hint">No students are listed on this page.</p>}
             {(after.data || roster.length > DIRECTORY_LIMIT) && <nav className="workspace-tools academic-pages" aria-label="Class roster pages">
-              {after.data && <Link className="button secondary" href={url(classQuery)}>First roster page</Link>}
-              {roster.length > DIRECTORY_LIMIT && <Link className="button secondary" href={url({ ...classQuery, after: roster[DIRECTORY_LIMIT - 1].studentNumber })}>Next roster page</Link>}
+              {after.data && <Link className="button secondary" href={pagedClassUrl(classQuery, '', visibleCandidateCursor)}>First roster page</Link>}
+              {roster.length > DIRECTORY_LIMIT && <Link className="button secondary" href={pagedClassUrl(classQuery, roster[DIRECTORY_LIMIT - 1].studentNumber, visibleCandidateCursor)}>Next roster page</Link>}
             </nav>}
           </>}
         </section>
@@ -235,8 +240,8 @@ export default async function AcademicSetup({ params, searchParams }: {
           </AcademicForm> : <section className="panel"><h2>No students to place on this page</h2>
             <p className="hint">Open the <Link href={'/workspace/' + school.id}>student directory</Link> to see available records.</p></section>}
           {!placementStudent && (studentAfter.data || candidates.length > DIRECTORY_LIMIT) && <nav className="workspace-tools academic-pages" aria-label="Placement candidate pages">
-            {studentAfter.data && <Link className="button secondary" href={url(classQuery)}>First student options</Link>}
-            {candidates.length > DIRECTORY_LIMIT && <Link className="button secondary" href={url({ ...classQuery, studentAfter: candidates[DIRECTORY_LIMIT - 1].studentNumber })}>Next student options</Link>}
+            {studentAfter.data && <Link className="button secondary" href={pagedClassUrl(classQuery, after.data, '')}>First student options</Link>}
+            {candidates.length > DIRECTORY_LIMIT && <Link className="button secondary" href={pagedClassUrl(classQuery, after.data, candidates[DIRECTORY_LIMIT - 1].studentNumber)}>Next student options</Link>}
           </nav>}
         </div>}
       </div>}

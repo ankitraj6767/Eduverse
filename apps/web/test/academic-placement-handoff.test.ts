@@ -42,13 +42,17 @@ const attendanceRows=Array.from({length:25},(_,i)=>({studentId:id(300+i),student
   displayName:'Synthetic attendance record '+i,status:null,revision:null}));
 
 const origin='http://127.0.0.1:8080',originalToken='synthetic-registrar',secret=new Uint8Array(32).fill(16);
+const academicRows=(type:'ROSTER'|'OPTION', offset:number) => Array.from({length:50},(_,i)=>({
+  id:id(offset+i),studentNumber:type+'-'+String(i+1).padStart(3,'0'),displayName:'Synthetic '+type.toLowerCase()+' learner '+(i+1),
+}));
+const pagedRoster=academicRows('ROSTER',600),pagedCandidates=academicRows('OPTION',700);
 const denied=new Error('Synthetic unavailable');
 const full=['academics.read','academics.manage','students.read','attendance.read'];
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
-function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false}:{
+function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,academicPaging=false}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
   classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error;writeStatus?:number;
-  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;
+  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;academicPaging?:boolean;
 }={}){
   const calls:{path:string;query:Record<string,string>;method:string;body?:string}[]=[],revalidated:string[]=[],prepared:Change[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -85,6 +89,11 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
     if(path===placements){
       if(placementStatus instanceof Error)throw placementStatus;
       return placementStatus===200?Response.json(existingPlacements):new Response(null,{status:placementStatus});
+    }
+    if(academicPaging && (path===roster || path===students)){
+      const after=url.searchParams.get('after')??'';
+      const limit=Number(url.searchParams.get('limit'));
+      return Response.json((path===roster ? pagedRoster : pagedCandidates).filter(row=>row.studentNumber>after).slice(0,limit));
     }
     if(path===roster||path===classes+'/'+assignedElsewhere.id+'/students')return Response.json([other]);
     if(path.endsWith('/attendance/'+attendanceDay+'/roster')) {
@@ -723,4 +732,52 @@ test('an authorized ordinary roster or another class never gets the placement id
     assert.match(page,/Synthetic enrolled learner/);
     assert.doesNotMatch(page,/student-from-placement|Jump to student from placement|not on this roster page/);
   }
+});
+
+
+test('in class setup either pager can move or reset independently while preserving the other visible page',async()=>{
+  const f=fixture({academicPaging:true});
+  const scope={year:year.id,class:classroom.id};
+  const cursor={after:'ROSTER-024',studentAfter:'OPTION-024'};
+  const page=await f.academics({...scope,...cursor});
+  assert.match(page,/ROSTER-025/);
+  assert.match(page,/OPTION-025/);
+  for(const [label,query,visibleRoster,visibleCandidate] of [
+    ['Next roster page',{...scope,after:'ROSTER-048',studentAfter:'OPTION-024'},'ROSTER-049','OPTION-025'],
+    ['First roster page',{...scope,studentAfter:'OPTION-024'},'ROSTER-001','OPTION-025'],
+    ['Next student options',{...scope,after:'ROSTER-024',studentAfter:'OPTION-048'},'ROSTER-025','OPTION-049'],
+    ['First student options',{...scope,after:'ROSTER-024'},'ROSTER-025','OPTION-001'],
+  ] as const){
+    const link=extract(page,label);
+    const rosterAfter=link.query.after??'', candidateAfter=link.query.studentAfter??'';
+    assert.deepEqual(link,{path:academics,query});
+    const before=f.calls.length;
+    const next=await f.academics(link.query);
+    assert.ok(next.includes(visibleRoster));
+    assert.ok(next.includes(visibleCandidate));
+    assert.deepEqual(f.calls.slice(before).filter(({path})=>path===roster||path===students),[
+      {path:roster,query:{after:rosterAfter,limit:'25'},method:'GET',body:undefined},
+      {path:students,query:{after:candidateAfter,limit:'25'},method:'GET',body:undefined},
+    ]);
+  }
+  assert.ok(f.calls.every(({method})=>method==='GET'));
+  assert.deepEqual(f.revalidated,[]);
+});
+
+test('class setup never relays candidate paging to a read-only registrar or exact enrolled placement',async()=>{
+  const scope={year:year.id,class:classroom.id};
+  const cursors={after:'ROSTER-024',studentAfter:'OPTION-024'};
+  const readOnly=fixture({academicPaging:true,permissions:['academics.read','students.read']});
+  const page=await readOnly.academics({...scope,...cursors});
+  assert.deepEqual(extract(page,'Next roster page'),{path:academics,query:{...scope,after:'ROSTER-048'}});
+  assert.deepEqual(extract(page,'First roster page'),{path:academics,query:scope});
+  assert.doesNotMatch(page,/Placement candidate pages|studentAfter=/);
+  assert.ok(!readOnly.paths().includes(students));
+  const placement=await exactPlacement(),exact=fixture({academicPaging:true});
+  await assert.rejects(exact.academics({...scope,placement,...cursors}),denied);
+  assert.deepEqual(exact.calls,[]);
+  const selected=await exact.academics({...scope,placement,after:cursors.after});
+  assert.deepEqual(extract(selected,'Next roster page'),{path:academics,query:{...scope,placement,after:'ROSTER-048'}});
+  assert.doesNotMatch(selected,/Placement candidate pages|studentAfter=/);
+  assert.ok(!exact.paths().includes(students));
 });
