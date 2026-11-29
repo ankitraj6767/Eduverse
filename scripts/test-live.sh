@@ -8,20 +8,33 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 repo=$PWD
 web=$repo/apps/web
 die() { printf 'Live acceptance: %s\n' "$*" >&2; exit 1; }
-usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--library | --verified-applicant-status | --admission-lifecycle]' \
+usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--library | --verified-applicant-status | --admission-lifecycle [--include-report-release [--include-report-pdf-v1]]]' \
   '  No option: run the four default live acceptance scenarios.' \
   '  --preflight-only: check prerequisites without probing test ports or starting services.' \
   '  --library: run the standalone synthetic checkout, history, and return gate.' \
   '  --verified-applicant-status: run only the synthetic Flutter signed-wire applicant status gate.' \
-  '  --admission-lifecycle: run the ordered synthetic V101–V103 signed lifecycle.'; }
+  '  --admission-lifecycle: run the ordered synthetic V101–V103 signed lifecycle.' \
+  '  --include-report-release: opt in to same-stack V104 after successful V103.' \
+  '  --include-report-pdf-v1: opt in to read-only first report PDF after audited same-stack V104.' \
+  '  For the PDF opt-in, provide the reviewed absolute font source in EDUVERSE_QA_PDF_FONT_SOURCE.'; }
 mode=canonical
 preflight_only=false
+include_report_release=false
+include_report_pdf_v1=false
 if (($# == 1)) && [[ $1 == -h || $1 == --help ]]; then usage; exit 0; fi
 for option in "$@"; do
   case $option in
     --preflight-only)
       [[ $preflight_only == false ]] || die 'pass --preflight-only at most once.'
       preflight_only=true
+      ;;
+    --include-report-pdf-v1)
+      [[ $include_report_pdf_v1 == false ]] || die 'pass --include-report-pdf-v1 at most once.'
+      include_report_pdf_v1=true
+      ;;
+    --include-report-release)
+      [[ $include_report_release == false ]] || die 'pass --include-report-release at most once.'
+      include_report_release=true
       ;;
     --library|--verified-applicant-status|--admission-lifecycle)
       [[ $mode == canonical ]] || die 'select at most one acceptance mode.'
@@ -30,6 +43,51 @@ for option in "$@"; do
     *) usage >&2; die 'unsupported option.' ;;
   esac
 done
+if [[ $include_report_release == true && $mode != admission-lifecycle ]]; then
+  die '--include-report-release requires --admission-lifecycle.'
+fi
+
+# The held PDF extension has no equivalent environment-flag opt-in. No ambient
+# font configuration may reach the normal runner or the test JVM.
+report_pdf_v1_font_dir=
+report_pdf_v1_spec=
+if [[ $include_report_pdf_v1 == true ]]; then
+  [[ $mode == admission-lifecycle && $include_report_release == true ]] ||
+    die '--include-report-pdf-v1 requires --admission-lifecycle --include-report-release.'
+  pdf_v1_api_tree=76ee5861351c03f06e9584cfb25a9315ea557cab
+  pdf_v1_font_source=${EDUVERSE_QA_PDF_FONT_SOURCE:-}
+  [[ -n $pdf_v1_font_source ]] || die 'provide the reviewed absolute synthetic PDF font source.'
+  pdf_v1_clean=(env -i PATH=/usr/bin:/bin LANG=C.UTF-8)
+  pdf_v1_git=("${pdf_v1_clean[@]}" HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 /usr/bin/git)
+  pdf_v1_manifest=scripts/lib/live-admission-v104-pdf-v1.sha256
+  pdf_v1_helper=scripts/lib/synthetic-report-fonts.py
+  pdf_v1_spec=apps/web/qa-admission-exam-report-continuity-live/same-learner-v1-pdf.test.mjs
+  check_pdf_v1_manifest() {
+    printf '%s  %s\n' 5f559876e70b60d314edb0e7c9128ff35741b06a9fe5bd7e0be2efd88fcf8b91 "$pdf_v1_manifest" |
+      "${pdf_v1_clean[@]}" sha256sum --check --status - ||
+      return 1
+    "${pdf_v1_clean[@]}" sha256sum --check --status "$pdf_v1_manifest"
+  }
+  if ! check_pdf_v1_manifest >/dev/null 2>&1; then
+    die 'exact V104 PDF adapter or font helper changed.'
+  fi
+  for executable in /usr/bin/python3 /usr/bin/pdftotext /usr/bin/pdftoppm /usr/bin/git /usr/bin/tar; do
+    [[ -f $executable && -x $executable ]] || die 'the V104 PDF gate needs the trusted absolute local tools.'
+  done
+  pdf_v1_head=$("${pdf_v1_git[@]}" rev-parse --verify 'HEAD^{commit}' 2>/dev/null) ||
+    die 'could not read the reviewed V104 PDF checkout.'
+  if ! "${pdf_v1_git[@]}" rev-parse --verify "$pdf_v1_head:apps/api" 2>/dev/null | grep -Fxq "$pdf_v1_api_tree"; then
+    die 'the held V104 PDF gate needs its exact reviewed API Git tree.'
+  fi
+  if ! "${pdf_v1_clean[@]}" timeout -k 2s 6s /usr/bin/pdftotext -v >/dev/null 2>&1 ||
+     ! "${pdf_v1_clean[@]}" timeout -k 2s 6s /usr/bin/pdftoppm -v >/dev/null 2>&1; then
+    die 'could not check the installed local PDF tools.'
+  fi
+  if ! "${pdf_v1_clean[@]}" timeout -k 2s 8s /usr/bin/python3 -I "$pdf_v1_helper" \
+      "$pdf_v1_font_source" >/dev/null 2>&1; then
+    die 'could not verify the four pinned synthetic PDF fonts.'
+  fi
+fi
 
 tools=(docker java mvn python3 openssl timeout curl)
 signed_local=false
@@ -107,6 +165,9 @@ PY_ADMISSION_DAY
   fi
   if ! sha256sum -c --status scripts/lib/live-admission-lifecycle.sha256; then
     die 'exact V101–V103 signed fixture or helper changed.'
+  fi
+  if [[ $include_report_release == true ]] && ! sha256sum -c --status scripts/lib/live-admission-v104.sha256; then
+    die 'exact V104 signed fixture changed.'
   fi
 fi
 
@@ -250,8 +311,42 @@ PY_STATUS_VERSION
 fi
 
 printf 'Building the API test artifact.\n'
-timeout -k 5s 6m mvn -B -f apps/api/pom.xml -DskipTests clean package
-artifacts=("$repo"/apps/api/target/school-api-*.jar)
+if [[ $include_report_pdf_v1 == true ]]; then
+  # The inherited cleanup trap is installed. Revalidate source bytes before
+  # any credentials, Compose or API listeners, and give the JVM only frozen copies.
+  pdf_v1_fixture="$tmp/pdf-v1-fixture"
+  mkdir -p -m 700 -- "$pdf_v1_fixture/${pdf_v1_spec%/*}" "$pdf_v1_fixture/${pdf_v1_helper%/*}" >/dev/null 2>&1 ||
+    die 'could not prepare the private V104 PDF fixture.'
+  for file in "$pdf_v1_spec" "$pdf_v1_helper" "$pdf_v1_manifest"; do
+    [[ -f $file && ! -L $file ]] || die 'expected regular V104 PDF scenario sources.'
+    cp -- "$file" "$pdf_v1_fixture/$file" >/dev/null 2>&1 &&
+      chmod 400 -- "$pdf_v1_fixture/$file" >/dev/null 2>&1 ||
+      die 'could not protect the private V104 PDF fixture.'
+  done
+  if ! (cd "$pdf_v1_fixture" && check_pdf_v1_manifest) >/dev/null 2>&1; then
+    die 'exact private V104 PDF fixture changed after preflight.'
+  fi
+  if ! "${pdf_v1_clean[@]}" timeout -k 2s 8s /usr/bin/python3 -I "$pdf_v1_fixture/$pdf_v1_helper" \
+      "$pdf_v1_font_source" --copy-into-synthetic-workspace "$tmp" >"$tmp/pdf-v1-fonts.log" 2>&1; then
+    die 'could not privately freeze the four pinned synthetic PDF fonts.'
+  fi
+  report_pdf_v1_font_dir="$tmp/report-fonts"
+  report_pdf_v1_spec="$pdf_v1_fixture/$pdf_v1_spec"
+  mkdir -m 700 "$tmp/api-build" >/dev/null 2>&1 || die 'could not prepare the private V104 PDF API copy.'
+  if ! ( "${pdf_v1_git[@]}" archive --format=tar "$pdf_v1_head" apps/api |
+      "${pdf_v1_clean[@]}" /usr/bin/tar --extract --directory="$tmp/api-build" --no-same-owner --no-same-permissions ) >/dev/null 2>&1; then
+    die 'could not stage the exact private API source for this disposable run.'
+  fi
+  api_build="$tmp/api-build/apps/api"
+  (
+    cd "$api_build"
+    "${pdf_v1_clean[@]}" timeout -k 5s 6m "${maven_env[@]}" "$mvn_bin" -o -B -f pom.xml -DskipTests clean package
+  ) >"$tmp/pdf-v1-api-build.log" 2>&1 || die 'preload the exact API Maven dependencies for the private offline build.'
+  artifacts=("$api_build"/target/school-api-*.jar)
+else
+  timeout -k 5s 6m mvn -B -f apps/api/pom.xml -DskipTests clean package
+  artifacts=("$repo"/apps/api/target/school-api-*.jar)
+fi
 [[ ${#artifacts[@]} = 1 && -f ${artifacts[0]} ]] || die 'expected one runnable school-api JAR.'
 
 # All credentials are random for this exact run. Compose and services get only the
@@ -262,19 +357,23 @@ for key in EDU_MIGRATION_PASSWORD EDU_DB_PASSWORD KEYCLOAK_BOOTSTRAP_ADMIN_PASSW
   printf '%s=%s\n' "$key" "${!key}" >> "$tmp/compose.env"
 done
 if [[ $signed_local == true ]]; then
+  signed_log_driver=local
+  # The hosted lifecycle runner reported a logging configuration failure. Keep identical
+  # rotation bounds with the Engine's built-in JSON-file driver in this mode.
+  [[ $mode != admission-lifecycle ]] || signed_log_driver=json-file
   cat >"$tmp/compose.override.yaml" <<YAML
 services:
   postgres:
     ports: !override ["127.0.0.1:$pg_port:5432"]
     logging:
-      driver: local
+      driver: $signed_log_driver
       options: {max-size: "10m", max-file: "1"}
   keycloak:
     ports: !override ["127.0.0.1:$kc_port:8080"]
     environment:
       KC_HOSTNAME: http://localhost:$kc_port
     logging:
-      driver: local
+      driver: $signed_log_driver
       options: {max-size: "10m", max-file: "1"}
 YAML
 else
@@ -329,8 +428,69 @@ fi
 
 printf 'Starting disposable PostgreSQL and Keycloak.\n'
 started=1
-timeout -k 5s 4m "${compose[@]}" up --detach --wait --wait-timeout 120 >"$tmp/compose.log" 2>&1 ||
+timeout -k 5s 4m "${compose[@]}" up --detach --wait --wait-timeout 120 >"$tmp/compose.log" 2>&1 || {
+  compose_status=$?
+  if [[ $mode == admission-lifecycle ]]; then
+    # The command's private CLI output is not a service log. Print only fixed
+    # diagnostic categories; keep exactly the same original failure and trap.
+    python3 -I - "$tmp/compose.log" "$compose_status" 2>/dev/null <<'PY_ADMISSION_COMPOSE_DIAGNOSTIC' || true
+# Embedded in the held script. Receives private Compose CLI output only.
+import os
+import re
+import stat
+import sys
+
+_LIMIT = 65536
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_PREFIXES = (
+    "error response from daemon:", "dependency failed to start:", "error: ",
+    "failed to pull ", "failed to resolve ", "failed to register layer:",
+    "failed to create ", "container ", "bind for ", "failed to start ",
+    "no space left on device", "disk quota exceeded",
+)
+_PATTERNS = {
+    "host-port-binding": r"\b(?:port is already allocated|address already in use|failed to bind host port|ports are not available)\b",
+    "logging-driver": r"\b(?:invalid log option|unknown log opt(?:ion)?|failed to initialize (?:[a-z0-9-]+ )?logging driver)\b",
+    "image-fetch": r"\b(?:pull access denied|manifest unknown|error pulling image configuration|failed to (?:pull image|resolve reference))\b",
+    "storage-capacity": r"\b(?:no space left on device|disk quota exceeded)\b",
+    "service-unhealthy": r"\bcontainer [a-z0-9_.-]+ is unhealthy\b",
+    "service-exited": r"\b(?:container|service) [a-z0-9_.-]+ (?:has )?exited(?: |$)",
+}
+_EXIT_CODES = {124:"startup-command-timed-out", 137:"startup-command-killed", 143:"startup-command-interrupted"}
+
+
+def classify(path, status):
+    if status in _EXIT_CODES:
+        return _EXIT_CODES[status]
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as file:
+            meta = os.fstat(file.fileno())
+            if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+                    or meta.st_mode & 0o077 or meta.st_size > _LIMIT):
+                return "unknown"
+            raw = file.read(_LIMIT+1)
+        if not 0 < len(raw) <= _LIMIT:
+            return "unknown"
+        lines = _ANSI.sub("", raw.decode("utf-8",errors="strict")).lower().splitlines()
+    except (OSError, UnicodeError):
+        return "unknown"
+    found = set()
+    for record in lines:
+        line = record.strip()
+        if line.startswith(_PREFIXES):
+            found.update(category for category, pattern in _PATTERNS.items() if re.search(pattern, line))
+    if len(found) > 1:
+        return "ambiguous"
+    return next(iter(found), "unknown")
+
+
+if __name__ == "__main__":
+    print("Live acceptance: Compose startup diagnostic: " + classify(sys.argv[1],int(sys.argv[2])) + ".")
+PY_ADMISSION_COMPOSE_DIAGNOSTIC
+  fi
   die 'could not start the isolated PostgreSQL/Keycloak Compose project.'
+}
 ready() {
   local label=$1 url=$2 pid=${3:-} seconds=${4:-120}
   local deadline=$((SECONDS + seconds))
@@ -363,6 +523,10 @@ check_ports "$api_port"
   export EDU_OIDC_ISSUER=$issuer EDU_PLATFORM_PROVISIONER_SUBJECTS=$operator
   export EDU_HTTP_BIND=127.0.0.1 SERVER_PORT=$api_port
   export SPRING_CONFIG_LOCATION=classpath:/application.yml
+  if [[ $include_report_pdf_v1 == true ]]; then
+    [[ $report_pdf_v1_font_dir == "$tmp/report-fonts" ]] || die 'missing private verified report fonts.'
+    export EDU_REPORT_PDF_FONT_DIR=$report_pdf_v1_font_dir
+  fi
   cd "$tmp"
   exec timeout -k 5s 15m java -Djava.io.tmpdir="$tmp" -jar "${artifacts[0]}"
 ) >"$tmp/api.log" 2>&1 &

@@ -121,4 +121,35 @@ run_admission_lifecycle() {
   admission_lifecycle_audit V103 qa_v103_admission_homework_continuity_audit
   admission_lifecycle_budget 1 >/dev/null || exit 1
   printf 'Admission lifecycle V103: 1 passed; owner audit unchanged.\n'
+  if [[ ${include_report_release:-false} == true ]]; then
+    admission_lifecycle_report_release || return 1
+    if [[ ${include_report_pdf_v1:-false} == true ]]; then
+      admission_lifecycle_report_pdf_v1 || return 1
+    fi
+  fi
+}
+
+admission_lifecycle_report_release() {
+  admission_lifecycle_seed V104 "$repo/infra/postgres/live-admission-exam-report-continuity.sql" || return 1
+  admission_lifecycle_test V104 1 "$web/qa-admission-exam-report-continuity-live/retained-source.test.mjs" \
+    "EDUVERSE_SMOKE_ADMISSION_EXAM_REPORT_PRIOR_FIXTURE=$legacy" \
+    "EDUVERSE_SMOKE_ADMISSION_EXAM_REPORT_LEARNER_FIXTURE=$sixth" || return 1
+  admission_lifecycle_audit V104 qa_v104_admission_exam_report_continuity_audit || return 1
+  admission_lifecycle_budget 1 >/dev/null || return 1
+  printf 'Admission lifecycle V104: 1 passed; owner audit unchanged.\n'
+}
+
+admission_lifecycle_report_pdf_v1() {
+  [[ ${include_report_pdf_v1:-false} == true && ${include_report_release:-false} == true &&
+     ${mode:-} == admission-lifecycle && ${report_pdf_v1_font_dir:-} == "$tmp/report-fonts" &&
+     ${report_pdf_v1_spec:-} == "$tmp/pdf-v1-fixture/apps/web/qa-admission-exam-report-continuity-live/same-learner-v1-pdf.test.mjs" ]] ||
+    die 'incorrect same-stack first report PDF opt-in or private font path.'
+  # Original signer chain, adapter 65s, two owner audits (8s each), safety margin.
+  ((chain_deadline - SECONDS >= 88)) || die 'not enough original signer time remains for the V104 PDF proof.'
+  admission_lifecycle_audit V104_PDF_PRE qa_v104_admission_exam_report_continuity_audit || return 1
+  admission_lifecycle_test V104_PDF 1 "$report_pdf_v1_spec" \
+    EDUVERSE_SMOKE_V104_PDF_OPT_IN=1 "EDUVERSE_SMOKE_V104_PDF_WORKSPACE=$tmp" || return 1
+  admission_lifecycle_audit V104_PDF_POST qa_v104_admission_exam_report_continuity_audit || return 1
+  admission_lifecycle_budget 1 >/dev/null || return 1
+  printf 'Admission lifecycle V104 PDF v1: 1 passed; both owner audits unchanged.\n'
 }
