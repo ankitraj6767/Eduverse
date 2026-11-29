@@ -120,7 +120,8 @@ revoke all on table public.qa_recorded_payment_controls_before from public,edu_a
 
 create function public.qa_recorded_payment_continuity_audit() returns text language sql stable as $qa$
 with lineage as (
- select p.school_id,p.id plan_id,i.id invoice_id,i.student_id,i.issued_at,(i.issued_at at time zone s.timezone)::date issued_local_day
+ select p.school_id,p.id plan_id,i.id invoice_id,i.student_id,i.issued_at,
+  s.timezone school_timezone,(i.issued_at at time zone s.timezone)::date issued_local_day
  from school s join fee_plan p on p.school_id=s.id
  join fee_invoice i on (i.school_id,i.plan_id)=(p.school_id,p.id)
  where s.id='ab100000-0000-4000-8000-000000000001' and p.label='QA Recorded Continuity New Plan'
@@ -132,7 +133,8 @@ with lineage as (
  select t.id,t.operation_id,t.received_on,t.amount_minor,t.created_at,l.school_id,l.invoice_id
  from lineage l join fee_recorded_payment t on (t.school_id,t.invoice_id)=(l.school_id,l.invoice_id)
  where t.method='CASH' and t.receipt_reference='RCPT-'||upper(replace(t.id::text,'-',''))
-  and t.created_at>=l.issued_at and t.received_on>=l.issued_local_day
+  and t.created_at>=l.issued_at
+  and t.received_on between l.issued_local_day and (t.created_at at time zone l.school_timezone)::date
 ), original as (
  select * from recorded where operation_id='ae150000-0000-4000-8006-000000000001' and amount_minor=501
 ), winner as (

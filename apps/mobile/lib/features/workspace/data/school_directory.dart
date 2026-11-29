@@ -12,6 +12,7 @@ import 'applicant_status_wire.dart';
 import 'attendance_status.dart';
 import 'bounded_utf8_body.dart';
 import 'conference_wall_clock.dart';
+import 'family_attendance_labels.dart';
 import 'fee_currency.dart';
 import 'guardian_report_audience.dart';
 import 'homework_correction_draft.dart';

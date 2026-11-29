@@ -115,3 +115,30 @@ test('invalid cursor, exact invoice denial or identity mismatch never requests t
   await assert.rejects(mismatched.render(),/Unexpected family invoice/);
   assert.deepEqual(mismatched.calls.map(({path})=>path),[memberApi,invoiceApi]);
 });
+
+test('a reconciled ledger only displays receipt references that belong to those exact payments',async()=>{
+  const recorded=receipt(11,500),reversed=receipt(12,200,true);
+  const correct=fixture({recordedMinor:500,payments:[recorded,reversed]});
+  const html=await correct.render();
+  assert.match(html,new RegExp('<dd>'+recorded.receiptReference+'</dd>'));
+  assert.match(html,new RegExp('<dd>'+reversed.receiptReference+'</dd>'));
+  const crossWired=[
+    {...recorded,receiptReference:reversed.receiptReference},
+    {...reversed,receiptReference:recorded.receiptReference},
+  ];
+  // Individually valid and different reference strings, exact amount/ledger and UUID order,
+  // but they would tell the guardian to quote the wrong receipt to the school.
+  const fail=fixture({recordedMinor:500,payments:crossWired});
+  await assert.rejects(fail.render(),/Receipt reference must match the recorded payment/);
+  assert.deepEqual(fail.calls,[{path:memberApi,query:{}},{path:invoiceApi,query:{}},{path:receiptApi,query:{limit:'25'}}]);
+});
+
+test('a copied receipt reference in lookahead cannot advertise a next page',async()=>{
+  const rows=Array.from({length:25},(_,i)=>receipt(i+11,1));
+  const valid=fixture({recordedMinor:25,payments:rows});
+  const html=await valid.render();
+  assert.match(html,new RegExp('after='+rows[23].id+'">Next receipt page'));
+  assert.doesNotMatch(html,new RegExp(rows[24].receiptReference));
+  rows[24]={...rows[24],receiptReference:rows[23].receiptReference};
+  await assert.rejects(fixture({recordedMinor:25,payments:rows}).render(),/Receipt reference must match the recorded payment/);
+});

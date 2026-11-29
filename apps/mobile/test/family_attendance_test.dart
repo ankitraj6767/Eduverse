@@ -339,6 +339,51 @@ void main() {
     },
   );
 
+  test(
+    'one exact year can repeat across dates but cannot have contradictory labels',
+    () async {
+      var rows = <Map<String, Object?>>[mark(2), mark(1), mark(1, day: _from)];
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _linked ? (200, rows) : standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final linked = (await directory.attendanceChildren(
+        school,
+      )).children.first;
+      final page = await directory.familyAttendance(
+        school,
+        range,
+        child: linked,
+      );
+      expect(page.records.map((r) => r.date.day), [29, 29, 28]);
+      expect(
+        page.records.every((r) => r.yearLabel == 'Synthetic year'),
+        isTrue,
+      );
+
+      rows = [
+        mark(2),
+        mark(1),
+        {
+          ...mark(1, day: _from),
+          'yearLabel': 'A different academic year label',
+        },
+      ];
+      await expectLater(
+        directory.familyAttendance(school, range, child: linked),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      expect(adapter.requests.map((r) => (r.method, r.path)), [
+        ('GET', childrenPath),
+        ('GET', childrenPath),
+        ('GET', _linked),
+        ('GET', childrenPath),
+        ('GET', _linked),
+      ]);
+    },
+  );
+
   testWidgets(
     'guardian explicitly selects a child and dates; only recorded facts are shown',
     (tester) async {

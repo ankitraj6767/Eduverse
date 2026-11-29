@@ -57,6 +57,8 @@ class FamilyAttendanceRecord {
   );
 
   final String _cursor;
+  String get _yearId => _cursor.substring(11);
+
   final DateTime date;
   final AttendanceStatus status;
   final String classLabel;
@@ -196,6 +198,11 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
         throw _invalid;
       }
       previous = record._cursor;
+    }
+    if (!familyAttendanceYearLabelsCoherent(
+      records.map((row) => (yearId: row._yearId, label: row.yearLabel)),
+    )) {
+      throw _invalid;
     }
     return FamilyAttendancePage._(
       verifiedChildName,

@@ -10,6 +10,8 @@ const payment = z.object({
   receivedOn: z.iso.date(),
   amountMinor: minor.min(1),
   reversed: z.boolean(),
+}).refine(({ id, receiptReference }) => receiptReference === 'RCPT-' + id.replaceAll('-', '').toUpperCase(), {
+  path: ['receiptReference'], message: 'Receipt reference must match the recorded payment',
 });
 const balance = z.object({
   currency: z.string().regex(/^[A-Z]{3}$/),
