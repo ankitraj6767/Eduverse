@@ -26,7 +26,7 @@ jobs:
             exit 1
           fi
           parent=$(git cat-file commit HEAD | sed -n -e '/^$/q' -e 's/^parent //p')
-          if [[ $parent != 5db93ede41e6ebc7d33e6ccf0ebcb39950128c80 ]]; then
+          if [[ $parent != 1aba792e3372756af1446a90de130d30892ccc89 ]]; then
             printf '%s\n' 'Unexpected synthetic acceptance branch parent.' >&2
             exit 1
           fi

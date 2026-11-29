@@ -262,19 +262,23 @@ for key in EDU_MIGRATION_PASSWORD EDU_DB_PASSWORD KEYCLOAK_BOOTSTRAP_ADMIN_PASSW
   printf '%s=%s\n' "$key" "${!key}" >> "$tmp/compose.env"
 done
 if [[ $signed_local == true ]]; then
+  signed_log_driver=local
+  # The hosted lifecycle runner reported a logging configuration failure. Keep identical
+  # rotation bounds with the Engine's built-in JSON-file driver in this mode.
+  [[ $mode != admission-lifecycle ]] || signed_log_driver=json-file
   cat >"$tmp/compose.override.yaml" <<YAML
 services:
   postgres:
     ports: !override ["127.0.0.1:$pg_port:5432"]
     logging:
-      driver: local
+      driver: $signed_log_driver
       options: {max-size: "10m", max-file: "1"}
   keycloak:
     ports: !override ["127.0.0.1:$kc_port:8080"]
     environment:
       KC_HOSTNAME: http://localhost:$kc_port
     logging:
-      driver: local
+      driver: $signed_log_driver
       options: {max-size: "10m", max-file: "1"}
 YAML
 else
