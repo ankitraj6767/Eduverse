@@ -31,7 +31,7 @@ const detailApi=schoolApi+'/academic-years/'+subject.yearId+'/terms/'+subject.te
 
 
 function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],detail=detailFor(),membership=true,availability=false,rawList,refreshedList}:{
-  rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number;membership?:boolean;availability?:boolean;rawList?:string;refreshedList?:ReturnType<typeof report>[]|number|string;
+  rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:string;refreshedList?:ReturnType<typeof report>[]|number|string;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   let reportLists=0;
@@ -48,8 +48,11 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
     if(path===member)return Response.json(membership?[{...school,permissions:[]}]:[]);
     if(path===linkedApi)return Response.json(linked?linkedChildren:[]);
     if(path===ownApi)return Response.json({displayName:child.displayName});
-    if(path===detailApi||path===detailApi+'/children/'+child.studentId)
+    if(path===detailApi||path===detailApi+'/children/'+child.studentId){
+      if(detail instanceof Error)throw detail;
+      if(detail instanceof Response)return detail;
       return typeof detail==='number'?new Response('Internal body',{status:detail}):Response.json(detail);
+    }
     assert.ok(path===reportsApi||linkedChildren.some(row=>path===reportsApi+'/children/'+row.studentId),path);
     reportLists++;
     const list=reportLists>1&&refreshedList!==undefined?refreshedList:rawList??rows;
@@ -180,8 +183,8 @@ test('revoked links, wrong or off-page cursor, future versions, and unrelated or
     await assert.rejects(f.render(query),denied);
     assert.ok(!f.paths().includes(detailApi+'/children/'+child.studentId));
   }
-  for(const detail of [403,404,
-    {...detailFor(subject),termLabel:'Different term'},{...detailFor(subject),version:0}]){
+  for(const detail of [401,403,404,429,
+    {...detailFor(subject),termLabel:'Different term'},new TypeError('Unexpected implementation failure')]){
     const f=fixture({rows:[subject],detail});
     await assert.rejects(f.render(childLink));
     assert.equal(f.paths().length,4);
@@ -189,6 +192,38 @@ test('revoked links, wrong or off-page cursor, future versions, and unrelated or
   const behind=fixture({rows:[{...subject,version:2}],detail:detailFor()});
   await assert.rejects(behind.render({...childLink,version:'2'}),denied);
 });
+test('a detail GET never opens partial, pending, unreadable or temporarily unavailable report content',async()=>{
+  for(const detail of [Response.json(detailFor(),{status:206}),Response.json(detailFor(),{status:202}),
+    new Response('{"secret":"Private malformed report bytes"'),{...detailFor(),version:0},503,
+    new DOMException('Private upstream reason','TimeoutError')]){
+    const f=fixture({rows:[subject],detail,availability:true});
+    const html=await f.render(childLink);
+    assert.match(html,/Could not verify this released report/);
+    assert.match(html,/role="alert">No report or download was opened/);
+    assert.doesNotMatch(html,/Private malformed report bytes|Private upstream reason|Internal body|Private student name|Synthetic student|Synthetic private remark|Open report card|Download PDF|Print report card|Check report availability|A newer report version/);
+    for(const [label,query] of [['Retry this report',childLink],['Back to released reports',listQuery]] as const){
+      const href=html.match(new RegExp('href="([^"]+)">'+label+'</a>'))?.[1];
+      assert.ok(href,label);
+      const target=new URL(href.replaceAll('&amp;','&'),origin);
+      assert.equal(target.pathname,app);
+      assert.deepEqual(Object.fromEntries(target.searchParams),query);
+    }
+    assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId,detailApi+'/children/'+child.studentId]);
+  }
+});
+
+test('manual retry rechecks the exact current school, child and released record before opening',async()=>{
+  const outage=fixture({rows:[subject],detail:503});
+  const html=await outage.render(childLink);
+  const href=html.match(/href="([^"]+)">Retry this report<\/a>/)?.[1];
+  assert.ok(href);
+  const retryQuery=Object.fromEntries(new URL(href.replaceAll('&amp;','&'),origin).searchParams);
+  assert.match(await fixture({rows:[subject]}).render(retryQuery),/Download PDF/);
+  const revoked=fixture({rows:[subject],linked:false});
+  await assert.rejects(revoked.render(retryQuery),denied);
+  assert.deepEqual(revoked.paths(),[member,linkedApi]);
+});
+
 test('current exact report still renders details, print and PDF and the original move back to list',async()=>{
   const f=fixture({rows:[subject]});
   const html=await f.render(childLink);

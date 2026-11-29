@@ -40,15 +40,15 @@ class FamilyFeeReceipt {
 
   bool get reversed => reversedAt != null;
 
-  static final _receiptReference = RegExp(r'^RCPT-[A-F0-9]{32}$');
-
   static FamilyFeeReceipt _parse(
     Map<String, Object?> row,
     BigInt invoiceTotal,
   ) {
+    final receiptId = _id(row);
     final reference = _field(row, 'receiptReference', 37);
     final amount = _recordedMinor(row['amountMinor'], invoiceTotal);
-    if (!_receiptReference.hasMatch(reference) || amount <= BigInt.zero) {
+    if (!recordedFeeReceiptReferenceMatches(receiptId, reference) ||
+        amount <= BigInt.zero) {
       throw _invalid;
     }
     final reversedAt = recordedFeeReversalAt(
@@ -56,7 +56,7 @@ class FamilyFeeReceipt {
       () => _directoryInstant(row, 'reversedAt'),
     );
     return FamilyFeeReceipt._(
-      _id(row),
+      receiptId,
       reference,
       switch (row['method']) {
         'CASH' => RecordedFeeMethod.cash,

@@ -41,7 +41,8 @@ Map<String, Object?> _detailFor(String id, int index) => {
 
 Map<String, Object?> _receipt(int index, {bool reversed = false}) => {
   'id': 'c32255c2-b489-4a79-96ee-${index.toString().padLeft(12, '0')}',
-  'receiptReference': 'RCPT-${index.toString().padLeft(32, '0')}',
+  'receiptReference':
+      'RCPT-C32255C2B4894A7996EE${index.toString().padLeft(12, '0')}',
   'method': reversed ? 'CASH' : 'BANK_TRANSFER',
   'receivedOn': '2028-02-29',
   'amountMinor': reversed ? 1 : 9999,
@@ -162,6 +163,10 @@ void main() {
       );
       expect(first.receipts.length, 50);
       expect(first.receipts.first.reversed, isTrue);
+      expect(
+        first.receipts.first.reference,
+        'RCPT-C32255C2B4894A7996EE000000000001',
+      );
       expect(
         first.receipts.first.reversedAt,
         DateTime.utc(2028, 2, 29, 18, 31),
@@ -322,6 +327,15 @@ void main() {
         _page([
           {..._receipt(1), 'reversedAt': '2028-03-01T00:01:00Z'},
         ]),
+        _page([
+          {..._receipt(1), 'receiptReference': _receipt(2)['receiptReference']},
+        ]),
+        _page([
+          {
+            ..._receipt(1),
+            'receiptReference': 'RCPT-C32255C2B4894A7996EE000000000001\n',
+          },
+        ]),
         _page([_receipt(1), _receipt(1)]),
         _page([_receipt(2), _receipt(1)]),
       ]) {
@@ -434,6 +448,10 @@ void main() {
       expect(find.textContaining('March 1, 2028'), findsNothing);
       expect(find.text('Never render reason'), findsNothing);
       expect(find.text(_receipt(1)['id']! as String), findsNothing);
+      expect(
+        find.text('RCPT-C32255C2B4894A7996EE000000000001'),
+        findsOneWidget,
+      );
       expect(find.text('Pay now'), findsNothing);
       expect(find.text('Refund'), findsNothing);
       await tester.tap(find.byTooltip('Back'));

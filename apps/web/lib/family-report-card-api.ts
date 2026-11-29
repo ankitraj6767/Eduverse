@@ -16,8 +16,20 @@ export async function releasedReportSummaries(token: string, school: string, chi
   });
   return parseReleasedReportPage(body, after);
 }
+export class InvalidReleasedReportDetail extends Error {
+  constructor() { super('Invalid released report detail'); }
+}
+
 export async function releasedReport(token: string, school: string, selected: FamilyReportSummary, child?: string) {
   const path = root(school) + '/academic-years/' + z.uuid().parse(selected.yearId) + '/terms/' +
     z.uuid().parse(selected.termId) + '/my-report-card' + childPath(child);
-  return familyReportCard.parse(await (await response(path, token)).json());
+  const result = await response(path, token);
+  if (result.status !== 200) throw new InvalidReleasedReportDetail();
+  const body: unknown = await result.json().catch((error: unknown) => {
+    if (error instanceof SyntaxError) throw new InvalidReleasedReportDetail();
+    throw error;
+  });
+  const detail = familyReportCard.safeParse(body);
+  if (!detail.success) throw new InvalidReleasedReportDetail();
+  return detail.data;
 }

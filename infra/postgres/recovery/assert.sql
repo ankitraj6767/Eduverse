@@ -13,6 +13,8 @@ declare
   willow constant uuid:='ab100000-0000-4000-8000-000000000002';
   doc constant uuid:='ab790000-0000-4000-8000-000000000001';
   card constant uuid:='ab760000-0000-4000-8000-000000000001';
+  doc_version constant text:='pblob:ab790000-0000-4000-8000-000000000001';
+  doc_sha constant text:=repeat('a',64);
   guardian_expected boolean:=current_setting('eduverse.drill.guardian')::boolean;
   clean_expected boolean:=current_setting('eduverse.drill.clean')::boolean;
   history_expected boolean:=current_setting('eduverse.drill.history')::boolean;
@@ -57,12 +59,17 @@ begin
       join admission_document_blob b on b.school_id=d.school_id and b.document_id=d.id and b.object_version=d.object_version
       join admission_case a on a.school_id=d.school_id and a.id=d.case_id
       join school s on s.id=d.school_id and s.active
-      where d.school_id=cedar and d.id=doc and d.state='CLEAN' and d.sha256=repeat('a',64)) into clean_content;
+      join admission_document_verdict v
+        on v.school_id=d.school_id and v.document_id=d.id and v.object_version=d.object_version and v.sha256=d.sha256
+      where d.school_id=cedar and d.id=doc and d.state='CLEAN'
+        and d.object_version=doc_version and d.sha256=doc_sha
+        and v.event_id='qa-backup-clean' and v.verdict='CLEAN') into clean_content;
   if clean_content is distinct from clean_expected then raise exception 'document eligibility regressed'; end if;
   if not clean_expected and not exists(select 1 from admission_document d join admission_document_verdict v
       on v.school_id=d.school_id and v.document_id=d.id and v.object_version=d.object_version and v.sha256=d.sha256
-      where d.school_id=cedar and d.id=doc and d.state='QUARANTINED' and v.event_id='qa-current-quarantine'
-        and v.verdict='UNSUPPORTED')
+      where d.school_id=cedar and d.id=doc and d.state='QUARANTINED'
+        and d.object_version=doc_version and d.sha256=doc_sha
+        and v.event_id='qa-current-quarantine' and v.verdict='UNSUPPORTED')
     then raise exception 'current quarantine was modified'; end if;
 end $$;
 set local eduverse.school_id='ab100000-0000-4000-8000-000000000002';

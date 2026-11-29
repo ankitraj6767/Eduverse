@@ -1,6 +1,11 @@
 package com.eduverse;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -8,6 +13,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import java.io.IOException;
 import java.time.LocalDate;
 import java.util.Currency;
 import java.util.List;
@@ -59,8 +65,17 @@ record FeePlanSummary(UUID id,UUID yearId,UUID classId,String label,String curre
 }
 record FeeCurrency(String code,int currencyMinorDigits) {}
 record FeePlanView(FeePlanSummary plan,List<FeeLine> lines,long totalMinor) {}
-record FeeLine(@NotBlank @Size(max=100) String label,@NotNull @Min(1) @Max(10000000000L) Long amountMinor,
-               @NotNull LocalDate dueOn) {}
+record FeeLine(@NotBlank @Size(max=100) String label,
+               @JsonDeserialize(using=FeeLine.MinorAmountToken.class) @NotNull @Min(1) @Max(10000000000L) Long amountMinor,
+               @NotNull LocalDate dueOn) {
+    static final class MinorAmountToken extends JsonDeserializer<Long> {
+        @Override public Long deserialize(JsonParser parser,DeserializationContext context)throws IOException {
+            if(!parser.hasToken(JsonToken.VALUE_NUMBER_INT))
+                return context.reportInputMismatch(Long.class,"Expected whole fee line minor units as a JSON integer");
+            return parser.getLongValue();
+        }
+    }
+}
 record NewFeePlan(@NotNull UUID yearId,UUID classId,@NotBlank @Size(max=100) String label,
                   @NotBlank @Pattern(regexp="^[A-Z]{3}$") String currency,
                   @NotNull @Size(min=1,max=20) List<@NotNull @Valid FeeLine> lines) {}

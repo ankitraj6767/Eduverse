@@ -1,6 +1,10 @@
 package com.eduverse;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.lang.reflect.Proxy;
@@ -14,10 +18,17 @@ import java.util.UUID;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.server.ResponseStatusException;
 
-/** Exercises the production create service without HTTP, a driver connection or stored data. */
+/** Isolated create route and service contracts without a driver connection or stored data. */
 final class FeePlanLabelContractTest {
     private static final UUID SCHOOL = new UUID(0, 51), YEAR = new UUID(0, 52);
     private static final String ACTOR = "synthetic-staff";
@@ -51,6 +62,46 @@ final class FeePlanLabelContractTest {
         assertEquals(1000, view.totalMinor());
         assertEquals(List.of("authority", "scope", "academic year", "create draft", "add line", "add line", "audit",
             "read plan", "read lines"), fixture.trace);
+    }
+
+    @Test void fractionalAmountInLaterInstallmentCannotQuantizeOrWriteAnyLine() throws Exception {
+        var fixture=new RecordedPlan(true);
+        request(fixture,"123.5").andExpect(status().isBadRequest());
+        assertTrue(fixture.trace.isEmpty());
+        assertTrue(fixture.stored.isEmpty());
+    }
+
+    @Test void nonIntegerRepresentationAndExistingBoundsRejectBeforeAnyWrite() throws Exception {
+        for(String amount:List.of("\"123\"","1.23e2","null","0","10000000001")) {
+            var fixture=new RecordedPlan(true);
+            request(fixture,amount).andExpect(status().isBadRequest());
+            assertTrue(fixture.trace.isEmpty());
+        }
+    }
+
+    @Test void boundaryIntegerAmountsReachTheActualPlanWriterAndInvoiceLineShapeUnchanged() throws Exception {
+        var fixture=new RecordedPlan(true);
+        request(fixture,"10000000000").andExpect(status().isCreated())
+            .andExpect(jsonPath("$.lines[0].amountMinor").value(1))
+            .andExpect(jsonPath("$.lines[1].amountMinor").value(10000000000L));
+        assertEquals(List.of(line("First installment",1),line("Second installment",10000000000L)),fixture.stored);
+        assertEquals(List.of("authority","scope","academic year","create draft","add line","add line","audit","read plan",
+            "read lines"),fixture.trace);
+    }
+
+    private static ResultActions request(RecordedPlan fixture,String amount) throws Exception {
+        var mvc=MockMvcBuilders.standaloneSetup(new FeePlans(fixture.service))
+            .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver()).build();
+        var jwt=Jwt.withTokenValue("synthetic-not-a-credential").header("alg","none").subject(ACTOR).build();
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt));
+        try {
+            return mvc.perform(post("/api/v1/schools/"+SCHOOL+"/fee-plans").contentType(MediaType.APPLICATION_JSON).content("""
+                {"yearId":"%s","label":"Synthetic plan","currency":"INR","lines":[
+                  {"label":"First installment","amountMinor":1,"dueOn":"%s"},
+                  {"label":"Second installment","amountMinor":%s,"dueOn":"%s"}
+                ]}
+                """.formatted(YEAR,DAY,amount,DAY)));
+        } finally { SecurityContextHolder.clearContext(); }
     }
 
     private static FeeLine line(String label, long amount) { return new FeeLine(label, amount, DAY); }

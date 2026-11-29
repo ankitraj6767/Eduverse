@@ -31,3 +31,14 @@ DateTime? recordedFeeReversalAt(
   }
   return reversed ? readInstant().toUtc() : null;
 }
+
+/// Match the public reference for this exact receipt. The official writer
+/// derives it from the canonical UUID, already validated by the directory.
+bool recordedFeeReceiptReferenceMatches(
+  String canonicalReceiptId,
+  String reference,
+) {
+  if (canonicalReceiptId.length != 36 || reference.length != 37) return false;
+  final compact = canonicalReceiptId.replaceAll('-', '').toUpperCase();
+  return reference == 'RCPT-$compact';
+}

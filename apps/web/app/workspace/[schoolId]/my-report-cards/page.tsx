@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
-import { releasedReport, releasedReportSummaries } from '../../../../lib/family-report-card-api';
+import { InvalidReleasedReportDetail, releasedReport, releasedReportSummaries } from '../../../../lib/family-report-card-api';
 import { key as availabilityKey } from '../../../../lib/auth';
 import type { ReportAvailabilityScope } from '../../../../lib/family-report-availability-contracts';
 import { reportAvailabilitySession } from '../../../../lib/family-report-availability-session';
@@ -65,7 +65,16 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   const selected = report ? page.find(({ cursor }) => cursor === report) : undefined;
   if (records && report && (!selected || version === undefined || version > selected.version)) notFound();
   let releaseChanged = !!selected && version !== undefined && version < selected.version;
-  let details = selected && !releaseChanged ? await academicView(releasedReport(token, school.id, selected, child)) : null;
+  let detailUnverified = false;
+  let details = selected && !releaseChanged
+    ? await academicView(releasedReport(token, school.id, selected, child)).catch((error: unknown) => {
+        if (!(error instanceof InvalidReleasedReportDetail ||
+              (error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
+              (error instanceof DOMException && error.name === 'TimeoutError'))) throw error;
+        detailUnverified = true;
+        return null;
+      })
+    : null;
   if (details && selected && !matchesReleasedSummary(selected, details)) {
     // A new revision may release between the authorized list and exact detail reads.
     // Never render either payload as this requested revision.
@@ -82,7 +91,7 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   }
 
   // Mint from only the existing authorized list view; no signal API is called on page load.
-  const availabilityScope: ReportAvailabilityScope | null = !records || details || releaseChanged ? null
+  const availabilityScope: ReportAvailabilityScope | null = !records || details || releaseChanged || detailUnverified ? null
     : mode === 'student' ? {schoolId:school.id,mode}
     : mode === 'children' && selectedChild ? {schoolId:school.id,mode,child:selectedChild.studentId}
     : null;
@@ -138,7 +147,15 @@ export default async function MyReportCardsPage({ params, searchParams }: {
         <p role="alert">Reload the list for the same selection. No report or download was opened.</p>
         <a className="button secondary" href={route(reportPage)}>Reload released reports</a>
       </section>}
-      {records && canList && !details && !releaseChanged && <section className={'panel ' + styles.panel}
+      {detailUnverified && <section className={'panel ' + styles.panel} aria-labelledby="released-detail-unverified">
+        <h2 id="released-detail-unverified">Could not verify this released report</h2>
+        <p role="alert">No report or download was opened. You can try this link again or go back to the list.</p>
+        <div className={styles.controls}>
+          <a className="button secondary" href={route({ ...reportPage, report, version })}>Retry this report</a>
+          <a className="button secondary" href={route(reportPage)}>Back to released reports</a>
+        </div>
+      </section>}
+      {records && canList && !details && !releaseChanged && !detailUnverified && <section className={'panel ' + styles.panel}
         aria-labelledby={'released-report-list-heading ' + selectionDescriptionId}>
         <div className={styles.controls}>
           <a className="button secondary" href={mode === 'children' ? route({ mode, childAfter }) : base}>
