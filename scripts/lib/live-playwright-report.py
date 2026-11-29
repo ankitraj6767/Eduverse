@@ -15,6 +15,10 @@ _CASES = (
      "auth-boundaries"),
 )
 _UNEXPECTED = {"failed": "failed", "timedOut": "timed-out", "interrupted": "interrupted"}
+_REGISTRAR_CHECKPOINTS = (
+    "public-schools", "school-sign-in", "signed-workspace", "create-student",
+    "academic-placement", "attendance", "module-controls", "admissions", "invitations",
+)
 _PLATFORM_CHECKPOINTS = (
     "body-entered", "context-ready", "initial-navigation", "auth-control",
     "identity-form", "keycloak-submit", "signed-view", "operator-access",
@@ -53,17 +57,17 @@ def _status(test):
 
 
 
-def _platform_checkpoints(test):
+def _ordered_checkpoints(test, checkpoints):
     # Playwright 1.65.1 includes explicit test.step results only. Consume a
     # complete ordered prefix of these top-level exact markers on last attempt;
     # never render developer-supplied titles, descendants, or any error detail.
     steps = test["results"][-1].get("steps", [])
-    if type(steps) is not list or len(steps) > len(_PLATFORM_CHECKPOINTS):
+    if type(steps) is not list or len(steps) > len(checkpoints):
         return "localization unavailable"
     last_complete = "none-recorded"
     first_incomplete = "none-recorded"
     for i, step in enumerate(steps):
-        label = _PLATFORM_CHECKPOINTS[i]
+        label = checkpoints[i]
         if (type(step) is not dict or step.get("title") != "diag:" + label
                 or type(step.get("duration")) is not int or step["duration"] < -1
                 or step.get("steps", []) != []):
@@ -100,8 +104,12 @@ def _canonical_rows(report, expected_counts):
             return None
         code, wording = result
         counts[code] += 1
-        checkpoint = (_platform_checkpoints(tests[0])
-                      if label == "platform" and code == "unexpected" else None)
+        checkpoint = None
+        if code == "unexpected":
+            if label == "platform":
+                checkpoint = _ordered_checkpoints(tests[0], _PLATFORM_CHECKPOINTS)
+            elif label == "registrar":
+                checkpoint = _ordered_checkpoints(tests[0], _REGISTRAR_CHECKPOINTS)
         rows.append((label, wording, checkpoint))
     if tuple(counts[k] for k in _STATS) != expected_counts:
         return None
@@ -126,7 +134,7 @@ def summarize(report, minimum, mode, emit):
             for label, status, checkpoint in rows:
                 emit(f"Live Playwright browser-test {label}: {status}.")
                 if checkpoint is not None:
-                    emit(f"Live Playwright browser-test platform checkpoints: {checkpoint}.")
+                    emit(f"Live Playwright browser-test {label} checkpoints: {checkpoint}.")
     # Localization is diagnostic only. Preserve existing aggregate result guard.
     return 0 if passed >= minimum and not (failed or skipped or flaky) else 1
 

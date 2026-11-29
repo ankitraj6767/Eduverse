@@ -12,6 +12,8 @@ UNAVAILABLE = "Live Playwright browser-test localization unavailable."
 STEP_LINE = "Live Playwright browser-test platform checkpoints: "
 NO_STEPS = STEP_LINE + "last complete none-recorded; first incomplete none-recorded."
 CHECKPOINTS = NS["_PLATFORM_CHECKPOINTS"]
+REGISTRAR = NS["_REGISTRAR_CHECKPOINTS"]
+REGISTRAR_LINE = "Live Playwright browser-test registrar checkpoints: "
 
 
 def attempt(report, suite=1):
@@ -153,6 +155,52 @@ class NoRawReporter(unittest.TestCase):
         r=fixture()
         attempt(r)["steps"]=[step(0),step(1,-1)]
         self.assertFalse(any("checkpoints:" in line for line in self.check(r,m=1,mode="library")[1]))
+
+
+    def test_registrar_reports_only_its_exact_incomplete_top_level_stage(self):
+        r=fixture()
+        r["stats"].update(expected=3,unexpected=1)
+        for index, status in enumerate(("failed","passed","passed","passed")):
+            t=r["suites"][index]["specs"][0]["tests"][0]
+            t.update(status="unexpected" if index==0 else "expected")
+            attempt(r,suite=index)["status"]=status
+        steps=[dict(title="diag:"+label,duration=2) for label in REGISTRAR[:6]]
+        steps[-1]["error"]={"message":SECRET}
+        attempt(r,suite=0)["steps"]=steps
+        result,output=self.check(r)
+        self.assertEqual(result,1)
+        self.assertEqual([line for line in output if "checkpoints:" in line],[
+            REGISTRAR_LINE+"last complete academic-placement; first incomplete attendance."])
+        # An older failed attempt must not change the last-attempt localization.
+        t=r["suites"][0]["specs"][0]["tests"][0]
+        t["results"].insert(0,dict(status="failed",steps=[dict(title=SECRET,duration=1)]))
+        self.assertEqual(self.check(r),(result,output))
+
+    def test_registrar_rejects_platform_nested_ambiguous_and_unknown_data(self):
+        for steps in (
+            [step(0)],
+            [dict(title="diag:"+REGISTRAR[0],duration=1,
+                  steps=[dict(title=SECRET,duration=0)])],
+            [dict(title="diag:"+REGISTRAR[1],duration=-1)],
+            [dict(title="diag:"+REGISTRAR[0],duration=-1),
+             dict(title="diag:"+REGISTRAR[1],duration=0)],
+            [dict(title=SECRET,duration=0)],
+        ):
+            r=fixture()
+            r["stats"].update(expected=0,unexpected=4)
+            t=r["suites"][0]["specs"][0]["tests"][0]
+            t.update(status="unexpected")
+            attempt(r,suite=0).update(status="failed",steps=steps)
+            self.assertIn(REGISTRAR_LINE+"localization unavailable.",self.check(r)[1])
+
+    def test_registrar_missing_markers_do_not_guess_or_accept_failure(self):
+        r=fixture()
+        r["stats"].update(expected=0,unexpected=4)
+        r["suites"][0]["specs"][0]["tests"][0]["status"]="unexpected"
+        attempt(r,suite=0)["status"]="timedOut"
+        code,output=self.check(r)
+        self.assertEqual(code,1)
+        self.assertIn(REGISTRAR_LINE+"last complete none-recorded; first incomplete none-recorded.",output)
 
 
 if __name__=="__main__":
