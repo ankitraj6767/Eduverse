@@ -44,3 +44,10 @@ ExactOwnReportRead exactOwnReportRead(
   verified.cursor,
   verified.version,
 );
+
+/// Retain an issued page cursor only, never the page's private rows. A later
+/// page can be reloaded after Back; the directory still proves its audience.
+({C after, int page})? releasedReportReturnPage<C extends Object>(
+  C? issuedAfter,
+  int page,
+) => issuedAfter == null || page <= 1 ? null : (after: issuedAfter, page: page);

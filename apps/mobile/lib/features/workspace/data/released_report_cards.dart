@@ -58,6 +58,10 @@ class ReportCardSelection {
   final String templateLabel;
   final int version;
 
+  /// The opaque start of the list page that issued this exact selection.
+  /// It is not a report identifier or authorization to bypass a fresh read.
+  ReportCardCursor? get sourcePageCursor => _after;
+
   ReleasedReportSnapshotKey get _snapshotKey => (
     cursor: _cursor,
     yearId: _yearId,

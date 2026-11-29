@@ -68,6 +68,7 @@ class _ReleasedReportCardsView extends StatelessWidget {
     required this.school,
     required this.runtime,
     required this.child,
+    required this.returnPage,
     required this.select,
     required this.checkAvailability,
     super.key,
@@ -76,7 +77,8 @@ class _ReleasedReportCardsView extends StatelessWidget {
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final ReportCardChild? child;
-  final ValueChanged<ReportCardSelection> select;
+  final ({ReportCardCursor after, int page})? returnPage;
+  final void Function(ReportCardSelection, int) select;
   final ValueChanged<ReportAvailabilityAccess> checkAvailability;
 
   @override
@@ -88,6 +90,7 @@ class _ReleasedReportCardsView extends StatelessWidget {
           after: after,
           cancel: cancel,
         ),
+        initialPosition: returnPage,
         signOut: runtime.session.signOut,
         errorTitle: 'Report cards could not be verified',
         content: (data, page, first, next) => _List(
@@ -127,7 +130,7 @@ class _ReleasedReportCardsView extends StatelessWidget {
                     '${card.templateLabel} · Released version ${card.version}',
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => select(card),
+                  onTap: () => select(card, page),
                 ),
               );
             }

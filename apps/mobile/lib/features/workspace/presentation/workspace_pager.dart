@@ -6,6 +6,7 @@ class _WorkspacePager<P extends Object, C> extends StatefulWidget {
     required this.content,
     required this.signOut,
     required this.errorTitle,
+    this.initialPosition,
   });
   final Future<P> Function(C? after, CancelToken cancel) load;
   final Widget Function(
@@ -17,6 +18,7 @@ class _WorkspacePager<P extends Object, C> extends StatefulWidget {
   content;
   final VoidCallback signOut;
   final String errorTitle;
+  final ({C after, int page})? initialPosition;
 
   @override
   State<_WorkspacePager<P, C>> createState() => _WorkspacePagerState<P, C>();
@@ -32,7 +34,8 @@ class _WorkspacePagerState<P extends Object, C>
   @override
   void initState() {
     super.initState();
-    _start(null, 1);
+    final initial = widget.initialPosition;
+    _start(initial?.after, initial?.page ?? 1);
   }
 
   void _start(C? after, int page) {

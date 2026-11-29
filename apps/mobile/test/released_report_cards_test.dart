@@ -855,6 +855,163 @@ void main() {
     },
   );
 
+  for (final guardian in [false, true]) {
+    testWidgets(
+      '${guardian ? 'guardian' : 'own'} historical report returns to its exact fresh source page',
+      (tester) async {
+        const historicalYear = '225b8523-8548-4c76-90d6-71bc1ac11cea';
+        const matchingLabel = 'Synthetic repeated term';
+        final historyTerm = _summary(51)['termId'];
+        final initialRows = List.generate(50, (i) => _summary(i + 1));
+        initialRows[0] = {...initialRows[0], 'termLabel': matchingLabel};
+        final historical = {
+          ..._summary(51),
+          'yearId': historicalYear,
+          'termLabel': matchingLabel,
+        };
+        final anchor = initialRows.last['cursor'];
+        final listPath = guardian ? _familyCards : _cards;
+        final currentPath =
+            '/api/v1/schools/$schoolId/academic-years/$historicalYear'
+            '/terms/$historyTerm/my-report-card';
+        final historicalPath = guardian
+            ? '$currentPath/children/${child(1)['studentId']}'
+            : '$currentPath/exact';
+        final adapter = DirectoryAdapter((r) {
+          if (r.path == listPath) {
+            return r.queryParameters['after'] == anchor
+                ? (200, [historical])
+                : (200, initialRows);
+          }
+          if (r.path == historicalPath) {
+            return (
+              200,
+              {
+                ..._card,
+                'termLabel': matchingLabel,
+                'classLabel': 'Original classroom before promotion',
+              },
+            );
+          }
+          return standard(r);
+        });
+        await mount(tester, adapter);
+        await tapInList(
+          tester,
+          guardian ? 'Linked report cards' : 'My report cards',
+        );
+        if (guardian) await tapInList(tester, 'Linked child 1');
+        await tapInList(tester, 'Next page', 300);
+        await tapInList(tester, matchingLabel);
+        expect(
+          find.textContaining('Original classroom before promotion'),
+          findsOneWidget,
+        );
+        final opened = adapter.requests.last;
+        expect(opened.path, historicalPath);
+        expect(
+          opened.headers[_cursorHeader],
+          guardian ? isNull : historical['cursor'],
+        );
+
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        expect(find.text('Return to first page'), findsOneWidget);
+        expect(
+          find.textContaining('Original classroom before promotion'),
+          findsNothing,
+        );
+        expect(adapter.requests.last.path, listPath);
+        expect(adapter.requests.last.queryParameters, {
+          'limit': 50,
+          'after': anchor,
+        });
+        expect(
+          adapter.requests.where((r) => r.path == historicalPath),
+          hasLength(1),
+        );
+
+        await tapInList(tester, matchingLabel);
+        expect(
+          find.textContaining('Original classroom before promotion'),
+          findsOneWidget,
+        );
+        expect(
+          adapter.requests.where((r) => r.path == historicalPath),
+          hasLength(2),
+        );
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        await tapInList(
+          tester,
+          guardian ? 'Linked child 1' : 'My report cards',
+        );
+        expect(adapter.requests.last.path, listPath);
+        expect(adapter.requests.last.queryParameters, {'limit': 50});
+      },
+    );
+  }
+
+  testWidgets(
+    'same-session workspace controller replacement drops the restored report page',
+    (tester) async {
+      final first = List.generate(50, (i) => _summary(i + 1));
+      final later = _summary(51);
+      final originalAfter = first.last['cursor'];
+      final laterPath = _detail.replaceFirst(
+        '/terms/$_term/',
+        '/terms/${later['termId']}/',
+      );
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _cards) {
+          return r.queryParameters['after'] == originalAfter
+              ? (200, [later])
+              : (200, first);
+        }
+        if (r.path == laterPath) {
+          return (200, {..._card, 'termLabel': later['termLabel']});
+        }
+        return standard(r);
+      });
+      await mount(tester, adapter);
+      await tapInList(tester, 'My report cards');
+      await tapInList(tester, 'Next page', 300);
+      await tapInList(tester, 'Synthetic term 51');
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Return to first page'), findsOneWidget);
+      expect(adapter.requests.last.queryParameters['after'], originalAfter);
+
+      final provider = ProviderScope.containerOf(
+        tester.element(find.byType(EduverseApp)),
+        listen: false,
+      );
+      final generation = session.generation;
+      final epoch = session.protectedReadEpoch;
+      final before = adapter.requests.length;
+      provider.updateOverrides([
+        workspaceProvider.overrideWithValue(
+          WorkspaceRuntime(session, SchoolDirectory(dio, session)),
+        ),
+      ]);
+      await tester.pumpAndSettle();
+      expect(session.generation, generation);
+      expect(session.protectedReadEpoch, epoch);
+      expect(find.text('Your schools'), findsOneWidget);
+      expect(find.text('Synthetic term 51'), findsNothing);
+      expect(adapter.requests.skip(before).map((r) => r.path), [_memberships]);
+
+      await tapInList(tester, 'Oak Grove');
+      await tapInList(tester, 'My report cards');
+      expect(adapter.requests.last.path, _cards);
+      expect(adapter.requests.last.queryParameters, {'limit': 50});
+      expect(find.text('Return to first page'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == laterPath), hasLength(1));
+    },
+  );
+
   testWidgets(
     'withdrawing report clears details; student-proof denial is distinct',
     (tester) async {

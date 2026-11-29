@@ -15,6 +15,7 @@ import '../data/linked_children_shortcut.dart';
 import '../data/ordinary_attendance_refresh.dart';
 import '../data/released_report_sections.dart'
     show releasedReportSectionsForReading;
+import '../data/released_report_selection.dart' show releasedReportReturnPage;
 import '../data/school_directory.dart';
 import '../data/workspace_providers.dart';
 
@@ -187,7 +188,9 @@ class WorkspaceScreen extends ConsumerWidget {
             actions: [('Retry removal', session.signOut)],
           ),
           SessionPhase.signedIn => _SchoolPicker(
-            key: ValueKey(session.generation),
+            // Replacing this controller must discard its issued navigation
+            // proofs, even when the same signed-in session remains active.
+            key: ValueKey((runtime, session.generation)),
             runtime: runtime,
           ),
         };
@@ -227,6 +230,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   ExamResultSelection? _examResult;
   ReportCardChild? _reportChild;
   ReportCardSelection? _reportCard;
+  ({ReportCardCursor after, int page})? _reportReturnPage;
   ReportAvailabilityAccess? _reportAvailability;
   GuardianExamSelection? _guardianExam;
   GuardianExamChildSelection? _guardianExamChild;
@@ -439,6 +443,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _reportCard = null;
       } else if (_reportChild != null) {
         _reportChild = null;
+        _reportReturnPage = null;
       } else if (_guardianExamChild != null) {
         _guardianExamChild = null;
       } else if (_guardianExam != null) {
@@ -501,8 +506,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         if (_memberLibrary.currentState?._returnToSearch() ?? false) return;
         if (_schoolCalendar.currentState?._returnToRange() ?? false) return;
         _area = null;
+        _reportReturnPage = null;
       } else {
         _school = null;
+        _reportReturnPage = null;
         _load();
       }
     });
@@ -1155,8 +1162,18 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       school: school,
       runtime: widget.runtime,
       child: child,
-      select: (card) => setState(() => _reportCard = card),
-      checkAvailability: (proof) => setState(() => _reportAvailability = proof),
+      returnPage: _reportReturnPage,
+      select: (card, page) => setState(() {
+        _reportReturnPage = releasedReportReturnPage(
+          card.sourcePageCursor,
+          page,
+        );
+        _reportCard = card;
+      }),
+      checkAvailability: (proof) => setState(() {
+        _reportReturnPage = null;
+        _reportAvailability = proof;
+      }),
     );
   }
 
