@@ -24,6 +24,7 @@ import 'recorded_fee_reconciliation.dart';
 import 'released_exam_result_wire.dart';
 import 'released_report_sections.dart';
 import 'released_report_selection.dart';
+import 'released_report_wire.dart';
 
 export 'attendance_status.dart' show AttendanceStatus;
 export 'homework_correction_draft.dart' show HomeworkSubmitFailureKind;

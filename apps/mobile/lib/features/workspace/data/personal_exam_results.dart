@@ -40,10 +40,6 @@ String _showPoints(int cents) =>
 
 // Keep the original decimal token: decoding to a double would turn sufficiently
 // small over-precision into a valid-looking score before validation.
-final _resultJsonToken = RegExp(
-  r'"(?:[^"\\]|\\[\s\S])*"|[{}\[\]:,]|'
-  r'-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null',
-);
 final _pointsToken = RegExp(r'^([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$');
 
 int _exactHundredths(String? token) {
@@ -85,7 +81,10 @@ ReleasedExamResult _parseReleasedExamResult(Object? wire) {
 Map<String, String> _examFieldTokens(String wire) {
   // jsonDecode already validated the JSON structure. Scan only top-level
   // field tokens, ignoring quoted text and nested members, for exact operands.
-  final tokens = _resultJsonToken.allMatches(wire).map((m) => m[0]!).toList();
+  final tokens = releasedResultJsonToken
+      .allMatches(wire)
+      .map((m) => m[0]!)
+      .toList();
   final fields = <String, String>{};
   var depth = 0;
   for (var i = 0; i < tokens.length; i++) {

@@ -26,14 +26,17 @@ const templateApi=schoolApi+'/report-card-templates';
 const discovered={cohort,cohortAfter,after};
 const fromDiscovery={roster:cohort,rosterCohortAfter:cohortAfter,rosterAfter:after};
 const denied=new Error('Synthetic notFound');
+const releasedVersion=2,latestVersion=3;
+const historicalClass='Synthetic original class';
+const sourceGrants=['reports.cards.publish','academics.manage'];
 const redirect=new Error('Synthetic requires session');
 const templates=Array.from({length:25},(_,i)=>({id:id(i+61),key:'template-'+i,label:'Template '+i,version:1}));
 const currentTemplate={...templates[0],sections:[{kind:'TEACHER_REMARKS',heading:'Teacher remarks'}]};
 const target={classId:classroom,classLabel:'Grade 5',section:'A',studentName:'Synthetic learner',termLabel:'Term one',
   startsOn:'2026-01-01',endsOn:'2026-12-31'};
 
-function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,membership=true}:{
-  permissions?:string[];context?:typeof target;contextStatus?:number;reviewStatus?:number;membership?:boolean;
+function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,membership=true,released=false,sourceStatus=200,wrongSnapshot=false}:{
+  permissions?:string[];context?:typeof target;contextStatus?:number;reviewStatus?:number;membership?:boolean;released?:boolean;sourceStatus?:number;wrongSnapshot?:boolean;
 }={}) {
   const received:Array<{path:string; query:Record<string,string>}>=[];
   const modules=new Map<string,Record<string,unknown>>();
@@ -51,11 +54,18 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
       classId:classroom,classLabel:'Grade 5',section:'A'}]);
     if(path===rosterApi)return Response.json([{studentId:learner,studentName:target.studentName}]);
     if(path===draftApi+'/context')return contextStatus===200?Response.json(context):new Response('Private error',{status:contextStatus});
-    const current={id:id(58),templateId:currentTemplate.id,version:query.version?Number(query.version):3,cardRevision:3,
-      content:{...target,templateLabel:currentTemplate.label,sections:currentTemplate.sections,exams:[],attendance:[]}};
+    const version=query.version&&!wrongSnapshot?Number(query.version):latestVersion;
+    const current={id:id(58),templateId:currentTemplate.id,version,cardRevision:latestVersion,
+      content:{...target,...(version===releasedVersion?{classLabel:historicalClass}:{}),
+        templateLabel:currentTemplate.label,sections:currentTemplate.sections,exams:[],attendance:[]}};
+    if(path===draftApi+'/source-review')return sourceStatus===200
+      ? Response.json({version:releasedVersion,examSources:'NOT_INCLUDED',attendanceSources:query.compareAttendance?'CAPTURED_ROWS_MATCH':'NOT_VERSIONED'})
+      : new Response('Private source error',{status:sourceStatus});
+    if(path===draftApi+'/schedule/capability')return new Response(null,{status:404});
     if(path===draftApi)return Response.json(current);
     if(path===draftApi+'/review')return reviewStatus===200
-      ? Response.json({current,review:{reviewRevision:0,approvedVersion:null,releasedVersion:null}})
+      ? Response.json({current,review:released?{reviewRevision:2,approvedVersion:releasedVersion,releasedVersion}:
+          {reviewRevision:0,approvedVersion:null,releasedVersion:null}})
       : new Response('Private review error',{status:reviewStatus});
     if(path===templateApi)return Response.json(query.after?[]:templates);
     if(path.startsWith(templateApi+'/')){
@@ -81,7 +91,7 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
       if(name.endsWith('.module.css'))return {};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,key:()=>new Uint8Array(32).fill(21)};
       if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/review/form'))return {ReportReviewForm:()=>createElement('span',null,'Synthetic review form')};
       if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/form'))return {ReportDraftForm:()=>createElement('span',null,'Synthetic draft form')};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
@@ -98,10 +108,11 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
       searchParams:Promise.resolve(query)}));
   };
   return {received,paths:()=>received.map(({path})=>path),list:(query:Query=discovered)=>render('',query),
-    compose:(query:Query)=>render('[yearId]/[termId]/[studentId]',query),review:(query:Query)=>render('[yearId]/[termId]/[studentId]/review',query)};
+    compose:(query:Query)=>render('[yearId]/[termId]/[studentId]',query),review:(query:Query)=>render('[yearId]/[termId]/[studentId]/review',query),
+    sources:(query:Query)=>render('[yearId]/[termId]/[studentId]/review/released-sources',query)};
 }
 function link(html:string, label:string){
-  const row=Array.from(html.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)).find(([, ,text])=>text===label);
+  const row=Array.from(html.matchAll(/<a [^>]*?href="([^"]+)"[^>]*>([^<]+)<\/a>/g)).find(([, ,text])=>text===label);
   assert.ok(row,'Missing link: '+label);
   const url=new URL(row[1].replaceAll('&amp;','&'),origin);
   return {path:url.pathname,query:Object.fromEntries(url.searchParams)};
@@ -208,4 +219,44 @@ test('same-term wrong-class context cannot bypass the destination review or draf
     assert.ok(!blocked.paths().includes(draftApi+'/context'));
     assert.ok(!blocked.paths().includes(rosterApi));
   }
+});
+
+test('released source review can open exactly the captured draft version rather than the newer draft',async()=>{
+  const f=fixture({permissions:[...sourceGrants,'attendance.read','reports.cards.draft'],released:true});
+  const current=await f.review(fromDiscovery);
+  assert.match(current,/Draft version 3/);
+  const selected=link(current,'Review sources for released version 2');
+  assert.equal(selected.path,draft+'/review/released-sources');
+  assert.deepEqual(Object.keys(selected.query),['review']);
+  const before=f.received.length;
+  const html=await f.sources(selected.query);
+  assert.match(html,/Released version 2/);
+  assert.doesNotMatch(html,/Synthetic original class/);
+  const snapshot=link(html,'Open saved draft version 2');
+  assert.deepEqual(snapshot,{path:draft,query:{version:'2'}});
+  assert.deepEqual(f.received.slice(before),[{path:'/api/v1/me/schools',query:{}},
+    {path:draftApi+'/source-review',query:{version:'2'}}]);
+  const comparison=await f.sources({...selected.query,compareAttendance:'true'});
+  assert.match(comparison,/Captured attendance rows match/);
+  assert.deepEqual(link(comparison,'Open saved draft version 2'),snapshot);
+  const requested=await f.compose(snapshot.query);
+  assert.match(requested,/Draft version 2/);
+  assert.match(requested,/Synthetic original class/);
+  assert.doesNotMatch(requested,/Choose a template|Synthetic draft form|Draft version 3/);
+  assert.deepEqual(f.received.slice(-3),[{path:'/api/v1/me/schools',query:{}},{path:draftApi+'/context',query:{}},
+    {path:draftApi,query:{version:'2'}}]);
+  const later=fixture({permissions:[...sourceGrants,'reports.cards.draft'],wrongSnapshot:true});
+  await assert.rejects(later.compose(snapshot.query),/Unexpected report card version/);
+});
+
+test('reviewers without draft grant cannot acquire historical draft access and refused sources expose no link',async()=>{
+  const reviewer=fixture({permissions:sourceGrants,released:true});
+  const source=link(await reviewer.review({}),'Review sources for released version 2');
+  assert.doesNotMatch(await reviewer.sources(source.query),/Open saved draft version/);
+  await assert.rejects(reviewer.compose({version:'2'}),denied);
+  assert.ok(!reviewer.paths().includes(draftApi+'/context'));
+  const deniedSource=fixture({permissions:[...sourceGrants,'reports.cards.draft'],released:true,sourceStatus:404});
+  const blocked=link(await deniedSource.review({}),'Review sources for released version 2');
+  await assert.rejects(deniedSource.sources(blocked.query),denied);
+  assert.ok(!deniedSource.paths().includes(draftApi));
 });

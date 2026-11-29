@@ -107,12 +107,14 @@ class HomeworkFeedbackService {
         long current=submission(school,year,cls,id,student,true);
         if(current!=body.submissionRevision()) throw new ResponseStatusException(HttpStatus.CONFLICT);
         if(body.score()>body.maxScore()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        // Stamp the grade statement, which starts after reading the locked submission revision.
+        // Transaction time can precede that submission's timestamp even when the grade is current.
         var statement=body.expectedRevision()==0 ? """
-            insert into homework_feedback(school_id,homework_id,student_id,submission_revision,score,max_score,comment)
-            values(:school,:id,:student,:submission,:score,:max,:comment) on conflict do nothing
+            insert into homework_feedback(school_id,homework_id,student_id,submission_revision,score,max_score,comment,graded_at)
+            values(:school,:id,:student,:submission,:score,:max,:comment,statement_timestamp()) on conflict do nothing
             """ : """
             update homework_feedback set submission_revision=:submission,score=:score,max_score=:max,comment=:comment,
-                published=false,revision=revision+1,graded_at=now()
+                published=false,revision=revision+1,graded_at=statement_timestamp()
             where school_id=:school and homework_id=:id and student_id=:student and revision=:expected
             """;
         var query=key(statement,school,id,student).param("submission",current).param("score",body.score())

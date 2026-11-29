@@ -2,6 +2,7 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView,signedSchool} from '../../../../../../../../../lib/academic-view';
 import {key} from '../../../../../../../../../lib/auth';
+import {REPORT_CARD_DRAFT,reportCardDraftUrl} from '../../../../../../../../../lib/report-card-draft-contracts';
 import {getReleasedReportSources} from '../../../../../../../../../lib/report-card-source-review-api';
 import {canCompareReleasedAttendance,canReviewReleasedReportSources,examSourceMessages,releasedAttendanceMessage,releasedReportReviewPath,releasedReportScope,reportSourceQuery}
   from '../../../../../../../../../lib/report-card-source-review-contracts';
@@ -34,6 +35,8 @@ export default async function ReleasedSourceReviewPage({params,searchParams}:{
     {compareAttendance?<RestorePassiveReview href={passivePath}/>:<RevalidatePrivatePage/>}
     <p><a className="text-link" href={releasedReportReviewPath(scope.data)}>Back to exact report review</a></p>
     <h2>Released version {sources.version}</h2>
+    {school.permissions.includes(REPORT_CARD_DRAFT)&&<p><a className="button secondary"
+      href={reportCardDraftUrl(scope.data,{version:selected.version})}>Open saved draft version {selected.version}</a></p>}
     <p>This read-only view covers only source information for this exact released version. It does not establish report or full-term currentness,
       change the report, or make a delivery decision.</p>
     <div className={styles.sources}>

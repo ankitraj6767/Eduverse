@@ -65,6 +65,23 @@ final class HomeworkWholePointsContractTest {
             "max",1000,"comment","Nice work","expected",4L),update.scoreBind);
     }
 
+    @Test void firstGradeAndRegradeUseTheStatementClockAfterCheckingTheExactSubmission() throws Exception {
+        for(int expected : List.of(0,4)) {
+            var fixture=new Fixture();
+            fixture.request("8","9",2,expected).andExpect(status().isOk());
+            assertEquals(List.of("academics.submissions.read","academics.submissions.grade","class","submission",
+                expected==0?"insert":"update","audit","view"),fixture.calls);
+            assertEquals(2L,fixture.scoreBind.get("submission"));
+            assertEquals(expected==0?null:4L,fixture.scoreBind.get("expected"));
+            var sql=fixture.scoreSql;
+            if(expected==0) {
+                assertTrue(sql.contains("comment,graded_at) values(:school,:id,:student,:submission,:score,:max,:comment,statement_timestamp())"));
+            }else{
+                assertTrue(sql.contains("graded_at=statement_timestamp()"));
+            }
+        }
+    }
+
     @Test void priorBeanBoundsPermissionSubmissionAndScoreChecksStillHold() throws Exception {
         assertAll(
             () -> bad("null","9"),
@@ -116,6 +133,7 @@ final class HomeworkWholePointsContractTest {
         final List<String> calls=new ArrayList<>();
         final MockMvc mvc;
         Map<String,Object> scoreBind;
+        String scoreSql;
         boolean mayGrade=true;
         // Prescribed positive and absent original placement projections; no placement mutation or DB.
         boolean originalPlacement=true;
@@ -176,7 +194,10 @@ final class HomeworkWholePointsContractTest {
                     case "param" -> { bound.put((String)args[0],args[1]); yield proxy; }
                     case "update" -> {
                         calls.add(kind);
-                        if(kind.equals("insert")||kind.equals("update"))scoreBind=Map.copyOf(bound);
+                        if(kind.equals("insert")||kind.equals("update")) {
+                            scoreBind=Map.copyOf(bound);
+                            scoreSql=statement.replaceAll("\\s+"," ");
+                        }
                         yield 1;
                     }
                     case "query" -> {

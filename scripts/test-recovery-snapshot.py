@@ -79,7 +79,8 @@ else:
         "oversized-preview": ("x" * 4096) + "\n",
         "empty-preview-row": "\n",
     }
-    require(mode in ("after-freeze", "stop-refusal") or mode in previews or invalid_setting is not None)
+    clock_modes = ("clock-refused", "clock-malformed")
+    require(mode in ("after-freeze", "stop-refusal", *clock_modes) or mode in previews or invalid_setting is not None)
     if tool == "initdb":
         require(args[:2] == ["-D", str(work/"pg")])
         require(all((frozen/name).read_text() == content for name, content in values.items()))
@@ -117,14 +118,20 @@ else:
                     "select current_setting('listen_addresses')": "",
                     "select current_setting('data_directory')": str(work/"pg"),
                     "select current_setting('unix_socket_directories')": str(work/"socket"),
-                    "select clock_timestamp()": "2000-01-01 00:00:00+00",
+                    "select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')": "2000-01-01T00:00:00.000000Z",
                 }
                 if invalid_setting is not None:
                     require(sql in tuple(checks)[:3])
                     trace("isolation probe mocked", sql)
                     print(invalid_setting[1] if sql == invalid_setting[0] else checks[sql])
                 elif sql in checks:
-                    print(checks[sql])
+                    if mode in clock_modes and "clock_timestamp()" in sql:
+                        print("inert unexpected clock canary")
+                        print("inert diagnostic canary", file=sys.stderr)
+                        if mode == "clock-refused":
+                            raise SystemExit(92)
+                    else:
+                        print(checks[sql])
                 else:
                     require(sql == "create role edu_app login nosuperuser nobypassrls")
             else:
@@ -238,6 +245,7 @@ class SnapshotBoundary(unittest.TestCase):
         stages = [row[1] for row in events if row[0] == "cluster operation mocked"]
         self.assertEqual(stages, ["start", "stop"])
         self.assertEqual("Reviewed repair verified:" in result.stdout, apply)
+        self.assertIn("Synthetic pre-dump clock: 2000-01-01T00:00:00.000000Z", result.stdout)
         self.assertTrue(result.stdout.rstrip().endswith("Recovery rehearsal completed and private workspace removed."))
         self.assertFalse((self.root / "private work").exists())
 
@@ -253,6 +261,19 @@ class SnapshotBoundary(unittest.TestCase):
                 self.assertNotIn("Recovery rehearsal completed", result.stdout)
                 self.assertFalse(any(row[0] == "frozen SQL read" and row[1].endswith("/apply.sql")
                                      for row in events))
+                self.assertFalse((self.root / "private work").exists())
+
+    def test_bad_clock_emits_no_detail_and_stops_before_dump(self):
+        for mode, diagnostic in (("clock-refused", "could not obtain synthetic pre-dump clock"),
+                                 ("clock-malformed", "invalid synthetic pre-dump clock")):
+            with self.subTest(mode=mode):
+                result, events = self.run_fixture(mode)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertNotIn("canary", result.stdout + result.stderr)
+                self.assertNotIn("Synthetic pre-dump clock:", result.stdout)
+                self.assertNotIn("Recovery rehearsal completed", result.stdout)
+                self.assertNotIn(["runtime boundary", "pg_dump"], events)
                 self.assertFalse((self.root / "private work").exists())
 
     def test_stop_failure_preserves_workspace_without_completion_receipt(self):

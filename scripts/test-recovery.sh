@@ -215,7 +215,11 @@ sql drill_source -v registrar_subject=qa-restore-registrar -f "$snapshot/infra/p
 sql drill_source -v registrar_subject=qa-restore-registrar -v reviewer_subject=qa-restore-reviewer   -v publisher_subject=qa-restore-publisher -v guardian_subject=qa-restore-guardian   -v student_subject=qa-restore-student -f "$snapshot/infra/postgres/live-report-card.sql"
 sql drill_source -f "$fixtures/before.sql"
 sql drill_source -v expected_guardian=t -v expected_clean=t -v expected_willow=f -v expected_history=t -f "$fixtures/assert.sql"
-echo "Synthetic backup point: $(sql drill_source -At -c 'select clock_timestamp()')"
+backup_clock=$(sql drill_source -At -c "select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')" 2>/dev/null) ||
+  die 'could not obtain synthetic pre-dump clock'
+[[ $backup_clock =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$ ]] ||
+  die 'invalid synthetic pre-dump clock'
+printf 'Synthetic pre-dump clock: %s\n' "$backup_clock"
 archive="$work/rehearsal.dump"
 timeout -k 3s 45s "${safe[@]}" "$pg_dump" "${conn[@]}" --format=custom --file="$archive" drill_source
 archive_sha=$(archive_fingerprint "$archive") || exit 1

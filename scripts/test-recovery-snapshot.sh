@@ -43,7 +43,7 @@ case "$name" in
             *listen_addresses*) echo ;;
             *data_directory*) printf '%s\n' "$PWD/pg" ;;
             *unix_socket_directories*) printf '%s\n' "$PWD/socket" ;;
-            *clock_timestamp*) printf '%s\n' 'mock clock' ;;
+            *clock_timestamp*) printf '%s\n' '2000-01-01T00:00:00.000000Z' ;;
             'create role edu_app login nosuperuser nobypassrls') ;;
             *) exit 91 ;;
           esac

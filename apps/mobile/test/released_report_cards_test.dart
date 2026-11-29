@@ -351,6 +351,27 @@ void main() {
     },
   );
 
+  test(
+    'duplicate envelope versions cannot impersonate a changed release',
+    () async {
+      final adapter = _WireAdapter(standard);
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final item = (await directory.releasedReportCards(school)).cards.single;
+      final newer = jsonEncode({..._card, 'version': 8});
+      adapter.wire = newer;
+      expect(await directory.releasedReportCard(school, item), isNull);
+      for (final key in ['version', r'ver\u0073ion']) {
+        adapter.wire = '{"$key":7,${newer.substring(1)}';
+        await expectLater(
+          directory.releasedReportCard(school, item),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+      expect(adapter.requests.where((r) => r.path == _detail), hasLength(3));
+    },
+  );
+
   test('exact report detail reads a bounded UTF-8 stream', () async {
     final adapter = _WireAdapter(standard);
     dio.httpClientAdapter = adapter;

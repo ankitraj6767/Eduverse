@@ -195,7 +195,7 @@ ReleasedReportCard? _parseReleasedReportCard(
   ReportCardSelection listed,
 ) {
   if (wire is! String || wire.length > _maxReleasedReportBytes) throw _invalid;
-  final data = _reportObject(jsonDecode(wire));
+  final (data, rawMarks) = parseReleasedReportEnvelope(wire);
   final version = _reportVersion(data['version']);
   final term = _field(data, 'termLabel', 100);
   final template = _field(data, 'templateLabel', 120);
@@ -229,7 +229,6 @@ ReleasedReportCard? _parseReleasedReportCard(
     throw _invalid;
   }
 
-  final rawMarks = _rawReportExamRows(wire);
   if (rawMarks.length != marks.length) throw _invalid;
   final exams = <ReleasedReportExam>[];
   for (var i = 0; i < marks.length; i++) {
@@ -255,58 +254,6 @@ ReleasedReportCard? _parseReleasedReportCard(
     teacherRemarks: teacher,
     principalRemarks: principal,
   );
-}
-
-// The entire body is valid JSON before calling this helper. Extract only the
-// direct object entries of the declared root exams array, keeping decimals
-// untouched for the shared exam mark parser.
-List<String> _rawReportExamRows(String wire) {
-  final tokens = _resultJsonToken.allMatches(wire).toList(growable: false);
-  var depth = 0;
-  int? array;
-  final fields = <String>{};
-  for (var i = 0; i < tokens.length; i++) {
-    final token = tokens[i][0]!;
-    if (token == '{' || token == '[') {
-      depth++;
-    } else if (token == '}' || token == ']') {
-      depth--;
-    } else if (depth == 1 &&
-        token.startsWith('"') &&
-        i + 2 < tokens.length &&
-        tokens[i + 1][0] == ':') {
-      final key = jsonDecode(token) as String;
-      if (!fields.add(key)) throw _invalid;
-      if (key == 'exams') {
-        if (tokens[i + 2][0] != '[') throw _invalid;
-        array = i + 2;
-      }
-    }
-  }
-  if (array == null) throw _invalid;
-  depth = 0;
-  final rows = <String>[];
-  int? start;
-  for (var i = array + 1; i < tokens.length; i++) {
-    final part = tokens[i];
-    final token = part[0];
-    if (depth == 0) {
-      if (token == ']') return rows;
-      if (token == ',') continue;
-      if (token != '{') throw _invalid;
-      start = part.start;
-    }
-    if (token == '{' || token == '[') {
-      depth++;
-    } else if (token == '}' || token == ']') {
-      depth--;
-      if (depth == 0) {
-        rows.add(wire.substring(start!, part.end));
-        if (rows.length > 100) throw _invalid;
-      }
-    }
-  }
-  throw _invalid;
 }
 
 extension ReleasedReportCardsDirectory on SchoolDirectory {
