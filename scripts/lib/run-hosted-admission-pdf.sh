@@ -7,6 +7,15 @@ umask 077
    ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse &&
    ${GITHUB_REF:-} == refs/heads/acceptance/signed-admission-lifecycle ]] || exit 64
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+# Ubuntu's signed package brings both Poppler tools into this disposable job.
+# Install no tools or dependencies on any other branch or application host.
+if [[ ! -x /usr/bin/pdftotext || ! -x /usr/bin/pdftoppm ]]; then
+  if ! timeout -k 5s 150s sudo -n apt-get update >/dev/null 2>&1 ||
+     ! timeout -k 5s 150s sudo -n apt-get install --no-install-recommends -y poppler-utils >/dev/null 2>&1; then
+    printf '%s\n' 'Signed PDF host preparation: Ubuntu Poppler package unavailable.' >&2
+    exit 1
+  fi
+fi
 for binary in /usr/bin/pdftotext /usr/bin/pdftoppm /usr/bin/dpkg-deb; do
   if [[ ! -f $binary || ! -x $binary ]]; then
     printf '%s\n' 'Signed PDF host preparation: required local tool unavailable.' >&2
