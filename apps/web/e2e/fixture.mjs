@@ -22,6 +22,7 @@ import { createOperationalFollowUpsFixture } from './operational-follow-ups-fixt
 import { createReportCardSourceReviewFixture } from './report-card-source-review-fixture.mjs';
 import { createFamilyReportAvailabilityFixture } from './family-report-availability-fixture.mjs';
 import { createApplicantCancellationFixture } from './applicant-cancellation-fixture.mjs';
+import { createApplicantSubmissionFocusFixture } from './applicant-submission-focus-fixture.mjs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createHostelAttendanceFixture } from './hostel-attendance-fixture.mjs';
@@ -57,6 +58,7 @@ const operationalFollowUpsFixture = createOperationalFollowUpsFixture();
 const reportCardSourceReviewFixture = createReportCardSourceReviewFixture();
 const familyReportAvailabilityFixture = createFamilyReportAvailabilityFixture();
 const applicantCancellationFixture = createApplicantCancellationFixture();
+const applicantSubmissionFocusFixture = createApplicantSubmissionFocusFixture();
 const port = 8024;
 const issuer = 'http://127.0.0.1:' + port;
 const origin = 'http://127.0.0.1:3024';
@@ -1824,6 +1826,8 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/public-school-homepage') return publicSchoolHomepageFixture.health(request,read,json);
   if (path.pathname === '/health/applicant-cancellation') return applicantCancellationFixture.health(request,read,json);
   if (await applicantCancellationFixture.handle({path,request,json,read,accessToken})) return;
+  if (path.pathname === '/health/applicant-submission-focus') return applicantSubmissionFocusFixture.health(request,json);
+  if (await applicantSubmissionFocusFixture.handle({path,request,json,read,accessToken})) return;
   if (publicSchoolHomepageFixture.handle({path,request,json,orchard})) return;
   if (path.pathname === '/api/v1/public/schools/orchard') {
     const { publicEnabled, brandRevision: _revision, ...publicBrand } = orchard;
