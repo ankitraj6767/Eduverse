@@ -7,6 +7,7 @@ import '../../../design_system/edu_theme.dart';
 import '../auth/workspace_session.dart';
 import '../data/attendance_draft_exit.dart';
 import '../data/attendance_status.dart' show AttendanceRosterFilter;
+import '../data/event_intake_status.dart';
 import '../data/exam_result_presentation.dart';
 import '../data/homework_correction_draft.dart' show homeworkCorrectionDraft;
 import '../data/homework_feedback_read.dart';

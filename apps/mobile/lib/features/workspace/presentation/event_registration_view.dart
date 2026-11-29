@@ -494,23 +494,34 @@ class _EventSeatSummary extends StatelessWidget {
             Text(
               'School event date: ${_labelDateRange(context, event.startsOn, event.endsOn)}',
             ),
-            Text(
-              snapshot.state == null
-                  ? 'No registration is recorded.'
-                  : 'Status: ${snapshot.state!.label}',
+            Semantics(
+              container: true,
+              liveRegion: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 8,
+                children: [
+                  Text(
+                    snapshot.state == null
+                        ? 'No registration is recorded.'
+                        : 'Status: ${snapshot.state!.label}',
+                  ),
+                  if (!guardian)
+                    Text(
+                      ownEventIntakeStatus(
+                        enabled: snapshot.enabled,
+                        accepting: snapshot.accepting,
+                        seatAvailable: snapshot.seatAvailable,
+                        schoolToday: snapshot.schoolToday,
+                        opensOn: open,
+                        closesOn: close,
+                      ),
+                    ),
+                ],
+              ),
             ),
             if (!guardian && open != null && close != null)
               Text('Intake dates: ${_labelDateRange(context, open, close)}'),
-            if (!guardian)
-              Text(
-                !snapshot.enabled
-                    ? 'New registrations are not enabled.'
-                    : !snapshot.accepting
-                    ? 'Registration intake is not currently open.'
-                    : snapshot.seatAvailable
-                    ? 'A seat may be available.'
-                    : 'No seat is currently available.',
-              ),
           ],
         ),
       ),

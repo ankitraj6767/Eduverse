@@ -9,7 +9,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, TextField;
+    show AppLifecycleState, Scrollable, Semantics, TextField;
 
 import 'my_children_test.dart'
     show
@@ -545,6 +545,50 @@ void main() {
     expect(find.text('Review original request'), findsNothing);
     expect(adapter.requests.where((r) => r.method == 'POST'), hasLength(1));
   });
+
+  testWidgets(
+    'own registration status distinguishes school days and exposes a live region without actions',
+    (tester) async {
+      var schoolDay = '2028-02-29';
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _seat(1)
+            ? (200, {..._snapshot(offered: false), 'schoolToday': schoolDay})
+            : _standard(r),
+      );
+      await open(tester, adapter);
+      await tap(tester, 'My event registration');
+
+      void expectStatus(String message) {
+        final text = find.text(message);
+        expect(text, findsOneWidget);
+        expect(
+          find.ancestor(
+            of: text,
+            matching: find.byWidgetPredicate(
+              (w) => w is Semantics && w.properties.liveRegion == true,
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Review event registration'), findsNothing);
+      }
+
+      expectStatus('Registration has not opened yet.');
+      schoolDay = _closes;
+      await tap(tester, 'Refresh event registration');
+      expectStatus('Registration intake is not currently open.');
+      expect(find.text('Registration has not opened yet.'), findsNothing);
+      schoolDay = _start;
+      await tap(tester, 'Refresh event registration');
+      expectStatus('The registration window has closed.');
+      expect(
+        find.text('Registration intake is not currently open.'),
+        findsNothing,
+      );
+      expect(adapter.requests.where((r) => r.path == _seat(1)), hasLength(3));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
 
   testWidgets(
     'guardian chooses linked child and sees no identity or write controls in seat view',
