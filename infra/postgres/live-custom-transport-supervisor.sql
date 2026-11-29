@@ -1,9 +1,9 @@
 -- Optional core Scenario C signed API check. Fresh disposable local PostgreSQL/Keycloak only.
 -- Apply after demo-school.sql; registrar, reviewer and publisher from the standard verified
 -- scripts/lib/live-report-card-fixtures.py, as owner-only UUID vars. Reviewer has no seeded role;
--- publisher is only a positive Willow route-read control. No supervisor roles or grants are preseeded.
+-- publisher is a positive Willow route and campus-read control. No supervisor roles or route grants are preseeded.
 -- Leave EDU_PLATFORM_PROVISIONER_SUBJECTS empty: the reviewer fixture login is not a platform operator here.
--- This checks a custom role and exact assigned route, not campuses, medical records, navigation,
+-- This checks exact assigned route and private campus catalogue boundaries, not medical records, navigation,
 -- trips, payment movement, or provider/notification activity.
 -- Trusted Node 24, numeric loopback on 8080, fresh 0600 signer JSON in owned canonical 0700 directory:
 --   env -u NODE_OPTIONS -u NODE_DEBUG -u NODE_DEBUG_NATIVE -u NODE_V8_COVERAGE \
@@ -18,7 +18,9 @@ insert into public.qa_custom_transport_actor values
 revoke all on table public.qa_custom_transport_actor from public,edu_app;
 
 insert into school_module_setting(school_id,module_key,enabled,revision)
- select id,'transport',true,1 from school where slug in ('cedar-school','willow-school');
+ select s.id,m.module_key,true,1 from school s
+ cross join (values ('transport'),('campuses'),('campus_access')) m(module_key)
+ where s.slug in ('cedar-school','willow-school');
 insert into school_membership(school_id,subject) values
  ('ab100000-0000-4000-8000-000000000001',:'reviewer_subject'),
  ('ab100000-0000-4000-8000-000000000002',:'reviewer_subject'),
@@ -29,12 +31,23 @@ insert into school_role(school_id,id,label) values
 insert into role_permission(school_id,role_id,permission)
  select 'ab100000-0000-4000-8000-000000000001','ae110000-0000-4000-8010-000000000001',p
  from unnest(array['schools.roles.manage','transport.routes.assigned','transport.routes.read','transport.supervisors.manage',
-               'fees.read','exams.manage','exams.marks.enter']) p;
+               'fees.read','exams.manage','exams.marks.enter','campuses.directory.read','campus_access.assigned.read']) p;
 insert into role_permission(school_id,role_id,permission) values
- ('ab100000-0000-4000-8000-000000000002','ae110000-0000-4000-8010-000000000002','transport.routes.read');
+ ('ab100000-0000-4000-8000-000000000002','ae110000-0000-4000-8010-000000000002','transport.routes.read'),
+ ('ab100000-0000-4000-8000-000000000002','ae110000-0000-4000-8010-000000000002','campuses.directory.read');
 insert into membership_role(school_id,subject,role_id) values
  ('ab100000-0000-4000-8000-000000000001',:'registrar_subject','ae110000-0000-4000-8010-000000000001'),
  ('ab100000-0000-4000-8000-000000000002',:'publisher_subject','ae110000-0000-4000-8010-000000000002');
+
+-- Independently readable, existing campus controls; no campus capability is seeded for the supervisor.
+insert into school_campus(school_id,id,code,label) values
+ ('ab100000-0000-4000-8000-000000000001','ae110000-0000-4000-8011-000000000001','QA_C_CEDAR','Synthetic Cedar campus'),
+ ('ab100000-0000-4000-8000-000000000002','ae110000-0000-4000-8011-000000000002','QA_C_WILLOW','Synthetic Willow campus');
+insert into school_campus_access_grant(school_id,campus_id,id,subject,membership_generation)
+ select c.school_id,c.id,'ae110000-0000-4000-8012-000000000001',m.subject,
+   coalesce(m.campus_access_generation,'00000000-0000-0000-0000-000000000000'::uuid)
+ from school_campus c join school_membership m on m.school_id=c.school_id
+ where c.id='ae110000-0000-4000-8011-000000000001' and m.subject=:'registrar_subject' and m.active;
 
 insert into transport_route(school_id,id,code,label,state,revision) values
  ('ab100000-0000-4000-8000-000000000001','ae110000-0000-4000-8000-000000000001','QA-C-ASSIGNED','Synthetic assigned route','PUBLISHED',2),
@@ -103,6 +116,8 @@ create function public.qa_custom_transport_protected() returns jsonb language sq
    'preexisting_assignments',(select jsonb_agg(to_jsonb(m) order by m.school_id,m.subject,m.role_id) from membership_role m
       join school_role r on (r.school_id,r.id)=(m.school_id,m.role_id)
       where row(r.school_id,r.label)<>row('ab100000-0000-4000-8000-000000000001'::uuid,'Synthetic Transport Supervisor')),
+   'campuses',(select jsonb_agg(to_jsonb(t) order by school_id,id) from school_campus t),
+   'campus_grants',(select jsonb_agg(to_jsonb(t) order by school_id,campus_id,id) from school_campus_access_grant t),
    'routes',(select jsonb_agg(to_jsonb(t) order by school_id,id) from transport_route t),
    'stops',(select jsonb_agg(to_jsonb(t) order by school_id,route_id,position) from transport_stop t),
    'students',(select jsonb_agg(to_jsonb(t) order by school_id,id) from student t),

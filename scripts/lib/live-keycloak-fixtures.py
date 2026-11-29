@@ -15,7 +15,8 @@ from pathlib import Path
 # Neither mode accepts an arbitrary provider origin.
 verified_status = sys.argv[2:] == ["--verified-applicant-status"]
 admission_lifecycle = sys.argv[2:] == ["--admission-lifecycle"]
-if len(sys.argv) != (3 if verified_status or admission_lifecycle else 2):
+transport_campus = sys.argv[2:] == ["--custom-transport-campus"]
+if len(sys.argv) != (3 if verified_status or admission_lifecycle or transport_campus else 2):
     raise SystemExit("Expected a local fixture path and optional known fixture mode.")
 root = "http://127.0.0.1:18081" if verified_status else "http://127.0.0.1:8081"
 realms = "/admin/realms/eduverse"
@@ -59,9 +60,10 @@ registrar = create("synthetic-registrar", "registrar@example.test", os.environ["
 create("synthetic-new-member", "new-member@example.test", os.environ["EDUVERSE_SMOKE_INVITE_PASSWORD"])
 operator = create("synthetic-platform-operator", "platform@example.test", os.environ["EDUVERSE_SMOKE_OPERATOR_PASSWORD"])
 create("synthetic-school-owner", "school-owner@example.test", os.environ["EDUVERSE_SMOKE_OWNER_PASSWORD"])
-role = request(realms + "/roles/eduverse-platform-admin", token=token)
-request(realms + "/users/" + operator + "/role-mappings/realm", [role], token)
-if verified_status or admission_lifecycle:
+if not transport_campus:
+    role = request(realms + "/roles/eduverse-platform-admin", token=token)
+    request(realms + "/users/" + operator + "/role-mappings/realm", [role], token)
+if verified_status or admission_lifecycle or transport_campus:
     # These lanes use only genuine short-lived tokens from the disposable
     # realm's signing service. It does not install the browser matrix key.
     print(registrar, operator)
