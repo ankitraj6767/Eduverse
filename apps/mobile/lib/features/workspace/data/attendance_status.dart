@@ -19,3 +19,19 @@ Map<AttendanceStatus, int> attendancePageStatusCounts(
   }
   return Map.unmodifiable(counts);
 }
+
+/// In-memory display only. An unmarked row has a null official mark;
+/// absent, late, and excused are all recorded marks.
+enum AttendanceRosterFilter {
+  all,
+  unmarked;
+
+  List<T> visibleRows<T>(
+    List<T> loadedRows,
+    AttendanceStatus? Function(T) statusOf,
+  ) => switch (this) {
+    all => loadedRows,
+    unmarked =>
+      loadedRows.where((row) => statusOf(row) == null).toList(growable: false),
+  };
+}

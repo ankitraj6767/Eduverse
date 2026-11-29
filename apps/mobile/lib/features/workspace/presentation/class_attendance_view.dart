@@ -116,6 +116,7 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
   final _entries = <AttendanceEntry>[];
   final _ids = <String>{};
   final _numbers = <String>{};
+  AttendanceRosterFilter _rosterFilter = AttendanceRosterFilter.all;
   DateTime? _date;
   String? _cursor;
   Object? _error;
@@ -206,6 +207,7 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
   }
 
   void _clear() {
+    _rosterFilter = AttendanceRosterFilter.all;
     _entries.clear();
     _ids.clear();
     _numbers.clear();
@@ -364,8 +366,12 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     for (final entry in _entries) {
       counts[entry.status] = counts[entry.status]! + 1;
     }
+    final visibleEntries = _rosterFilter.visibleRows(
+      _entries,
+      (entry) => entry.status,
+    );
     return _List(
-      count: 3 + _entries.length,
+      count: 3 + visibleEntries.length,
       item: (_, i) {
         if (i == 0) {
           return _Heading(
@@ -439,10 +445,30 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
                   onPressed: _refreshOfficialMarks,
                   child: const Text('Refresh official attendance'),
                 ),
+              if (_entries.isNotEmpty) ...[
+                FilterChip(
+                  label: const Text('Show only unmarked students'),
+                  selected: _rosterFilter == AttendanceRosterFilter.unmarked,
+                  onSelected: (enabled) => setState(() {
+                    _rosterFilter = enabled
+                        ? AttendanceRosterFilter.unmarked
+                        : AttendanceRosterFilter.all;
+                  }),
+                ),
+                if (_rosterFilter == AttendanceRosterFilter.unmarked)
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      visibleEntries.isEmpty
+                          ? 'No unmarked students among the loaded records.'
+                          : 'Showing unmarked students from the loaded records only.',
+                    ),
+                  ),
+              ],
             ],
           );
         }
-        final entry = _entries[i - 3];
+        final entry = visibleEntries[i - 3];
         return Card(
           child: ListTile(
             leading: const Icon(Icons.person_outline),

@@ -208,6 +208,25 @@ test('real signed guardian opens and explicitly downloads only the current exact
     const alternatePdf = new URL(pdf);
     alternatePdf.searchParams.set('version', old.searchParams.get('version')!);
     await deniedPdf(page, alternatePdf, 404);
+    if (version === 2) {
+      // A saved v1 link may only recover the same child's released list.
+      // Returning must not silently open or download the current revision.
+      const pdfRequestsBeforeList = pdfRequests;
+      const back = page.getByRole('link', { name: 'Back to released reports', exact: true });
+      const restored = selectedChildLink(await back.getAttribute('href'));
+      if (restored.child !== detail.searchParams.get('child')) throw new Error();
+      await back.click();
+      await expect(page.getByRole('heading', { name: 'Released reports', exact: true })).toBeVisible();
+      assertFollowedLink(restored.url, page.url());
+      await noPrivateReport(page);
+      const current = page.getByRole('link', {
+        name: 'Open report card for ' + term + ', ' + labels[2] + ', version 2', exact: true,
+      });
+      await expect(current).toBeVisible();
+      assertFollowedLink(detail, exactOwnedReport(await current.getAttribute('href'), 2, restored.child).href);
+      expect(pdfRequests).toBe(pdfRequestsBeforeList);
+      expect(downloads).toBe(1);
+    }
     const wrongChild = new URL(pdf);
     wrongChild.searchParams.set('child', sibling);
     await deniedPdf(page, wrongChild, 404);

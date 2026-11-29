@@ -314,6 +314,58 @@ void main() {
   );
 
   testWidgets(
+    'unmarked roster filter is local, preserves counts and resets on date change',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          '/api/v1/me/schools' => (200, [attendanceMember]),
+          yearsPath => (200, [attendanceYear]),
+          firstClassesPath => (200, [firstClass]),
+          projection28 => (
+            200,
+            [entry(1), entry(2, status: 'ABSENT', revision: 1)],
+          ),
+          projection29 => (200, [entry(3, status: 'EXCUSED', revision: 1)]),
+          _ => (404, null),
+        },
+      );
+      await openClass(tester, adapter);
+      await tester.tap(find.text('Class attendance'));
+      await tester.pumpAndSettle();
+      await pick(tester, '28');
+      await tester.pumpAndSettle();
+      final filter = find.text('Show only unmarked students');
+      final before = adapter.requests.length;
+      expect(find.text('Attendance: Absent'), findsOneWidget);
+      await tester.ensureVisible(filter);
+      await tester.tap(filter);
+      await tester.pumpAndSettle();
+      expect(find.text('Attendance: Absent'), findsNothing);
+      expect(find.text('Attendance: Not marked'), findsOneWidget);
+      expect(find.text('Absent: 1'), findsOneWidget);
+      expect(find.textContaining('loaded records only'), findsOneWidget);
+      expect(adapter.requests, hasLength(before));
+
+      await tester.ensureVisible(find.textContaining('Change date:'));
+      await pick(tester, '29', changing: true);
+      await tester.pumpAndSettle();
+      expect(find.text('Attendance: Excused'), findsOneWidget);
+      expect(find.textContaining('loaded records only'), findsNothing);
+      expect(adapter.requests, hasLength(before + 1));
+      expect(adapter.requests.last.path, projection29);
+      await tester.ensureVisible(filter);
+      await tester.tap(filter);
+      await tester.pumpAndSettle();
+      expect(find.text('Attendance: Excused'), findsNothing);
+      expect(
+        find.text('No unmarked students among the loaded records.'),
+        findsOneWidget,
+      );
+      expect(adapter.requests, hasLength(before + 1));
+    },
+  );
+
+  testWidgets(
     'a server-rejected date shows a recoverable error and empty class is distinct',
     (tester) async {
       final adapter = DirectoryAdapter(

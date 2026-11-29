@@ -237,49 +237,88 @@ test('a browser reply loss locks both schedule controls without resending or cle
   }
 });
 
+async function renderSchedulePage(exact: review.ReviewedReport, record: schedule.ReportSchedule|null,
+  {grants=[review.REPORT_CARD_PUBLISH],enabled=true}: {grants?:string[];enabled?:boolean}={}){
+  const reads:string[]=[];
+  const verify=(kind:string,token:string,requested:unknown)=>{
+    assert.equal(token,'fixture-session');
+    assert.deepEqual(requested,scope);
+    reads.push(kind);
+  };
+  const denied=new Error('Synthetic authorized route was not found');
+  const page=load<typeof import('../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/review/schedule/page.tsx')>(root+'page.tsx',{
+    'react/jsx-runtime':external('react/jsx-runtime'),
+    'next/link':({href,children}:{href:string;children:ReactNode})=>createElement('a',{href},children),
+    'next/navigation':{notFound:()=>{throw denied;}},
+    [actionLib+'academic-view']:{
+      academicView:(x:Promise<unknown>)=>x,
+      signedSchool:async(id:string)=>{
+        assert.equal(id,scope.schoolId);
+        return {school:{id,displayName:'Synthetic school',permissions:grants},token:'fixture-session'};
+      },
+    },
+    [actionLib+'report-card-draft-contracts']:draft,
+    [actionLib+'report-card-review-contracts']:review,
+    [actionLib+'report-card-review-api']:{reviewedReport:async(token:string,requested:unknown)=>{
+      verify('review',token,requested);return exact;
+    }},
+    [actionLib+'report-card-schedule-api']:{
+      reportScheduleAvailable:async(token:string,requested:unknown)=>{verify('availability',token,requested);return enabled;},
+      reportSchedule:async(token:string,requested:unknown)=>{verify('schedule',token,requested);return record;},
+    },
+    '../../../../../../homework/frame':{HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)},
+    '../../draft.module.css':{},
+    './forms':{ReleaseScheduleForms:()=>null},
+  });
+  const render=async()=>renderToStaticMarkup(await page.default({params:Promise.resolve(scope)}));
+  return {render,reads,denied};
+}
+
 test('the staff schedule presents a terminal worker release separately from the exact current review release',async()=>{
   const historical = schedule.reportScheduleSchema.parse({...prior,state:'RELEASED',processedAt:prior.publishAt});
   for(const releasedVersion of [null,2,3]){
     const exact = review.reviewedReportSchema.parse({
       current:{...approved.current,version:3,cardRevision:3},review:{...approved.review,reviewRevision:7,releasedVersion},
     });
-    const reads:string[]=[];
-    const verify=(kind:string,token:string,requested:unknown)=>{
-      assert.equal(token,'fixture-session');
-      assert.deepEqual(requested,scope);
-      reads.push(kind);
-    };
-    const page=load<typeof import('../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/review/schedule/page.tsx')>(root+'page.tsx',{
-      'react/jsx-runtime':external('react/jsx-runtime'),
-      'next/link':({href,children}:{href:string;children:ReactNode})=>createElement('a',{href},children),
-      'next/navigation':{notFound:()=>{throw new Error('Synthetic authorized route was not found');}},
-      [actionLib+'academic-view']:{
-        academicView:(x:Promise<unknown>)=>x,
-        signedSchool:async(id:string)=>{
-          assert.equal(id,scope.schoolId);
-          return {school:{id,displayName:'Synthetic school',permissions:[review.REPORT_CARD_PUBLISH]},token:'fixture-session'};
-        },
-      },
-      [actionLib+'report-card-draft-contracts']:draft,
-      [actionLib+'report-card-review-contracts']:review,
-      [actionLib+'report-card-review-api']:{reviewedReport:async(token:string,requested:unknown)=>{
-        verify('review',token,requested);return exact;
-      }},
-      [actionLib+'report-card-schedule-api']:{
-        reportScheduleAvailable:async(token:string,requested:unknown)=>{verify('availability',token,requested);return true;},
-        reportSchedule:async(token:string,requested:unknown)=>{verify('schedule',token,requested);return historical;},
-      },
-      '../../../../../../homework/frame':{HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)},
-      '../../draft.module.css':{},
-      './forms':{ReleaseScheduleForms:()=>null},
-    });
-    const html=renderToStaticMarkup(await page.default({params:Promise.resolve(scope)}));
-    assert.deepEqual(reads,['availability','review','schedule']);
+    const handoff=await renderSchedulePage(exact,historical);
+    const html=await handoff.render();
+    assert.deepEqual(handoff.reads,['availability','review','schedule']);
     assert.match(html,/<dt>Schedule status<\/dt><dd>Released by schedule<\/dd>/);
     assert.match(html,/<dt>Scheduled report version<\/dt><dd>Version 2<\/dd>/);
     assert.ok(html.includes('<dt>Current release in review</dt><dd>'+(releasedVersion===null?'None':'Version '+releasedVersion)+'</dd>'));
     assert.match(html,/A successful schedule does not establish whether linked users can currently view the report/);
+    assert.doesNotMatch(html,/Open manual release review/);
   }
+});
+
+test('matching approved pending version has an exact manual-release review handoff and leaves cancellation separate',async()=>{
+  const f=await renderSchedulePage(approved,prior);
+  const html=await f.render();
+  const href=review.reportCardReviewUrl(scope)+'#report-review-action-title';
+  assert.ok(html.includes('href="'+href+'">Open manual release review for version 2</a>'));
+  assert.match(html,/Manual release does not wait for or cancel the pending schedule/);
+  assert.deepEqual(f.reads,['availability','review','schedule']);
+  const priorApproved={...approved,review:{...approved.review,approvedVersion:1}};
+  const newDraft={...approved,current:{...approved.current,cardRevision:3,version:3},review:{...approved.review,approvedVersion:3}};
+  for(const candidate of [priorApproved,newDraft,{...approved,review:{...approved.review,reviewRevision:Number.MAX_SAFE_INTEGER}}]){
+    const other=await renderSchedulePage(candidate,prior);
+    assert.doesNotMatch(await other.render(),/Open manual release review/);
+  }
+  const denied=await renderSchedulePage(approved,prior,{grants:[draft.REPORT_CARD_APPROVE]});
+  await assert.rejects(denied.render(),denied.denied);
+  assert.deepEqual(denied.reads,[]);
+  const disabled=await renderSchedulePage(approved,prior,{enabled:false});
+  await assert.rejects(disabled.render(),disabled.denied);
+  assert.deepEqual(disabled.reads,['availability']);
+});
+
+test('a pending worker request is shown separately when its exact version is already released',async()=>{
+  const released={...approved,review:{...approved.review,releasedVersion:2}};
+  const f=await renderSchedulePage(released,prior);
+  const html=await f.render();
+  assert.match(html,/Version 2 is already released in review\. The pending schedule is a separate record/);
+  assert.doesNotMatch(html,/Open manual release review|The current review no longer matches this pending version/);
+  assert.deepEqual(f.reads,['availability','review','schedule']);
 });
 
 type Props={name?:string;type?:string;value?:string|number;checked?:boolean;disabled?:boolean;children?:ReactNode;

@@ -40,6 +40,19 @@ export function PipelineBuilder({ schoolId }: { schoolId: string }) {
   function reviseStage(id: number, fields: Partial<Omit<Stage, 'id'>>) {
     setStages((items) => items.map((item) => item.id === id ? { ...item, ...fields } : item));
   }
+  function reviseStageOutcome(id: number, outcome: Stage['outcome']) {
+    reviseStage(id, { outcome });
+    if (outcome === 'OPEN') return;
+    const from = String(id);
+    const wasEntry = entry === id;
+    const outgoing = edges.filter((edge) => edge.from === from).length;
+    if (wasEntry) setEntry(0);
+    if (outgoing) setEdges((items) => items.map((edge) => edge.from === from ? { ...edge, from: '' } : edge));
+    if (wasEntry || outgoing) setNotice([
+      wasEntry ? 'Entry point cleared. Choose an in-progress stage as the entry point.' : '',
+      outgoing ? 'Reconnect ' + outgoing + (outgoing === 1 ? ' outgoing transition' : ' outgoing transitions') + ' from an in-progress stage.' : '',
+    ].filter(Boolean).join(' '));
+  }
   function reviseEdge(id: number, fields: Partial<Omit<Edge, 'id'>>) {
     setEdges((items) => items.map((item) => item.id === id ? { ...item, ...fields } : item));
   }
@@ -99,8 +112,10 @@ export function PipelineBuilder({ schoolId }: { schoolId: string }) {
     </section>;
   }
 
-  const options = stages.map((stage, index) =>
-    <option key={stage.id} value={stage.id}>{stage.label || 'Stage ' + (index + 1)}{stage.key ? ' (' + stage.key + ')' : ''}</option>);
+  const stageOption = (stage: Stage, index: number) =>
+    <option key={stage.id} value={stage.id}>{stage.label || 'Stage ' + (index + 1)}{stage.key ? ' (' + stage.key + ')' : ''}</option>;
+  const options = stages.map(stageOption);
+  const originOptions = stages.map((stage, index) => stage.outcome === 'OPEN' ? stageOption(stage, index) : null);
   return <form className="panel" aria-label="Build admission pipeline" onSubmit={reviewDraft} noValidate>
     <fieldset disabled={!hydrated} className={styles.fields} aria-label="Pipeline draft">
       <div>
@@ -111,7 +126,7 @@ export function PipelineBuilder({ schoolId }: { schoolId: string }) {
       {notice && <p className="hint" role="status">{notice}</p>}
       <div className={styles.fields}>
         <h2>Stages</h2>
-        <p className="hint">Choose one entry point. Stage keys are unique codes, such as <code>initial-review</code>.</p>
+        <p className="hint">Choose one in-progress stage as the entry point. Stage keys are unique codes, such as <code>initial-review</code>.</p>
         {stages.map((stage, index) => <fieldset key={stage.id} className={styles.row}>
           <legend>Stage {index + 1}</legend>
           <div><label htmlFor={'stage-label-' + stage.id}>Stage name</label>
@@ -120,10 +135,10 @@ export function PipelineBuilder({ schoolId }: { schoolId: string }) {
             <input id={'stage-key-' + stage.id} value={stage.key} onChange={(e) => reviseStage(stage.id, { key: e.target.value })}
               maxLength={24} required spellCheck={false} autoCapitalize="none" autoComplete="off" /></div>
           <div><label htmlFor={'stage-outcome-' + stage.id}>Stage outcome</label>
-            <select id={'stage-outcome-' + stage.id} value={stage.outcome} onChange={(e) => reviseStage(stage.id, { outcome: e.target.value as Stage['outcome'] })}>
+            <select id={'stage-outcome-' + stage.id} value={stage.outcome} onChange={(e) => reviseStageOutcome(stage.id, e.target.value as Stage['outcome'])}>
               {stageOutcomes.map((value) => <option key={value} value={value}>{outcomeLabels[value]}</option>)}
             </select></div>
-          <label className="role-checkbox"><input name="entry" type="radio" value={stage.id} checked={entry === stage.id} onChange={() => setEntry(stage.id)} />Entry point</label>
+          <label className="role-checkbox"><input name="entry" type="radio" value={stage.id} checked={entry === stage.id} disabled={stage.outcome !== 'OPEN'} onChange={() => setEntry(stage.id)} />Entry point</label>
           <button className="button secondary" type="button" disabled={stages.length <= 2} onClick={() => removeStage(stage.id)}>Remove stage {index + 1}</button>
         </fieldset>)}
         <div><button className="button secondary" type="button" disabled={stages.length >= 24} onClick={() => {
@@ -134,12 +149,12 @@ export function PipelineBuilder({ schoolId }: { schoolId: string }) {
       </div>
       <div className={styles.fields}>
         <h2>Allowed transitions</h2>
-        <p className="hint">Every stage must be reachable from the entry point and lead to at least one final outcome.</p>
+        <p className="hint">Only in-progress stages can be transition starting points. Every stage must be reachable from the entry point and lead to at least one final outcome.</p>
         {edges.map((edge, index) => <fieldset key={edge.id} className={styles.row}>
           <legend>Transition {index + 1}</legend>
           <div><label htmlFor={'edge-from-' + edge.id}>From stage</label>
             <select id={'edge-from-' + edge.id} value={edge.from} onChange={(e) => reviseEdge(edge.id, { from: e.target.value })} required>
-              <option value="">Choose a stage</option>{options}
+              <option value="">Choose an in-progress stage</option>{originOptions}
             </select></div>
           <div><label htmlFor={'edge-to-' + edge.id}>To stage</label>
             <select id={'edge-to-' + edge.id} value={edge.to} onChange={(e) => reviseEdge(edge.id, { to: e.target.value })} required>

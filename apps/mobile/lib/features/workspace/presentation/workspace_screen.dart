@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../design_system/edu_theme.dart';
 import '../auth/workspace_session.dart';
+import '../data/attendance_status.dart' show AttendanceRosterFilter;
 import '../data/library_navigation_capability.dart';
 import '../data/school_directory.dart';
 import '../data/workspace_providers.dart';

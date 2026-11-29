@@ -122,12 +122,16 @@ class TimetableService {
         periodLock(db,school,weekday,"class:"+cls);
         if (teacher!=null) periodLock(db,school,weekday,"teacher:"+teacher);
         if (roomKey!=null) periodLock(db,school,weekday,"room:"+roomKey);
+        // Overlapping terms only clash if the common interval contains an occurrence of this weekday.
         boolean conflict=db.sql("""
             select exists(select 1 from class_timetable_period p
                 join academic_term t on t.school_id=p.school_id and t.year_id=p.year_id and t.id=p.term_id
                 where p.school_id=:school and p.weekday=:weekday
                     and p.starts_minute<:ends and p.ends_minute>:starts
                     and t.starts_on<=:term_ends and t.ends_on>=:term_starts
+                    and greatest(t.starts_on,cast(:term_starts as date)) +
+                        ((p.weekday+7-extract(isodow from greatest(t.starts_on,cast(:term_starts as date)))::integer)%7)
+                        <=least(t.ends_on,cast(:term_ends as date))
                     and (p.class_id=:class or p.teacher_subject=:teacher or p.room_key=:room))
             """).param("school",school).param("weekday",weekday).param("starts",start).param("ends",end)
             .param("term_starts",window.startsOn()).param("term_ends",window.endsOn()).param("class",cls)
