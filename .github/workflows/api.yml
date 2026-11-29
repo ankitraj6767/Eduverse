@@ -45,9 +45,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends fonts-noto-core
       - name: Test API against PostgreSQL
+        id: native-postgres-api
         run: mvn -B -f apps/api/pom.xml verify
       - name: Qualify read-only finance checkpoint on synthetic PostgreSQL
         if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: bash scripts/test-finance-owner-checkpoint.sh
+        env:
+          EDUVERSE_QA_PG_SERVICE_ID: ${{ job.services.postgres.id }}
+      - name: Qualify case and officer receipt locks on synthetic PostgreSQL
+        if: ${{ !cancelled() && steps.native-postgres-api.outcome == 'success' && github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: bash scripts/test-admission-case-lock.sh
         env:
           EDUVERSE_QA_PG_SERVICE_ID: ${{ job.services.postgres.id }}
