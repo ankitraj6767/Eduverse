@@ -5,6 +5,7 @@ import { academicView, signedSchool } from '../../../../../../../../../lib/acade
 import { reportCardScopeSchema } from '../../../../../../../../../lib/report-card-draft-contracts';
 import { reviewedReport } from '../../../../../../../../../lib/report-card-review-api';
 import { availableReviewActions, REPORT_CARD_PUBLISH, reportCardReviewUrl } from '../../../../../../../../../lib/report-card-review-contracts';
+import { manualScheduleReleaseUrl } from '../../../../../../../../../lib/report-card-schedule-contracts';
 import { reportSchedule, reportScheduleAvailable } from '../../../../../../../../../lib/report-card-schedule-api';
 import { HomeworkFrame } from '../../../../../../homework/frame';
 import styles from '../../draft.module.css';
@@ -52,7 +53,7 @@ export default async function ReportReleaseSchedule({ params }: {
           {alreadyReleased && <p className="hint">Version {schedule.cardVersion} is already released in review. The pending schedule is a separate record.</p>}
           {canReleaseNow && <>
             <p className="hint">If this version needs to be shared sooner, use the review actions. Manual release does not wait for or cancel the pending schedule.</p>
-            <p><Link className="button secondary" href={reviewUrl + '#report-review-action-title'} prefetch={false}>
+            <p><Link className="button secondary" href={manualScheduleReleaseUrl(scope.data, schedule.cardVersion, reviewed.review.reviewRevision)} prefetch={false}>
               Open manual release review for version {schedule.cardVersion}
             </Link></p>
           </>}

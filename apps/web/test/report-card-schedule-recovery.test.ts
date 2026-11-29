@@ -266,6 +266,7 @@ async function renderSchedulePage(exact: review.ReviewedReport, record: schedule
       reportScheduleAvailable:async(token:string,requested:unknown)=>{verify('availability',token,requested);return enabled;},
       reportSchedule:async(token:string,requested:unknown)=>{verify('schedule',token,requested);return record;},
     },
+    [actionLib+'report-card-schedule-contracts']:schedule,
     '../../../../../../homework/frame':{HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)},
     '../../draft.module.css':{},
     './forms':{ReleaseScheduleForms:()=>null},
@@ -294,8 +295,13 @@ test('the staff schedule presents a terminal worker release separately from the 
 test('matching approved pending version has an exact manual-release review handoff and leaves cancellation separate',async()=>{
   const f=await renderSchedulePage(approved,prior);
   const html=await f.render();
-  const href=review.reportCardReviewUrl(scope)+'#report-review-action-title';
-  assert.ok(html.includes('href="'+href+'">Open manual release review for version 2</a>'));
+  const href=html.match(/href="([^"]+)">Open manual release review for version 2<\/a>/)?.[1];
+  assert.ok(href);
+  const handoff=new URL(href.replaceAll('&amp;', '&'),origin);
+  assert.equal(handoff.origin,origin);
+  assert.equal(handoff.pathname,review.reportCardReviewUrl(scope));
+  assert.equal(handoff.hash,'#report-review-action-title');
+  assert.deepEqual([...handoff.searchParams],[['scheduleVersion','2'],['scheduleReviewRevision','4']]);
   assert.match(html,/Manual release does not wait for or cancel the pending schedule/);
   assert.deepEqual(f.reads,['availability','review','schedule']);
   const priorApproved={...approved,review:{...approved.review,approvedVersion:1}};

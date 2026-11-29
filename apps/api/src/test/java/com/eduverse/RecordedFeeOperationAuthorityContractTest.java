@@ -173,8 +173,22 @@ final class RecordedFeeOperationAuthorityContractTest {
         fixture.expect("p.school_id=:school and p.invoice_id=:invoice order by p.id limit :limit",
             Map.of("school",SCHOOL,"invoice",INVOICE,"limit",10),RecordedFeePayment.class,"list",List.of(receipt));
         fixture.exactBalance(100L,BigDecimal.valueOf(45));
+        fixture.permission(READ,true);
 
         assertEquals(new RecordedFeeLedger(new RecordedFeeBalance("INR",100,45,55),List.of(receipt)),fixture.ledger());
+        fixture.done();
+    }
+
+    @Test void staffReceiptDeliveryRequiresCurrentReadGrantAfterSelectingTheExactPage() {
+        var fixture=new Fixture();
+        fixture.ledgerReview();
+        var receipt=new RecordedFeePayment(RECEIPT,"RCPT-SYNTHETIC","CASH",RECEIVED,45,ISSUED,false,null);
+        fixture.expect("p.school_id=:school and p.invoice_id=:invoice order by p.id limit :limit",
+            Map.of("school",SCHOOL,"invoice",INVOICE,"limit",10),RecordedFeePayment.class,"list",List.of(receipt));
+        fixture.exactBalance(100L,BigDecimal.valueOf(45));
+        fixture.permission(READ,false);
+
+        assertEquals(HttpStatus.FORBIDDEN,assertThrows(ResponseStatusException.class,fixture::ledger).getStatusCode());
         fixture.done();
     }
 

@@ -8,9 +8,9 @@ import { sealReportSourceReview } from '../../../../../../../../lib/report-card-
 import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftUrl, reportCardScopeSchema } from '../../../../../../../../lib/report-card-draft-contracts';
 import { draftRosterSourceForTerm, withDraftRosterSource } from '../../../../../../../../lib/report-card-discovery-contracts';
 import { reviewedReport } from '../../../../../../../../lib/report-card-review-api';
-import { REPORT_CARD_PUBLISH, REPORT_CARD_REVIEW_READ } from '../../../../../../../../lib/report-card-review-contracts';
+import { availableReviewActions, REPORT_CARD_PUBLISH, REPORT_CARD_REVIEW_READ, reportCardReviewUrl } from '../../../../../../../../lib/report-card-review-contracts';
 import { reportScheduleAvailable } from '../../../../../../../../lib/report-card-schedule-api';
-import { reportScheduleUrl } from '../../../../../../../../lib/report-card-schedule-contracts';
+import { manualScheduleReleaseQuery, reportScheduleUrl } from '../../../../../../../../lib/report-card-schedule-contracts';
 import { HomeworkFrame } from '../../../../../homework/frame';
 import { ReportDraftSnapshot } from '../snapshot';
 import styles from '../draft.module.css';
@@ -27,13 +27,21 @@ export default async function ReportCardReview({ params, searchParams }: {
   if (!scope.success) notFound();
   const { school, token } = await signedSchool(scope.data.schoolId);
   if (!REPORT_CARD_REVIEW_READ.some((key) => school.permissions.includes(key))) notFound();
+  const query = await searchParams;
+  const wantsManual = query.scheduleVersion !== undefined || query.scheduleReviewRevision !== undefined;
+  const handoff = wantsManual ? manualScheduleReleaseQuery.safeParse(query) : null;
+  if (handoff && !handoff.success) notFound();
   const report = await academicView(reviewedReport(token, scope.data));
   const { current, review } = report;
   const canDraft = school.permissions.includes(REPORT_CARD_DRAFT);
   // Review does not carry an authoritative class ID. Relay same-term navigation
   // only; the destination draft still verifies the current class before using it.
-  const rosterSource = canDraft ? draftRosterSourceForTerm(await searchParams, scope.data.termId) : undefined;
+  const rosterSource = canDraft ? draftRosterSourceForTerm(query, scope.data.termId) : undefined;
   const canPublish = school.permissions.includes(REPORT_CARD_PUBLISH);
+  const oldHandoff = handoff?.success && (handoff.data.scheduleVersion !== current.version ||
+    handoff.data.scheduleReviewRevision !== review.reviewRevision ||
+    !availableReviewActions(review, current.version, school.permissions).some(({ action, version }) =>
+      action === 'RELEASE' && version === handoff.data.scheduleVersion));
   const schedulingEnabled = canPublish && await reportScheduleAvailable(token, scope.data).catch(() => false);
   const releasedVersion = review.releasedVersion;
   const sourceReviewLink = releasedVersion !== null && canReviewReleasedReportSources(school.permissions)
@@ -58,8 +66,13 @@ export default async function ReportCardReview({ params, searchParams }: {
         {sourceReviewLink && <p><a className="button secondary" href={sourceReviewLink}>Review sources for released version {releasedVersion}</a></p>}
       </section>
       <ReportDraftSnapshot draft={current} />
-      <ReportReviewForm scope={scope.data} report={report} canApprove={school.permissions.includes(REPORT_CARD_APPROVE)}
-        canPublish={canPublish} />
+      {oldHandoff ? <section className={'panel ' + styles.panel} aria-labelledby="report-review-action-title">
+        <h2 id="report-review-action-title">This release handoff needs a fresh review</h2>
+        <p role="status">This link no longer identifies the same releasable version. No action was taken.</p>
+        <Link className="button secondary" href={withDraftRosterSource(reportCardReviewUrl(scope.data), rosterSource)}
+          prefetch={false}>Open latest report review</Link>
+      </section> : <ReportReviewForm scope={scope.data} report={report} canApprove={school.permissions.includes(REPORT_CARD_APPROVE)}
+        canPublish={canPublish} />}
     </div>
   </HomeworkFrame>;
 }

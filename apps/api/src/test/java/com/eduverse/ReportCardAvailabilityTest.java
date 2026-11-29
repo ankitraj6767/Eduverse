@@ -213,7 +213,7 @@ class ReportCardAvailabilityTest {
         draft(SCHEDULED,0);transition(SCHEDULED,"APPROVE",0,1);
         String plan="""
             {"version":1,"expectedReviewRevision":1,"expectedScheduleRevision":0,"publishAt":"%s"}
-            """.formatted(OffsetDateTime.now().plusHours(1));
+            """.formatted(OffsetDateTime.now().plusHours(1).truncatedTo(java.time.temporal.ChronoUnit.MICROS));
         req(put(report(SCHEDULED)+"/schedule"),OP,plan).andExpect(status().isOk());
         signals(SCHEDULED,LEARN,null,0,0);
         execute("update school_report_card_schedule set publish_at=now()-interval '1 minute' where school_id='"+SCHEDULED+"'");

@@ -55,6 +55,17 @@ export function approvedForSchedule(report: ReviewedReport) {
   const { current, review } = report;
   return review.reviewRevision < maximum && review.approvedVersion === current.version && review.releasedVersion !== current.version;
 }
+// This GET context is advisory. The review action still requires exact current authorization and confirmation.
+export const manualScheduleReleaseQuery = z.object({
+  scheduleVersion: revisionText.pipe(revision.min(1)),
+  scheduleReviewRevision: revisionText.pipe(revision),
+});
+export function manualScheduleReleaseUrl(scope: ReportCardScope, version: number, reviewRevision: number) {
+  return reportCardReviewUrl(scope) + '?' + new URLSearchParams({
+    scheduleVersion: String(version), scheduleReviewRevision: String(reviewRevision),
+  }) + '#report-review-action-title';
+}
+
 export function reportScheduleUrl(scope: ReportCardScope) {
   return reportCardReviewUrl(scope) + '/schedule';
 }

@@ -176,7 +176,7 @@ class StaffTimeTest {
     void sameCalendarDateInAnotherTimezoneAndClockInversionFailClosed()throws Exception{
         var path=day(CLOCK,today(CLOCK));
         punch(path,"check-in",STAFF,id(34)).andExpect(status().isCreated());
-        execute("update school set timezone='Asia/Calcutta' where id='%s'".formatted(CLOCK));
+        execute("update school set timezone='Asia/Colombo' where id='%s'".formatted(CLOCK));
         punch(path,"check-out",STAFF,id(35)).andExpect(status().isConflict());
         act(get(path),STAFF).andExpect(status().isOk()).andExpect(jsonPath("$.timezone").value("Asia/Kolkata"))
             .andExpect(jsonPath("$.state").value("OPEN"));

@@ -1,0 +1,102 @@
+"""Fabricated reports only: no browser, temporary files, or application setup."""
+import runpy
+from pathlib import Path
+import unittest
+
+NS = runpy.run_path(Path(__file__).resolve().parent / "lib/live-playwright-report.py")
+SAFE_CASES = NS["_CASES"]
+SUMMARIZE = NS["summarize"]
+SECRET = "DONT_PUBLISH_41_SYNTHETIC"
+SAFE_COUNTS = "Live Playwright: 1 passed, 3 failed, 0 skipped, 0 flaky."
+UNAVAILABLE = "Live Playwright browser-test localization unavailable."
+
+
+def fixture():
+    cases = [
+        ("expected", ["passed"]), ("unexpected", ["failed"]),
+        ("unexpected", ["timedOut"]), ("unexpected", ["interrupted"]),
+    ]
+    suites = []
+    for (file, title, _), (status, attempts) in zip(SAFE_CASES,cases):
+        suites.append({
+            "file":file,"title":SECRET,"line":16544,"column":10,
+            "specs":[{"file":file, "title":title,"id":SECRET,"line":16545,
+                "tests":[{"status":status,"expectedStatus":"passed","projectName":SECRET,
+                    "results":[{"status":v,"errors":[{"message":SECRET}],
+                                "stdout":[{"text":SECRET}],"attachments":[{"path":"/tmp/"+SECRET}]}
+                               for v in attempts]}]}]})
+    return {"config":{"rootDir":"/tmp/"+SECRET},"errors":[{"message":SECRET}],
+            "stats":{"expected":1,"unexpected":3,"skipped":0,"flaky":0},
+            "suites":suites}
+
+
+class NoRawReporter(unittest.TestCase):
+    def check(self,data,m=4,mode="canonical"):
+        output=[]
+        status=SUMMARIZE(data,m,mode,output.append)
+        self.assertFalse(any(SECRET in item or "1654" in item for item in output))
+        return status,output
+
+    def test_exact_one_pass_three_fail_closed_categories(self):
+        r=fixture()
+        expected = [SAFE_COUNTS,*["Live Playwright browser-test "+word+"." for word in (
+            "registrar: passed", "platform: failed", "applicant: timed-out", "auth-boundaries: interrupted")]]
+        self.assertEqual(self.check(r),(1,expected))
+        r["suites"].reverse()
+        self.assertEqual(self.check(r),(1,expected))
+
+    def test_dynamic_fields_never_render_and_path_is_not_suffix_matched(self):
+        variants=(
+            lambda r:r["suites"][0]["specs"][0].update(title=SECRET),
+            lambda r:r["suites"][0].update(file="/tmp/"+SECRET+"/registration.spec.ts"),
+            lambda r:r["suites"][0]["specs"][0].update(file="../registration.spec.ts"),
+            lambda r:r["suites"][0]["specs"][0]["tests"][0]["results"][0].update(status=SECRET),
+            lambda r:r["suites"][0]["specs"][0]["tests"][0].update(status=SECRET),
+        )
+        for mutate in variants:
+            r=fixture()
+            mutate(r)
+            self.assertEqual(self.check(r),(1,[SAFE_COUNTS,UNAVAILABLE]))
+
+    def test_missing_ambiguous_or_stats_conflicting_results_never_guess(self):
+        r=fixture()
+        variants=(dict(r,suites=r["suites"][:-1]),dict(r,suites=[*r["suites"][:-1],r["suites"][0]]))
+        for value in variants:
+            self.assertEqual(self.check(value),(1,[SAFE_COUNTS,UNAVAILABLE]))
+        r["suites"][1]["specs"][0]["tests"].append(r["suites"][1]["specs"][0]["tests"][0])
+        self.assertEqual(self.check(r),(1,[SAFE_COUNTS,UNAVAILABLE]))
+        r=fixture()
+        r["stats"].update(expected=2,unexpected=2)
+        self.assertEqual(self.check(r),(1,["Live Playwright: 2 passed, 2 failed, 0 skipped, 0 flaky.",UNAVAILABLE]))
+
+    def test_result_acceptance_keeps_exit_behavior_and_library_counts_only(self):
+        r=fixture()
+        r["stats"]={"expected":1,"unexpected":0,"skipped":0,"flaky":0}
+        self.assertEqual(self.check(r,m=1,mode="library"),
+            (0,["Live Playwright: 1 passed, 0 failed, 0 skipped, 0 flaky."]))
+        self.assertEqual(self.check(r),
+            (1,["Live Playwright: 1 passed, 0 failed, 0 skipped, 0 flaky.",UNAVAILABLE]))
+        r["stats"].update(expected=4)
+        for s in r["suites"]:
+            t=s["specs"][0]["tests"][0]
+            t.update(status="expected",results=[{"status":"passed"}])
+        self.assertEqual(self.check(r)[0],0)
+
+    def test_malformed_or_secret_sized_counts_never_render(self):
+        for report in (None, [], {}, {"stats":{"expected":True}}, {"stats":dict.fromkeys(NS["_STATS"],True)},
+                       {"stats":dict.fromkeys(NS["_STATS"],16545)}, {"stats":dict.fromkeys(NS["_STATS"],SECRET)}):
+            self.assertEqual(self.check(report),(2,[]))
+
+    def test_skip_and_flaky_are_classified_but_never_green(self):
+        r=fixture()
+        r["stats"].update(expected=1,unexpected=1,skipped=1,flaky=1)
+        r["suites"][1]["specs"][0]["tests"][0].update(status="skipped",results=[],expectedStatus="skipped")
+        r["suites"][2]["specs"][0]["tests"][0].update(status="flaky",results=[{"status":"failed"},{"status":"passed"}])
+        status,output=self.check(r)
+        self.assertEqual(status,1)
+        self.assertIn("Live Playwright browser-test platform: skipped.",output)
+        self.assertIn("Live Playwright browser-test applicant: flaky.",output)
+
+
+if __name__=="__main__":
+    unittest.main()

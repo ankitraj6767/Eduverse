@@ -133,7 +133,10 @@ class FeeRecordedPaymentService {
     @Transactional
     RecordedFeeLedger list(String actor,UUID school,UUID invoice,int limit,UUID after) {
         access(actor,school,null);
-        return ledger(school,invoice,limit,after);
+        var result=ledger(school,invoice,limit,after);
+        // As for integrity and family reads, require current authority before delivery.
+        schools.require(actor,school,"fees.read");
+        return result;
     }
 
     @Transactional(readOnly=true)

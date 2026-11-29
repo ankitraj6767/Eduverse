@@ -2343,7 +2343,8 @@ class SchoolDirectoryTest {
             org.springframework.test.web.servlet.request.RequestPostProcessor admin,
             org.springframework.test.web.servlet.request.RequestPostProcessor entry,
             org.springframework.test.web.servlet.request.RequestPostProcessor family) throws Exception {
-        String url=report+"/schedule", future=java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(20).toString();
+        String url=report+"/schedule", future=java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(20)
+            .truncatedTo(java.time.temporal.ChronoUnit.MICROS).toString();
         String scheduled="""
             {"publishAt":"%s","version":2,"expectedReviewRevision":4,"expectedScheduleRevision":0}
             """.formatted(future);

@@ -500,24 +500,11 @@ test_status=0
 test_pid=$!
 pids+=("$test_pid")
 wait "$test_pid" || test_status=$?
-# Show safe counts only; errors can embed invitation codes/login form values.
+# Publish only safe counts and exact allowlisted canonical result categories.
+# Never show report diagnostics, locations, invitation codes, or login values.
 report_status=0
-python3 - "$tmp/playwright.json" "$minimum_cases" 2>/dev/null <<'PY' || report_status=$?
-import json
-import sys
-
-try:
-    with open(sys.argv[1], encoding="utf-8") as file:
-        stats = json.load(file)["stats"]
-    passed, failed, skipped, flaky = (
-        int(stats[key]) for key in ("expected", "unexpected", "skipped", "flaky")
-    )
-except (OSError, TypeError, ValueError, KeyError):
-    sys.exit(2)
-print(f"Live Playwright: {passed} passed, {failed} failed, {skipped} skipped, {flaky} flaky.")
-# Do not report green if an optional fixture unexpectedly skipped its coverage.
-sys.exit(0 if passed >= int(sys.argv[2]) and not (failed or skipped or flaky) else 1)
-PY
+python3 -I scripts/lib/live-playwright-report.py "$tmp/playwright.json" "$minimum_cases" "$mode" \
+  2>/dev/null || report_status=$?
 ((report_status != 2)) || die 'no complete Playwright report; check Chromium installation and the browser timeout.'
 if ! audit_state=$(seed < "$audit_path" 2>"$tmp/auth-audit.log"); then
   die 'could not verify the isolation audit.'

@@ -227,23 +227,23 @@ class GraduationRecordsTest {
             .andExpect(status().isBadRequest());
         reviewedDraft(root,AUTHOR,today,"not-a-timezone").andExpect(status().isBadRequest());
         reviewedDraft(root,AUTHOR,today.minusDays(1),"Asia/Kolkata").andExpect(status().isConflict());
-        reviewedDraft(root,AUTHOR,today,"Asia/Calcutta").andExpect(status().isConflict());
+        reviewedDraft(root,AUTHOR,today,"Asia/Colombo").andExpect(status().isConflict());
         assertThat(audits(EPOCH)).isZero();
         assertThat(scalar("select count(*) from school_graduation_record where school_id='"+EPOCH+"'")).isZero();
         var id=bodyId(reviewedDraft(root,AUTHOR,today,context.get("timezone").asText()).andExpect(status().isCreated()));
         var original=json.readTree(act(get(root+"/"+id+"/actions"),RELEASE).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
         assertThat(original.get("timezone").asText()).isEqualTo("Asia/Kolkata");
-        execute("update school set timezone='Asia/Calcutta' where id='%s'".formatted(EPOCH));
+        execute("update school set timezone='Asia/Colombo' where id='%s'".formatted(EPOCH));
         assertThat(today(EPOCH)).isEqualTo(today);
         reviewedRelease(root,id,RELEASE,1,today,"Asia/Kolkata").andExpect(status().isConflict());
-        reviewedRelease(root,id,RELEASE,1,today.minusDays(1),"Asia/Calcutta").andExpect(status().isConflict());
+        reviewedRelease(root,id,RELEASE,1,today.minusDays(1),"Asia/Colombo").andExpect(status().isConflict());
         reviewedRelease(root,id,RELEASE,1,today,"BLAH").andExpect(status().isBadRequest());
         act(post(root+"/"+id+"/release").contentType(MediaType.APPLICATION_JSON)
             .content("{\"expectedRevision\":1}"),RELEASE).andExpect(status().isBadRequest());
         assertThat(audits(EPOCH)).isOne();
         act(get(root+"/"+id),READER).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("DRAFT"));
         var fresh=json.readTree(act(get(root+"/"+id+"/actions"),RELEASE).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
-        assertThat(fresh.get("timezone").asText()).isEqualTo("Asia/Calcutta");
+        assertThat(fresh.get("timezone").asText()).isEqualTo("Asia/Colombo");
         reviewedRelease(root,id,RELEASE,1,LocalDate.parse(fresh.get("schoolToday").asText()),fresh.get("timezone").asText())
             .andExpect(status().isOk());
         assertThat(audits(EPOCH)).isEqualTo(2);

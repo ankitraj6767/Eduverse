@@ -1,0 +1,126 @@
+"""Read a private Playwright 1.65 JSON report; output only safe fixed diagnostics."""
+import json
+import sys
+
+_MAX_REPORT_BYTES = 8 << 20
+_STATS = ("expected", "unexpected", "skipped", "flaky")
+_CASES = (
+    ("registration.spec.ts", "a synthetic registrar signs in through Keycloak and creates a tenant-scoped student",
+     "registrar"),
+    ("platform.spec.ts", "synthetic platform operator provisions a private tenant and its verified owner claims access",
+     "platform"),
+    ("applicant.spec.ts", "verified applicant submits a configured private application without school membership",
+     "applicant"),
+    ("auth-boundaries.spec.ts", "real JWT validation and tenant resource checks reject unauthenticated and mis-scoped writes",
+     "auth-boundaries"),
+)
+_UNEXPECTED = {"failed": "failed", "timedOut": "timed-out", "interrupted": "interrupted"}
+
+
+def _file_match(value, filename):
+    # Playwright 1.65.1 config rootDir is the canonical testDir e2e-live.
+    # It reports an exact relative filename, never an absolute path or suffix.
+    return type(value) is str and value == filename
+
+
+def _status(test):
+    if type(test) is not dict or test.get("expectedStatus") not in ("passed", "skipped"):
+        return None
+    status, attempts = test.get("status"), test.get("results")
+    if type(status) is not str or status not in _STATS or type(attempts) is not list or len(attempts) > 4:
+        return None
+    if not all(type(r) is dict and type(r.get("status")) is str and
+               r["status"] in ("passed", "failed", "timedOut", "interrupted", "skipped") for r in attempts):
+        return None
+    if status == "skipped":
+        return status, "skipped"
+    if not attempts or test["expectedStatus"] != "passed":
+        return None
+    last = attempts[-1]["status"]
+    if status == "flaky" and len(attempts) > 1 and last == "passed":
+        return status, "flaky"
+    if status == "expected" and last == "passed":
+        return status, "passed"
+    if status == "unexpected" and last in _UNEXPECTED:
+        return status, _UNEXPECTED[last]
+    return None
+
+
+def _canonical_rows(report, expected_counts):
+    suites = report.get("suites")
+    if type(suites) is not list or len(suites) != len(_CASES):
+        return None
+    rows = []
+    counts = dict.fromkeys(_STATS, 0)
+    for filename, title, label in _CASES:
+        suite_hits = [s for s in suites if type(s) is dict and _file_match(s.get("file"), filename)]
+        if len(suite_hits) != 1 or suite_hits[0].get("suites", []) != []:
+            return None
+        specs = suite_hits[0].get("specs")
+        if (type(specs) is not list or len(specs) != 1 or type(specs[0]) is not dict
+                or not _file_match(specs[0].get("file"), filename) or specs[0].get("title") != title):
+            return None
+        tests = specs[0].get("tests")
+        if type(tests) is not list or len(tests) != 1:
+            return None
+        result = _status(tests[0])
+        if result is None:
+            return None
+        code, wording = result
+        counts[code] += 1
+        rows.append((label, wording))
+    if tuple(counts[k] for k in _STATS) != expected_counts:
+        return None
+    return rows
+
+
+def summarize(report, minimum, mode, emit):
+    # Numeric stats only, capped well above either consented mode's case count.
+    try:
+        counts = tuple(report["stats"][key] for key in _STATS)
+    except (TypeError, KeyError):
+        return 2
+    if not all(type(v) is int and 0 <= v <= 99 for v in counts):
+        return 2
+    passed, failed, skipped, flaky = counts
+    emit(f"Live Playwright: {passed} passed, {failed} failed, {skipped} skipped, {flaky} flaky.")
+    if mode == "canonical":
+        rows = _canonical_rows(report, counts)
+        if rows is None:
+            emit("Live Playwright browser-test localization unavailable.")
+        else:
+            for label, status in rows:
+                emit(f"Live Playwright browser-test {label}: {status}.")
+    # Localization is diagnostic only. Preserve existing aggregate result guard.
+    return 0 if passed >= minimum and not (failed or skipped or flaky) else 1
+
+
+def _unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate report field")
+        result[key] = value
+    return result
+
+
+def _bad_constant(_):
+    raise ValueError("unexpected numeric constant")
+
+
+def main(argv):
+    if len(argv) != 4 or (argv[2], argv[3]) not in (("4", "canonical"), ("1", "library")):
+        return 2
+    try:
+        with open(argv[1], "rb") as f:
+            data = f.read(_MAX_REPORT_BYTES + 1)
+        if not 0 < len(data) <= _MAX_REPORT_BYTES:
+            return 2
+        report = json.loads(data.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_bad_constant)
+    except (OSError, ValueError, RecursionError):
+        return 2
+    return summarize(report, int(argv[2]), argv[3], print)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
