@@ -24,7 +24,11 @@ STARTED = "active-report-promotion-started.json"
 RESULT = "active-report-promotion-result.json"
 KEYS = {"format","activeBoundarySha256","studentId","sourceYearId","targetYearId",
         "targetClassId","promotedAt","registrarSubject"}
-STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})", re.ASCII)
+STAMP = re.compile(
+    r"(?P<whole>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
+    r"(?:\.(?P<fraction>[0-9]{1,6}))?(?P<zone>Z|[+-][0-9]{2}:[0-9]{2})",
+    re.ASCII,
+)
 
 
 def exact_file(d, name, mode, limit):
@@ -101,9 +105,15 @@ def process(action, workspace, term, school_day, guardian, publisher, registrar)
         if any(r[k] != v for k,v in binds.items()):
             raise ValueError("wrong original applicant, class or actor")
         instant = r["promotedAt"]
-        if type(instant) is not str or not STAMP.fullmatch(instant) or instant.endswith("-00:00"):
+        stamp = STAMP.fullmatch(instant) if type(instant) is str else None
+        if stamp is None or stamp["zone"] == "-00:00":
             raise ValueError("noncanonical precise promotion timestamp")
-        if dt.datetime.fromisoformat(instant.replace("Z", "+00:00")).astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat() != school_day:
+        # Ubuntu 22.04's Python 3.10 accepts only 3 or 6 fractional digits.
+        # Normalize the local parse copy without changing the owner-audit value.
+        zone = "+00:00" if stamp["zone"] == "Z" else stamp["zone"]
+        fraction = stamp["fraction"]
+        parseable = stamp["whole"] + ("." + fraction.ljust(6, "0") if fraction else "") + zone
+        if dt.datetime.fromisoformat(parseable).astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat() != school_day:
             raise ValueError("wrong school-local promotion date")
         return instant, registrar
     finally:

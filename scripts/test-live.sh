@@ -137,7 +137,7 @@ if [[ $with_report_pdf == true ]]; then
   pdf_v1_resources=("$pdf_v1_spec" "$pdf_v1_helper" "$pdf_v1_manifest")
   if [[ $include_active_report == true ]]; then
     pdf_v1_manifest=scripts/lib/live-admission-active-report.sha256
-    pdf_v1_manifest_pin=f317949f023bb50d38e63ddb0522d9412b4812d6ca9e29490ec46480a0884162
+    pdf_v1_manifest_pin=6a2747e4933dafbe79ff78849157b9f996fcddf374413f4983096dbcff7fc570
     pdf_v1_spec=apps/web/qa-admission-active-report-live/before-first-promotion.test.mjs
     pdf_v1_resources=(
       scripts/lib/synthetic-report-fonts.py
