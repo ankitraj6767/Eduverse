@@ -22,8 +22,8 @@ const requiresClean='Only content with a current clean verdict can be downloaded
 const denied=new Error('Synthetic no access');
 const cleanUnavailable={state:'CLEAN',canUpload:false,canDownload:false};
 
-function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityStatus=200}:{
-  status?:typeof cleanUnavailable;role?:boolean;gateStatus?:number;availabilityStatus?:number;
+function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityStatus=200,listed}:{
+  status?:typeof cleanUnavailable;role?:boolean;gateStatus?:number;availabilityStatus?:number;listed?:{id:string;label:string;state:string}[];
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -38,7 +38,7 @@ function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityS
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===member)return Response.json([{...school,permissions:['admissions.read',...(role?['admissions.documents.manage']:[])]}]);
     if(path===gate)return gateStatus===200?Response.json({enabled:true}):new Response(null,{status:gateStatus});
-    if(path===list)return Response.json([{id:docId,label:'Synthetic empty slot',state:status.state}]);
+    if(path===list)return Response.json(listed??[{id:docId,label:'Synthetic empty slot',state:status.state}]);
     assert.equal(path,availability,'No binary transfer is performed on a slot GET');
     return availabilityStatus===200?Response.json(status):new Response(null,{status:availabilityStatus});
   };
@@ -163,4 +163,21 @@ test('an upload-capable slot labels its pre-upload snapshot and forwards the exa
   assert.ok(html.includes('href="'+slot+'?after='+after+'">Refresh slot status</a>'));
   assert.doesNotMatch(html,/Download exact clean test file|A clean scan is not/);
   assert.deepEqual(f.calls,[{path:member,query:{}},{path:gate,query:{}},{path:availability,query:{}},{path:list,query:{limit:'17',after}}]);
+});
+
+test('duplicate fictional slot labels describe distinct exact authorized links without adding lookahead or file reads',async()=>{
+  const after=id(9);
+  const listed=Array.from({length:17},(_,i)=>({id:id(20+i),label:'Fictional label '+i,state:'PENDING'}));
+  listed[0]={...listed[0]!,label:'Sample transcript'};
+  listed[1]={...listed[1]!,label:'SAMPLE   TRANSCRIPT'};
+  listed[16]={...listed[16]!,label:listed[15]!.label};
+  const f=fixture({listed}),html=await f.renderList(after);
+  assert.ok(html.includes('href="'+app+'/'+listed[0]!.id+'?after='+after+'">Sample transcript<span class="hint"> · Slot 1 on this page</span></a>'));
+  assert.ok(html.includes('href="'+app+'/'+listed[1]!.id+'?after='+after+'">SAMPLE   TRANSCRIPT<span class="hint"> · Slot 2 on this page</span></a>'));
+  for(const row of listed.slice(0,2)) assert.ok(html.includes('Exact slot: <code class="[overflow-wrap:anywhere]">'+row.id+'</code>'));
+  assert.equal(html.split('Exact slot: ').length-1,2);
+  assert.ok(html.includes('href="'+app+'/'+listed[15]!.id+'?after='+after+'">'+listed[15]!.label+'</a>'));
+  assert.ok(html.includes('href="'+app+'?after='+listed[15]!.id+'">Next page</a>'));
+  assert.doesNotMatch(html,new RegExp(listed[16]!.id+'|Download exact|Upload to this exact slot|Staff review recorded'));
+  assert.deepEqual(f.calls,[{path:member,query:{}},{path:gate,query:{}},{path:list,query:{limit:'17',after}}]);
 });

@@ -21,6 +21,9 @@ export default async function SyntheticDocumentsPage({ params, searchParams }: {
   const documents = await syntheticDocuments(access.token, access.school.id, access.caseId, after)
     .catch(onAdmissionError);
   const rows = documents.slice(0, DOCUMENT_PAGE_SIZE);
+  const labels = rows.map(({label}) => label.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase());
+  const repeats = new Map<string, number>();
+  for (const label of labels) repeats.set(label, (repeats.get(label) ?? 0) + 1);
   return <main id="content" tabIndex={-1} className="workspace-main">
     <nav className="breadcrumb" aria-label="Breadcrumb"><Link prefetch={false} href={access.caseUrl}>Admission case</Link></nav>
     <p className="eyebrow">Staff only · Synthetic testing</p><h1>Synthetic admission documents</h1>
@@ -29,10 +32,15 @@ export default async function SyntheticDocumentsPage({ params, searchParams }: {
       <section className="panel" aria-labelledby="test-document-slots">
         <h2 id="test-document-slots">Document slots</h2>
         <p className="hint">The list shows upload and scan status, not staff review. Open an exact slot to check its available actions.</p>
-        {rows.length ? <ul className="academic-list">{rows.map((row) => <li key={row.id}>
-          <div><Link prefetch={false} href={access.documentsUrl + '/' + row.id + (after ? '?after=' + after : '')}>{row.label}</Link>
-            <p className="hint">Upload and scan: {documentStates[row.state]}</p></div>
-        </li>)}</ul> : <p>No document slots on this page.</p>}
+        {rows.length ? <ul className="academic-list">{rows.map((row, index) => {
+          const sharedLabel = (repeats.get(labels[index]!) ?? 0) > 1;
+          return <li key={row.id}>
+            <div><Link prefetch={false} href={access.documentsUrl + '/' + row.id + (after ? '?after=' + after : '')}>{row.label}
+              {sharedLabel && <span className="hint"> · Slot {index + 1} on this page</span>}</Link>
+              {sharedLabel && <p className="hint">Exact slot: <code className="[overflow-wrap:anywhere]">{row.id}</code></p>}
+              <p className="hint">Upload and scan: {documentStates[row.state]}</p></div>
+          </li>;
+        })}</ul> : <p>No document slots on this page.</p>}
         {(after || documents.length > DOCUMENT_PAGE_SIZE) && <nav aria-label="Document pages" className="workspace-tools">
           {after && <Link href={access.documentsUrl} prefetch={false}>First page</Link>}
           {documents.length > DOCUMENT_PAGE_SIZE && <Link prefetch={false} href={access.documentsUrl + '?after=' + rows.at(-1)!.id}>Next page</Link>}
