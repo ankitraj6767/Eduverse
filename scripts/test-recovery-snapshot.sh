@@ -123,7 +123,8 @@ grep -Eq '^Synthetic archive SHA-256 matched before and after both restores: [a-
 [[ $(grep -c '^pg_restore$' "$tmp/trace") == 2 ]]
 grep -Fxq 'Reviewed repair verified: Cedar history recovered; Willow activity and newer Cedar access denials retained.' "$tmp/result"
 [[ $(grep -c '^read apps/api/' "$tmp/trace") == 41 ]]
-[[ $(grep -c '^read infra/' "$tmp/trace") == 10 ]]
+[[ $(grep -c '^read infra/' "$tmp/trace") == 11 ]]
+[[ $(grep -c '^read infra/postgres/recovery/assert.sql$' "$tmp/trace") == 5 ]]
 grep -Fxq 'read infra/postgres/recovery/apply.sql' "$tmp/trace"
 grep -Fxq -- '-- later checkout edit' "$fixture/apply.sql"
 [[ ! -e $(cat "$tmp/work") ]]

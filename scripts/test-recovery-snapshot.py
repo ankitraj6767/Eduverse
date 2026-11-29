@@ -80,7 +80,8 @@ else:
         "empty-preview-row": "\n",
     }
     clock_modes = ("clock-refused", "clock-malformed")
-    require(mode in ("after-freeze", "stop-refusal", *clock_modes) or mode in previews or invalid_setting is not None)
+    require(mode in ("after-freeze", "stop-refusal", "pristine-refusal", *clock_modes)
+            or mode in previews or invalid_setting is not None)
     if tool == "initdb":
         require(args[:2] == ["-D", str(work/"pg")])
         require(all((frozen/name).read_text() == content for name, content in values.items()))
@@ -107,6 +108,19 @@ else:
                 require(rel in values and query.read_text() == values[rel])
                 require(stat.S_IMODE(query.stat().st_mode) == 0o400)
                 trace("frozen SQL read", rel, args[8])
+                if rel.endswith("/assert.sql"):
+                    variables = args[9:args.index("-f")]
+                    tuples = {
+                        ("expected_guardian=t", "expected_clean=t", "expected_willow=f", "expected_history=t"): "pristine",
+                        ("expected_guardian=f", "expected_clean=f", "expected_willow=t", "expected_history=f"): "simulated",
+                        ("expected_guardian=f", "expected_clean=f", "expected_willow=t", "expected_history=t"): "repaired",
+                    }
+                    require(variables[::2] == ["-v"]*4 and tuple(variables[1::2]) in tuples)
+                    phase = tuples[tuple(variables[1::2])]
+                    trace("restored state assertion mocked", args[8], phase)
+                    if mode == "pristine-refusal" and args[8] == "--dbname=drill_current" and phase == "pristine":
+                        print("inert pristine assertion canary", file=sys.stderr)
+                        raise SystemExit(94)
                 if rel.endswith("/preview.sql"):
                     require(args[8] == "--dbname=drill_backup")
                     sys.stdout.write(previews.get(mode, "inert single preview row\n"))
@@ -146,6 +160,7 @@ else:
                                    str(work/"rehearsal.dump")] for db in ("drill_backup", "drill_current")])
             require((work/"rehearsal.dump").stat().st_mode & 0o777 == 0o400)
             require((work/"rehearsal.dump").read_bytes() == b"PGDMP inert fixture, not a database archive")
+            trace("archive restore mocked", args[-2])
         else:
             require(False)
 '''
@@ -236,18 +251,46 @@ class SnapshotBoundary(unittest.TestCase):
         self.assertIn(["checkout changed after freeze"], events)
         self.assertEqual([row[1] for row in events if row[0] == "copy"], SOURCES + MIGRATIONS)
         expected = MIGRATIONS + SOURCES[:4] + [
-            FIXTURE + x + ".sql" for x in ("assert", "current", "assert", "preview")
+            FIXTURE + x + ".sql" for x in ("assert", "assert", "current", "assert", "preview")
         ]
         if apply:
             expected += [FIXTURE + "apply.sql", FIXTURE + "assert.sql"]
         reads = [row[1] for row in events if row[0] == "frozen SQL read"]
         self.assertEqual(reads, expected)
+        milestones = [row[1:] for row in events if row[0] in
+                      ("archive restore mocked", "restored state assertion mocked")]
+        self.assertEqual(milestones, [
+            ["--dbname=drill_source", "pristine"],
+            ["--dbname=drill_backup"], ["--dbname=drill_current"],
+            ["--dbname=drill_backup", "pristine"],
+            ["--dbname=drill_current", "pristine"],
+            ["--dbname=drill_current", "simulated"],
+        ] + ([["--dbname=drill_current", "repaired"]] if apply else []))
         stages = [row[1] for row in events if row[0] == "cluster operation mocked"]
         self.assertEqual(stages, ["start", "stop"])
         self.assertEqual("Reviewed repair verified:" in result.stdout, apply)
         self.assertIn("Synthetic pre-dump clock: 2000-01-01T00:00:00.000000Z", result.stdout)
         self.assertTrue(result.stdout.rstrip().endswith("Recovery rehearsal completed and private workspace removed."))
         self.assertFalse((self.root / "private work").exists())
+
+    def test_pristine_current_copy_failure_refuses_mutation_and_preview(self):
+        reviewed = self.reviewed()
+        for arguments in ((), ("--apply-reviewed-synthetic", reviewed)):
+            with self.subTest(arguments=arguments):
+                result, events = self.run_fixture("pristine-refusal", *arguments)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr.strip(), "Recovery drill: restored current-state copy failed baseline checks")
+                self.assertNotIn("canary", result.stdout + result.stderr)
+                self.assertIn(["archive restore mocked", "--dbname=drill_current"], events)
+                self.assertIn(["restored state assertion mocked", "--dbname=drill_current", "pristine"], events)
+                self.assertFalse(any(row[0] == "frozen SQL read" and row[1] in
+                                     {FIXTURE + x + ".sql" for x in ("current", "preview", "apply")} for row in events))
+                self.assertNotIn("Verified synthetic preview:", result.stdout)
+                self.assertNotIn("Reviewed repair verified:", result.stdout)
+                self.assertNotIn("Recovery rehearsal completed", result.stdout)
+                self.assertEqual([row[1] for row in events if row[0] == "cluster operation mocked"],
+                                 ["start", "stop"])
+                self.assertFalse((self.root / "private work").exists())
 
     def test_invalid_preview_never_receives_success_or_reaches_apply(self):
         reviewed = self.reviewed()

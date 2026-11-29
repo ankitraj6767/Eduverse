@@ -112,7 +112,7 @@ test('mark release confirms only the exact current approved and released version
 });
 
 type Reply = import('../app/workspace/[schoolId]/exam-marks/actions.ts').MarkActionReply;
-type WorkflowKind = 'receipt-mismatch' | 'success' | 'conflict' | 'denial' | 'read-failure' | 'lost-client' | 'approval-read-denied' | 'approval-read-failed';
+type WorkflowKind = 'receipt-mismatch' | 'success' | 'conflict' | 'denial' | 'read-failure' | 'lost-client' | 'lost-record-client' | 'approval-read-denied' | 'approval-read-failed';
 const markPath = '../app/workspace/[schoolId]/exam-marks/';
 const origin = 'https://eduverse.example';
 const workflowMark: markContracts.StaffMark = {
@@ -139,7 +139,7 @@ class WorkflowApiError extends Error {
   constructor(status:number) {super('Synthetic response status');this.status=status;}
 }
 function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
-  before?:markContracts.StaffMark; after?:markContracts.StaffMark;
+  before?:markContracts.StaffMark; after?:markContracts.StaffMark; recordStatus?:number;
 }={}){
   const requests:unknown[][]=[], invalidations:string[]=[];
   let clientCalls=0;
@@ -160,6 +160,10 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
       }
       if(mode==='conflict')throw new WorkflowApiError(409);
       if(mode==='denial')throw new WorkflowApiError(403);
+      if(args[0]===receiptBase && args[3]==='PUT'){
+        if(fixture.recordStatus)throw new WorkflowApiError(fixture.recordStatus);
+        return Response.json(fixture.after??{...workflowMark,points:6.25,revision:5,version:3,approvedVersion:null});
+      }
       assert.equal(args[0],receiptBase+'/state');
       return Response.json(fixture.after??{...workflowMark,revision:5,releasedVersion:mode==='receipt-mismatch'?1:2});
     },
@@ -190,6 +194,10 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
       clientCalls++;
       if(mode==='lost-client')throw new Error('Synthetic browser response lost');
       return actions.changeMark(...args);
+    },recordMark:async(...args:Parameters<typeof actions.recordMark>)=>{
+      clientCalls++;
+      if(mode==='lost-record-client')throw new Error('Synthetic browser response lost');
+      return actions.recordMark(...args);
     }};
     return shared(name);
   });
@@ -397,4 +405,64 @@ test('a selected publication action is not transferred to a refreshed mark revis
   const sameVersionNewRevision=f.transition({...next,revision:6});
   assert.equal(f.input(sameVersionNewRevision,'action')?.props.value,'');
   assert.equal(f.input(sameVersionNewRevision,'version'),undefined);
+});
+
+function recordingForm(){
+  const form=new FormData();
+  form.set('intent','record');form.set('status','SCORED');form.set('points','6.25');form.set('expectedRevision','4');
+  return form;
+}
+
+test('an ambiguous private mark recording requires a fresh exact read before either workflow action',async()=>{
+  const expected=[receiptBase,syntheticToken,{status:'SCORED',points:6.25,expectedRevision:4},'PUT'];
+  for(const uncertain of [
+    {recordStatus:503},
+    {after:{...workflowMark,revision:5,version:3,points:7.25,approvedVersion:null}},
+  ]){
+    const f=workflow('success',{kind:'idle'},uncertain);
+    const reply=await f.actions.recordMark(receiptSchool,receiptExam,receiptLearner,recordingForm());
+    assert.deepEqual(f.requests,[expected]);
+    assert.deepEqual(f.invalidations,[]);
+    assert.equal(reply.kind,'unconfirmed');
+    const ui=workflow('success',reply);
+    const html=ui.html();
+    assert.match(html,/could not confirm.*private mark.*Reload the current mark/);
+    assert.match(html,/Reload current marks/);
+    assert.match(html,/<select name="status"[^>]* disabled=""/);
+    assert.match(html,/<select name="action"[^>]* disabled=""/);
+    for(const form of [recordingForm(),releaseForm()])assert.deepEqual(await ui.dispatch(reply,form),reply);
+    assert.equal(ui.clientCalls(),0);
+    assert.deepEqual(ui.requests,[]);
+  }
+});
+
+test('losing the browser recording response returns an unconfirmed result without a queued retry',async()=>{
+  const f=workflow('lost-record-client');
+  f.html();
+  const reply=await f.dispatch({kind:'idle'},recordingForm());
+  assert.equal(reply.kind,'unconfirmed');
+  assert.deepEqual(await f.dispatch(reply,recordingForm()),reply);
+  assert.deepEqual(await f.dispatch(reply,releaseForm()),reply);
+  assert.equal(f.clientCalls(),1);
+  assert.deepEqual(f.requests,[]);
+});
+
+test('recording an exact receipt succeeds, while definite denial, conflict and unattempted saves are distinct',async()=>{
+  const badInput=recordingForm();badInput.delete('points');
+  for(const [mode,recordStatus,data,kind,writes] of [
+    ['success',undefined,recordingForm(),'success',1],
+    ['success',400,recordingForm(),'error',1],
+    ['success',401,recordingForm(),'error',1],
+    ['success',403,recordingForm(),'error',1],
+    ['success',404,recordingForm(),'error',1],
+    ['success',409,recordingForm(),'conflict',1],
+    ['read-failure',undefined,recordingForm(),'error',0],
+    ['success',undefined,badInput,'error',0],
+  ] as const){
+    const f=workflow(mode,{kind:'idle'},{recordStatus});
+    const reply=await f.actions.recordMark(receiptSchool,receiptExam,receiptLearner,data);
+    assert.equal(reply.kind,kind);
+    assert.equal(f.requests.length,writes);
+    assert.deepEqual(f.invalidations,kind==='success'?[markContracts.examMarksUrl(receiptSchool),'/workspace/'+receiptSchool+'/my-exams']:[]);
+  }
 });

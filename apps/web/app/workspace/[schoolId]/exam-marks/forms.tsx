@@ -2,7 +2,7 @@
 
 import { useActionState, useState, useSyncExternalStore } from 'react';
 import {
-  MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, unconfirmedMarkTransition, type MarkSession, type StaffMark,
+  MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, unconfirmedMarkRecording, unconfirmedMarkTransition, type MarkSession, type StaffMark,
 } from '../../../../lib/exam-mark-contracts';
 import { changeMark, defineMarkPolicy, recordMark, type MarkActionReply } from './actions';
 import styles from '../exams/exam.module.css';
@@ -76,7 +76,7 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value }: {
   const [state, action, pending] = useActionState<MarkActionReply, FormData>(async (previous, data) => {
     if (needsReload(previous.kind)) return previous;
     const reply = await (data.get('intent') === 'record' ?
-      recordMark(schoolId, exam.id, studentId, data) :
+      recordMark(schoolId, exam.id, studentId, data).catch(unconfirmedMarkRecording) :
       changeMark(schoolId, exam.id, studentId, data).catch(unconfirmedMarkTransition));
     if (reply.kind === 'success') selectTransition(null);
     return reply;

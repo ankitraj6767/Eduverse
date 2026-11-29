@@ -232,6 +232,10 @@ for target in drill_backup drill_current; do
 done
 printf 'Synthetic archive SHA-256 matched before and after both restores: %s.\n' "$archive_sha"
 sql drill_backup -v expected_guardian=t -v expected_clean=t -v expected_willow=f -v expected_history=t -f "$fixtures/assert.sql"
+# Prove that the second restored copy is sound before the simulation can
+# overwrite controls (for example the guardian revocation timestamp).
+sql drill_current -v expected_guardian=t -v expected_clean=t -v expected_willow=f -v expected_history=t \
+  -f "$fixtures/assert.sql" >/dev/null 2>&1 || die 'restored current-state copy failed baseline checks'
 sql drill_current -f "$fixtures/current.sql"
 sql drill_current -v expected_guardian=f -v expected_clean=f -v expected_willow=t -v expected_history=f -f "$fixtures/assert.sql"
 # Export only the one reviewed missing revision, never identity/ACL/verdict
