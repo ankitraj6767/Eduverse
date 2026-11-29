@@ -117,18 +117,31 @@ export function FormEditor({ schoolId, pipelines }: { schoolId: string; pipeline
   </form>;
 }
 
+function currentPublication(item: ManagedForm, saved?: ManagedForm) {
+  // Only an exact newer receipt bridges a lagging server component refresh.
+  return saved?.id === item.id && saved.revision > item.revision ? saved : item;
+}
+const publicationSnapshot = (record: ManagedForm) => record.id + ':' + record.revision + ':' + record.enabled;
+
 export function PublicationControl({ schoolId, item }: { schoolId: string; item: ManagedForm }) {
   const ready = useSyncExternalStore(subscribe, hydratedSnapshot, serverSnapshot);
-  const [record, setRecord] = useState(item);
-  const [confirm, setConfirm] = useState(false);
+  const [confirmedSnapshot, setConfirmedSnapshot] = useState<string | null>(null);
+  const [lastReceipt, setLastReceipt] = useState<ManagedForm>();
   const [state, action, pending] = useActionState<FormState, FormData>(async (previous, form) => {
     if (needsPublicationReload(previous)) return previous;
-    const result = await savePublication(schoolId, record.id, !record.enabled, form).catch((): FormState => ({
+    const latest = currentPublication(item, previous.saved ?? lastReceipt);
+    if (form.get('expectedRevision') !== String(latest.revision) || form.get('expectedEnabled') !== String(latest.enabled)) {
+      return { kind: 'conflict', messages: ['The intake state changed. Your change was not sent. Reload and review it before trying again.'] };
+    }
+    const result = await savePublication(schoolId, latest.id, !latest.enabled, form).catch((): FormState => ({
       kind: 'unconfirmed', messages: ['We could not confirm whether the intake changed. Reload its publication state before trying again.'],
     }));
-    if (result.saved) { setRecord(result.saved); setConfirm(false); }
+    if (result.saved) { setLastReceipt(result.saved); setConfirmedSnapshot(null); }
     return result;
   }, idle);
+  const record = currentPublication(item, state.saved ?? lastReceipt);
+  const snapshot = publicationSnapshot(record);
+  const message = state.kind === 'success' && state.saved && publicationSnapshot(state.saved) !== snapshot ? idle : state;
   const reloadRequired = needsPublicationReload(state);
   const blocked = !ready || pending || reloadRequired;
 
@@ -138,15 +151,17 @@ export function PublicationControl({ schoolId, item }: { schoolId: string; item:
     <form action={action} className={styles.fields} onReset={(event) => event.preventDefault()}
       onSubmit={(event) => { if (blocked) event.preventDefault(); }} aria-label={'Publication for ' + item.title}>
       <input type="hidden" name="expectedRevision" value={record.revision} />
+      <input type="hidden" name="expectedEnabled" value={String(record.enabled)} />
       <label className="role-checkbox">
-        <input name="confirm" type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} required disabled={blocked} />
+        <input name="confirm" type="checkbox" checked={confirmedSnapshot === snapshot}
+          onChange={(e) => setConfirmedSnapshot(e.target.checked ? snapshot : null)} required disabled={blocked} />
         {record.enabled ? 'I confirm new applications should stop for this form.' : 'I confirm this form can accept new applications when the school website is public.'}
       </label>
       <div className={styles.buttons}>
         <button className="button" type="submit" disabled={blocked}>{pending ? 'Saving…' : record.enabled ? 'Close intake' : 'Open intake'}</button>
         {reloadRequired && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload publication state</button>}
       </div>
-      <Messages state={state} />
+      <Messages state={message} />
     </form>
   </div>;
 }

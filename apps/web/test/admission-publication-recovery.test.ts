@@ -25,9 +25,10 @@ const api = apiRoot + '/' + formId + '/publication', member = '/api/v1/me/school
 const formSource = 'app/workspace/[schoolId]/admissions/forms/';
 const disabledWrite = /<button(?=[^>]*type="submit")(?=[^>]*disabled="")[^>]*>/;
 type Handler = (previous: FormState, form: FormData) => Promise<FormState>;
-function fields(revision = current.revision, confirm = true) {
+function fields(revision = current.revision, confirm = true, wasEnabled = current.enabled) {
   const body = new FormData();
   body.set('expectedRevision', String(revision));
+  body.set('expectedEnabled', String(wasEnabled));
   if (confirm) body.set('confirm', 'on');
   return body;
 }
@@ -35,7 +36,9 @@ function fixture({reply = next, status = 200, browserLost = false, requestOrigin
   reply?: object | Error; status?: number; browserLost?: boolean; requestOrigin?: string; grants?: string[];
 } = {}) {
   const requests: {path: string; method: string; body?: string}[] = [], revalidated: string[] = [];
-  let reloadCount = 0, browserCalls = 0, state = initial, handler: Handler | undefined, record = current, checkbox = true;
+  let reloadCount = 0, browserCalls = 0, state = initial, handler: Handler | undefined;
+  let selected: string | null | boolean = null, mirroredRecord=current, lastReceipt:ManagedForm|undefined;
+  let replyNow=reply,statusNow=status;
   const pages = new Map<string, unknown>();
   const syntheticFetch: typeof fetch = async (url, spec) => {
     assert.ok(url instanceof URL);
@@ -49,9 +52,9 @@ function fixture({reply = next, status = 200, browserLost = false, requestOrigin
     }
     assert.equal(url.pathname, api);
     assert.equal(spec?.method, 'PUT');
-    if (reply instanceof Error) throw reply;
-    if (status >= 400) return new Response('Private upstream detail', {status});
-    return status === 204 ? new Response(null, {status}) : Response.json(reply, {status});
+    if (replyNow instanceof Error) throw replyNow;
+    if (statusNow >= 400) return new Response('Private upstream detail', {status:statusNow});
+    return statusNow === 204 ? new Response(null, {status:statusNow}) : Response.json(replyNow, {status:statusNow});
   };
   function load(path: string): unknown {
     if (pages.has(path)) return pages.get(path);
@@ -68,9 +71,11 @@ function fixture({reply = next, status = 200, browserLost = false, requestOrigin
       if (name === 'next/headers') return {headers: async () => new Headers({origin: requestOrigin})};
       if (name === 'react') return {
         useSyncExternalStore: () => true,
-        useState: (value: ManagedForm | boolean) => typeof value === 'boolean'
-          ? [checkbox, (confirm: boolean) => {checkbox = confirm;}]
-          : [record, (view: ManagedForm) => {record = view;}],
+        useState: (value: ManagedForm | string | boolean | null | undefined) => value===undefined
+          ? [lastReceipt,(next:ManagedForm)=>{lastReceipt=next;}]
+          : value && typeof value === 'object'
+            ? [mirroredRecord,(next:ManagedForm)=>{mirroredRecord=next;}]
+            : [selected,(next:string|boolean|null)=>{selected=next;}],
         useActionState: (callback: Handler) => {handler = callback; return [state, () => {}, false];},
       };
       if (!name.startsWith('.')) return outside(name);
@@ -90,21 +95,23 @@ function fixture({reply = next, status = 200, browserLost = false, requestOrigin
   }
   const component = load(resolve(web, formSource + 'editor.tsx')) as
     typeof import('../app/workspace/[schoolId]/admissions/forms/editor');
-  return {requests, revalidated, reloadCount: () => reloadCount, browserCalls: () => browserCalls,
-    render(result: FormState = initial) {
+  return {requests,revalidated,respond(nextReply:object,status:number){replyNow=nextReply;statusNow=status;}, reloadCount: () => reloadCount, browserCalls: () => browserCalls,
+    render(result: FormState = initial, fresh: ManagedForm = current) {
       state = result;
       handler = undefined;
-      const tree = component.PublicationControl({schoolId: school, item: current});
+      const tree = component.PublicationControl({schoolId: school, item: fresh});
       assert.ok(handler);
       const form = (tree.props.children as ReactElement[])[1] as ReactElement<{
         children: unknown[]; onSubmit?: (event: {preventDefault: () => void}) => void;
       }>;
-      const controls = form.props.children[2] as ReactElement<{children: unknown[]}>;
+      const label = form.props.children.find((child) => isValidElement(child) && child.type === 'label') as ReactElement<{children: unknown[]}>;
+      const checkbox = label.props.children[0] as ReactElement<{onChange:(event:{target:{checked:boolean}})=>void}>;
+      const controls = form.props.children.find((child) => isValidElement(child) && child.type === 'div') as ReactElement<{children: unknown[]}>;
       const button = controls.props.children[1];
       const reload = isValidElement(button) ? (button as ReactElement<{onClick: () => void}>).props.onClick : undefined;
       let prevented = false;
       form.props.onSubmit?.({preventDefault: () => {prevented = true;}});
-      return {html: renderToStaticMarkup(tree), submit: handler as Handler, prevented, reload};
+      return {html: renderToStaticMarkup(tree), submit: handler as Handler, prevented, reload, confirm:()=>checkbox.props.onChange({target:{checked:true}})};
     }};
 }
 
@@ -177,4 +184,49 @@ test('a conflict still requires reload; known refusals and local invalid inputs 
     assert.equal((await f.render().submit(initial, input)).kind, 'error');
     assert.ok(f.requests.every(({path}) => path === member));
   }
+});
+
+test('an exact fresh form snapshot replaces the mounted stale view and cannot reuse its opposite confirmation',async()=>{
+  const f=fixture({reply:{...next,enabled:false,revision:10}});
+  f.render().confirm();
+  assert.match(f.render().html,/<input(?=[^>]*name="confirm")(?=[^>]*checked="")[^>]*>/);
+  const fresh=f.render(initial,next);
+  assert.match(fresh.html,/<strong>Intake open<[/]strong>/);
+  assert.match(fresh.html,/Close intake/);
+  assert.match(fresh.html,/name="expectedRevision" value="9"/);
+  assert.doesNotMatch(fresh.html,/<input(?=[^>]*name="confirm")(?=[^>]*checked="")[^>]*>/);
+  for(const old of [fields(8),fields(9,true,false)]){
+    const stale=await fresh.submit(initial,old);
+    assert.equal(stale.kind,'conflict');
+    assert.match(stale.messages[0]??'',/not sent/);
+    assert.deepEqual(f.requests,[]);
+  }
+  fresh.confirm();
+  assert.match(f.render(initial,next).html,/<input(?=[^>]*name="confirm")(?=[^>]*checked="")[^>]*>/);
+  const exact=await fresh.submit(initial,fields(9,true,true));
+  assert.equal(exact.kind,'success');
+  assert.deepEqual(f.requests.at(-1),{path:api,method:'PUT',body:JSON.stringify({enabled:false,expectedRevision:9})});
+  assert.match(f.render(exact,next).html,/<strong>Intake closed<[/]strong>/);
+});
+
+test('a verified local receipt bridges lag only; a newer or contradictory same revision never shows the old success',async()=>{
+  const f=fixture();
+  const result=await f.render().submit(initial,fields());
+  assert.equal(result.kind,'success');
+  assert.match(f.render(result,current).html,/role="status">Application intake opened/);
+  assert.match(f.render(result,next).html,/role="status">Application intake opened/);
+  for(const fresh of [{...next,enabled:false},{...next,enabled:false,revision:10}]){
+    const html=f.render(result,fresh).html;
+    assert.match(html,/<strong>Intake closed<[/]strong>/);
+    assert.doesNotMatch(html,/Application intake opened|Close intake/);
+  }
+  // A subsequent refused close must not erase the exact opened receipt
+  // while the server component has not yet caught up.
+  f.respond({},403);
+  const refused=await f.render(result,current).submit(result,fields(9,true,true));
+  assert.equal(refused.kind,'error');
+  const stillOpen=f.render(refused,current).html;
+  assert.match(stillOpen,/<strong>Intake open<[/]strong>/);
+  assert.match(stillOpen,/name="expectedRevision" value="9"/);
+  assert.doesNotMatch(stillOpen,/Application intake opened/);
 });
