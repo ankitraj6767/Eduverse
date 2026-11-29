@@ -17,9 +17,11 @@ import 'guardian_report_audience.dart';
 import 'lesson_read_context.dart';
 import 'placement_history_identity.dart';
 import 'recorded_fee_reconciliation.dart';
+import 'released_report_sections.dart';
 import 'released_report_selection.dart';
 
 export 'attendance_status.dart' show AttendanceStatus;
+export 'released_report_sections.dart' show ReleasedReportSectionKind;
 
 part 'workspace_appearance.dart';
 part 'academic_rollover_preview.dart';

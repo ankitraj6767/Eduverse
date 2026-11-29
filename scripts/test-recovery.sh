@@ -230,7 +230,11 @@ sql drill_current -v expected_guardian=f -v expected_clean=f -v expected_willow=
 # Export only the one reviewed missing revision, never identity/ACL/verdict
 # state, current publication pointers, binary objects or another tenant's rows.
 sql drill_backup -f "$fixtures/preview.sql" >"$work/cedar-preview.csv"
-[[ -s cedar-preview.csv && $(wc -l < cedar-preview.csv) -eq 1 ]] || die 'expected exactly one reviewed preview row'
+preview_size=$(wc -c < "$work/cedar-preview.csv")
+((preview_size > 1 && preview_size <= 4096)) || die 'expected exactly one bounded complete reviewed preview row'
+preview_last_byte=$(LC_ALL=C od -An -j "$((preview_size - 1))" -N1 -tx1 -- "$work/cedar-preview.csv")
+[[ ${preview_last_byte//[[:space:]]/} == 0a && $(wc -l < "$work/cedar-preview.csv") -eq 1 ]] ||
+  die 'expected exactly one bounded complete reviewed preview row'
 echo 'Verified synthetic preview: Cedar report-card history, revision 1 only.'
 if ((apply)); then
   sql drill_current -f "$fixtures/apply.sql"

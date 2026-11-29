@@ -186,46 +186,127 @@ class _ReleasedReportCardView extends StatelessWidget {
           actions: [('Back to report cards', backToList)],
         );
       }
-      final rows = <Widget>[
-        _Heading(card.templateLabel, '${card.termLabel} · ${card.studentName}'),
-        Text(
-          '${school.displayName} · ${card.classLabel} · Section ${card.section}\n'
-          'Released version: ${card.version}',
-        ),
-        _WorkspacePageStart(
-          page: page,
-          first: first,
-          label: 'Refresh report card',
-        ),
-        for (final section in card.sections) ...[
-          _ReportSectionHeading(section.heading),
-          ...switch (section.kind) {
-            ReleasedReportSectionKind.exams =>
-              card.exams.isEmpty
-                  ? [const Text('No released exam marks are listed.')]
-                  : [for (final exam in card.exams) _ReportExamRow(exam)],
-            ReleasedReportSectionKind.attendance =>
-              card.attendance.isEmpty
-                  ? [const Text('No attendance totals are listed.')]
-                  : [
-                      for (final total in card.attendance)
-                        Text(
-                          '${total.status.label}: ${total.recordedDays} '
-                          '${total.recordedDays == 1 ? 'recorded day' : 'recorded days'}',
-                        ),
-                    ],
-            ReleasedReportSectionKind.teacher => [
-              Text(card.teacherRemarks ?? 'No remarks included.'),
-            ],
-            ReleasedReportSectionKind.principal => [
-              Text(card.principalRemarks ?? 'No remarks included.'),
-            ],
-          },
-        ],
-      ];
-      return _List(count: rows.length, item: (_, index) => rows[index]);
+      return _ReleasedReportContents(
+        card: card,
+        schoolName: school.displayName,
+        page: page,
+        refresh: first,
+      );
     },
   );
+}
+
+class _ReleasedReportContents extends StatefulWidget {
+  const _ReleasedReportContents({
+    required this.card,
+    required this.schoolName,
+    required this.page,
+    required this.refresh,
+  });
+
+  final ReleasedReportCard card;
+  final String schoolName;
+  final int page;
+  final VoidCallback refresh;
+
+  @override
+  State<_ReleasedReportContents> createState() =>
+      _ReleasedReportContentsState();
+}
+
+class _ReleasedReportContentsState extends State<_ReleasedReportContents> {
+  ReleasedReportSectionKind? _selected;
+
+  @override
+  void didUpdateWidget(covariant _ReleasedReportContents oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.card, widget.card)) _selected = null;
+  }
+
+  Widget _readingChoices(List<ReleasedReportSection> sections) {
+    Widget choice(ReleasedReportSectionKind? kind, String label) => ChoiceChip(
+      label: Text(label),
+      selected: _selected == kind,
+      onSelected: (selected) {
+        if (selected) setState(() => _selected = kind);
+      },
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 4,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(switch (_selected) {
+              final section? => 'Reading: ${section.readingLabel}',
+              null => 'Choose what to read',
+            }),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              choice(null, 'Full report'),
+              for (final section in sections)
+                choice(section.kind, '${section.kind.readingLabel} only'),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final card = widget.card;
+    final visibleSections = releasedReportSectionsForReading(
+      card.sections,
+      _selected,
+      (section) => section.kind,
+    );
+    final rows = <Widget>[
+      _Heading(card.templateLabel, '${card.termLabel} · ${card.studentName}'),
+      Text(
+        '${widget.schoolName} · ${card.classLabel} · Section ${card.section}\n'
+        'Released version: ${card.version}',
+      ),
+      _WorkspacePageStart(
+        page: widget.page,
+        first: widget.refresh,
+        label: 'Refresh report card',
+      ),
+      if (card.sections.length > 1) _readingChoices(card.sections),
+      for (final section in visibleSections) ...[
+        _ReportSectionHeading(section.heading),
+        ...switch (section.kind) {
+          ReleasedReportSectionKind.exams =>
+            card.exams.isEmpty
+                ? [const Text('No released exam marks are listed.')]
+                : [for (final exam in card.exams) _ReportExamRow(exam)],
+          ReleasedReportSectionKind.attendance =>
+            card.attendance.isEmpty
+                ? [const Text('No attendance totals are listed.')]
+                : [
+                    for (final total in card.attendance)
+                      Text(
+                        '${total.status.label}: ${total.recordedDays} '
+                        '${total.recordedDays == 1 ? 'recorded day' : 'recorded days'}',
+                      ),
+                  ],
+          ReleasedReportSectionKind.teacher => [
+            Text(card.teacherRemarks ?? 'No remarks included.'),
+          ],
+          ReleasedReportSectionKind.principal => [
+            Text(card.principalRemarks ?? 'No remarks included.'),
+          ],
+        },
+      ],
+    ];
+    return _List(count: rows.length, item: (_, index) => rows[index]);
+  }
 }
 
 class _ReportSectionHeading extends StatelessWidget {

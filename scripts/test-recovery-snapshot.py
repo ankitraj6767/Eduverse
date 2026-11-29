@@ -74,7 +74,12 @@ else:
         "unexpected-data-dir": ("select current_setting('data_directory')", str(work/"other-pg")),
         "unexpected-socket-dir": ("select current_setting('unix_socket_directories')", str(work/"other-socket")),
     }.get(mode)
-    require(mode in ("after-freeze", "stop-refusal") or invalid_setting is not None)
+    previews = {
+        "partial-preview": "inert single preview row\ntrailing partial row",
+        "oversized-preview": ("x" * 4096) + "\n",
+        "empty-preview-row": "\n",
+    }
+    require(mode in ("after-freeze", "stop-refusal") or mode in previews or invalid_setting is not None)
     if tool == "initdb":
         require(args[:2] == ["-D", str(work/"pg")])
         require(all((frozen/name).read_text() == content for name, content in values.items()))
@@ -103,7 +108,7 @@ else:
                 trace("frozen SQL read", rel, args[8])
                 if rel.endswith("/preview.sql"):
                     require(args[8] == "--dbname=drill_backup")
-                    print("inert single preview row")
+                    sys.stdout.write(previews.get(mode, "inert single preview row\n"))
                 elif rel.endswith("/apply.sql"):
                     require(args[8] == "--dbname=drill_current")
             elif "-c" in args:
@@ -235,6 +240,20 @@ class SnapshotBoundary(unittest.TestCase):
         self.assertEqual("Reviewed repair verified:" in result.stdout, apply)
         self.assertTrue(result.stdout.rstrip().endswith("Recovery rehearsal completed and private workspace removed."))
         self.assertFalse((self.root / "private work").exists())
+
+    def test_invalid_preview_never_receives_success_or_reaches_apply(self):
+        reviewed = self.reviewed()
+        for mode in ("partial-preview", "oversized-preview", "empty-preview-row"):
+            with self.subTest(mode=mode):
+                result, events = self.run_fixture(mode, "--apply-reviewed-synthetic", reviewed)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("expected exactly one bounded complete reviewed preview row", result.stderr)
+                self.assertNotIn("Verified synthetic preview:", result.stdout)
+                self.assertNotIn("Reviewed repair verified:", result.stdout)
+                self.assertNotIn("Recovery rehearsal completed", result.stdout)
+                self.assertFalse(any(row[0] == "frozen SQL read" and row[1].endswith("/apply.sql")
+                                     for row in events))
+                self.assertFalse((self.root / "private work").exists())
 
     def test_stop_failure_preserves_workspace_without_completion_receipt(self):
         result, events = self.run_fixture("stop-refusal")

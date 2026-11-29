@@ -15,7 +15,8 @@ const source='app/schools/[slug]/apply/[formKey]/';
 const slug='cedar-school', formKey='grade-five', token='synthetic-applicant';
 const origin='https://eduverse.invalid';
 const formPage='/schools/'+slug+'/apply/'+formKey;
-const formApi='/api/v1/public/schools/'+slug+'/admission-forms/'+formKey;
+const publicFormsApi='/api/v1/public/schools/'+slug+'/admission-forms';
+const formApi=publicFormsApi+'/'+formKey;
 const upstream=formApi+'/applications', mine=formApi+'/my-application';
 const formView={formKey,title:'Grade Five Admission',guidance:'Fixture admissions form',questions:[]};
 const schoolId='37c941f3-cc20-4cf1-8031-000000000101';
@@ -36,7 +37,7 @@ const input=()=>{
 type Reducer=(previous:ApplicationState,fields:FormData)=>ApplicationState|Promise<ApplicationState>;
 type Options={ready?:boolean; pending?:boolean; state?:ApplicationState};
 type ResetFixture={preventDefault:()=>void;currentTarget:{querySelector:(selector:string)=>{checked:boolean}}};
-function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false,writeCode=200,readback=404,publicDefinition=formView,grants=['admissions.configure']}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean;writeCode?:number;readback?:number|object;publicDefinition?:object|number;grants?:string[]}={}){
+function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false,writeCode=200,readback=404,publicDefinition=formView,publicList=[],grants=['admissions.configure']}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean;writeCode?:number;readback?:number|object;publicDefinition?:object|number;publicList?:object|number|Error;grants?:string[]}={}){
   const writes:unknown[][]=[], invalidations:string[]=[], reads:Array<[string,string|null]>=[];
   let options:Options={}, reducer:Reducer|undefined, clientCalls=0;
   const modules=new Map<string,Record<string,unknown>>();
@@ -48,6 +49,11 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
       assert.equal(init.cache,'no-store');
       assert.equal(init.redirect,'error');
       reads.push([url.pathname,authorization]);
+      if (url.pathname===publicFormsApi) {
+        assert.equal(authorization,null);
+        if(publicList instanceof Error)throw publicList;
+        return typeof publicList==='number'?new Response(null,{status:publicList}):Response.json(publicList);
+      }
       if (url.pathname===formApi) {
         assert.equal(authorization,null);
         return typeof publicDefinition==='number'?new Response(null,{status:publicDefinition}):Response.json(publicDefinition);
@@ -114,9 +120,9 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
   const {ApplicantForm}=load(resolve(web,source+'form.tsx')) as typeof import('../app/schools/[slug]/apply/[formKey]/form');
   return {
     writes,invalidations,reads,clientCalls:()=>clientCalls,
-    async renderManaged(){
+    async renderManaged(verifyPublic?:string|string[]){
       const {default:Page}=load(resolve(web,managedPage+'page.tsx')) as typeof import('../app/workspace/[schoolId]/admissions/forms/page');
-      return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId})}));
+      return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId}),searchParams:Promise.resolve({verifyPublic})}));
     },
     async renderFreshStatus(applicationSlug=slug,applicationFormKey=formKey){
       options={ready:false};
@@ -351,4 +357,46 @@ test('staff cannot get configured form links without existing admissions configu
   await assert.rejects(reviewer.renderManaged(),notFound);
   assert.deepEqual(reviewer.reads,[[memberApi,'Bearer '+token]]);
   assert.deepEqual(reviewer.writes,[]);
+});
+
+
+test('configurators can verify the current public list without equating a configured form with public intake',async()=>{
+  const requested=fixture(exactReceipt,{publicList:[{formKey:'grade-six',title:'Grade Five Admission'}]});
+  const html=await requested.renderManaged('1');
+  assert.match(html,/<form(?=[^>]*method="get")(?=[^>]*aria-label="Check public forms list")[^>]*>/);
+  assert.match(html,/<input type="hidden" name="verifyPublic" value="1"/);
+  assert.match(html,/Check public listing again/);
+  assert.match(html,/Grade Five Admission<[/]h3>.*?Public list at time of check: <strong>Not listed<[/]strong>/);
+  assert.match(html,/Grade Six Admission<[/]h3>.*?Public list at time of check: <strong>Listed<[/]strong>/);
+  assert.doesNotMatch(html,/Application reference|public forms list could not be verified/);
+  assert.deepEqual(requested.reads,[[memberApi,'Bearer '+token],[pipelinesApi,'Bearer '+token],[managedApi,'Bearer '+token],[publicFormsApi,null]]);
+  assert.equal(requested.writes.length,0);
+
+  const hidden=fixture(exactReceipt,{publicList:404});
+  const hiddenView=await hidden.renderManaged('1');
+  assert.equal((hiddenView.match(/<strong>Not listed<[/]strong>/g)??[]).length,2);
+  assert.doesNotMatch(hiddenView,/<strong>Listed/);
+  assert.equal(hidden.reads.filter(([path])=>path===publicFormsApi).length,1);
+});
+
+test('public list outages and an invalid or unauthorized query do not claim non-public intake',async()=>{
+  for(const publicList of [401,403,503,new DOMException('Private publication timeout','TimeoutError')]){
+    const unavailable=fixture(exactReceipt,{publicList});
+    const html=await unavailable.renderManaged('1');
+    assert.match(html,/role="status">The public forms list could not be verified/);
+    assert.doesNotMatch(html,/<strong>(?:Not listed|Listed)<[/]strong>|Private publication timeout/);
+    assert.match(html,/Open applicant page/);
+    assert.deepEqual(unavailable.reads.at(-1),[publicFormsApi,null]);
+    assert.equal(unavailable.writes.length,0);
+  }
+  for(const query of [undefined,['1','1'],'true']){
+    const normal=fixture();
+    const html=await normal.renderManaged(query);
+    assert.match(html,/>Check public listing<[/]button>/);
+    assert.doesNotMatch(html,/Public list at time of check/);
+    assert.ok(!normal.reads.some(([path])=>path===publicFormsApi));
+  }
+  const forbidden=fixture(exactReceipt,{grants:['admissions.read']});
+  await assert.rejects(forbidden.renderManaged('1'),notFound);
+  assert.deepEqual(forbidden.reads,[[memberApi,'Bearer '+token]]);
 });

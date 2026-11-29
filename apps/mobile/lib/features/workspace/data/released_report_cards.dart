@@ -82,8 +82,6 @@ class ReportCardsPage {
   final String? verifiedChildName;
 }
 
-enum ReleasedReportSectionKind { exams, attendance, teacher, principal }
-
 class ReleasedReportSection {
   const ReleasedReportSection._(this.kind, this.heading);
   final ReleasedReportSectionKind kind;

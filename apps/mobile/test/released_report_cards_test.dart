@@ -546,6 +546,30 @@ void main() {
   );
 
   testWidgets(
+    'guardian reads a selected section without requests or losing the full report',
+    (tester) async {
+      final adapter = DirectoryAdapter(standard);
+      await mount(tester, adapter);
+      await tapInList(tester, 'Linked report cards');
+      await tapInList(tester, 'Linked child 1');
+      await tapInList(tester, 'Synthetic term 1');
+      final requestCount = adapter.requests.length;
+      await tapInList(tester, 'Attendance only');
+      expect(find.text('School attendance'), findsOneWidget);
+      expect(find.text('Learning reflections'), findsNothing);
+      expect(find.text('Assessment details'), findsNothing);
+      await tapInList(tester, 'Teacher remarks only');
+      expect(find.text('Learning reflections'), findsOneWidget);
+      expect(find.text('School attendance'), findsNothing);
+      await tapInList(tester, 'Full report');
+      expect(find.text('Learning reflections'), findsOneWidget);
+      await tester.scrollUntilVisible(find.text('Assessment details'), 125);
+      expect(find.text('Assessment details'), findsOneWidget);
+      expect(adapter.requests, hasLength(requestCount));
+    },
+  );
+
+  testWidgets(
     'withdrawing report clears details; student-proof denial is distinct',
     (tester) async {
       var withdraw = false;
@@ -561,9 +585,11 @@ void main() {
       await tapInList(tester, 'My report cards');
       await tapInList(tester, 'Synthetic term 1');
       expect(find.text('Learning reflections'), findsOneWidget);
+      await tapInList(tester, 'Teacher remarks only');
       withdraw = true;
       await tapInList(tester, 'Refresh report card');
       expect(find.text('Released report card not available'), findsOneWidget);
+      expect(find.text('Teacher remarks only'), findsNothing);
       expect(find.text('Learning reflections'), findsNothing);
       await tester.tap(find.byTooltip('Back'));
       await tester.pumpAndSettle();

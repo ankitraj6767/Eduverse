@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import * as discoveryContracts from '../lib/report-card-discovery-contracts.ts';
 import * as draftContracts from '../lib/report-card-draft-contracts.ts';
+import * as templateContracts from '../lib/report-template-contracts.ts';
 import * as examResultContracts from '../lib/personal-exam-result-contracts.ts';
 import { reportCardContextSchema, reportCardDraftInputSchema, reportCardDraftQuery, reportCardDraftSchema, reportCardDraftUrl } from '../lib/report-card-draft-contracts.ts';
 
@@ -72,6 +73,7 @@ class FixtureApiError extends Error {
 function fixture(receipt:draftContracts.ReportCardDraft|Error, opts:{
   readError?:Error;renderState?:Reply;clientUncertain?:boolean;templateId?:string;
   rosterSource?:ReturnType<typeof discoveryContracts.draftRosterSource>;
+  editorTemplate?:templateContracts.ReportTemplate;
 }={}){
   const calls:unknown[][]=[],revalidated:string[]=[];
   let dispatch:((state:Reply, data:FormData)=>Promise<Reply>)|undefined;
@@ -104,6 +106,7 @@ function fixture(receipt:draftContracts.ReportCardDraft|Error, opts:{
     if(name==='next/headers')return {headers:async()=>new Headers({origin})};
     if(name==='next/cache')return {revalidatePath:(link:string)=>revalidated.push(link)};
     if(name==='next/link')return ({href,children}:{href:string,children:ReactNode})=>createElement('a',{href},children);
+    if(name.endsWith('/report-template-contracts'))return templateContracts;
     if(name.endsWith('/report-template-api'))return {reportTemplate:async()=>({...selectedTemplate,id:opts.templateId??id})};
     if(name.endsWith('.module.css'))return {};
     return external(name);
@@ -123,7 +126,7 @@ function fixture(receipt:draftContracts.ReportCardDraft|Error, opts:{
   });
   const render=(current:draftContracts.ReportCardDraft|null=draftBefore)=>{
     hook=0;
-    return forms.ReportDraftForm({scope,draft:current,template:selectedTemplate as Parameters<typeof forms.ReportDraftForm>[0]['template'],
+    return forms.ReportDraftForm({scope,draft:current,template:opts.editorTemplate ?? selectedTemplate as Parameters<typeof forms.ReportDraftForm>[0]['template'],
       canWritePrincipal:true,rosterSource:opts.rosterSource});
   };
   return {actions,calls,revalidated,clientCalls:()=>clientCalls,dispatch:(state:Reply,f:FormData)=>{assert.ok(dispatch);return dispatch(state,f);},
@@ -283,5 +286,40 @@ test('a historical draft retains distinct same-title exams in source order but c
   for(const repeated of [captured,{...captured,markVersion:3},{...captured,examId:captured.examId.toUpperCase()}]){
     const impossible={...historical,content:{...historical.content,exams:[captured,repeated]}};
     assert.equal(reportCardDraftSchema.safeParse(impossible).success,false);
+  }
+});
+
+test('changing a template identifies what same-named sections mean and flags saved exam and attendance evidence that will be omitted',()=>{
+  const captured=reportCardDraftSchema.parse({...draftBefore,content:{...content,
+    sections:[...content.sections,{kind:'ATTENDANCE_SUMMARY',heading:'Recorded days'}],
+    attendance:[{status:'PRESENT',recordedDays:2},{status:'LATE',recordedDays:1}],
+  }});
+  const replacement=templateContracts.reportTemplateSchema.parse({...selectedTemplate,id:stableCardId,key:'replacement',
+    sections:[{kind:'TEACHER_REMARKS',heading:'Results'}]});
+  const f=fixture(draftAfter,{editorTemplate:replacement});
+  const tree=f.render(captured);
+  const html=renderToStaticMarkup(tree);
+  assert.match(html,/Selected template section order[^>]*>.*Results.*Teacher remarks/);
+  assert.match(html,/Evidence this template would omit/);
+  assert.match(html,/>1 captured exam result<\/li>/);
+  assert.match(html,/>3 recorded attendance days<\/li>/);
+  assert.match(html,/These entries are in draft version 1 but won’t appear in the new private draft/);
+  assert.match(html,/Earlier drafts and school records stay unchanged/);
+  assert.equal(part(tree,'input',p=>p.name==='expectedRevision').props.value,1);
+  assert.equal(part(tree,'input',p=>p.name==='templateId').props.value,replacement.id);
+  assert.deepEqual(f.calls,[]);
+});
+
+test('renamed or reordered evidence is retained by section type and an empty source is not presented as data loss',()=>{
+  const replacement=templateContracts.reportTemplateSchema.parse({...selectedTemplate,id:stableCardId,key:'renamed',
+    sections:[{kind:'TEACHER_REMARKS',heading:'Notes'},{kind:'EXAM_RESULTS',heading:'Achievements'}]});
+  const f=fixture(draftAfter,{editorTemplate:replacement});
+  const html=renderToStaticMarkup(f.render(draftBefore));
+  assert.match(html,/Achievements.*Exam results/);
+  assert.doesNotMatch(html,/Evidence this template would omit/);
+  const noEvidence=reportCardDraftSchema.parse({...draftBefore,content:{...content,exams:[]}});
+  const omit=fixture(draftAfter,{editorTemplate:{...replacement,sections:replacement.sections.slice(0,1)}});
+  for(const base of [null,noEvidence]){
+    assert.doesNotMatch(renderToStaticMarkup(omit.render(base)),/Evidence this template would omit|Earlier drafts and school records stay unchanged/);
   }
 });

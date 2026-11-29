@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useActionState, useState, useSyncExternalStore } from 'react';
 import { reportCardDraftUrl, reportDraftUnconfirmedMessage, REPORT_REMARK_LIMIT, type ReportCardDraft, type ReportCardScope } from '../../../../../../../lib/report-card-draft-contracts';
 import { withDraftRosterSource, type draftRosterSource } from '../../../../../../../lib/report-card-discovery-contracts';
-import type { ReportTemplate } from '../../../../../../../lib/report-template-contracts';
+import { reportSections, type ReportTemplate } from '../../../../../../../lib/report-template-contracts';
 import { appendDraft, type CardSaveState } from './actions';
 import styles from './draft.module.css';
 
@@ -45,6 +45,9 @@ export function ReportDraftForm({ scope, draft, template, canWritePrincipal, ros
   const needsLatest = sourceChanged && state.kind !== 'success';
   const locked = disabled || sourceChanged || reloadDraft(state.kind);
   const omittedRemarks = (!!draft?.content.teacherRemarks && !teacherSection) || (!!draft?.content.principalRemarks && !principalSection);
+  const omittedExams = template.sections.some(({ kind }) => kind === 'EXAM_RESULTS') ? 0 : draft?.content.exams.length ?? 0;
+  const omittedAttendanceDays = template.sections.some(({ kind }) => kind === 'ATTENDANCE_SUMMARY') ? 0 :
+    draft?.content.attendance.reduce((days, entry) => days + entry.recordedDays, 0) ?? 0;
 
   return <form className={'panel ' + styles.form + ' ' + styles.panel} action={action}
     onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (locked) event.preventDefault(); }}
@@ -52,7 +55,16 @@ export function ReportDraftForm({ scope, draft, template, canWritePrincipal, ros
     <h2 id="draft-composer-heading">{draft ? 'Save a new private draft' : 'Create a private draft'}</h2>
     <p className="hint">Template: {template.label}, version {template.version}. This does not publish the report card.</p>
     <ol className={styles.list} aria-label="Selected template section order">{template.sections.map((item, index) =>
-      <li key={item.kind}>{index + 1}. {item.heading}</li>)}</ol>
+      <li key={item.kind}>{index + 1}. {item.heading}{item.heading !== reportSections[item.kind] &&
+        <span className="hint"> · {reportSections[item.kind]}</span>}</li>)}</ol>
+    {draft && (omittedExams > 0 || omittedAttendanceDays > 0) && <section className={styles.item} aria-labelledby="omitted-draft-evidence">
+      <h3 id="omitted-draft-evidence">Evidence this template would omit</h3>
+      <p>These entries are in draft version {draft.version} but won’t appear in the new private draft. Earlier drafts and school records stay unchanged.</p>
+      <ul>
+        {omittedExams > 0 && <li>{omittedExams} captured exam {omittedExams === 1 ? 'result' : 'results'}</li>}
+        {omittedAttendanceDays > 0 && <li>{omittedAttendanceDays} recorded attendance {omittedAttendanceDays === 1 ? 'day' : 'days'}</li>}
+      </ul>
+    </section>}
     {protectedPrincipal && <p className="hint">This report card already contains principal remarks. An authorized approver must save its next draft.</p>}
     {maxVersion && <p className="hint">This report card has reached the maximum supported version.</p>}
     {omittedRemarks && <p className="hint">Existing remarks in omitted sections will not appear in the new draft. Earlier drafts stay unchanged.</p>}
