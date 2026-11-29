@@ -17,6 +17,7 @@ import '../data/released_report_sections.dart'
     show releasedReportSectionsForReading;
 import '../data/released_report_selection.dart' show releasedReportReturnPage;
 import '../data/school_directory.dart';
+import '../data/unconfirmed_homework_read.dart';
 import '../data/workspace_providers.dart';
 
 part 'workspace_appearance_view.dart';

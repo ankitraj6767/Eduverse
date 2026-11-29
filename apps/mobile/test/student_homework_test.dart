@@ -506,6 +506,67 @@ void main() {
     expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
   });
 
+  for (final readable in [true, false]) {
+    testWidgets(
+      'uncertain homework uses only optional exact read and keeps editing blocked (${readable ? 'recorded' : 'unavailable'})',
+      (tester) async {
+        const check = 'Check whether an answer is recorded';
+        const attempted = 'A private uncertain attempt';
+        const existing = 'A distinct private recorded answer';
+        final adapter = DirectoryAdapter(
+          (r) => switch (r.path) {
+            _memberships => (200, [activeMember]),
+            _proof => (200, _student),
+            _tasks => (200, [_task(1)]),
+            _submission when r.method == 'PUT' => (500, null),
+            _submission => readable ? (200, _answer(2, existing)) : (404, null),
+            _ => (404, null),
+          },
+        );
+        await openHomework(tester, adapter);
+        await tapInList(tester, 'Seed observation 1');
+        await edit(tester, attempted);
+        await tapInList(tester, 'Review answer');
+        await tapInList(tester, 'Submit answer');
+        expect(
+          adapter.requests
+              .where((r) => r.path == _submission)
+              .map((r) => r.method),
+          ['PUT'],
+        );
+        expect(find.text('Write answer'), findsNothing);
+        await tapInList(tester, check);
+        expect(
+          adapter.requests
+              .where((r) => r.path == _submission)
+              .map((r) => r.method),
+          ['PUT', 'GET'],
+        );
+        if (readable) {
+          expect(
+            find.textContaining(
+              'This does not confirm which attempt was saved',
+            ),
+            findsOneWidget,
+          );
+        } else {
+          expect(find.text('Access no longer available'), findsOneWidget);
+          expect(
+            find.textContaining('The school has a recorded answer'),
+            findsNothing,
+          );
+        }
+        expect(find.text(check), findsNothing);
+        expect(find.text('Write answer'), findsNothing);
+        expect(find.text('Revise answer'), findsNothing);
+        expect(find.text('Submit answer'), findsNothing);
+        expect(find.text(attempted), findsNothing);
+        expect(find.text(existing), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('signing out clears draft before the form leaves view', (
     tester,
   ) async {

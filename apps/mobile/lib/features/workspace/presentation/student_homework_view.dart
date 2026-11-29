@@ -122,6 +122,7 @@ class _StudentHomeworkSubmissionViewState
   bool _confirming = false;
   bool _deadline = false;
   bool _unconfirmed = false;
+  bool _verifiedRecordedAnswer = false;
 
   WorkspaceSession get _session => widget.runtime.session;
 
@@ -213,6 +214,56 @@ class _StudentHomeworkSubmissionViewState
       setState(() {
         _readError = error;
         _request = null;
+      });
+    }
+  }
+
+  Future<void> _checkRecordedAnswer() async {
+    if (!_unconfirmed ||
+        _verifiedRecordedAnswer ||
+        _locked ||
+        !_sameSession ||
+        _request != null ||
+        _readError != null) {
+      return;
+    }
+    final (student, task) = widget.selection;
+    final request = CancelToken();
+    setState(() {
+      _request = request;
+      _status = null;
+    });
+    try {
+      final found = await verifyUnconfirmedHomeworkPresence(
+        isCurrent: () => _current(request),
+        readExactAnswer: () async {
+          await widget.runtime.directory.myHomeworkAnswer(
+            widget.school,
+            student,
+            task,
+            cancel: request,
+          );
+        },
+      );
+      if (!found || !_current(request)) return;
+      setState(() {
+        _request = null;
+        _verifiedRecordedAnswer = true;
+        _status =
+            'The school has a recorded answer. This does not confirm which attempt was saved. Return to My homework to review it.';
+      });
+    } catch (error) {
+      if (!_current(request)) return;
+      setState(() {
+        _request = null;
+        if (error is DirectoryFailure &&
+            (error.kind == DirectoryFailureKind.forbidden ||
+                error.kind == DirectoryFailureKind.signInRequired)) {
+          _readError = error;
+        } else {
+          _status =
+              'A recorded answer could not be verified. Nothing was sent again.';
+        }
       });
     }
   }
@@ -325,7 +376,7 @@ class _StudentHomeworkSubmissionViewState
             _saved = null;
             _unconfirmed = true;
             _status =
-                'The submission could not be confirmed. Return to My homework and reopen this task to check before submitting again.';
+                'The submission could not be confirmed. Check whether an answer is recorded. This won’t resend your answer.';
         }
       });
     }
@@ -467,6 +518,11 @@ class _StudentHomeworkSubmissionViewState
           FilledButton(
             onPressed: _openEditor,
             child: Text(saved == null ? 'Write answer' : 'Revise answer'),
+          ),
+        if (_unconfirmed && !_verifiedRecordedAnswer)
+          OutlinedButton(
+            onPressed: _checkRecordedAnswer,
+            child: const Text('Check whether an answer is recorded'),
           ),
         OutlinedButton(
           onPressed: widget.returnToTasks,
