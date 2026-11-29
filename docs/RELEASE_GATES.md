@@ -846,6 +846,22 @@ the source-class placement was still active, independent officer review,
 a recorded payment in this same journey, external notification delivery,
 or production readiness.
 
+### Signed first report before promotion
+
+The [active-class acceptance run](https://github.com/ankitraj6767/Eduverse/actions/runs/46234478509/job/141257366300)
+passed two original admission cases and one first-release scenario on a
+single disposable PostgreSQL and Keycloak stack. The assigned teacher
+recorded the mark, a separate reviewer approved it, and an independent
+publisher released the mark and report. The verified linked guardian
+read the selected report and downloaded its private PDF. Unrelated,
+wrong-scope, and unsigned reads were denied. The owner verified one
+active original placement at release, no promotion, and the exact
+report and expected audit history.
+
+This verifies pre-promotion release and download, not same-run
+retention after promotion, document custody, payment, notification
+delivery, or production readiness. No deployment occurred.
+
 ## Exact private report availability
 
 The optional availability API is off by default. At the first eligible
