@@ -28,6 +28,10 @@ function optionalLink<T>(result: Promise<T>) {
     throw reason;
   });
 }
+function isTemporaryReportReadFailure(error: unknown) {
+  return (error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
+    (error instanceof DOMException && error.name === 'TimeoutError');
+}
 function Pagination({ first, next, label }: { first?: string; next?: string; label: string }) {
   if (!(first || next)) return null;
   return <nav className="pagination" aria-label={label}>
@@ -59,7 +63,12 @@ export default async function MyReportCardsPage({ params, searchParams }: {
     if (error instanceof InvalidReleasedReportPage) return null;
     throw error;
   });
-  const records = canList ? await loadReportPage() : [];
+  const records = canList ? await loadReportPage().catch((error: unknown) => {
+    // An initial temporary failure can recover only to the same guarded list.
+    // Revision reconciliation below still requires a fresh matching row.
+    if (isTemporaryReportReadFailure(error)) return null;
+    throw error;
+  }) : [];
   const page = records?.slice(0, FAMILY_REPORT_PAGE) ?? [];
   const selected = report ? page.find(({ cursor }) => cursor === report) : undefined;
   if (records && report && (!selected || version === undefined || version > selected.version)) notFound();
@@ -72,9 +81,7 @@ export default async function MyReportCardsPage({ params, searchParams }: {
         ownSelectionUnavailable = true;
         return null;
       })).catch((error: unknown) => {
-        if (!(error instanceof InvalidReleasedReportDetail ||
-              (error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
-              (error instanceof DOMException && error.name === 'TimeoutError'))) throw error;
+        if (!(error instanceof InvalidReleasedReportDetail || isTemporaryReportReadFailure(error))) throw error;
         detailUnverified = true;
         return null;
       })

@@ -32,7 +32,7 @@ const ownDetailApi=detailApi+'/exact';
 
 
 function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],detail=detailFor(),membership=true,availability=false,rawList,refreshedList,verifiedOwn=true}:{
-  verifiedOwn?:boolean;rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:string;refreshedList?:ReturnType<typeof report>[]|number|string;
+  verifiedOwn?:boolean;rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:number|string|Error;refreshedList?:ReturnType<typeof report>[]|number|string;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const exactSelections:Record<string,string|null>[]=[];
@@ -74,6 +74,7 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
     assert.ok(path===reportsApi||linkedChildren.some(row=>path===reportsApi+'/children/'+row.studentId),path);
     reportLists++;
     const list=reportLists>1&&refreshedList!==undefined?refreshedList:rawList??rows;
+    if(list instanceof Error)throw list;
     if(typeof list==='number')return new Response('Synthetic private refusal',{status:list});
     return typeof list==='string'?new Response(list):Response.json(list.map((row)=>({...row,privateIdentity:canary})));
   };
@@ -354,6 +355,46 @@ test('invalid released pages cannot choose a detail or expose a next-page link',
   assert.equal(valid.paths().at(-1),detailApi+'/children/'+child.studentId);
 });
 
+
+test('a temporary initial report list failure offers one neutral reload of the same authorized view',async()=>{
+  for(const scenario of [
+    {query:listQuery,target:listQuery,reads:[member,linkedApi,reportsApi+'/children/'+child.studentId]},
+    {query:childLink,target:listQuery,reads:[member,linkedApi,reportsApi+'/children/'+child.studentId]},
+    {query:ownLink,target:ownListQuery,reads:[member,ownApi,reportsApi]},
+  ]){
+    for(const rawList of [503,new DOMException('Synthetic private timeout','TimeoutError')]){
+      const f=fixture({rawList,availability:true});
+      const html=await f.render(scenario.query);
+      assert.match(html,/Could not verify this page of released reports/);
+      assert.match(html,/role="alert">Reload the list for the same selection/);
+      assert.doesNotMatch(html,/Synthetic private|Synthetic student|Private record pointer|Open report card|Next page|Download PDF|Print report card|Check report availability|No released report cards/);
+      assert.deepEqual(f.paths(),scenario.reads);
+      const href=html.match(/href="([^"]+)">Reload released reports<\/a>/)?.[1];
+      assert.ok(href);
+      const target=new URL(href.replaceAll('&amp;','&'),origin);
+      assert.equal(target.pathname,app);
+      assert.deepEqual(Object.fromEntries(target.searchParams),scenario.target);
+      const linked=fixture();
+      assert.match(await linked.render(Object.fromEntries(target.searchParams)),/Open report card/);
+      assert.deepEqual(linked.paths(),scenario.reads);
+      const revoked=fixture({linked:false,verifiedOwn:false});
+      await assert.rejects(revoked.render(Object.fromEntries(target.searchParams)),denied);
+      assert.deepEqual(revoked.paths(),scenario.reads.slice(0,-1));
+    }
+  }
+});
+
+test('initial released-list retry does not catch denials, throttling or programming failures',async()=>{
+  for(const rawList of [401,403,404,429,new TypeError('Synthetic implementation failure')]){
+    const f=fixture({rawList,availability:true});
+    await assert.rejects(f.render(childLink),typeof rawList==='number' && rawList!==429?denied:undefined);
+    assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId]);
+  }
+  const recheck=fixture({rows:[subject],detail:404,refreshedList:503});
+  await assert.rejects(recheck.render(ownLink),(error:unknown)=>
+    typeof error==='object'&&error!==null&&'status' in error&&error.status===503);
+  assert.deepEqual(recheck.paths(),[...ownRead,reportsApi]);
+});
 
 test('unreadable list JSON shows the scoped recovery without reading or revealing its body',async()=>{
   const f=fixture({rawList:'{"broken":"Private fixture bytes',availability:true});
