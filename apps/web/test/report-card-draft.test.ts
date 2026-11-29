@@ -323,3 +323,122 @@ test('renamed or reordered evidence is retained by section type and an empty sou
     assert.doesNotMatch(renderToStaticMarkup(omit.render(base)),/Evidence this template would omit|Earlier drafts and school records stay unchanged/);
   }
 });
+
+const templateCatalog='/api/v1/schools/'+id+'/report-card-templates';
+const setupUrl='/workspace/'+id+'/report-card-templates';
+const deniedComposer=new Error('Synthetic report scope unavailable');
+
+function firstDraftFixture(options:{configure?:boolean;canDraft?:boolean;draft?:draftContracts.ReportCardDraft;
+  template?:boolean;contextDenied?:boolean;catalogDenied?:boolean}={}){
+  const calls:string[]=[];
+  const grants=[...(options.canDraft===false?[]:[draftContracts.REPORT_CARD_DRAFT]),
+    ...(options.configure?[templateContracts.REPORT_TEMPLATE_CONFIGURE]:[])];
+  const exactTemplate={...selectedTemplate,key:'fictional-template'};
+  const get=async(url:string,token:string,body?:unknown,method?:string)=>{
+    assert.equal(token,author);
+    assert.equal(body,undefined);
+    assert.ok(method===undefined||method==='GET');
+    calls.push(url);
+    if(url===path+'/context'){
+      if(options.contextDenied)throw new FixtureApiError(404);
+      return Response.json({classId:id,classLabel:'Grade 7',section:'A',studentName:'Synthetic first enrolled learner',termLabel:'Term one',
+        startsOn:'2026-01-01',endsOn:'2026-03-01'});
+    }
+    if(url===path||url===path+'?version=1'){
+      if(!options.draft)throw new FixtureApiError(404);
+      return Response.json(options.draft);
+    }
+    if(url===templateCatalog+'/'+id){
+      assert.ok(options.template||options.draft);
+      return Response.json(exactTemplate);
+    }
+    const list=new URL(url,origin);
+    assert.equal(list.pathname,templateCatalog);
+    assert.equal(list.searchParams.get('limit'),'25');
+    if(options.catalogDenied)throw new FixtureApiError(403);
+    return Response.json(options.template&&!list.searchParams.has('after')?[exactTemplate]:[]);
+  };
+  const deps=(name:string):unknown=>{
+    if(name==='server-only')return {};
+    if(name==='./api'||name.endsWith('/api'))return {response:get,ApiError:FixtureApiError};
+    if(name.endsWith('report-card-draft-contracts'))return draftContracts;
+    if(name.endsWith('report-card-discovery-contracts'))return discoveryContracts;
+    if(name.endsWith('report-template-contracts'))return templateContracts;
+    if(name.endsWith('report-card-review-contracts'))return {reportCardReviewUrl:(target:typeof scope)=>reportCardDraftUrl(target)+'/review'};
+    if(name==='next/navigation')return {notFound:()=>{throw deniedComposer;}};
+    if(name==='next/link')return ({href,children,prefetch}:{href:string;children:ReactNode;prefetch:boolean})=>
+      createElement('a',{href,'data-prefetch':prefetch===false?'off':'on'},children);
+    if(name.endsWith('/academic-view'))return {
+      signedSchool:async(school:string)=>{assert.equal(school,id);return {school:{id,displayName:'Fixture school',permissions:grants},token:author};},
+      academicView:async(result:Promise<unknown>)=>{try{return await result;}catch(error){
+        if(error instanceof FixtureApiError)throw deniedComposer;
+        throw error;
+      }},
+    };
+    if(name.endsWith('/homework/frame'))return {HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)};
+    if(name.endsWith('.module.css'))return {};
+    if(name==='./form')return {ReportDraftForm:()=>createElement('form',{},'Existing exact draft form'),
+      ReportTemplateEditor:()=>createElement('form',{},'Existing template setup form')};
+    if(name==='./snapshot')return {ReportDraftSnapshot:()=>createElement('p',{},'Existing immutable snapshot')};
+    return external(name);
+  };
+  const draftApi=compile('../lib/report-card-draft-api.ts',deps), templates=compile('../lib/report-template-api.ts',deps);
+  const routeDeps=(name:string)=>name.endsWith('/report-card-draft-api')?draftApi:
+    name.endsWith('/report-template-api')?templates:deps(name);
+  const {default:route}=compile<typeof import('../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/page.tsx')>(draftRoot+'page.tsx',routeDeps);
+  const {default:templateRoute}=compile<typeof import('../app/workspace/[schoolId]/report-card-templates/page.tsx')>(
+    '../app/workspace/[schoolId]/report-card-templates/page.tsx',routeDeps);
+  return {calls,async render(query:Record<string,string>={}){
+    return renderToStaticMarkup(await route({params:Promise.resolve(scope),searchParams:Promise.resolve(query)}));
+  },async setup(){
+    return renderToStaticMarkup(await templateRoute({params:Promise.resolve({schoolId:id}),searchParams:Promise.resolve({})}));
+  }};
+}
+
+test('the first learner draft with a verified empty template catalog offers existing setup only to template configurators',async()=>{
+  for(const configure of [false,true]){
+    const f=firstDraftFixture({configure});
+    const markup=await f.render();
+    assert.match(markup,/Synthetic first enrolled learner/);
+    assert.match(markup,/This student’s first draft requires a report card template/);
+    assert.match(markup,/No report card templates are set up for this school/);
+    assert.doesNotMatch(markup,/Existing exact draft form|No templates on this page/);
+    assert.deepEqual(f.calls,[path+'/context',path,templateCatalog+'?limit=25']);
+    if(configure){
+      assert.ok(markup.includes('href="'+setupUrl+'" data-prefetch="off">Set up the first report card template</a>'));
+      assert.match(await f.setup(),/Existing template setup form/);
+    }else{
+      assert.doesNotMatch(markup,/Set up the first report card template/);
+      assert.match(markup,/Ask staff who manage report card templates to set one up/);
+      assert.doesNotMatch(await f.setup(),/Existing template setup form/);
+    }
+  }
+});
+
+test('later cursor, selected template, historical report and denied scopes do not claim the school is missing its first template',async()=>{
+  const missing=/No report card templates are set up|Set up the first report card template/;
+  const later=firstDraftFixture({configure:true,template:true});
+  const laterPage=await later.render({after:stableCardId});
+  assert.match(laterPage,/No templates on this page|First page/);
+  assert.doesNotMatch(laterPage,missing);
+  assert.equal(later.calls.at(-1),templateCatalog+'?limit=25&after='+stableCardId);
+  const listed=firstDraftFixture({configure:true,template:true});
+  assert.match(await listed.render(),/Choose this version/);
+  const chosen=await listed.render({template:id});
+  assert.match(chosen,/Existing exact draft form/);
+  assert.doesNotMatch(chosen,missing);
+  const original=firstDraftFixture({configure:true,draft:draftBefore});
+  const historical=await original.render({version:'1'});
+  assert.match(historical,/Existing immutable snapshot/);
+  assert.doesNotMatch(historical,missing);
+  assert.deepEqual(original.calls,[path+'/context',path+'?version=1']);
+  for(const [options,reads] of [
+    [{configure:true,canDraft:false},[]],
+    [{configure:true,contextDenied:true},[path+'/context']],
+    [{configure:true,catalogDenied:true},[path+'/context',path,templateCatalog+'?limit=25']],
+  ] as const){
+    const denied=firstDraftFixture(options);
+    await assert.rejects(denied.render(),deniedComposer);
+    assert.deepEqual(denied.calls,reads);
+  }
+});

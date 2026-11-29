@@ -7,7 +7,7 @@ import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftQuery, reportCar
 import { draftRosterSource, reportCardDiscoveryUrl, withDraftRosterSource } from '../../../../../../../lib/report-card-discovery-contracts';
 import { reportCardReviewUrl } from '../../../../../../../lib/report-card-review-contracts';
 import { reportTemplate, reportTemplates } from '../../../../../../../lib/report-template-api';
-import { REPORT_TEMPLATE_PAGE } from '../../../../../../../lib/report-template-contracts';
+import { REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_PAGE, reportTemplateUrl } from '../../../../../../../lib/report-template-contracts';
 import { HomeworkFrame } from '../../../../homework/frame';
 import { ReportDraftForm } from './form';
 import { ReportDraftSnapshot } from './snapshot';
@@ -44,6 +44,8 @@ export default async function ReportCardComposer({ params, searchParams }: {
   const visible = options.slice(0, REPORT_TEMPLATE_PAGE);
   const last = visible.at(-1);
   const canWritePrincipal = school.permissions.includes(REPORT_CARD_APPROVE);
+  const needsFirstTemplate = version === undefined && !draft && !after && !chosen && options.length === 0;
+  const canConfigureTemplates = school.permissions.includes(REPORT_TEMPLATE_CONFIGURE);
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Report card draft">
     <p><Link className="text-link" href={back} prefetch={false}>{source ? 'Back to class report roster' : 'Back to report card drafts'}</Link></p>
@@ -60,12 +62,20 @@ export default async function ReportCardComposer({ params, searchParams }: {
           {draft.version > 1 && <Link className="button secondary"
             href={draftUrl({ version: draft.version - 1 })} prefetch={false}>Earlier draft version</Link>}
         </nav>
-      </> : <section className={'panel ' + styles.panel}><h2>No private draft yet</h2><p className="hint">Choose an exact template to prepare the first version.</p></section>}
+      </> : <section className={'panel ' + styles.panel}><h2>No private draft yet</h2>
+        <p className="hint">{needsFirstTemplate ? 'This student’s first draft requires a report card template.' :
+          'Choose an exact template to prepare the first version.'}</p>
+      </section>}
       {version === undefined && <div className={styles.layout + ' ' + styles.columns}>
         <section className={'panel ' + styles.panel} aria-labelledby="draft-template-heading">
           <h2 id="draft-template-heading">Choose a template</h2>
           <p className="hint">Choosing a template does not change the saved draft.</p>
-          {visible.length ? <ul className={styles.list}>{visible.map((item) => <li key={item.id} className={styles.item}>
+          {needsFirstTemplate ? <>
+            <p>No report card templates are set up for this school.</p>
+            {canConfigureTemplates ?
+              <Link className="button secondary" href={reportTemplateUrl(school.id)} prefetch={false}>Set up the first report card template</Link> :
+              <p className="hint">Ask staff who manage report card templates to set one up, then reopen this draft.</p>}
+          </> : visible.length ? <ul className={styles.list}>{visible.map((item) => <li key={item.id} className={styles.item}>
             <strong>{item.label}</strong><p className="hint">Template version {item.version}</p>
             {chosen?.id === item.id ? <p>Selected</p> : <Link className="text-link" href={draftUrl({ template: item.id, after })} prefetch={false}
               aria-label={'Choose ' + item.label + ' version ' + item.version}>Choose this version</Link>}
