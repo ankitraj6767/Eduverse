@@ -33,7 +33,29 @@ export async function publishHomework(token: string, scope: HomeworkScope, { id,
     throw new Error('Unexpected homework revision');
   return record;
 }
+export class InvalidFamilyHomeworkPage extends Error {
+  constructor() { super('Invalid family homework page'); }
+}
+
 export async function familyHomework(token: string, school: string, after?: string) {
-  return z.array(familyHomeworkSchema).max(HOMEWORK_PAGE + 1)
-    .parse(await (await response(schoolPath(school) + '/my-homework' + paging(after), token)).json());
+  const result = await response(schoolPath(school) + '/my-homework' + paging(after), token);
+  if (result.status !== 200) {
+    await result.body?.cancel().catch(() => {});
+    throw new InvalidFamilyHomeworkPage();
+  }
+  const body: unknown = await result.json().catch((error: unknown) => {
+    if (error instanceof SyntaxError) throw new InvalidFamilyHomeworkPage();
+    throw error;
+  });
+  const rows = z.array(familyHomeworkSchema).max(HOMEWORK_PAGE + 1).safeParse(body);
+  if (!rows.success) throw new InvalidFamilyHomeworkPage();
+  // PostgreSQL orders UUID bytes; canonical UUID text has the same order.
+  // Check the lookahead too: it controls whether the page advertises a next link.
+  let previous = after?.toLowerCase();
+  for (const row of rows.data) {
+    const id = row.id.toLowerCase();
+    if (previous !== undefined && id <= previous) throw new InvalidFamilyHomeworkPage();
+    previous = id;
+  }
+  return rows.data;
 }

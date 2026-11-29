@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {readFileSync} from 'node:fs';
+import {existsSync,readFileSync} from 'node:fs';
+import {dirname,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
 import {compileFunction} from 'node:vm';
-import {isValidElement,type ReactElement,type ReactNode} from 'react';
+import {createElement,isValidElement,type ReactElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 import { familyHomeworkSchema, homeworkPublicationSchema, newHomeworkSchema } from '../lib/homework-contracts.ts';
@@ -99,4 +101,104 @@ test('an acknowledged newer result is shown before the list catches up, but a co
   assert.match(newerSame,/>Withdraw homework</);
   assert.match(newerSame,/name="expectedRevision" value="4"/);
   assert.doesNotMatch(newerSame,/role="status"|No notifications were sent/);
+});
+
+const familyRoot=fileURLToPath(new URL('../',import.meta.url));
+const assignmentId=(n:number)=>'5501a26e-0b9b-43d2-bcfa-'+String(n).padStart(12,'0');
+const syntheticSchool={id:uid,slug:'synthetic-school',displayName:'Synthetic family school'};
+const familyRoute='/workspace/'+uid+'/my-homework';
+const familyApi='/api/v1/schools/'+uid+'/my-homework',memberApi='/api/v1/me/schools';
+const sampleRow=(n:number)=>({id:assignmentId(n),title:'Synthetic assignment '+n,instructions:'Private authorized instruction '+n,
+  classLabel:'Fictional classroom',section:'A',subjectLabel:'Math',dueOn:'2028-02-29',studentId:'Incidental learner projection'});
+const missingFamily=new Error('Not found');
+const signedOutFamily=new Error('Signed out');
+
+function familyPageFixture(makeResponse:()=>Response,membership=true){
+  const external=createRequire(import.meta.url),cache=new Map<string,Record<string,unknown>>();
+  const token='synthetic-linked-family',origin='http://127.0.0.1:8080';
+  const calls:{path:string;query:Record<string,string>}[]=[];
+  const fetchRoute:typeof fetch=async(url,options)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,origin);
+    assert.equal(options?.method,'GET');
+    assert.equal(options?.cache,'no-store');
+    assert.equal(options?.body,undefined);
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
+    calls.push({path:url.pathname,query:Object.fromEntries(url.searchParams)});
+    if(url.pathname===memberApi)return Response.json(membership?[{...syntheticSchool,permissions:[]}]:[]);
+    assert.equal(url.pathname,familyApi);
+    return makeResponse();
+  };
+  function load(file:string):Record<string,unknown>{
+    const previous=cache.get(file);
+    if(previous)return previous;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,ignoreDeprecations:'6.0'}});
+    assert.deepEqual(diagnostics,[]);
+    const module={exports:{}};
+    cache.set(file,module.exports);
+    const read=(name:string):unknown=>{
+      if(name==='server-only'||name.endsWith('.module.css'))return {};
+      if(name==='next/navigation')return {notFound:()=>{throw missingFamily;},redirect:()=>{throw signedOutFamily;}};
+      if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(familyRoot,'lib/auth'))return {sessionToken:async()=>token};
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      read,module,module.exports,fetchRoute,{env:{EDUVERSE_API_ORIGIN:origin}});
+    return module.exports;
+  }
+  const {default:page}=load(resolve(familyRoot,'app/workspace/[schoolId]/my-homework/page.tsx')) as
+    typeof import('../app/workspace/[schoolId]/my-homework/page.tsx');
+  return {calls,async render(after?:string|string[]){
+    return renderToStaticMarkup(await page({params:Promise.resolve({schoolId:uid}),searchParams:Promise.resolve({after})}));
+  }};
+}
+
+test('family homework renders only an ordered exclusive page and never treats its lookahead as a visible assignment',async()=>{
+  const after=assignmentId(10),rows=Array.from({length:31},(_,index)=>sampleRow(index+11));
+  const f=familyPageFixture(()=>Response.json(rows));
+  const html=await f.render(after);
+  assert.match(html,/<h3>Synthetic assignment 11<[/]h3>/);
+  assert.match(html,/<h3>Synthetic assignment 40<[/]h3>/);
+  assert.doesNotMatch(html,/Synthetic assignment 41|Incidental learner projection|Reload this homework page/);
+  assert.ok(html.includes('href="'+familyRoute+'?after='+rows[29]!.id+'">Next page'));
+  assert.ok(html.includes('href="'+familyRoute+'">First page'));
+  assert.deepEqual(f.calls,[{path:memberApi,query:{}},{path:familyApi,query:{limit:'31',after}}]);
+  const empty=await familyPageFixture(()=>Response.json([])).render(after);
+  assert.match(empty,/No published homework is available/);
+  assert.doesNotMatch(empty,/Reload this homework page|Next page/);
+});
+
+test('a malformed, replayed or incomplete guardian homework page shows a same-scope retry, no assignments/next, while refusals stay denied',async()=>{
+  const after=assignmentId(40);
+  const rows=Array.from({length:31},(_,index)=>sampleRow(index+41));
+  for(const bad of [
+    ()=>Response.json(Array.from({length:31},(_,i)=>sampleRow(i+11))),
+    ()=>Response.json([sampleRow(42),sampleRow(41)]),
+    ()=>Response.json([...rows.slice(0,30),rows[29]]),
+    ()=>Response.json([{...sampleRow(41),dueOn:'not-a-date'}]),
+    ()=>Response.json(rows,{status:206}),
+    ()=>new Response('Private raw error message {'),
+  ]){
+    const f=familyPageFixture(bad);
+    const html=await f.render(after);
+    assert.match(html,/role="alert">Could not verify this page of published assignments/);
+    assert.ok(html.includes('href="'+familyRoute+'?after='+after+'">Reload this homework page</a>'));
+    assert.doesNotMatch(html,/Synthetic assignment \d|Private authorized instruction|Private raw error|Next page|No published homework is available/);
+    assert.deepEqual(f.calls,[{path:memberApi,query:{}},{path:familyApi,query:{limit:'31',after}}]);
+  }
+  for(const status of [401,403,404]){
+    const g=familyPageFixture(()=>new Response(null,{status}));
+    await assert.rejects(g.render(after),status===401?signedOutFamily:missingFamily);
+    assert.equal(g.calls.length,2);
+  }
+  const invalid=familyPageFixture(()=>assert.fail('invalid cursor must not read homework'));
+  await assert.rejects(invalid.render([after,after]),missingFamily);
+  assert.deepEqual(invalid.calls,[{path:memberApi,query:{}}]);
+  const foreign=familyPageFixture(()=>assert.fail('foreign tenant must not read homework'),false);
+  await assert.rejects(foreign.render(after),missingFamily);
+  assert.deepEqual(foreign.calls,[{path:memberApi,query:{}}]);
 });
