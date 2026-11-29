@@ -485,7 +485,7 @@ test_status=0
 (
   cd "$web"
   unset "${!PLAYWRIGHT_@}" NODE_OPTIONS NODE_DEBUG PWDEBUG DEBUG
-  unset EDUVERSE_SMOKE_LIBRARY_FIXTURE EDUVERSE_SMOKE_JWT_FIXTURE
+  unset EDUVERSE_SMOKE_LIBRARY_FIXTURE EDUVERSE_SMOKE_JWT_FIXTURE EDUVERSE_SESSION_KEY
   export EDUVERSE_SMOKE_PASSWORD EDUVERSE_SMOKE_INVITE_PASSWORD TMPDIR=$tmp
   if [[ $mode == library ]]; then
     export EDUVERSE_SMOKE_LIBRARY_STUDENT_PASSWORD=$library_student_password
@@ -495,6 +495,9 @@ test_status=0
   fi
   export EDUVERSE_SMOKE_ACADEMICS=1 EDUVERSE_SMOKE_OPERATOR_PASSWORD EDUVERSE_SMOKE_OWNER_PASSWORD
   export EDUVERSE_SMOKE_JWT_FIXTURE=$tmp/jwt-fixtures.json
+  # The canonical platform fixture verifies its synthetic signed-in cookie.
+  # Pass only this run's disposable seal to that worker subprocess.
+  export EDUVERSE_SESSION_KEY="$session_key"
   exec timeout -k 5s 8m npm run --silent test:live -- --reporter=json --trace=off --timeout=90000 --output="$tmp/playwright"
 ) >"$tmp/playwright.json" 2>"$tmp/playwright.log" &
 test_pid=$!
