@@ -73,9 +73,29 @@ final class ReportSchedulePrecisionContractTest {
         assertEquals(List.of("scope","card","review","schedule update","audit"),fixture.calls);
     }
 
+    @Test void firstScheduleCanSaveAnExactFutureInstantAfterReview() {
+        var instant=OffsetDateTime.now(ZoneOffset.UTC).plusDays(1).withNano(123_456_000);
+        var fixture=new ReviewFixture(instant);
+        assertEquals(new ReportSchedule(1,4L,instant,"PENDING",null),fixture.schedule(instant,4L,0L));
+        assertEquals(List.of("scope","card","review","schedule insert","audit"),fixture.calls);
+    }
+
+    @Test void reviewedTimeNotFutureAtWriteCannotCreateOrOverwriteASchedule() {
+        var instant=OffsetDateTime.now(ZoneOffset.UTC).plusDays(1).withNano(123_456_000);
+        for(long revision:new long[]{0,2}) {
+            var fixture=new ReviewFixture(instant);
+            fixture.futureAtWrite=false;
+            var denied=assertThrows(ResponseStatusException.class,()->fixture.schedule(instant,4L,revision));
+            assertEquals(HttpStatus.CONFLICT,denied.getStatusCode());
+            assertEquals(List.of("scope","card","review",revision==0?"schedule insert":"schedule update"),fixture.calls);
+        }
+    }
+
     private static final class ReviewFixture {
         final List<String> calls=new ArrayList<>();
         final ReportCardScheduleService service;
+        private long expectedSchedule;
+        boolean futureAtWrite=true;
 
         ReviewFixture() { this(null); }
 
@@ -112,6 +132,7 @@ final class ReportSchedulePrecisionContractTest {
         ReportSchedule schedule(OffsetDateTime time) { return schedule(time,5L,0L); }
 
         ReportSchedule schedule(OffsetDateTime time, long version, long expectedSchedule) {
+            this.expectedSchedule=expectedSchedule;
             return service.schedule(ACTOR,SCHOOL,YEAR,TERM,STUDENT,new SaveReportSchedule(time,version,6L,expectedSchedule));
         }
 
@@ -119,9 +140,14 @@ final class ReportSchedulePrecisionContractTest {
             if(time==null) throw new AssertionError("Neither denied schedule nor stale review may reach a write");
             var sql=source.strip().replaceAll("\\s+"," ");
             boolean update=sql.startsWith("update school_report_card_schedule");
+            boolean insert=sql.startsWith("insert into school_report_card_schedule");
             if(update) {
                 assertTrue(sql.contains("state='PENDING',processed_at=null,schedule_revision=schedule_revision+1"));
-                assertTrue(sql.contains("where school_id=:school and card_id=:card and schedule_revision=:expected"));
+                assertTrue(sql.contains("where school_id=:school and card_id=:card and schedule_revision=:expected "
+                    +"and cast(:at as timestamptz)>clock_timestamp()"));
+            } else if(insert){
+                assertTrue(sql.contains("select :school,:card,:version,:review,cast(:at as timestamptz),:actor "
+                    +"where cast(:at as timestamptz)>clock_timestamp() on conflict do nothing"));
             } else assertTrue(sql.contains("values(:audit,:school,:actor,:action,:card,:student)"));
             var values=new HashMap<String,Object>();
             var type=JdbcClient.StatementSpec.class;
@@ -134,19 +160,22 @@ final class ReportSchedulePrecisionContractTest {
                         yield self;
                     }
                     case "query" -> {
-                        assertTrue(update);
+                        assertTrue(update||insert);
                         assertEquals(ReportSchedule.class,args[0]);
-                        assertEquals(Map.of("school",SCHOOL,"card",CARD,"version",4L,"review",6L,"at",time,
-                            "actor",ACTOR,"expected",9_007_199_254_740_989L),values);
-                        calls.add("schedule update");
+                        var wanted=new HashMap<String,Object>(Map.of("school",SCHOOL,"card",CARD,"version",4L,
+                            "review",6L,"at",time,"actor",ACTOR));
+                        if(update)wanted.put("expected",expectedSchedule);
+                        assertEquals(wanted,values);
+                        calls.add(update?"schedule update":"schedule insert");
                         var projection=JdbcClient.MappedQuerySpec.class;
                         yield Proxy.newProxyInstance(projection.getClassLoader(),new Class<?>[]{projection},(r,complete,unused) -> {
                             assertEquals("optional",complete.getName());
-                            return Optional.of(new ReportSchedule(9_007_199_254_740_990L,4L,time,"PENDING",null));
+                            return futureAtWrite?Optional.of(new ReportSchedule(expectedSchedule+1,4L,time,"PENDING",null))
+                                :Optional.empty();
                         });
                     }
                     case "update" -> {
-                        assertFalse(update);
+                        assertFalse(update||insert);
                         assertInstanceOf(UUID.class,values.get("audit"));
                         assertEquals(Map.of("audit",values.get("audit"),"school",SCHOOL,"actor",ACTOR,
                             "action","reports.cards.release-scheduled","card",CARD,"student",STUDENT),values);

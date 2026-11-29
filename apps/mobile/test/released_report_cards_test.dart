@@ -87,7 +87,9 @@ class _WireAdapter extends DirectoryAdapter {
     Stream<Uint8List>? data,
     Future<void>? cancel,
   ) async {
-    if (options.path != _detail) return super.fetch(options, data, cancel);
+    if (options.path != _detail && options.path != _familyDetail) {
+      return super.fetch(options, data, cancel);
+    }
     requests.add(options);
     return ResponseBody.fromString(
       wire,
@@ -369,6 +371,62 @@ void main() {
         );
       }
       expect(adapter.requests.where((r) => r.path == _detail), hasLength(3));
+    },
+  );
+
+  test(
+    'ambiguous section headings and attendance counts fail exact release verification',
+    () async {
+      final adapter = _WireAdapter(standard);
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final guardian = (await directory.reportCardChildren(
+        school,
+      )).children.first;
+      final item = (await directory.releasedReportCards(
+        school,
+        child: guardian,
+      )).cards.single;
+      final wire = jsonEncode(_card);
+      for (final bad in [
+        wire.replaceFirst(
+          '"heading":"School attendance"',
+          r'"he\u0061ding":"Earlier", "heading":"School attendance"',
+        ),
+        wire.replaceFirst(
+          '"recordedDays":12',
+          '"recordedDays":10,"recordedDays":12',
+        ),
+        wire.replaceFirst(
+          '"status":"EXCUSED"',
+          r'"sta\u0074us":"ABSENT","status":"EXCUSED"',
+        ),
+        jsonEncode({..._card, 'version': 8}).replaceFirst(
+          '"recordedDays":12',
+          '"recordedDays":10,"recordedDays":12',
+        ),
+      ]) {
+        expect(bad, isNot(wire));
+        adapter.wire = bad;
+        await expectLater(
+          directory.releasedReportCard(school, item, child: guardian),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+      adapter.wire = wire;
+      final valid = await directory.releasedReportCard(
+        school,
+        item,
+        child: guardian,
+      );
+      expect(valid?.attendance.first.recordedDays, 12);
+      expect(valid?.sections[2].heading, 'School attendance');
+      expect(valid?.exams.first.points, '9.09');
+      expect(
+        adapter.requests.where((r) => r.path == _familyDetail),
+        hasLength(5),
+      );
+      expect(adapter.requests.where((r) => r.path == _detail), isEmpty);
     },
   );
 

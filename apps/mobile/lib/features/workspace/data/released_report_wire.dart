@@ -9,8 +9,10 @@ final releasedResultJsonToken = RegExp(
   r'-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null',
 );
 
-/// Validate the outer JSON and unique top-level fields before the caller uses
-/// them to decide what release this is. Keep raw exam decimals available for
+/// Reject ambiguous field identities before deciding what release this is.
+/// A section heading or attendance count is just as exact as the report
+/// header; ordinary JSON decoding silently keeps the last duplicate.
+/// Keep raw exam decimals available for
 /// the exact-release parser without formatting or rounding them.
 (Map<String, Object?>, List<String>) parseReleasedReportEnvelope(String wire) {
   final data = jsonDecode(wire);
@@ -25,29 +27,32 @@ List<String> _rawExamRows(String wire) {
   final tokens = releasedResultJsonToken
       .allMatches(wire)
       .toList(growable: false);
-  var depth = 0;
   int? array;
-  final fields = <String>{};
+  // Null scopes are arrays, which have no keys. Use a separate set for each
+  // object so the same field remains legal in different attendance rows or
+  // sections. The complete JSON grammar has already been checked.
+  final scopes = <Set<String>?>[];
   for (var i = 0; i < tokens.length; i++) {
     final token = tokens[i][0]!;
-    if (token == '{' || token == '[') {
-      depth++;
+    if (token == '{') {
+      scopes.add(<String>{});
+    } else if (token == '[') {
+      scopes.add(null);
     } else if (token == '}' || token == ']') {
-      depth--;
-    } else if (depth == 1 &&
-        token.startsWith('"') &&
+      scopes.removeLast();
+    } else if (token.startsWith('"') &&
         i + 2 < tokens.length &&
         tokens[i + 1][0] == ':') {
       final key = jsonDecode(token) as String;
-      if (!fields.add(key)) throw _invalidReportEnvelope;
-      if (key == 'exams') {
+      if (!scopes.last!.add(key)) throw _invalidReportEnvelope;
+      if (scopes.length == 1 && key == 'exams') {
         if (tokens[i + 2][0] != '[') throw _invalidReportEnvelope;
         array = i + 2;
       }
     }
   }
   if (array == null) throw _invalidReportEnvelope;
-  depth = 0;
+  var depth = 0;
   final rows = <String>[];
   int? start;
   for (var i = array + 1; i < tokens.length; i++) {

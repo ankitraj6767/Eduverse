@@ -111,14 +111,17 @@ class ReportCardScheduleService {
         if(card.revision()!=body.version()||review.current().version()!=body.version()||!body.version().equals(review.review().approvedVersion())
             ||review.review().reviewRevision()!=body.expectedReviewRevision()||body.version().equals(review.review().releasedVersion()))
             throw conflict();
+        // The review may take time. Reject at the write if the scheduled instant is no longer future.
         var change=body.expectedScheduleRevision()==0?"""
             insert into school_report_card_schedule(school_id,card_id,card_version,expected_review_revision,publish_at,author_subject)
-            values(:school,:card,:version,:review,:at,:actor) on conflict do nothing
+            select :school,:card,:version,:review,cast(:at as timestamptz),:actor
+            where cast(:at as timestamptz)>clock_timestamp() on conflict do nothing
             """:"""
             update school_report_card_schedule
             set card_version=:version,expected_review_revision=:review,publish_at=:at,author_subject=:actor,
                 state='PENDING',processed_at=null,schedule_revision=schedule_revision+1
             where school_id=:school and card_id=:card and schedule_revision=:expected
+                and cast(:at as timestamptz)>clock_timestamp()
             """;
         var sql=statement(change+" returning "+RETURNING,school,card.id()).param("version",body.version())
             .param("review",body.expectedReviewRevision()).param("at",publishAt).param("actor",actor);
