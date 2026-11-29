@@ -244,6 +244,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   FamilyAccess? _familyFees;
   FamilyAccess? _familyHomework;
   FamilyInvoiceLink? _familyInvoice;
+  _FamilyInvoiceListPosition? _familyInvoiceReturnPage;
   bool _showFamilyReceipts = false;
   _ClassTool? _classTool;
   _StudentWorkSelection? _studentWork;
@@ -463,6 +464,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _familyInvoice = null;
       } else if (_familyFees != null) {
         _familyFees = null;
+        _familyInvoiceReturnPage = null;
       } else if (_familyHomework != null) {
         _familyHomework = null;
       } else if (_placementTransitionContext != null) {
@@ -1307,7 +1309,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         school: school,
         runtime: widget.runtime,
         family: access,
-        select: (item) => setState(() => _familyInvoice = item),
+        returnPage: _familyInvoiceReturnPage,
+        select: (item, position) => setState(() {
+          _familyInvoiceReturnPage = position;
+          _familyInvoice = item;
+        }),
       );
     }
     if (_showFamilyReceipts) {

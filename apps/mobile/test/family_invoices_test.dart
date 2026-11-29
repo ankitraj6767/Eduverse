@@ -397,4 +397,94 @@ void main() {
     );
     expect(find.text('First term'), findsNothing);
   });
+
+  testWidgets(
+    'unavailable invoice retry keeps the exact detail and Back re-reads the issued list page',
+    (tester) async {
+      final secondPageInvoice = _invoice(51);
+      final selectedPath = '$_invoices/${secondPageInvoice['id']}';
+      final cursor = _invoice(50)['id'];
+      var unavailable = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _memberships => (200, [activeMember]),
+          childrenPath => (200, [child(1)]),
+          _invoices when r.queryParameters['after'] == null => (
+            200,
+            List.generate(50, (i) => _invoice(i + 1)),
+          ),
+          _invoices when r.queryParameters['after'] == cursor => (
+            200,
+            [secondPageInvoice],
+          ),
+          final path when path == selectedPath && !unavailable => (
+            200,
+            {
+              'invoice': secondPageInvoice,
+              'lines': [_line],
+            },
+          ),
+          final path when path == selectedPath => (503, null),
+          _ => (403, null),
+        },
+      );
+      await openInvoices(tester, adapter);
+      final next = find.text('Next page').hitTestable();
+      await tester.scrollUntilVisible(next, 450, maxScrolls: 100);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Linked child for invoice 51').hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('Issued invoice'), findsOneWidget);
+      expect(find.text('View recorded receipts'), findsOneWidget);
+
+      unavailable = true;
+      await tester.tap(find.text('Refresh invoice').hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('Family invoice could not be loaded'), findsOneWidget);
+      expect(find.text('View recorded receipts'), findsNothing);
+      expect(find.text('First term'), findsNothing);
+      expect(
+        find.textContaining(secondPageInvoice['reference'] as String),
+        findsNothing,
+      );
+
+      var before = adapter.requests.length;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests, hasLength(before + 1));
+      expect(adapter.requests.last.path, selectedPath);
+      expect(adapter.requests.last.method, 'GET');
+      expect(adapter.requests.last.headers['Cache-Control'], 'no-store');
+      expect(find.text('View recorded receipts'), findsNothing);
+
+      before = adapter.requests.length;
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests, hasLength(before + 1));
+      expect(adapter.requests.last.path, _invoices);
+      expect(adapter.requests.last.queryParameters, {
+        'limit': 50,
+        'after': cursor,
+      });
+      expect(find.text('Linked child for invoice 51'), findsOneWidget);
+      expect(find.text('Linked child for invoice 1'), findsNothing);
+
+      // Leaving invoices retires the cursor; reopening begins at page one.
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      final reopen = find.text('View family invoices').hitTestable();
+      await tester.scrollUntilVisible(reopen, 130);
+      await tester.tap(reopen);
+      await tester.pumpAndSettle();
+      expect(adapter.requests.last.path, _invoices);
+      expect(adapter.requests.last.queryParameters, {'limit': 50});
+      expect(find.text('Linked child for invoice 1'), findsOneWidget);
+      expect(
+        adapter.requests.every((request) => request.method == 'GET'),
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

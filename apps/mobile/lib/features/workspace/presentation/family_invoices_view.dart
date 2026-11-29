@@ -1,10 +1,17 @@
 part of 'workspace_screen.dart';
 
+typedef _FamilyInvoiceListPosition = ({FamilyInvoiceCursor after, int page});
+typedef _FamilyInvoicesAtCursor = ({
+  FamilyInvoicesPage result,
+  FamilyInvoiceCursor? after,
+});
+
 class _FamilyInvoicesView extends StatelessWidget {
   const _FamilyInvoicesView({
     required this.school,
     required this.runtime,
     required this.family,
+    required this.returnPage,
     required this.select,
     super.key,
   });
@@ -12,61 +19,73 @@ class _FamilyInvoicesView extends StatelessWidget {
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final FamilyAccess family;
-  final ValueChanged<FamilyInvoiceLink> select;
+  final _FamilyInvoiceListPosition? returnPage;
+  final void Function(FamilyInvoiceLink, _FamilyInvoiceListPosition?) select;
 
   @override
   Widget build(
     BuildContext context,
-  ) => _WorkspacePager<FamilyInvoicesPage, FamilyInvoiceCursor>(
-    load: (after, cancel) => runtime.directory.myFeeInvoices(
-      school,
-      family,
+  ) => _WorkspacePager<_FamilyInvoicesAtCursor, FamilyInvoiceCursor>(
+    load: (after, cancel) async => (
+      result: await runtime.directory.myFeeInvoices(
+        school,
+        family,
+        after: after,
+        cancel: cancel,
+      ),
       after: after,
-      cancel: cancel,
     ),
+    initialPosition: returnPage,
     signOut: runtime.session.signOut,
     errorTitle: 'Family invoices could not be loaded',
-    content: (data, page, first, next) => _List(
-      count: data.invoices.length + 3,
-      item: (_, index) {
-        if (index == 0) {
-          return _Heading(
-            'Family invoices',
-            '${school.displayName} · Issued invoices only',
-          );
-        }
-        if (index == 1) {
-          return _WorkspacePageStart(
-            page: page,
-            first: first,
-            label: 'Refresh invoices',
-          );
-        }
-        if (index < data.invoices.length + 2) {
-          final invoice = data.invoices[index - 2];
-          return Card(
-            child: ListTile(
-              leading: const Icon(Icons.receipt_long_outlined),
-              title: Text(invoice.studentName),
-              subtitle: Text(
-                '${invoice.reference}\nInvoice total: ${invoice.formattedTotal}',
+    content: (loaded, page, first, next) {
+      final data = loaded.result;
+      final after = loaded.after;
+      final position = page > 1 && after != null
+          ? (after: after, page: page)
+          : null;
+      return _List(
+        count: data.invoices.length + 3,
+        item: (_, index) {
+          if (index == 0) {
+            return _Heading(
+              'Family invoices',
+              '${school.displayName} · Issued invoices only',
+            );
+          }
+          if (index == 1) {
+            return _WorkspacePageStart(
+              page: page,
+              first: first,
+              label: 'Refresh invoices',
+            );
+          }
+          if (index < data.invoices.length + 2) {
+            final invoice = data.invoices[index - 2];
+            return Card(
+              child: ListTile(
+                leading: const Icon(Icons.receipt_long_outlined),
+                title: Text(invoice.studentName),
+                subtitle: Text(
+                  '${invoice.reference}\nInvoice total: ${invoice.formattedTotal}',
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => select(invoice.link, position),
               ),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () => select(invoice.link),
-            ),
+            );
+          }
+          return _WorkspacePageEnd(
+            page: page,
+            empty: data.invoices.isEmpty
+                ? (page == 1
+                      ? 'No issued invoices are shared with this account.'
+                      : 'No more issued invoices were found.')
+                : null,
+            onNext: data.next == null ? null : () => next(data.next!),
           );
-        }
-        return _WorkspacePageEnd(
-          page: page,
-          empty: data.invoices.isEmpty
-              ? (page == 1
-                    ? 'No issued invoices are shared with this account.'
-                    : 'No more issued invoices were found.')
-              : null,
-          onNext: data.next == null ? null : () => next(data.next!),
-        );
-      },
-    ),
+        },
+      );
+    },
   );
 }
 
