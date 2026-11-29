@@ -52,14 +52,19 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
   AttendanceBatchIssue? _saveError;
   String? _draftMessage;
   bool _reviewing = false;
+  bool _discardPrompt = false;
   bool _saving = false;
   PendingReviewedAttendance? _pendingProof;
   String? _receiptMessage;
   bool _receiptRequiresSignIn = false;
+  late final int _openingAccount;
+  late final int _openingEpoch;
 
   @override
   void initState() {
     super.initState();
+    _openingAccount = widget.session.generation;
+    _openingEpoch = widget.session.protectedReadEpoch;
     _load(null);
   }
 
@@ -77,6 +82,7 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
     _draft = {};
     _pendingProof = null;
     _receiptMessage = null;
+    _discardPrompt = false;
   }
 
   @override
@@ -85,9 +91,50 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
     super.dispose();
   }
 
+  bool get _activeUnsentEditor =>
+      _sheet?.closed == false &&
+      _request == null &&
+      !_saving &&
+      _loadError == null &&
+      _saveError == null &&
+      _pendingProof == null &&
+      !_receiptRequiresSignIn &&
+      widget.session.phase == SessionPhase.signedIn &&
+      widget.session.generation == _openingAccount &&
+      widget.session.protectedReadEpoch == _openingEpoch &&
+      !widget.session.protectedReadsSuspended;
+
+  bool _handleBack() {
+    switch (attendanceDraftBackAction(
+      activeUnsentEditor: _activeUnsentEditor,
+      fromPreview: _reviewing,
+      discardPromptOpen: _discardPrompt,
+      selectedCount: _draft.length,
+    )) {
+      case AttendanceDraftBackAction.leave:
+        return false;
+      case AttendanceDraftBackAction.returnToSelections:
+        _keepSelections();
+        return true;
+      case AttendanceDraftBackAction.confirmDiscard:
+        setState(() => _discardPrompt = true);
+        return true;
+    }
+  }
+
+  void _keepSelections() => setState(() {
+    _reviewing = false;
+    _discardPrompt = false;
+  });
+
+  void _discardSelectionsAndReturn() {
+    if (!_discardPrompt || !_activeUnsentEditor) return;
+    widget.exitAndRefresh();
+  }
+
   bool _backFromPreview() {
     if (!_reviewing || _saving || _saveError != null) return false;
-    setState(() => _reviewing = false);
+    _keepSelections();
     return true;
   }
 
@@ -109,6 +156,7 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       _saveError = null;
       _draftMessage = null;
       _reviewing = false;
+      _discardPrompt = false;
     });
     try {
       final load = widget.reviewed?.load ?? widget.tools.load;
@@ -309,6 +357,20 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       return const _Notice(
         'Attendance marking is closed',
         'The published school calendar blocks attendance marking for this date.',
+      );
+    }
+    if (_discardPrompt && _activeUnsentEditor) {
+      final count = _draft.length;
+      return Semantics(
+        liveRegion: true,
+        child: _Notice(
+          'Discard unsent selections?',
+          '$count attendance ${count == 1 ? 'selection has' : 'selections have'} not been sent. Discard them to return to official attendance.',
+          actions: [
+            ('Keep selections', _keepSelections),
+            ('Discard and return', _discardSelectionsAndReturn),
+          ],
+        ),
       );
     }
     if (_reviewing) return _review(context);

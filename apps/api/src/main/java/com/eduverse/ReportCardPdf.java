@@ -53,11 +53,11 @@ class ReportCardPdfDownloads {
     }
 
     private ResponseEntity<byte[]> download(String actor,UUID school,UUID year,UUID term,UUID child,long requested) {
-        var card=reports.released(actor,school,year,term,child);
-        if(card.version()!=requested) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        byte[] data=pdf.render(card);
-        // Versions are local to a report card. Revalidate the complete projection used to render.
-        if(!card.equals(reports.released(actor,school,year,term,child)))
+        var selected=reports.releasedForDelivery(actor,school,year,term,child);
+        if(selected.card().version()!=requested) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        byte[] data=pdf.render(selected.card());
+        // Release numbers and visible values alone do not identify the exact learner/card.
+        if(!selected.equals(reports.releasedForDelivery(actor,school,year,term,child)))
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_PDF).cacheControl(CacheControl.noStore())
             .header("Content-Disposition",ContentDisposition.attachment().filename("Eduverse-Report-Card.pdf").build().toString())

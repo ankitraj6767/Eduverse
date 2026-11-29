@@ -79,7 +79,9 @@ export default async function ClassAttendance({ params, searchParams }: {
     ? await openAttendancePlacementReturn(key(), token, {school:school.id, year:year.id, classId:classRecord.id}, rawReturn.data)
     : null;
   const usingPlacement = placement && rawReturn.success ? rawReturn.data : null;
-  const classPath = workspace + '/academics?' + new URLSearchParams({ ...classQuery, ...(placement ? { placement } : {}) });
+  const placementRow = placement ? pageRows.find((row) => row.studentId === placement.studentId) : undefined;
+  const placementAnchor = 'student-from-placement';
+  const classPath = workspace + '/academics?' + new URLSearchParams({ ...classQuery, ...(placement ? { placement:placement.selection } : {}) });
   const attendancePath = workspace + '/attendance';
   const pageUrl = (date: string, after?: string) => attendancePath + '?' + new URLSearchParams({
     ...classQuery, date, ...(after ? { after } : {}), ...(usingPlacement ? { fromPlacement: usingPlacement } : {}),
@@ -113,6 +115,9 @@ export default async function ClassAttendance({ params, searchParams }: {
       </section>}
       {date && roster && <section className="panel attendance-roster" aria-labelledby="attendance-heading">
         <h2 id="attendance-heading">Attendance for <time dateTime={date}>{date}</time></h2>
+        {placement && (placementRow ?
+          <p><a className="text-link" href={'#' + placementAnchor}>Jump to student from placement</a></p> :
+          <p className="hint">The student from placement is not on this roster page.</p>)}
         {scope && canMarkDate && !correctionPolicyUnavailable && <p><a className="button secondary" href={attendanceBatchUrl(scope, 'school')}>Batch attendance</a></p>}
         {scope && correctionOptions && <p><a className="button secondary" href={correctionsUrl(scope)}>Attendance corrections</a></p>}
         {canMarkDate && correctionPolicyUnavailable && <p className="hint" role="status">
@@ -127,7 +132,8 @@ export default async function ClassAttendance({ params, searchParams }: {
         {!canMark && <p className="hint">Your account can view attendance but cannot edit it.</p>}
         {pageRows.length ? <ul className="attendance-list">{pageRows.map((row) => {
           const mark = row.status === null ? undefined : { studentId: row.studentId, status: row.status, revision: row.revision };
-          return <li key={row.studentId}>
+          const isPlacementRow = row.studentId === placementRow?.studentId;
+          return <li key={row.studentId} id={isPlacementRow ? placementAnchor : undefined} tabIndex={isPlacementRow ? -1 : undefined}>
             <div><strong>{row.displayName}</strong><p className="hint">Student number: {row.studentNumber}</p></div>
             <div><p className="attendance-status">{mark ? attendanceStatusLabels[mark.status] : 'Not marked'}</p>
               {canMarkDate && (!mark || canEditRecorded) && <MarkEditor key={date + ':' + row.studentId} studentName={row.displayName + ' (' + row.studentNumber + ')'}

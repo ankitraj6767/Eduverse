@@ -137,7 +137,7 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     final form = _batchForm.currentState;
     // Leaving the batch would fetch official marks with a rejected session.
     if (form?._receiptRequiresSignIn ?? false) return true;
-    if (form?._backFromPreview() ?? false) return true;
+    if (form?._handleBack() ?? false) return true;
     _leaveBatch();
     return true;
   }

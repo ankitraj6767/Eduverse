@@ -232,8 +232,16 @@ class ReportCardReleaseService {
         return query.query(FamilyReportSummary.class).list();
     }
 
+    // Internal only: the card ID and learner ID are not part of the public projection.
+    record DeliveryProjection(UUID studentId,UUID cardId,FamilyReportCard card) {}
+
     @Transactional
     FamilyReportCard released(String actor,UUID school,UUID year,UUID term,UUID child) {
+        return releasedForDelivery(actor,school,year,term,child).card();
+    }
+
+    @Transactional
+    DeliveryProjection releasedForDelivery(String actor,UUID school,UUID year,UUID term,UUID child) {
         schools.scope(school);
         String link=child==null
             ? " and exists(select 1 from student_account a where a.school_id=c.school_id and a.student_id=c.student_id and a.subject=:actor and a.revoked_at is null)"
@@ -252,8 +260,9 @@ class ReportCardReleaseService {
         var content=version.content();
         var exams=content.exams().stream().map(e->new FamilyExamMark(e.examTitle(),e.subjectLabel(),e.status(),e.points(),
             e.maximumPoints(),e.gradeLabel())).toList();
-        return new FamilyReportCard(version.version(),content.studentName(),content.classLabel(),content.section(),
+        var card=new FamilyReportCard(version.version(),content.studentName(),content.classLabel(),content.section(),
             content.termLabel(),content.templateLabel(),content.sections(),exams,content.attendance(),content.teacherRemarks(),content.principalRemarks());
+        return new DeliveryProjection(ref.studentId(),ref.id(),card);
     }
 
     @Transactional(readOnly=true)

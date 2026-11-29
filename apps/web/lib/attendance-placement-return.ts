@@ -33,6 +33,6 @@ export async function openAttendancePlacementReturn(key:Uint8Array, token:string
     if(entry.school!==scope.school||entry.year!==scope.year||entry.classId!==scope.classId||entry.binding!==bind(token))return null;
     const placement=await openAcademicPlacement(key,entry.placement,token,scope.school);
     // The nested ticket is an existing origin entry, never a placement confirmation.
-    return placement&&!placement.target?entry.placement:null;
+    return placement&&!placement.target ? {selection:entry.placement,studentId:placement.student} : null;
   } catch { return null; }
 }

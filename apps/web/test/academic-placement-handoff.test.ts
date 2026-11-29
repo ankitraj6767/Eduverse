@@ -45,10 +45,10 @@ const origin='http://127.0.0.1:8080',originalToken='synthetic-registrar',secret=
 const denied=new Error('Synthetic unavailable');
 const full=['academics.read','academics.manage','students.read','attendance.read'];
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
-function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,commitOnPut=false,enrolledStudentId=student.id}:{
+function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
   classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error;writeStatus?:number;
-  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;commitOnPut?:boolean;enrolledStudentId?:string;
+  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;
 }={}){
   const calls:{path:string;query:Record<string,string>;method:string;body?:string}[]=[],revalidated:string[]=[],prepared:Change[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -89,6 +89,10 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
     if(path===roster||path===classes+'/'+assignedElsewhere.id+'/students')return Response.json([other]);
     if(path.endsWith('/attendance/'+attendanceDay+'/roster')) {
       assert.ok([classroom.id,assignedElsewhere.id].some(classId=>path===classes+'/'+classId+'/attendance/'+attendanceDay+'/roster'));
+      if(attendancePagingTarget){
+        const placedLearner={studentId:student.id,studentNumber:student.studentNumber,displayName:student.displayName,status:'PRESENT',revision:1};
+        return Response.json(url.searchParams.get('after') ? [placedLearner] : [...attendanceRows.slice(0,24),placedLearner]);
+      }
       return Response.json(url.searchParams.get('after') ? [] : attendanceRows);
     }
     assert.equal(path,students);
@@ -674,4 +678,49 @@ test('stale, duplicate, wrong-student or no-longer-authorized origin cannot tran
   assert.doesNotMatch(readOnly,/Back to this admission case|Place this student/);
   const originalCase=await noPlacement.admission();
   assert.deepEqual(extract(originalCase,'S-ENROLLED'),{path:profile,query:{}});
+});
+
+
+test('dated attendance jumps only to the exact newly placed student once their verified roster page is visible',async()=>{
+  const f=fixture({permissions:[...admissionGrants,'attendance.read'],existingPlacements:[placed()],attendancePagingTarget:true});
+  const placement=extract(await f.admission(),'Continue to class placement');
+  const selected=await f.academics({...placement.query,...attendanceScope});
+  const joined=fromClass(selected);
+  assert.ok(joined.query.fromPlacement);
+  const chooseDate=await f.attendance(joined.query);
+  assert.doesNotMatch(chooseDate,/student from placement|S-ENROLLED/);
+  const first=await f.attendance({...joined.query,date:attendanceDay});
+  assert.match(first,/The student from placement is not on this roster page/);
+  assert.doesNotMatch(first,/id="student-from-placement"|Jump to student from placement|S-ENROLLED/);
+  const next=extract(first,'Next roster page');
+  assert.equal(next.query.fromPlacement,joined.query.fromPlacement);
+  const found=await f.attendance(next.query);
+  assert.ok(found.includes('href="#student-from-placement">Jump to student from placement'));
+  const row=found.match(/<li id="student-from-placement" tabindex="-1">([\s\S]*?)<[/]li>/)?.[1];
+  assert.ok(row);
+  assert.match(row,/Synthetic enrolled learner/);
+  assert.match(row,/S-ENROLLED/);
+  assert.match(row,/Present/);
+  assert.doesNotMatch(found,/not on this roster page/);
+  assert.deepEqual(backToClass(found),{path:academics,query:{...attendanceScope,placement:placement.query.placement}});
+  const reads=f.calls.filter(({path})=>path.endsWith('/attendance/'+attendanceDay+'/roster'));
+  assert.equal(reads.length,2);
+  assert.deepEqual(reads.map(({query})=>query),[{after:'',limit:'25'},{after:attendanceRows[23].studentNumber,limit:'25'}]);
+  assert.ok(f.calls.every(({method})=>method==='GET'));
+});
+
+test('an authorized ordinary roster or another class never gets the placement identity shortcut',async()=>{
+  const f=fixture({existingPlacements:[placed()],classOptions:[classroom,assignedElsewhere],attendancePagingTarget:true});
+  const placement=await exactPlacement();
+  const valid=fromClass(await f.academics({...attendanceScope,placement})).query.fromPlacement;
+  assert.ok(valid);
+  const after=attendanceRows[23].studentNumber;
+  for(const query of [
+    {...attendanceScope,date:attendanceDay,after},
+    {year:year.id,class:assignedElsewhere.id,date:attendanceDay,after,fromPlacement:valid},
+  ]){
+    const page=await f.attendance(query);
+    assert.match(page,/Synthetic enrolled learner/);
+    assert.doesNotMatch(page,/student-from-placement|Jump to student from placement|not on this roster page/);
+  }
 });

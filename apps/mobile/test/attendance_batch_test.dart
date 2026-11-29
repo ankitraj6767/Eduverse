@@ -371,6 +371,38 @@ void main() {
     },
   );
 
+  testWidgets('leaving selections asks before discarding and never writes', (
+    tester,
+  ) async {
+    final adapter = DirectoryAdapter(setupResponse);
+    await mount(tester, adapter);
+    await tapFinder(tester, find.widgetWithText(ChoiceChip, 'Present').first);
+    final before = adapter.requests.length;
+    Future<void> back() async {
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+    }
+
+    await back();
+    expect(find.text('Discard unsent selections?'), findsOneWidget);
+    expect(
+      find.textContaining('1 attendance selection has not been sent'),
+      findsOneWidget,
+    );
+    expect(adapter.requests, hasLength(before));
+    await back();
+    expect(find.text('Selected: 1 of up to 50'), findsOneWidget);
+    await back();
+    await tap(tester, 'Keep selections');
+    expect(find.text('Selected: 1 of up to 50'), findsOneWidget);
+    await back();
+    await tap(tester, 'Discard and return');
+    expect(find.text('Review selected marks'), findsNothing);
+    expect(find.text('Discard unsent selections?'), findsNothing);
+    expect(adapter.requests.last.path, projection28);
+    expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
+  });
+
   testWidgets(
     '409 refresh preserves only unchanged selected learners and requires review again',
     (tester) async {

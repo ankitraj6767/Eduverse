@@ -89,6 +89,23 @@ final class ReportReleasedRevisionWithdrawalContractTest {
         fixture.done(true);
     }
 
+    @Test void internalDeliveryKeepsExactIdentityAlongsideTheExistingPublicOriginalClassView() {
+        var fixture=new Fixture();
+        fixture.familyLookup(Optional.of(new CardReleaseIdentity(STUDENT,CARD,2,1)));
+        fixture.snapshot(RELEASED);
+        fixture.authorizedSources();
+        var selected=fixture.service.releasedForDelivery(GUARDIAN,SCHOOL,YEAR,TERM,STUDENT);
+        assertEquals(STUDENT,selected.studentId());
+        assertEquals(CARD,selected.cardId());
+        assertEquals(1,selected.card().version());
+        assertEquals("Retained class",selected.card().classLabel());
+        var visible=fixture.json.valueToTree(selected.card());
+        assertFalse(visible.has("studentId"));
+        assertFalse(visible.has("cardId"));
+        assertTrue(fixture.steps.isEmpty());
+        assertEquals(List.of("scope"),fixture.calls);
+    }
+
     private static final class Fixture {
         record Step(List<String> pins, Map<String, Object> binds, Class<?> type, String mode, Object answer) {}
         final ArrayDeque<Step> steps = new ArrayDeque<>();

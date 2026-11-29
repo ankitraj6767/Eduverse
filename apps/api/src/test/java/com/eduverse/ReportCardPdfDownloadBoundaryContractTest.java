@@ -21,6 +21,7 @@ import org.springframework.web.server.ResponseStatusException;
 /** Pure download-controller contract; the principal and report authorization lookup are synthetic fixtures. */
 final class ReportCardPdfDownloadBoundaryContractTest {
     private static final UUID SCHOOL = new UUID(0, 1), YEAR = new UUID(0, 2), TERM = new UUID(0, 3), CHILD = new UUID(0, 4);
+    private static final UUID STUDENT_ID=new UUID(0,5), CARD=new UUID(0,6);
     private static final String LEARNER = "synthetic-learner", GUARDIAN = "synthetic-guardian";
     private static final String PRIVATE_LABEL = "Synthetic private report label";
     private static final FamilyReportCard REPORT = syntheticReport(1);
@@ -120,12 +121,45 @@ final class ReportCardPdfDownloadBoundaryContractTest {
         assertEquals(List.of("resolved exact report", "rendered exact report", "resolved exact report"), events);
     }
 
+    @Test void aDifferentExactIdentityCannotApproveThePdfEvenWithIdenticalVisibleContent() {
+        var scope=new Read(LEARNER,SCHOOL,YEAR,TERM,null);
+        var original=new ReportCardReleaseService.DeliveryProjection(STUDENT_ID,CARD,REPORT);
+        // Pure held-result comparison; neither identity nor report is written or changed during the test.
+        var independentValues=List.of(new ReportCardReleaseService.DeliveryProjection(new UUID(0,7),CARD,REPORT),
+            new ReportCardReleaseService.DeliveryProjection(STUDENT_ID,new UUID(0,8),REPORT));
+        for(var later:independentValues) {
+            var events=new ArrayList<String>();
+            var renderer=new ReportCardPdf("") {
+                @Override byte[] render(FamilyReportCard card) {
+                    assertSame(REPORT,card);
+                    events.add("rendered exact report");
+                    return "synthetic-render-result".getBytes(StandardCharsets.UTF_8);
+                }
+            };
+            var route=new ReportCardPdfDownloads(delivery(events,scope,original,later),renderer);
+
+            var denied=assertThrows(ResponseStatusException.class,
+                () -> route.own(principal(LEARNER),SCHOOL,YEAR,TERM,1));
+            assertEquals(HttpStatus.NOT_FOUND,denied.getStatusCode());
+            assertFalse(denied.getHeaders().containsKey(HttpHeaders.CONTENT_DISPOSITION));
+            assertEquals(List.of("resolved exact report","rendered exact report","resolved exact report"),events);
+        }
+    }
+
     private record Read(String actor, UUID school, UUID year, UUID term, UUID child) {}
 
     private static ReportCardReleaseService reports(List<String> events, Read expected, FamilyReportCard... answers) {
+        var projections=java.util.Arrays.stream(answers)
+            .map(card -> new ReportCardReleaseService.DeliveryProjection(expected.child()==null?STUDENT_ID:expected.child(),CARD,card))
+            .toArray(ReportCardReleaseService.DeliveryProjection[]::new);
+        return delivery(events,expected,projections);
+    }
+
+    private static ReportCardReleaseService delivery(List<String> events, Read expected,
+            ReportCardReleaseService.DeliveryProjection... answers) {
         var pending = new ArrayDeque<>(List.of(answers));
         return new ReportCardReleaseService(null, null, null, null) {
-            @Override FamilyReportCard released(String actor, UUID school, UUID year, UUID term, UUID child) {
+            @Override DeliveryProjection releasedForDelivery(String actor, UUID school, UUID year, UUID term, UUID child) {
                 assertEquals(expected, new Read(actor, school, year, term, child));
                 events.add("resolved exact report");
                 return pending.removeFirst();
