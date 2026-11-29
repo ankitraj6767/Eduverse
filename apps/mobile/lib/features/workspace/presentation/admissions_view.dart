@@ -72,12 +72,6 @@ class _AdmissionCasesView extends StatelessWidget {
       );
 }
 
-typedef _AdmissionDetailPage = (
-  AdmissionCase,
-  Map<String, String>,
-  AdmissionHistoryPage,
-);
-
 class _AdmissionDetailView extends StatelessWidget {
   const _AdmissionDetailView({
     required this.school,
@@ -89,42 +83,16 @@ class _AdmissionDetailView extends StatelessWidget {
   final AdmissionCaseLink selection;
   final WorkspaceRuntime runtime;
 
-  Future<_AdmissionDetailPage> _load(
-    AdmissionHistoryCursor? after,
-    CancelToken cancel,
-  ) async {
-    final directory = runtime.directory;
-    final detail = await directory.readAdmissionCase(
-      school,
-      selection,
-      cancel: cancel,
-    );
-    final labels = await directory.admissionStageLabels(
-      school,
-      selection,
-      cancel: cancel,
-    );
-    final history = await directory.admissionHistory(
+  @override
+  Widget build(
+    BuildContext context,
+  ) => _WorkspacePager<AdmissionProgressPage, AdmissionHistoryCursor>(
+    load: (after, cancel) => runtime.directory.admissionProgress(
       school,
       selection,
       after: after,
       cancel: cancel,
-    );
-    for (final record in history.records) {
-      final previous = record.previousStage;
-      if (!labels.containsKey(record.nextStage) ||
-          (previous != null && !labels.containsKey(previous))) {
-        throw const DirectoryFailure(DirectoryFailureKind.invalidResponse);
-      }
-    }
-    return (detail, labels, history);
-  }
-
-  @override
-  Widget build(
-    BuildContext context,
-  ) => _WorkspacePager<_AdmissionDetailPage, AdmissionHistoryCursor>(
-    load: _load,
+    ),
     signOut: runtime.session.signOut,
     errorTitle: 'Admission case could not be loaded',
     content: (data, page, first, next) {

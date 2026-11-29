@@ -290,6 +290,63 @@ void main() {
     },
   );
 
+  test(
+    'admission progress makes a bounded coherent read for one exact case',
+    () async {
+      var detail = caseAt(1, decided: true, revision: 2);
+      var history = [event(0), event(1), event(2)];
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          casesPath => (200, [caseAt(1)]),
+          firstCasePath => (200, detail),
+          pipelinePath => (200, pipeline),
+          historyPath => (200, history),
+          _ => (404, null),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final selection = (await directory.admissionCases(
+        school,
+      )).cases.single.link;
+      Future<AdmissionProgressPage> progress() =>
+          directory.admissionProgress(school, selection, cancel: CancelToken());
+      expect((await progress()).$1.stageLabel, 'Offer issued');
+
+      detail = {...detail, 'stageLabel': 'Other configured label'};
+      await expectLater(
+        progress(),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      detail = caseAt(1, decided: true, revision: 2);
+      history = [
+        event(0),
+        event(1),
+        {...event(2), 'nextStage': 'evidence'},
+      ];
+      await expectLater(
+        progress(),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      history = [event(0), event(1), event(2), event(3)];
+      await expectLater(
+        progress(),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+
+      history = [event(0), event(1)];
+      expect((await progress()).$3.records, hasLength(2));
+      expect(adapter.requests.skip(1).map((r) => r.path), [
+        for (var i = 0; i < 5; i++) ...[
+          firstCasePath,
+          pipelinePath,
+          historyPath,
+        ],
+      ]);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
   testWidgets('staff without admissions.read do not see an admissions entry', (
     tester,
   ) async {

@@ -52,6 +52,7 @@ class AdmissionCase {
     this.reference,
     this.applicantName,
     this.stageLabel,
+    this._currentStage,
     this.outcome,
   );
 
@@ -59,6 +60,7 @@ class AdmissionCase {
   final String reference;
   final String applicantName;
   final String stageLabel;
+  final String _currentStage;
   final AdmissionOutcome outcome;
 
   static AdmissionCase _parse(
@@ -67,7 +69,7 @@ class AdmissionCase {
   ) {
     final reference = _field(json, 'reference', 40);
     if (!_admissionReference.hasMatch(reference)) throw _invalid;
-    _stageKey(json, 'stageKey');
+    final stage = _stageKey(json, 'stageKey');
     final outcome = switch (json['outcome']) {
       'OPEN' => AdmissionOutcome.open,
       'ADMITTED' => AdmissionOutcome.admitted,
@@ -85,6 +87,7 @@ class AdmissionCase {
       reference,
       _field(json, 'applicantName', 160),
       _field(json, 'stageLabel', 100),
+      stage,
       outcome,
     );
   }
@@ -142,6 +145,12 @@ class AdmissionHistoryPage {
   final List<AdmissionHistoryRecord> records;
   final AdmissionHistoryCursor? next;
 }
+
+typedef AdmissionProgressPage = (
+  AdmissionCase,
+  Map<String, String>,
+  AdmissionHistoryPage,
+);
 
 extension AdmissionsDirectory on SchoolDirectory {
   _AdmissionsScope _admissionScope(SchoolMembership school) {
@@ -240,6 +249,45 @@ extension AdmissionsDirectory on SchoolDirectory {
             )
           : null,
     );
+  }
+
+  Future<AdmissionProgressPage> admissionProgress(
+    SchoolMembership school,
+    AdmissionCaseLink selection, {
+    AdmissionHistoryCursor? after,
+    required CancelToken cancel,
+  }) async {
+    final detail = await readAdmissionCase(school, selection, cancel: cancel);
+    final labels = await admissionStageLabels(
+      school,
+      selection,
+      cancel: cancel,
+    );
+    final history = await admissionHistory(
+      school,
+      selection,
+      after: after,
+      cancel: cancel,
+    );
+    if (cancel.isCancelled) throw _unavailable;
+    if (detail.link._scope != _admissionScope(school)) throw _forbidden;
+    if (!admissionProgressIsCoherent(
+      revision: detail.link._revision,
+      currentStage: detail._currentStage,
+      currentLabel: detail.stageLabel,
+      stageLabels: labels,
+      page: history.records.map(
+        (record) => (
+          revision: record._revision,
+          from: record.previousStage,
+          to: record.nextStage,
+        ),
+      ),
+      priorCursorRevision: after?._revision,
+    )) {
+      throw _invalid;
+    }
+    return (detail, labels, history);
   }
 
   Future<Map<String, String>> admissionStageLabels(

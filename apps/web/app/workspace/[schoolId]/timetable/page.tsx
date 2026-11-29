@@ -9,7 +9,7 @@ import { subjects, timetablePeriods, timetableTerms } from '../../../../lib/curr
 import { getTeacherSubstitutionCapabilities } from '../../../../lib/teacher-substitution-capability-api';
 import { SUBSTITUTIONS_DRAFT, SUBSTITUTIONS_READ, teacherSubstitutionGrants } from '../../../../lib/teacher-substitution-capability-contracts';
 import { staffSubstitutionPath } from '../../../../lib/staff-substitution-contracts';
-import { WEEKDAYS } from '../../../../lib/curriculum-contracts';
+import { termWeekdays, WEEKDAYS } from '../../../../lib/curriculum-contracts';
 import { key } from '../../../../lib/auth';
 import { canDiscoverLessonPlan, lessonPlanPath } from '../../../../lib/dated-lesson-plan-contracts';
 import { sealLessonSelection } from '../../../../lib/dated-lesson-plan-ticket';
@@ -116,7 +116,7 @@ export default async function TimetablePage({ params, searchParams }: {
         {canManage && (yearSubjects === null ?
           <section className="panel"><h2>Schedule a period</h2>
             <p role="status">Scheduling unavailable: subject options could not be loaded. The timetable remains visible.</p></section> :
-          yearSubjects.length ? <PeriodForm key={group.classId + ':' + term.id} subjects={yearSubjects}
+          yearSubjects.length ? <PeriodForm key={group.classId + ':' + term.id} subjects={yearSubjects} weekdays={termWeekdays(term)}
           context={{ schoolId: school.id, yearId: group.yearId, classId: group.classId, termId: term.id }} /> :
           <section className="panel"><h2>No subjects to schedule</h2><p className="hint">Add a subject in <Link
             href={workspace + '/curriculum?' + new URLSearchParams({ year: group.yearId })}>Curriculum</Link> first.</p></section>)}

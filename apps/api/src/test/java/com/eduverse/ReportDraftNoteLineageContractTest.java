@@ -4,10 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.sql.ResultSet;
@@ -19,6 +21,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.postgresql.core.Encoding;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -34,13 +37,15 @@ final class ReportDraftNoteLineageContractTest {
     private static final ReportTemplateSection TEACHER=new ReportTemplateSection("TEACHER_REMARKS", "Teacher"),
         PRINCIPAL_SECTION=new ReportTemplateSection("PRINCIPAL_REMARKS", "Principal");
     private static final ObjectMapper JSON=new ObjectMapper();
+    private static final String TEACHER_NOTE="Reviewed / अच्छा काम \uD83D\uDE42\nKeep practising.";
 
     @Test void teacherOnlyRevisionPreservesTheExactPriorPrincipalNoteInTheNewSnapshot() {
         var fixture=new Fixture(List.of(TEACHER, PRINCIPAL_SECTION));
         var expected=new CardContent("Learner", "Class", "A", "Term", "Next template", fixture.sections,
-            List.of(), List.of(), "Next teacher note", PRINCIPAL);
+            List.of(), List.of(), TEACHER_NOTE, PRINCIPAL);
         fixture.write("insert into school_report_card_revision", bindings -> {
             var json=(String) bindings.get("snapshot");
+            assertEquals(json, storedUtf8(json), "the bound JSON stays exact through JDBC UTF-8");
             assertEquals(JSON.valueToTree(expected), JSON.readTree(json));
             assertEquals(Map.of("school", SCHOOL, "card", CARD, "version", 2L, "template", NEXT_TEMPLATE, "snapshot", json),
                 bindings);
@@ -62,6 +67,27 @@ final class ReportDraftNoteLineageContractTest {
         fixture.done();
     }
 
+    @Test void malformedTeacherOrPrincipalRemarkIsRejectedBeforeSourceOrRevisionWrites() throws IOException {
+        for (char orphan : new char[]{(char)0xd83d, (char)0xde42}) {
+            String note="Ordinary note " + orphan + " with a damaged character";
+            assertNotEquals(note, JSON.readValue(storedUtf8(JSON.writeValueAsString(note)),String.class),
+                "the original note does not survive the exact snapshot encoding path");
+            for (boolean principal : List.of(false, true)) {
+                var fixture=new Fixture(List.of(TEACHER, PRINCIPAL_SECTION), false);
+                var malformed=new NewReportCardDraft(NEXT_TEMPLATE, 1L, principal?TEACHER_NOTE:note, principal?note:null);
+                assertEquals(HttpStatus.BAD_REQUEST,
+                    assertThrows(ResponseStatusException.class, ()->fixture.draft(malformed)).getStatusCode());
+                assertEquals(0,fixture.approveDecisions);
+                assertTrue(fixture.steps.isEmpty());
+            }
+        }
+    }
+
+    private static String storedUtf8(String json) throws IOException {
+        var encoding=Encoding.getDatabaseEncoding("UTF8");
+        return encoding.decode(encoding.encode(json));
+    }
+
     @FunctionalInterface
     private interface CheckedBindings { void check(Map<String,Object> values) throws Exception; }
     private record Step(String sql, CheckedBindings verify, Object projection, String mode, Object value) {}
@@ -73,7 +99,9 @@ final class ReportDraftNoteLineageContractTest {
         final ReportCardDraftService service;
         int approveDecisions;
 
-        Fixture(List<ReportTemplateSection> sections) {
+        Fixture(List<ReportTemplateSection> sections) { this(sections, true); }
+
+        Fixture(List<ReportTemplateSection> sections, boolean expectCapturedRevision) {
             this.sections=sections;
             var schools=new SchoolService(db) {
                 @Override boolean hasPermission(String actor, UUID school, String permission) {
@@ -95,6 +123,7 @@ final class ReportDraftNoteLineageContractTest {
                     return new ReportCardScope(CLASS, "Class", "A", "Learner", "Term", START, END);
                 }
             };
+            if (!expectCapturedRevision) return;
             steps.add(new Step("statement_timestamp() as source_captured_at", bindings -> {
                 assertInstanceOf(UUID.class, bindings.get("salt"));
                 assertEquals(Map.ofEntries(Map.entry("school",SCHOOL), Map.entry("year",YEAR), Map.entry("term",TERM),
@@ -112,9 +141,9 @@ final class ReportDraftNoteLineageContractTest {
         }
 
         ReportCardDraft draft() {
-            return service.draft(ACTOR, SCHOOL, YEAR, TERM, STUDENT,
-                new NewReportCardDraft(NEXT_TEMPLATE, 1L, "Next teacher note", null));
+            return draft(new NewReportCardDraft(NEXT_TEMPLATE, 1L, TEACHER_NOTE, null));
         }
+        ReportCardDraft draft(NewReportCardDraft input) { return service.draft(ACTOR, SCHOOL, YEAR, TERM, STUDENT, input); }
         void write(String sql, CheckedBindings verify) { steps.add(new Step(sql, verify, null, "update", 1)); }
         void done() {
             assertEquals(1, approveDecisions);

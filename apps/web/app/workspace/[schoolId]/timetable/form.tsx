@@ -1,15 +1,16 @@
 'use client';
 
 import { useActionState, useState, useSyncExternalStore } from 'react';
-import { WEEKDAYS } from '../../../../lib/curriculum-contracts';
+import type { termWeekdays } from '../../../../lib/curriculum-contracts';
 import { schedulePeriod, type TimetableState } from './actions';
 
 const subscribe = () => () => {};
 const serverSnapshot = () => false;
 const clientSnapshot = () => true;
 
-export function PeriodForm({ context, subjects }: {
+export function PeriodForm({ context, subjects, weekdays }: {
   context: Parameters<typeof schedulePeriod>[0];
+  weekdays: ReturnType<typeof termWeekdays>;
   subjects: Array<{ id: string; code: string; label: string }>;
 }) {
   const ready = useSyncExternalStore(subscribe, clientSnapshot, serverSnapshot);
@@ -27,10 +28,12 @@ export function PeriodForm({ context, subjects }: {
         <option value="" disabled>Choose a subject</option>
         {subjects.map((subject) => <option key={subject.id} value={subject.id}>{subject.code} · {subject.label}</option>)}
       </select></div>
-      <div><label htmlFor="period-weekday">Weekday</label><select id="period-weekday" name="weekday" required defaultValue="">
+      <div><label htmlFor="period-weekday">Weekday</label><select id="period-weekday" name="weekday" required defaultValue=""
+        aria-describedby={weekdays.length < 7 ? 'period-weekday-window' : undefined}>
         <option value="" disabled>Choose a day</option>
-        {WEEKDAYS.map((day, index) => <option key={day} value={index + 1}>{day}</option>)}
-      </select></div>
+        {weekdays.map(({ label, value }) => <option key={value} value={value}>{label}</option>)}
+      </select>
+      {weekdays.length < 7 && <p className="hint" id="period-weekday-window">Only weekdays that occur in this term are available.</p>}</div>
       <div><label htmlFor="period-start">Start time</label><input id="period-start" name="startsAt" type="time" step={60} required /></div>
       <div><label htmlFor="period-end">End time</label><input id="period-end" name="endsAt" type="time" step={60} required /></div>
       <div><label htmlFor="period-room">Room (optional)</label><input id="period-room" name="room" maxLength={100} /></div>

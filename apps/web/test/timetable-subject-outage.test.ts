@@ -21,10 +21,12 @@ const actor = 'synthetic-authorized-session';
 const noAccess = new Error('Synthetic not-found'), signIn = new Error('Synthetic sign-in redirect');
 const notice = /Scheduling unavailable: subject options could not be loaded/;
 
-function fixture({ mode='manage', subjectResult, periodStatus=200 }: {
+function fixture({ mode='manage', subjectResult, periodStatus=200, termWindow, renderEditor=false }: {
   mode?: 'manage' | 'read' | 'assigned',
   subjectResult?: number | object[] | Error,
   periodStatus?: number,
+  termWindow?: { startsOn: string; endsOn: string },
+  renderEditor?: boolean,
 } = {}) {
   const calls: string[] = [];
   const modules = new Map<string,Record<string,unknown>>();
@@ -39,7 +41,7 @@ function fixture({ mode='manage', subjectResult, periodStatus=200 }: {
       permissions:mode==='manage'?['academics.read','academics.manage']:mode==='read'?['academics.read']:[]}]);
     if(url===path)return responder([{id:year,label:'2025–26',startsOn:'2025-07-01',endsOn:'2026-06-30'}]);
     if(url===path+'/'+year+'/classes')return responder([{id:group,yearId:year,label:'Grade 4',section:'A'}]);
-    if(url===terms)return responder([{id:term,label:'Autumn term',startsOn:'2025-07-01',endsOn:'2025-10-01'}]);
+    if(url===terms)return responder([{id:term,label:'Autumn term',startsOn:'2025-07-01',endsOn:'2025-10-01',...termWindow}]);
     if(url===periods)return periodStatus!==200 ? new Response(null,{status:periodStatus}) : responder([
       {id:id(6),subjectId:subject,subjectCode:'MATH',subjectLabel:'Mathematics',weekday:2,startsAt:'08:00',endsAt:'09:00',room:'Room 4'},
     ]);
@@ -72,9 +74,10 @@ function fixture({ mode='manage', subjectResult, periodStatus=200 }: {
       if(path===resolve(web,'lib/staff-substitution-contracts'))return {staffSubstitutionPath:unexpected};
       if(path===resolve(web,'lib/dated-lesson-plan-contracts'))return {canDiscoverLessonPlan:()=>false,lessonPlanPath:unexpected};
       if(path===resolve(web,'lib/dated-lesson-plan-ticket'))return {sealLessonSelection:unexpected};
-      if(path===resolve(web,'app/workspace/[schoolId]/timetable/form'))return {
+      if(!renderEditor && path===resolve(web,'app/workspace/[schoolId]/timetable/form'))return {
         PeriodForm:()=>createElement('form',{'aria-label':'Synthetic period editor'}),
       };
+      if(path===resolve(web,'app/workspace/[schoolId]/timetable/actions'))return {schedulePeriod:unexpected};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
     compileFunction(compiled.outputText,['require','module','exports','fetch','process'],{filename:file})(
@@ -130,4 +133,34 @@ test('scope, auth, malformed subjects and period failures are not downgraded',as
   await assert.rejects(fixture({subjectResult:fault}).render(),(error)=>error===fault);
   await assert.rejects(fixture({subjectResult:[{id:'bad'}]}).render(),{name:'ZodError'});
   await assert.rejects(fixture({periodStatus:503,subjectResult:503}).render(),{status:503});
+});
+
+function weekdayOptions(html:string){
+  const select=html.match(/<select[^>]*id="period-weekday"[^>]*>([\s\S]*?)<\/select>/);
+  assert.ok(select,'real schedule form weekday select');
+  return Array.from(select[1]!.matchAll(/<option value="([1-7])">([^<]+)<\/option>/g),([,value,label])=>[Number(value),label]);
+}
+
+test('the real schedule form offers only weekday occurrences in the exact inclusive selected term',async()=>{
+  const range={startsOn:'2025-10-03',endsOn:'2025-10-06'}; // Friday through Monday
+  const short=fixture({termWindow:range,renderEditor:true});
+  const html=await short.render();
+  assert.deepEqual(weekdayOptions(html),[[1,'Monday'],[5,'Friday'],[6,'Saturday'],[7,'Sunday']]);
+  assert.match(html,/aria-describedby="period-weekday-window"/);
+  assert.match(html,/Only weekdays that occur in this term are available/);
+  // This is a form affordance only: the already-read timetable is not rewritten.
+  assert.match(html,/<td>Tuesday<\/td>/);
+  assert.equal(short.calls.filter(url=>url===terms).length,1);
+  assert.equal(short.calls.filter(url=>url===periods).length,1);
+  assert.equal(short.calls.filter(url=>url===subjects).length,1);
+
+  const singleton={startsOn:'2025-10-05',endsOn:'2025-10-05'};
+  assert.deepEqual(weekdayOptions(await fixture({termWindow:singleton,renderEditor:true}).render()),[[7,'Sunday']]);
+  const fullWeek={startsOn:range.startsOn,endsOn:'2025-10-09'};
+  const full=await fixture({termWindow:fullWeek,renderEditor:true}).render();
+  assert.deepEqual(weekdayOptions(full).map(([value])=>value),[1,2,3,4,5,6,7]);
+  assert.doesNotMatch(full,/period-weekday-window/);
+
+  const reader=await fixture({mode:'assigned',termWindow:range,renderEditor:true}).render();
+  assert.doesNotMatch(reader,/id="period-weekday"|period-weekday-window/);
 });

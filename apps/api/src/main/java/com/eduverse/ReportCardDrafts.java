@@ -270,7 +270,8 @@ class ReportCardDraftService {
     private static String remark(String input,boolean enabled) {
         if(input==null||input.isBlank()) return null;
         if(!enabled||input.codePoints().anyMatch(ch->(Character.isISOControl(ch)&&ch!='\n'&&ch!='\r')
-                ||Character.getType(ch)==Character.FORMAT)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+                ||Character.getType(ch)==Character.FORMAT||Character.getType(ch)==Character.SURROGATE))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         return input.strip();
     }
     private static ResponseStatusException conflict() {return new ResponseStatusException(HttpStatus.CONFLICT);}

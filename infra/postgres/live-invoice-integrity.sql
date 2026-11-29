@@ -90,6 +90,8 @@ from qa_integrity_invoices i where n=1;
 
 create function public.qa_v85_fee_snapshot() returns jsonb language sql stable as $qa$
  select jsonb_build_object(
+  'plan',(select jsonb_agg(to_jsonb(p) order by school_id,id) from fee_plan p),
+  'plan_line',(select jsonb_agg(to_jsonb(l) order by school_id,plan_id,position) from fee_plan_line l),
   'invoice',(select jsonb_agg(to_jsonb(i) order by school_id,id) from fee_invoice i),
   'line',(select jsonb_agg(to_jsonb(l) order by school_id,invoice_id,position) from fee_invoice_line l),
   'payment',(select jsonb_agg(to_jsonb(p) order by school_id,id) from fee_recorded_payment p),
