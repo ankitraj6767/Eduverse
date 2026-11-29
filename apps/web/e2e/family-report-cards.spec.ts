@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
 const orchard = '/workspace/4b015a56-bceb-48ae-bdcd-536e529ee9e6';
 const foreign = '/workspace/18fb5383-c059-4782-b33f-052a73d8f850';
@@ -7,10 +7,36 @@ const trace = 'http://127.0.0.1:8024/health/family-reports';
 const child = 'f4140406-c255-4030-832e-9e09760a5dbc';
 const otherChild = '636ab583-65cb-4dd6-82fa-afc117433481';
 const reportId = '12f96c77-4e5e-4284-9c34-000000000001';
+const reportTerm = '713ee52c-9c91-490c-b306-000000000001';
 const mark = '8.25 / 10 points · Grade A';
 const own = base + '?mode=student';
 const family = base + '?mode=children&child=' + child;
 const report = (root: string, version = 2) => root + '&report=' + reportId + '&version=' + version;
+type ReportRead = { detail: boolean; linkedChild: string | null; term: string | null };
+async function reportReads(request: APIRequestContext): Promise<ReportRead[]> {
+  const reply = await request.get(trace);
+  expect(reply.ok()).toBeTruthy();
+  return reply.json();
+}
+const childList: ReportRead = { detail: false, linkedChild: child, term: null };
+const childDetail: ReportRead = { detail: true, linkedChild: child, term: reportTerm };
+
+async function expectPrivateReleaseRecovery(page: Page, url: string) {
+  const response = await page.goto(url);
+  expect(response?.status()).toBe(200);
+  expect(response?.headers()['cache-control']).toContain('no-store');
+  const recovery = page.getByRole('region', { name: 'A newer report version is available', exact: true });
+  await expect(recovery.getByRole('heading')).toBeVisible();
+  await expect(recovery.getByRole('status')).toHaveText('This link does not open the current released version. Return to the list to choose it.');
+  await expect(recovery.getByRole('link', { name: 'Back to released reports', exact: true })).toHaveAttribute('href', family);
+  await expect(page.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Download PDF|Print report card|Check report availability/ })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: /Open report card/ })).toHaveCount(0);
+  const body = await response?.text();
+  for (const canary of ['Synthetic Learner', 'Fixture Progress Summary', 'Literal comment', mark, 'private-fixture-report@example.test'])
+    expect(body).not.toContain(canary);
+}
+
 async function signIn(page: Page) {
   await page.goto('/workspace');
   await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
@@ -55,17 +81,24 @@ test('guardian deliberately chooses child and release, with ordered text, print 
   await expect(page.getByRole('button', { name: 'Print report card' })).toBeHidden();
   await expect(card.getByText(mark)).toBeVisible();
   await page.emulateMedia({ media: 'screen' });
-  expect((await page.goto(report(family, 1)))?.status()).toBe(404);
+  const beforeStale = await reportReads(request);
+  await expectPrivateReleaseRecovery(page, report(family, 1));
+  const afterStale = [...beforeStale, childList];
+  expect(await reportReads(request)).toEqual(afterStale);
   expect((await page.goto(report(base + '?mode=children&child=' + otherChild)))?.status()).toBe(404);
   expect((await page.goto(own))?.status()).toBe(404);
   expect((await page.goto(foreign + '/my-report-cards'))?.status()).toBe(404);
+  expect(await reportReads(request)).toEqual(afterStale);
 
   try {
     expect((await request.post(trace, { data: { mismatch: true } })).ok()).toBeTruthy();
-    expect((await page.goto(report(family)))?.status()).toBe(404);
-    await expect(page.getByText(mark)).toHaveCount(0);
+    await expectPrivateReleaseRecovery(page, report(family));
+    const afterRace = [...afterStale, childList, childDetail];
+    expect(await reportReads(request)).toEqual(afterRace);
     expect((await request.post(trace, { data: { mismatch: false, linked: false } })).ok()).toBeTruthy();
     expect((await page.goto(report(family)))?.status()).toBe(404);
+    await expect(page.getByRole('article')).toHaveCount(0);
+    expect(await reportReads(request)).toEqual(afterRace);
   } finally {
     await request.post(trace, { data: { mismatch: false, linked: true, released: true } });
   }
@@ -85,10 +118,13 @@ test('verified student can see own release, while an unlinked staff account cann
     await ownPage.getByRole('link', { name: 'View my report cards' }).click();
     await ownPage.getByRole('link', { name: 'Open report card for Report Term 01, Fixture Progress Summary, version 2' }).click();
     await expect(ownPage.getByRole('article').getByText('Fixture Student', { exact: true })).toBeVisible();
+    const beforeRejected = await reportReads(request);
     expect((await ownPage.goto(report(family)))?.status()).toBe(404);
+    expect(await reportReads(request)).toEqual(beforeRejected);
     expect((await request.post(trace, { data: { released: false } })).ok()).toBeTruthy();
     expect((await ownPage.goto(report(own)))?.status()).toBe(404);
     await expect(ownPage.getByRole('article')).toHaveCount(0);
+    expect(await reportReads(request)).toEqual([...beforeRejected, { detail: false, linkedChild: null, term: null }]);
   } finally {
     await request.post(trace, { data: { mismatch: false, linked: true, released: true } });
     await student.close();

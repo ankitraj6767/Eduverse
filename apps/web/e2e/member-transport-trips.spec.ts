@@ -15,15 +15,26 @@ async function login(page: Page) {
 }
 
 test('student explicitly chooses an authoritative school-local date, with historical, empty and unavailable states distinct', async ({ page, context, request }) => {
+  // Only fixture milestones and elapsed monotonic time; never print requests or context.
+  const startedAt = performance.now();
+  type Stage = 'begin' | 'anonymous-redirect' | 'signed-in' | 'fixture-reset' | 'stop-visible'
+    | 'date-picker-ready' | 'outside-window-rejected' | 'historical-result' | 'narrow-layout' | 'empty-result'
+    | 'unavailable-mode' | 'wrong-day-mode' | 'window-unavailable' | 'cleanup-enter' | 'cleanup-complete';
+  const milestone = (stage: Stage) => console.log('[member-transport/student] ' + stage + ' elapsedMs=' + Math.round(performance.now() - startedAt));
+  milestone('begin');
   await page.goto(base + '?view=self');
   await expect(page).toHaveURL(/\/workspace$/);
+  milestone('anonymous-redirect');
   await context.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
   await login(page);
+  milestone('signed-in');
   await request.post(trace, { data: { mode: 'normal', reset: true } });
+  milestone('fixture-reset');
   try {
     await page.goto(school + '/my-transport');
     await page.getByRole('link', { name: 'View my stop' }).click();
     await expect(page.getByText('Current fixture stop')).toBeVisible();
+    milestone('stop-visible');
     await page.getByRole('link', { name: 'Recorded transport trips' }).click();
     await page.getByRole('link', { name: 'View my trips' }).click();
     const picker = page.getByLabel('School-local service date');
@@ -31,9 +42,11 @@ test('student explicitly chooses an authoritative school-local date, with histor
     await expect(picker).toHaveAttribute('min', '2026-10-27');
     await expect(picker).toHaveAttribute('max', '2026-11-27');
     await expect(page.getByText('Available dates: 2026-10-27 through 2026-11-27 (Asia/Kolkata).')).toBeVisible();
+    milestone('date-picker-ready');
     expect(await (await request.get(trace)).json()).toEqual([]);
     await page.goto(base + '?view=self&day=2026-10-26');
     await expect(page.getByRole('main').getByRole('alert')).toContainText('previous 31 days');
+    milestone('outside-window-rejected');
     expect(await (await request.get(trace)).json()).toEqual([]);
     await picker.fill(date);
     await page.getByRole('button', { name: 'Show recorded trips' }).click();
@@ -46,23 +59,32 @@ test('student explicitly chooses an authoritative school-local date, with histor
     expect(await page.content()).not.toContain('fixture-private-trip-opaque');
     expect(await page.getByRole('link', { name: /track|map/i }).count()).toBe(0);
     expect(await (await request.get(trace)).json()).toEqual([{ child: null, day: date }]);
+    milestone('historical-result');
     await page.setViewportSize({ width: 320, height: 760 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    milestone('narrow-layout');
 
     await page.goto(base + '?view=self&day=2026-11-26');
     await expect(page.getByText('No recorded trips were found for this date.')).toBeVisible();
+    milestone('empty-result');
     for (const mode of ['unavailable', 'wrong-day']) {
       await request.post(trace, { data: { mode } });
       await page.goto(base + '?view=self&day=' + date);
       await expect(page.getByText('Trip history is unavailable right now.', { exact: false })).toBeVisible();
       await expect(page.getByText('No recorded trips were found for this date.')).toHaveCount(0);
+      milestone(mode === 'unavailable' ? 'unavailable-mode' : 'wrong-day-mode');
     }
     await request.post(trace, { data: { mode: 'window-unavailable', reset: true } });
     await page.goto(base + '?view=self&day=' + date);
     await expect(page.getByText('The school’s date window is unavailable right now.', { exact: false })).toBeVisible();
     await expect(picker).toBeDisabled();
+    milestone('window-unavailable');
     expect(await (await request.get(trace)).json()).toEqual([]);
-  } finally { await request.post(trace, { data: { mode: null } }); }
+  } finally {
+    milestone('cleanup-enter');
+    await request.post(trace, { data: { mode: null } });
+    milestone('cleanup-complete');
+  }
 });
 
 test('guardian must explicitly choose an exactly linked child and a date; replay and revocation fail closed', async ({ page, context, request, browser, baseURL }) => {

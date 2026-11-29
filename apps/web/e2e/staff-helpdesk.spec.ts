@@ -55,30 +55,58 @@ test('read+manage exact queue exposes no content until opened and protects self 
   expect(changes.map(({operation}:{operation:string})=>operation)).toEqual(['claim','resolution']);
 });
 test('manage-only uses exact write receipts and makes no queue reads',async({page,request})=>{
-  await signIn(page);
-  expect((await page.goto(queue(manager)))?.status()).toBe(404);
-  expect((await page.goto(queue(manager,ticket)))?.status()).toBe(404);
-  await page.goto(help(manager));
-  await expect(page.getByRole('link',{name:'Open private queue'})).toHaveCount(0);
+  // Fixed, non-sensitive stage names identify the first incomplete step in the hosted logs.
+  const step=(label:string,run:()=>Promise<void>)=>test.step(label,async()=>{
+    console.info('[staff-helpdesk manage-only] start: '+label);
+    await run();
+    console.info('[staff-helpdesk manage-only] completed: '+label);
+  });
+  await step('sign in',async()=>{
+    await signIn(page);
+  });
+  await step('deny queue and ticket reads',async()=>{
+    expect((await page.goto(queue(manager)))?.status()).toBe(404);
+    expect((await page.goto(queue(manager,ticket)))?.status()).toBe(404);
+  });
+  await step('open manage-only work page',async()=>{
+    await page.goto(help(manager));
+    await expect(page.getByRole('link',{name:'Open private queue'})).toHaveCount(0);
+  });
   const action=page.getByRole('form',{name:'Act on a known ticket without reading its details'});
-  await action.getByLabel('Known ticket ID').fill(ticket);
-  await action.getByLabel('Known revision').fill('0');
-  await expect(action.getByRole('button',{name:'Claim reviewed ticket'})).toBeDisabled();
-  await action.getByRole('checkbox').check();
-  await action.getByRole('button',{name:'Claim reviewed ticket'}).click();
-  await expect(action.getByText('In progress · Revision 1',{exact:false})).toBeVisible();
-  await action.getByRole('link',{name:'Refresh helpdesk work'}).click();
-  await action.getByLabel('Known ticket ID').fill(ticket);
-  await action.getByLabel('Known revision').fill('1');
-  await action.getByLabel('Ticket action').selectOption('resolution');
-  await action.getByLabel('In-app resolution note').fill('Fictional manage-only note');
-  await action.getByRole('checkbox').check();
-  await action.getByRole('button',{name:'Resolve reviewed ticket'}).click();
-  await expect(action.getByText('Resolved · Revision 2',{exact:false})).toBeVisible();
-  await expect(action.getByLabel('In-app resolution note')).toHaveValue('');
-  await expect(page.getByText('Fixture ticket body',{exact:false})).toHaveCount(0);
-  const calls=(await(await request.get(stats)).json()).filter(({tenant,resource}:{tenant:string;resource:string})=>tenant===manager&&resource==='queue');
-  expect(calls.map(({method,operation}:{method:string;operation:string})=>method+':'+operation)).toEqual(['PUT:claim','PUT:resolution']);
+  await step('prepare claim',async()=>{
+    await action.getByLabel('Known ticket ID').fill(ticket);
+    await action.getByLabel('Known revision').fill('0');
+    await expect(action.getByRole('button',{name:'Claim reviewed ticket'})).toBeDisabled();
+    await action.getByRole('checkbox').check();
+  });
+  await step('submit claim',async()=>{
+    await action.getByRole('button',{name:'Claim reviewed ticket'}).click();
+  });
+  await step('verify claim receipt',async()=>{
+    await expect(action.getByText('In progress · Revision 1',{exact:false})).toBeVisible();
+  });
+  await step('refresh manage-only work',async()=>{
+    await action.getByRole('link',{name:'Refresh helpdesk work'}).click();
+  });
+  await step('prepare resolution',async()=>{
+    await action.getByLabel('Known ticket ID').fill(ticket);
+    await action.getByLabel('Known revision').fill('1');
+    await action.getByLabel('Ticket action').selectOption('resolution');
+    await action.getByLabel('In-app resolution note').fill('Fictional manage-only note');
+    await action.getByRole('checkbox').check();
+  });
+  await step('submit resolution',async()=>{
+    await action.getByRole('button',{name:'Resolve reviewed ticket'}).click();
+  });
+  await step('verify resolution receipt and privacy',async()=>{
+    await expect(action.getByText('Resolved · Revision 2',{exact:false})).toBeVisible();
+    await expect(action.getByLabel('In-app resolution note')).toHaveValue('');
+    await expect(page.getByText('Fixture ticket body',{exact:false})).toHaveCount(0);
+  });
+  await step('verify fixture queue-call trace',async()=>{
+    const calls=(await(await request.get(stats)).json()).filter(({tenant,resource}:{tenant:string;resource:string})=>tenant===manager&&resource==='queue');
+    expect(calls.map(({method,operation}:{method:string;operation:string})=>method+':'+operation)).toEqual(['PUT:claim','PUT:resolution']);
+  });
 });
 test('configure-only can create enabled categories, review disables, and cannot load a queue',async({page})=>{
   await signIn(page);
