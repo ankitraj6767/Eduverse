@@ -86,15 +86,6 @@ class StudentHomeworkAnswer {
   }
 }
 
-enum HomeworkSubmitFailureKind {
-  invalidInput,
-  signInRequired,
-  denied,
-  conflict,
-  deadline,
-  unconfirmed,
-}
-
 class HomeworkSubmitFailure implements Exception {
   const HomeworkSubmitFailure(this.kind);
   final HomeworkSubmitFailureKind kind;

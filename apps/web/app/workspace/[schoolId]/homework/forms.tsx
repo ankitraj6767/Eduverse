@@ -57,12 +57,15 @@ export function PublicationForm({ scope, item }: {
   const [state, action, pending] = useActionState<HomeworkState, FormData>(
     (_previous, form) => setHomeworkPublication(scope, item.id, form), { kind: 'idle' },
   );
-  const published = state.saved?.published ?? item.published;
-  const revision = state.saved?.revision ?? item.revision;
+  // A refreshed list can keep this row mounted after another editor changes it.
+  // Keep an exact local receipt only until the server list catches up.
+  const saved = state.kind === 'success' ? state.saved : undefined;
+  const { published, revision } = saved && saved.revision > item.revision ? saved : item;
+  const superseded = saved && (saved.revision !== revision || saved.published !== published);
   const blocked = !ready || pending || state.kind === 'conflict';
   return <div className={styles.publication}>
     <p className={styles.status}>{published ? 'Published' : 'Draft'}</p>
-    <form key={revision} action={action} className={styles.form} aria-label={'Publication for ' + item.title}>
+    <form key={revision + ':' + published} action={action} className={styles.form} aria-label={'Publication for ' + item.title}>
       <input type="hidden" name="expectedRevision" value={revision} />
       <input type="hidden" name="published" value={String(!published)} />
       <label className="role-checkbox"><input type="checkbox" required name="confirm" disabled={blocked} />
@@ -75,6 +78,6 @@ export function PublicationForm({ scope, item }: {
         {state.kind === 'conflict' && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload homework</button>}
       </div>
     </form>
-    <Message state={state} />
+    {!superseded && <Message state={state} />}
   </div>;
 }

@@ -14,6 +14,7 @@ import 'bounded_utf8_body.dart';
 import 'conference_wall_clock.dart';
 import 'fee_currency.dart';
 import 'guardian_report_audience.dart';
+import 'homework_correction_draft.dart';
 import 'lesson_read_context.dart';
 import 'placement_history_identity.dart';
 import 'recorded_fee_reconciliation.dart';
@@ -21,6 +22,7 @@ import 'released_report_sections.dart';
 import 'released_report_selection.dart';
 
 export 'attendance_status.dart' show AttendanceStatus;
+export 'homework_correction_draft.dart' show HomeworkSubmitFailureKind;
 export 'released_report_sections.dart' show ReleasedReportSectionKind;
 
 part 'workspace_appearance.dart';

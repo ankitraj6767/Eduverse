@@ -1,0 +1,22 @@
+# Scenario B: active-class acceptance before promotion
+
+This is a release criterion, not a passing run. See [the product requirements](PRODUCT_REQUIREMENTS.md),
+[document custody boundaries](DOCUMENT_QUARANTINE.md), and [prior evidence](RELEASE_GATES.md).
+Use a qualified, disposable stack and synthetic records only.
+
+| Checkpoint | Required evidence |
+| --- | --- |
+| Same-case admissions | A verified guardian submits a new application. A separately authorized admissions officer reviews the exact immutable document version and digest on that same case. Management approves it independently, enrollment creates one learner, and the verified guardian is linked to that learner. A scanner's clean verdict, a preseeded case, and an application without custody writes do not establish this. |
+| Original class | Place the same learner in their active source year and class using normal school-local date rules. Issue the exact invoice. An assigned teacher records attendance and publishes homework; the linked learner submits it. The teacher enters marks, the exam reviewer approves them, and the principal publishes the report. Confirm that the linked guardian sees the exact original report and an unrelated child or school cannot open it. |
+| Before the first promotion | After the guardian's read, take one consistent independent verification of the same learner, source placement, issued invoice, attendance, homework submission, released marks and report. **Both** an outgoing promotion from this placement and a successor placement of this learner must be absent. Keep a redacted result and the evidence needed for exact comparison, not raw rows or personal data. |
+| Promotion and history | Use the ordinary authorized promotion action. Verify one successor placement and one matching promotion record, not a standalone future placement. Compare the pre-promotion records to the post-promotion history: the exact original enrollment, placement, attendance, homework, marks, report and invoice must remain intact. |
+
+The existing V102 test records attendance and promotes before the V103 and V104
+homework and report checks. Those tests prove retained access, not the active-class
+order above. Do not reorder or change the frozen tests to claim this checkpoint.
+Timestamps alone, matched display labels, and owner-seeded records also do not prove it.
+
+Full Scenario B still requires a verified guardian payment before attendance work and a
+delivered guardian notification after publication and before promotion. An issued
+invoice, local report availability and a downloadable PDF are not substitutes.
+Their real signed acceptance, fixture review, and deployment authorization are separate.

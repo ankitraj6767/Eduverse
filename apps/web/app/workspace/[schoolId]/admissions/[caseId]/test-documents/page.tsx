@@ -28,9 +28,10 @@ export default async function SyntheticDocumentsPage({ params, searchParams }: {
     <div className="academic-layout">
       <section className="panel" aria-labelledby="test-document-slots">
         <h2 id="test-document-slots">Document slots</h2>
+        <p className="hint">The list shows upload and scan status, not staff review. Open an exact slot to check its available actions.</p>
         {rows.length ? <ul className="academic-list">{rows.map((row) => <li key={row.id}>
           <div><Link prefetch={false} href={access.documentsUrl + '/' + row.id + (after ? '?after=' + after : '')}>{row.label}</Link>
-            <p className="hint">{documentStates[row.state]}</p></div>
+            <p className="hint">Upload and scan: {documentStates[row.state]}</p></div>
         </li>)}</ul> : <p>No document slots on this page.</p>}
         {(after || documents.length > DOCUMENT_PAGE_SIZE) && <nav aria-label="Document pages" className="workspace-tools">
           {after && <Link href={access.documentsUrl} prefetch={false}>First page</Link>}

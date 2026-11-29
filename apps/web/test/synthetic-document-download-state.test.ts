@@ -14,6 +14,7 @@ const id=(n:number)=>'a8f43c41-8efe-48b0-ac88-'+String(n).padStart(12,'0');
 const school={id:id(1),slug:'synthetic-school',displayName:'Synthetic school'};
 const caseId=id(2),docId=id(3),token='synthetic-staff',origin='http://127.0.0.1:8080';
 const app='/workspace/'+school.id+'/admissions/'+caseId+'/test-documents',slot=app+'/'+docId;
+const scope='app/workspace/[schoolId]/admissions/[caseId]/test-documents';
 const member='/api/v1/me/schools',exact='/api/v1/schools/'+school.id+'/admission-cases/'+caseId;
 const gate=exact+'/document-content-capability',list=exact+'/documents',availability=list+'/'+docId+'/content/availability';
 const noDownload='This slot has a clean scan verdict, but no test file is currently available to download.';
@@ -58,7 +59,8 @@ function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityS
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
-      if(path===resolve(web,'app/workspace/[schoolId]/admissions/[caseId]/test-documents/[docId]/upload-form')){
+      if(path===resolve(web,scope,'slot-form'))return {SyntheticSlotForm:()=>null};
+      if(path===resolve(web,scope,'[docId]/upload-form')){
         return {SyntheticUploadForm:()=>createElement('p',null,'Existing upload form')};
       }
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
@@ -67,11 +69,15 @@ function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityS
       importPath,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
     return module.exports;
   }
-  const entry=load(resolve(web,'app/workspace/[schoolId]/admissions/[caseId]/test-documents/[docId]/page.tsx')) as {
+  const entry=load(resolve(web,scope,'[docId]/page.tsx')) as {
     default:(request:{params:Promise<{schoolId:string;caseId:string;docId:string}>;
       searchParams:Promise<{after?:string|string[]}>})=>Promise<ReactNode>;
   };
-  return {calls,paths:()=>calls.map(({path})=>path),async render(after?:string|string[]){
+  return {calls,paths:()=>calls.map(({path})=>path),async renderList(after?:string){
+    const {default:Page}=load(resolve(web,scope,'page.tsx')) as
+      typeof import('../app/workspace/[schoolId]/admissions/[caseId]/test-documents/page');
+    return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:school.id,caseId}),searchParams:Promise.resolve({after})}));
+  },async render(after?:string|string[]){
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id,caseId,docId}),
       searchParams:Promise.resolve({after})}));
   }};
@@ -100,7 +106,7 @@ test('pending, scanning and quarantined states preserve status and never get the
   for(const [state,heading,canUpload] of [['PENDING','Pending upload',true],['SCANNING','Awaiting scan verdict',false],
     ['QUARANTINED','Quarantined',false]] as const){
     const html=await fixture({status:{state,canUpload,canDownload:false}}).render();
-    assert.match(html,new RegExp('>'+heading+'</h2>'));
+    assert.match(html,new RegExp('<dt>Upload and scan</dt><dd>'+heading+'</dd>'));
     assert.ok(!html.includes(noDownload) && html.includes(requiresClean));
     assert.equal(html.includes('Existing upload form'),canUpload);
     assert.doesNotMatch(html,/Download exact clean test file/);
@@ -120,4 +126,30 @@ test('forbidden capability, no document grant, malformed cursor and denied exact
   const exactDenied=fixture({availabilityStatus:403});
   await assert.rejects(exactDenied.render(),denied);
   assert.deepEqual(exactDenied.paths(),[member,gate,availability,list]);
+});
+
+
+test('clean remains a scanner verdict in the staff document list, with no implied review or binary access',async()=>{
+  const f=fixture(),after=id(9);
+  const html=await f.renderList(after);
+  assert.match(html,/The list shows upload and scan status, not staff review/);
+  assert.match(html,/Upload and scan: Clean verdict/);
+  assert.ok(html.includes('href="'+slot+'?after='+after+'">Synthetic empty slot</a>'));
+  assert.doesNotMatch(html,/verified by staff|Download exact clean test file|Approval granted/i);
+  assert.deepEqual(f.calls,[{path:member,query:{}},{path:gate,query:{}},{path:list,query:{limit:'17',after}}]);
+});
+
+test('exact slot staff review is not recorded by this tool for a scan verdict, with or without file access',async()=>{
+  for(const canDownload of [false,true]){
+    const f=fixture({status:{...cleanUnavailable,canDownload}});
+    const html=await f.render();
+    assert.match(html,/<dt>Upload and scan<[/]dt><dd>Clean verdict<[/]dd><dt>Staff review<[/]dt><dd>Not recorded by this synthetic tool<[/]dd>/);
+    assert.match(html,/A clean scan is not a staff review or an admissions decision/);
+    assert.equal(html.includes('Download exact clean test file'),canDownload);
+    assert.doesNotMatch(html,/Approve enrollment|Verify document|\/review["?]/);
+    assert.deepEqual(f.paths(),[member,gate,availability,list]);
+  }
+  const pending=await fixture({status:{state:'PENDING',canUpload:true,canDownload:false}}).render();
+  assert.match(pending,/<dt>Staff review<[/]dt><dd>Not recorded by this synthetic tool<[/]dd>/);
+  assert.doesNotMatch(pending,/A clean scan is not|Download exact clean test file/);
 });

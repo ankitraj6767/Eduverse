@@ -233,7 +233,10 @@ class _StudentHomeworkSubmissionViewState
       return;
     }
     FocusScope.of(context).unfocus();
-    setState(() => _confirming = true);
+    setState(() {
+      _confirming = true;
+      _status = null;
+    });
   }
 
   void _discardEdit() {
@@ -242,6 +245,7 @@ class _StudentHomeworkSubmissionViewState
     setState(() {
       _editing = false;
       _confirming = false;
+      _status = null;
     });
   }
 
@@ -279,7 +283,8 @@ class _StudentHomeworkSubmissionViewState
         _status = 'Your answer was submitted.';
       });
     } on HomeworkSubmitFailure catch (error) {
-      if (!_current(request)) return;
+      final current = _current(request);
+      if (!current) return;
       if (error.kind == HomeworkSubmitFailureKind.conflict) {
         await _read(conflict: true);
         return;
@@ -300,8 +305,21 @@ class _StudentHomeworkSubmissionViewState
             _saved = null;
             _readError = const DirectoryFailure(DirectoryFailureKind.forbidden);
           case HomeworkSubmitFailureKind.invalidInput:
-            _status =
-                'The answer was not accepted. Enter a nonblank plain-text answer of up to 4,000 characters.';
+            final correction = homeworkCorrectionDraft(
+              failure: error.kind,
+              currentAttempt: current,
+              attemptedText: answer,
+            );
+            _status = 'The answer was not accepted.';
+            if (correction != null) {
+              _draft.value = TextEditingValue(
+                text: correction,
+                selection: TextSelection.collapsed(offset: correction.length),
+              );
+              _editing = true;
+              _status =
+                  'The answer was not accepted. Your draft is still here. Edit and review it before submitting again.';
+            }
           case HomeworkSubmitFailureKind.unconfirmed:
           case HomeworkSubmitFailureKind.conflict:
             _saved = null;

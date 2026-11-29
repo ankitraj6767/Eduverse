@@ -198,7 +198,7 @@ void main() {
   );
 
   test(
-    'did not retry a write on auth, conflict, deadline or server errors',
+    'does not retry a write on validation, auth, conflict, deadline or server errors',
     () async {
       var status = 401;
       final adapter = DirectoryAdapter(
@@ -214,6 +214,7 @@ void main() {
       final me = await directory.myStudent(school);
       final task = (await directory.myStudentHomework(school, me)).tasks.single;
       for (final (http, kind) in [
+        (400, HomeworkSubmitFailureKind.invalidInput),
         (401, HomeworkSubmitFailureKind.signInRequired),
         (409, HomeworkSubmitFailureKind.conflict),
         (422, HomeworkSubmitFailureKind.deadline),
@@ -233,7 +234,7 @@ void main() {
           ),
         );
       }
-      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(4));
+      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(5));
       expect(auth.refreshes, isEmpty);
     },
   );
@@ -329,6 +330,47 @@ void main() {
     expect(find.text('My own plain answer'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'a definite input rejection preserves draft for a new explicit review only',
+    (tester) async {
+      const original = '  First line.\nSecond line.  ';
+      const corrected = 'Corrected answer';
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _memberships => (200, [activeMember]),
+          _proof => (200, _student),
+          _tasks => (200, [_task(1)]),
+          _submission when r.data['answer'] == original.trim() => (400, null),
+          _submission => (200, _answer(1, corrected)),
+          _ => (404, null),
+        },
+      );
+      await openHomework(tester, adapter);
+      await tapInList(tester, 'Seed observation 1');
+      await edit(tester, original);
+      await tapInList(tester, 'Review answer');
+      await tapInList(tester, 'Submit answer');
+
+      final field = find.byType(TextField);
+      await tester.scrollUntilVisible(
+        field,
+        125,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(tester.widget<TextField>(field).controller!.text, original);
+      expect(find.text('Submit answer'), findsNothing);
+      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+      await tester.enterText(field, corrected);
+      await tester.pump();
+      await tapInList(tester, 'Review answer');
+      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+      await tapInList(tester, 'Submit answer');
+      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(2));
+      expect(adapter.requests.last.data['expectedRevision'], 0);
+      expect(adapter.requests.last.data['answer'], corrected);
+    },
+  );
 
   testWidgets(
     '409 reloads existing answer; next explicit edit uses revision and 422 locks it',

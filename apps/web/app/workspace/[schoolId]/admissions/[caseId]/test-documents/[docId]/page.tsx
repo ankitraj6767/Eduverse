@@ -37,7 +37,12 @@ export default async function SyntheticSlotPage({ params, searchParams }: {
     <p className="eyebrow">Staff only · Synthetic testing</p><h1>{label ?? 'Synthetic document slot'}</h1>
     <p><strong>Test files only.</strong> Do not use real admissions documents or personal information.</p>
     <section className="panel" aria-labelledby="document-slot-status">
-      <h2 id="document-slot-status">{documentStates[availability.state]}</h2>
+      <h2 id="document-slot-status">Test file custody</h2>
+      <dl>
+        <dt>Upload and scan</dt><dd>{documentStates[availability.state]}</dd>
+        <dt>Staff review</dt><dd>Not recorded by this synthetic tool</dd>
+      </dl>
+      {availability.state === 'CLEAN' && <p className="hint">A clean scan is not a staff review or an admissions decision.</p>}
       <p className="hint">Exact slot: <code className="[overflow-wrap:anywhere]">{id.data}</code></p>
       {availability.canUpload && <SyntheticUploadForm url={slotUrl + '/content'} docId={id.data} />}
       {availability.canDownload ?
