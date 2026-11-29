@@ -93,12 +93,12 @@ extension FamilyInvoicesDirectory on SchoolDirectory {
       cancel: cancel,
       parse: (data) => FamilyInvoice._parse(scope, data),
     );
-    if (rows.length > SchoolDirectory.pageSize) throw _invalid;
-    var previous = after?._lastId;
-    for (final row in rows) {
-      final id = row.link._id;
-      if (previous != null && id.compareTo(previous) <= 0) throw _invalid;
-      previous = id;
+    if (rows.length > SchoolDirectory.pageSize ||
+        !issuedInvoicePageHasCoherentIdentity(
+          rows.map((row) => (id: row.link._id, reference: row.reference)),
+          afterId: after?._lastId,
+        )) {
+      throw _invalid;
     }
     return FamilyInvoicesPage._(
       rows,

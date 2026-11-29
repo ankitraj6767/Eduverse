@@ -61,6 +61,11 @@ case "$name" in
     done
     ;;
   pg_dump)
+    if [[ -f $top/refuse-dump ]]; then
+      echo inert-archive-stdout-canary
+      echo inert-archive-stderr-canary >&2
+      exit 93
+    fi
     for flag in "$@"; do
       if [[ $flag == "--file=$PWD/rehearsal.dump" ]]; then
         if [[ -f $top/bad-archive-header ]]; then
@@ -73,6 +78,11 @@ case "$name" in
     [[ -s $PWD/rehearsal.dump ]]
     ;;
   pg_restore)
+    if [[ -f $top/refuse-restore ]]; then
+      echo inert-archive-stdout-canary
+      echo inert-archive-stderr-canary >&2
+      exit 94
+    fi
     [[ ${!#} == "$PWD/rehearsal.dump" && -s ${!#} && $(stat -c %a -- "${!#}") == 400 ]]
     if [[ -f $top/change-archive ]]; then
       chmod 0600 -- "${!#}"
@@ -127,21 +137,32 @@ run --apply-reviewed-synthetic "$reviewed" >"$tmp/result" 2>&1 || status=$?
 grep -Fxq 'Recovery drill: synthetic SQL changed while freezing the reviewed inventory' "$tmp/result"
 
 rm -- "$tmp/edit-during-copy"
-for condition in bad-archive-header change-archive; do
+for condition in bad-archive-header change-archive refuse-dump refuse-restore; do
   printf '%s\n' '-- reviewed mock fixture bytes' >"$fixture/apply.sql"
   rm -f -- "$tmp/trace"
   touch "$tmp/$condition"
   status=0
   run --apply-reviewed-synthetic "$reviewed" >"$tmp/result" 2>&1 || status=$?
-  [[ $status == 1 && ! -e $(cat "$tmp/work") ]]
-  ! grep -q 'Synthetic archive SHA-256 matched\|Reviewed repair verified' "$tmp/result"
-  if [[ $condition == bad-archive-header ]]; then
-    ! grep -q '^pg_restore$' "$tmp/trace"
-    grep -Fxq 'Recovery drill: expected PostgreSQL custom backup header' "$tmp/result"
-  else
-    [[ $(grep -c '^pg_restore$' "$tmp/trace") == 1 ]]
-    grep -Fxq 'Recovery drill: synthetic backup changed during restore' "$tmp/result"
+  if grep -q 'Synthetic archive SHA-256 matched\|Reviewed repair verified\|Recovery rehearsal completed\|inert-archive-.*-canary' "$tmp/result"; then
+    echo 'Unexpected success or raw archive output in failed mock' >&2
+    exit 1
   fi
+  [[ $status == 1 && ! -e $(cat "$tmp/work") ]]
+  case $condition in
+    bad-archive-header)
+      [[ $(grep -c '^pg_restore$' "$tmp/trace" || true) == 0 ]]
+      grep -Fxq 'Recovery drill: expected PostgreSQL custom backup header' "$tmp/result" ;;
+    change-archive)
+      [[ $(grep -c '^pg_restore$' "$tmp/trace") == 1 ]]
+      grep -Fxq 'Recovery drill: synthetic backup changed during restore' "$tmp/result" ;;
+    refuse-dump)
+      [[ $(grep -c '^pg_dump$' "$tmp/trace") == 1 ]]
+      [[ $(grep -c '^pg_restore$' "$tmp/trace" || true) == 0 ]]
+      grep -Fxq 'Recovery drill: synthetic backup creation failed' "$tmp/result" ;;
+    refuse-restore)
+      [[ $(grep -c '^pg_restore$' "$tmp/trace") == 1 ]]
+      grep -Fxq 'Recovery drill: synthetic restore failed' "$tmp/result" ;;
+  esac
   rm -- "$tmp/$condition"
 done
-echo '4 mock-only recovery snapshot cases passed: exact reviewed SQL; copy-time drift; invalid archive header; changed archive bytes.'
+echo '6 mock-only recovery snapshot cases passed: reviewed SQL; copy drift; archive header and bytes; dump/restore diagnostic redaction.'

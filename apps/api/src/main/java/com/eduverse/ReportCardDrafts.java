@@ -259,7 +259,7 @@ class ReportCardDraftService {
     private String encode(CardContent value) {
         try {return json.writeValueAsString(value);} catch(JsonProcessingException problem) {throw new IllegalStateException(problem);}
     }
-    private CardContent decode(String value) {
+    CardContent decode(String value) {
         try {return json.readValue(value,CardContent.class);} catch(JsonProcessingException problem) {throw new IllegalStateException(problem);}
     }
 

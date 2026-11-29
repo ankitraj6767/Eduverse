@@ -17,6 +17,7 @@ import 'family_attendance_labels.dart';
 import 'fee_currency.dart';
 import 'guardian_report_audience.dart';
 import 'homework_correction_draft.dart';
+import 'issued_invoice_identity.dart';
 import 'lesson_read_context.dart';
 import 'lesson_school_days.dart';
 import 'placement_history_identity.dart';

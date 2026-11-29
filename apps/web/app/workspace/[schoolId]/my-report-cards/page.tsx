@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
-import { InvalidReleasedReportDetail, releasedReport, releasedReportSummaries } from '../../../../lib/family-report-card-api';
+import { InvalidReleasedReportDetail, releasedReport, releasedReportSummaries, reportLinkedChildren } from '../../../../lib/family-report-card-api';
 import { key as availabilityKey } from '../../../../lib/auth';
 import type { ReportAvailabilityScope } from '../../../../lib/family-report-availability-contracts';
 import { reportAvailabilitySession } from '../../../../lib/family-report-availability-session';
@@ -10,7 +10,6 @@ import { sealReportAvailability } from '../../../../lib/family-report-availabili
 import {
   FAMILY_REPORT_PAGE, InvalidReleasedReportPage, familyReportQuery, familyReportUrl, matchesReleasedSummary, type FamilyReportQuery,
 } from '../../../../lib/family-report-card-contracts';
-import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import { ownStudent } from '../../../../lib/student-homework-api';
 import { EduverseMark } from '../../../mark';
@@ -47,7 +46,7 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   // Verify the exact link before requesting any report metadata or content.
   const [own, childPage] = await academicView(Promise.all([
     mode !== 'children' ? optionalLink(ownStudent(token, school.id)) : null,
-    mode !== 'student' ? optionalLink(linkedChildren(token, school.id, childAfter, mode === 'children' ? CHILD_PAGE_SIZE + 1 : 1)) :
+    mode !== 'student' ? optionalLink(reportLinkedChildren(token, school.id, childAfter, mode === 'children' ? CHILD_PAGE_SIZE + 1 : 1)) :
       null,
   ]));
   if ((!mode && !own && !childPage?.length) || (mode === 'student' && !own) ||

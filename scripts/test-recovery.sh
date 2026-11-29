@@ -188,7 +188,7 @@ restore_same_archive() {
   current=$(archive_fingerprint "$archive") || return 1
   [[ $current == "$archive_sha" ]] || die 'synthetic backup changed before restore'
   timeout -k 3s 45s "${safe[@]}" "$pg_restore" "${conn[@]}" --exit-on-error --single-transaction \
-    --dbname="$target" "$archive" || die 'synthetic restore failed'
+    --dbname="$target" "$archive" >/dev/null 2>&1 || die 'synthetic restore failed'
   current=$(archive_fingerprint "$archive") || return 1
   [[ $current == "$archive_sha" ]] || die 'synthetic backup changed during restore'
 }
@@ -221,7 +221,8 @@ backup_clock=$(sql drill_source -At -c "select to_char(clock_timestamp() at time
   die 'invalid synthetic pre-dump clock'
 printf 'Synthetic pre-dump clock: %s\n' "$backup_clock"
 archive="$work/rehearsal.dump"
-timeout -k 3s 45s "${safe[@]}" "$pg_dump" "${conn[@]}" --format=custom --file="$archive" drill_source
+timeout -k 3s 45s "${safe[@]}" "$pg_dump" "${conn[@]}" --format=custom --file="$archive" drill_source >/dev/null 2>&1 ||
+  die 'synthetic backup creation failed'
 archive_sha=$(archive_fingerprint "$archive") || exit 1
 chmod 0400 -- "$archive"
 for target in drill_backup drill_current; do

@@ -99,6 +99,49 @@ void main() {
   }
 
   test(
+    'issued invoice references cannot identify two different linked rows',
+    () async {
+      var duplicate = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          childrenPath => (200, [child(1), child(2)]),
+          _invoices => (
+            200,
+            [
+              _first,
+              if (duplicate)
+                {..._invoice(2), 'reference': _firstRef}
+              else
+                _invoice(2),
+            ],
+          ),
+          _ => (404, null),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final family = (await directory.myChildren(school)).familyAccess!;
+      expect(
+        (await directory.myFeeInvoices(
+          school,
+          family,
+        )).invoices.map((row) => row.studentName),
+        ['Linked child for invoice 1', 'Linked child for invoice 2'],
+      );
+      duplicate = true;
+      await expectLater(
+        directory.myFeeInvoices(school, family),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      expect(adapter.requests.map((r) => (r.method, r.path)), [
+        ('GET', childrenPath),
+        ('GET', _invoices),
+        ('GET', _invoices),
+      ]);
+    },
+  );
+
+  test(
     'only fetches guardian-scoped invoice GETs with opaque UUID cursor',
     () async {
       final adapter = DirectoryAdapter(

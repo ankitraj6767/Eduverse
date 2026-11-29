@@ -142,9 +142,27 @@ class ReportCardReleaseService {
 
     @Transactional
     ReviewedReportCard review(String actor,UUID school,UUID year,UUID term,UUID student) {
-        drafts.scope(actor,school,year,term,student,null);
-        var card=drafts.card(school,year,term,student,false);
-        return new ReviewedReportCard(status(school,card.id()),drafts.version(school,card,null));
+        var scope=drafts.scope(actor,school,year,term,student,null);
+        // Observe the exact current draft and its review pointers in one statement.
+        // A prior approved or released version can legitimately remain visible beside a newer draft.
+        return db.sql("""
+            select card.id as card_id,card.revision,current_draft.template_id,current_draft.version,
+                   current_draft.snapshot::text as content,coalesce(review.review_revision,0::bigint) as review_revision,
+                   review.approved_version,review.released_version
+            from school_report_card card
+            join school_report_card_revision current_draft on current_draft.school_id=card.school_id
+                and current_draft.card_id=card.id and current_draft.version=card.revision
+            left join school_report_card_review review on review.school_id=card.school_id and review.card_id=card.id
+            where card.school_id=:school and card.year_id=:year and card.term_id=:term
+                and card.student_id=:student and card.class_id=:class
+            """).param("school",school).param("year",year).param("term",term)
+            .param("student",student).param("class",scope.classId())
+            .query((r,n)->new ReviewedReportCard(
+                new ReportReviewStatus(r.getLong("review_revision"),r.getObject("approved_version",Long.class),
+                    r.getObject("released_version",Long.class)),
+                new ReportCardDraft(r.getObject("card_id",UUID.class),r.getObject("template_id",UUID.class),
+                    r.getLong("revision"),r.getLong("version"),drafts.decode(r.getString("content")))))
+            .optional().orElseThrow(ReportCardReleaseService::notFound);
     }
 
     @Transactional

@@ -48,6 +48,10 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
     if(path===member)return Response.json(membership?[{...school,permissions:[]}]:[]);
     if(path===linkedApi)return Response.json(linked?linkedChildren:[]);
     if(path===ownApi)return Response.json({displayName:child.displayName});
+    if(path===detailApi+'/children/'+child.studentId+'/pdf'){
+      assert.equal(url.searchParams.get('version'),'1');
+      return new Response('%PDF-1.4\n1 0 obj\n<< >>\nendobj\n%%EOF\n',{headers:{'Content-Type':'application/pdf'}});
+    }
     if(path===detailApi||path===detailApi+'/children/'+child.studentId){
       if(detail instanceof Error)throw detail;
       if(detail instanceof Response)return detail;
@@ -74,7 +78,7 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
       if(name.endsWith('.module.css'))return {};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,key:()=>new Uint8Array(32)};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,key:()=>new Uint8Array(32),appOrigin:()=>origin};
       if(path===resolve(web,'lib/family-report-availability-session'))
         return {reportAvailabilitySession:async()=>availability?{token,binding:'a'.repeat(64)}:null};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
@@ -90,6 +94,13 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
     searchParams:Promise.resolve(query)});
   return {calls,paths:()=>calls.map(({path})=>path),tree,async render(query?:Query){
     return renderToStaticMarkup(await tree(query));
+  },async download(query:Record<string,string>){
+    const pdf=load(resolve(web,'app/workspace/[schoolId]/my-report-cards/pdf/route.ts')) as {
+      GET:(request:{nextUrl:URL;headers:Headers;signal:AbortSignal},context:{params:Promise<{schoolId:string}>})=>Promise<Response>;
+    };
+    return pdf.GET({nextUrl:new URL(app+'/pdf?'+new URLSearchParams(query),origin),
+      headers:new Headers({'Sec-Fetch-Site':'same-origin'}),signal:new AbortController().signal},
+      {params:Promise.resolve({schoolId:school.id})});
   }};
 }
 function reportLinks(html:string){
@@ -346,4 +357,41 @@ test('an unverified list or superseded release does not expose selected child na
   for(const html of [await malformed.render(listQuery),await stale.render(childLink)]){
     assert.doesNotMatch(html,/released-report-selection|Synthetic student|Check report availability/);
   }
+});
+
+test('the linked-child chooser and exact report reject replayed children, invalid order and bad lookahead',async()=>{
+  const next={studentId:id(12),displayName:'Second linked learner'};
+  const visible=Array.from({length:24},(_,i)=>({studentId:id(i+11),displayName:'Linked learner '+i}));
+  for(const linkedChildren of [[child,next,{...child,studentId:child.studentId.toUpperCase()}],
+    [next,child],[{...next,studentId:childCursor},child],[...visible,visible[23]!]]){
+    for(const query of [{mode:'children',childAfter:childCursor},childLink]){
+      const f=fixture({linkedChildren,availability:true});
+      await assert.rejects(f.render(query),/Unexpected linked report learner page/);
+      assert.deepEqual(f.paths(),[member,linkedApi]);
+    }
+  }
+  const f=fixture({linkedChildren:[...visible,{studentId:id(35),displayName:'Lookahead only'}]});
+  const html=await f.render({mode:'children',childAfter:childCursor});
+  assert.match(html,new RegExp('childAfter='+visible[23]!.studentId+'">Next page'));
+  assert.doesNotMatch(html,/Lookahead only/);
+  const outOfView=fixture({linkedChildren:[...visible,{studentId:id(35),displayName:'Lookahead only'}]});
+  await assert.rejects(outOfView.render({...childLink,child:id(35)}),denied);
+  assert.deepEqual(outOfView.paths(),[member,linkedApi]);
+});
+
+test('the private PDF rechecks exact linked-child page integrity before any released report read',async()=>{
+  const blocked=fixture({linkedChildren:[child,{...child,displayName:'Wrong row on replay'}]});
+  const refused=await blocked.download(childLink);
+  assert.equal(refused.status,503);
+  assert.equal(refused.headers.get('Cache-Control'),'private, no-store');
+  assert.equal(refused.headers.get('Content-Disposition'),null);
+  assert.doesNotMatch(await refused.text(),/Wrong row on replay|Synthetic student|%PDF/);
+  assert.deepEqual(blocked.paths(),[member,linkedApi]);
+  const intact=fixture();
+  const ok=await intact.download(childLink);
+  assert.equal(ok.status,200);
+  assert.match(await ok.text(),/^%PDF-/);
+  assert.deepEqual(intact.calls,[{path:member,query:{}},{path:linkedApi,query:{limit:'25',after:childCursor}},
+    {path:reportsApi+'/children/'+child.studentId,query:{limit:'21',after:reportCursor}},
+    {path:detailApi+'/children/'+child.studentId+'/pdf',query:{version:'1'}}]);
 });
