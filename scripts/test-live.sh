@@ -329,8 +329,69 @@ fi
 
 printf 'Starting disposable PostgreSQL and Keycloak.\n'
 started=1
-timeout -k 5s 4m "${compose[@]}" up --detach --wait --wait-timeout 120 >"$tmp/compose.log" 2>&1 ||
+timeout -k 5s 4m "${compose[@]}" up --detach --wait --wait-timeout 120 >"$tmp/compose.log" 2>&1 || {
+  compose_status=$?
+  if [[ $mode == admission-lifecycle ]]; then
+    # The command's private CLI output is not a service log. Print only fixed
+    # diagnostic categories; keep exactly the same original failure and trap.
+    python3 -I - "$tmp/compose.log" "$compose_status" 2>/dev/null <<'PY_ADMISSION_COMPOSE_DIAGNOSTIC' || true
+# Embedded in the held script. Receives private Compose CLI output only.
+import os
+import re
+import stat
+import sys
+
+_LIMIT = 65536
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_PREFIXES = (
+    "error response from daemon:", "dependency failed to start:", "error: ",
+    "failed to pull ", "failed to resolve ", "failed to register layer:",
+    "failed to create ", "container ", "bind for ", "failed to start ",
+    "no space left on device", "disk quota exceeded",
+)
+_PATTERNS = {
+    "host-port-binding": r"\b(?:port is already allocated|address already in use|failed to bind host port|ports are not available)\b",
+    "logging-driver": r"\b(?:invalid log option|unknown log opt(?:ion)?|failed to initialize (?:[a-z0-9-]+ )?logging driver)\b",
+    "image-fetch": r"\b(?:pull access denied|manifest unknown|error pulling image configuration|failed to (?:pull image|resolve reference))\b",
+    "storage-capacity": r"\b(?:no space left on device|disk quota exceeded)\b",
+    "service-unhealthy": r"\bcontainer [a-z0-9_.-]+ is unhealthy\b",
+    "service-exited": r"\b(?:container|service) [a-z0-9_.-]+ (?:has )?exited(?: |$)",
+}
+_EXIT_CODES = {124:"startup-command-timed-out", 137:"startup-command-killed", 143:"startup-command-interrupted"}
+
+
+def classify(path, status):
+    if status in _EXIT_CODES:
+        return _EXIT_CODES[status]
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as file:
+            meta = os.fstat(file.fileno())
+            if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+                    or meta.st_mode & 0o077 or meta.st_size > _LIMIT):
+                return "unknown"
+            raw = file.read(_LIMIT+1)
+        if not 0 < len(raw) <= _LIMIT:
+            return "unknown"
+        lines = _ANSI.sub("", raw.decode("utf-8",errors="strict")).lower().splitlines()
+    except (OSError, UnicodeError):
+        return "unknown"
+    found = set()
+    for record in lines:
+        line = record.strip()
+        if line.startswith(_PREFIXES):
+            found.update(category for category, pattern in _PATTERNS.items() if re.search(pattern, line))
+    if len(found) > 1:
+        return "ambiguous"
+    return next(iter(found), "unknown")
+
+
+if __name__ == "__main__":
+    print("Live acceptance: Compose startup diagnostic: " + classify(sys.argv[1],int(sys.argv[2])) + ".")
+PY_ADMISSION_COMPOSE_DIAGNOSTIC
+  fi
   die 'could not start the isolated PostgreSQL/Keycloak Compose project.'
+}
 ready() {
   local label=$1 url=$2 pid=${3:-} seconds=${4:-120}
   local deadline=$((SECONDS + seconds))
