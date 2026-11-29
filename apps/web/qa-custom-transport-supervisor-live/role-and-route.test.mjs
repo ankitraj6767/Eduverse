@@ -20,6 +20,8 @@ const assigned='ae110000-0000-4000-8000-000000000001', unrelated='ae110000-0000-
 const foreign='ae110000-0000-4000-8000-000000000003', assignedStop='ae110000-0000-4000-8001-000000000001';
 const student='ae110000-0000-4000-8002-000000000001', exam='ae110000-0000-4000-8005-000000000001';
 const invoice='ae110000-0000-4000-8007-000000000001';
+const cedarCampus={id:'ae110000-0000-4000-8011-000000000001',code:'QA_C_CEDAR',label:'Synthetic Cedar campus'};
+const willowCampus={id:'ae110000-0000-4000-8011-000000000002',code:'QA_C_WILLOW',label:'Synthetic Willow campus'};
 
 // An explicit non-global agent never inherits Node's ambient proxy dispatcher.
 // Even socket creation fixes the numeric peer, rather than accepting client options.
@@ -108,7 +110,7 @@ function syntheticClaims(token, now) {
   } catch { throw new Error('Fresh, verified disposable eduverse-api signer required.'); }
 }
 
-test('a separately created signed custom role authorizes only one exact assigned route', {timeout:75_000}, async () => {
+test('a signed custom transport role authorizes only the exact route, not campus catalogue access', {timeout:75_000}, async () => {
   if (process.env.NODE_DEBUG || process.env.NODE_DEBUG_NATIVE || process.env.NODE_V8_COVERAGE || process.env.NODE_OPTIONS)
     throw new Error('Disable Node debug logging, coverage and injected options before the signed fixture.');
   const file=process.env.EDUVERSE_SMOKE_CUSTOM_TRANSPORT_SUPERVISOR_FIXTURE;
@@ -147,6 +149,9 @@ test('a separately created signed custom role authorizes only one exact assigned
   const routes=school=>school+'/transport/routes';
   const detail=(school,id)=>routes(school)+'/'+id;
   const strict=path=>path+'?assignedOnly=true';
+  const campuses=school=>school+'/campuses';
+  const campus=(school,id)=>campuses(school)+'/'+id;
+  const ownCampus=(school,id)=>school+'/my-campus-access/'+id;
   const roleRoot=cedar+'/roles';
   const grants=detail(cedar,assigned)+'/supervisors';
   const subject=claims.supervisor.sub;
@@ -174,6 +179,14 @@ test('a separately created signed custom role authorizes only one exact assigned
   assert.ok(nearby.route.id===unrelated&&nearby.route.state==='PUBLISHED'&&nearby.stops.length===1,'published Cedar peer control');
   const willowControl=await privateGet('other',detail(willow,foreign),200,'legitimate Willow route');
   assert.ok(willowControl.route.id===foreign&&willowControl.route.state==='PUBLISHED'&&willowControl.stops.length===1,'published Willow control');
+  const cedarCampusDetail={...cedarCampus,state:'ACTIVE',revision:0};
+  const willowCampusDetail={...willowCampus,state:'ACTIVE',revision:0};
+  same(await privateGet('admin',campus(cedar,cedarCampus.id),200,'real Cedar campus control'),
+    cedarCampusDetail,'known Cedar active catalogue row');
+  same(await privateGet('other',campus(willow,willowCampus.id),200,'real Willow campus control'),
+    willowCampusDetail,'known Willow active catalogue row');
+  same(await privateGet('admin',ownCampus(cedar,cedarCampus.id),200,'real Cedar exact grant control'),
+    cedarCampus,'current exact campus grant returns only safe fields');
   const identity=await get('admin',studentPath,200,{step:'authorized exact private student'});
   assert.ok(identity.id===student&&identity.studentNumber==='QA-C-INERT','exact learner control present');
   const fee=await get('admin',feePath,200,{step:'authorized exact issued invoice'});
@@ -220,6 +233,10 @@ test('a separately created signed custom role authorizes only one exact assigned
   await privateGet('supervisor',grants,403,'route reader cannot enumerate grants');
   await put('supervisor',detail(cedar,assigned)+'/draft',{label:'Unauthorized edit',expectedRevision:2},403,
     {step:'route reader cannot manage routes'});
+  await privateGet('supervisor',campuses(cedar),403,'granted route cannot list same-school campuses');
+  await privateGet('supervisor',campus(cedar,cedarCampus.id),403,'granted route cannot see known Cedar campus');
+  await privateGet('supervisor',campus(willow,willowCampus.id),403,'other active membership cannot see known Willow campus');
+  await privateGet('supervisor',ownCampus(cedar,cedarCampus.id),403,'route delegation cannot authorize an assigned campus read');
   await get('supervisor',studentPath,403,{step:'same exact student remains private'});
   await get('supervisor',feePath,403,{step:'same exact invoice remains private'});
   await get('supervisor',markPath,403,{step:'same exact exam mark remains private'});
@@ -242,6 +259,12 @@ test('a separately created signed custom role authorizes only one exact assigned
   same(await privateGet('admin',detail(cedar,assigned)),detailBody,'route content unchanged');
   same(await privateGet('admin',detail(cedar,unrelated)),nearby,'unrelated route unchanged');
   same(await privateGet('other',detail(willow,foreign)),willowControl,'Willow control unchanged');
+  same(await privateGet('admin',campus(cedar,cedarCampus.id),200,'preserved Cedar campus control'),
+    cedarCampusDetail,'Cedar catalogue row unchanged');
+  same(await privateGet('other',campus(willow,willowCampus.id),200,'preserved Willow campus control'),
+    willowCampusDetail,'Willow catalogue row unchanged');
+  same(await privateGet('admin',ownCampus(cedar,cedarCampus.id),200,'preserved Cedar scoped grant control'),
+    cedarCampus,'existing campus grant unchanged');
   same(await get('admin',studentPath),identity,'protected student unchanged');
   same(await get('admin',feePath),fee,'protected finance unchanged');
   same(await get('admin',markPath),grade,'protected exam mark unchanged');
