@@ -8,7 +8,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 repo=$PWD
 web=$repo/apps/web
 die() { printf 'Live acceptance: %s\n' "$*" >&2; exit 1; }
-usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--library | --verified-applicant-status | --family-exam-revision | --custom-transport-campus | --standard-transport-lifecycle | --admission-lifecycle [--include-report-release [--include-report-pdf-v1] | --include-active-report [--include-active-report-retention]]]' \
+usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--library | --verified-applicant-status | --family-exam-revision | --custom-transport-campus | --standard-transport-lifecycle | --fresh-admission-custody | --admission-lifecycle [--include-report-release [--include-report-pdf-v1] | --include-active-report [--include-active-report-retention]]]' \
   '  No option: run the four default live acceptance scenarios.' \
   '  --preflight-only: check prerequisites without probing test ports or starting services.' \
   '  --library: run the standalone synthetic checkout, history, and return gate.' \
@@ -16,6 +16,7 @@ usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--
   '  --family-exam-revision: exact private hosted family exam revision gate.' \
   '  --custom-transport-campus: exact private hosted transport/campus gate.' \
   '  --standard-transport-lifecycle: exact private hosted transport lifecycle gate.' \
+  '  --fresh-admission-custody: exact private hosted admission attachment delivery gate.' \
   '  --admission-lifecycle: run the ordered synthetic V101–V103 signed lifecycle.' \
   '  --include-report-release: opt in to same-stack V104 after successful V103.' \
   '  --include-active-report-homework: add an exact same-learner homework before original report and retention.' \
@@ -63,7 +64,7 @@ for option in "$@"; do
       [[ $include_report_release == false ]] || die 'pass --include-report-release at most once.'
       include_report_release=true
       ;;
-    --library|--verified-applicant-status|--admission-lifecycle|--family-exam-revision|--custom-transport-campus|--standard-transport-lifecycle)
+    --library|--verified-applicant-status|--admission-lifecycle|--family-exam-revision|--custom-transport-campus|--standard-transport-lifecycle|--fresh-admission-custody)
       [[ $mode == canonical ]] || die 'select at most one acceptance mode.'
       mode=${option#--}
       ;;
@@ -242,14 +243,25 @@ case $mode in
     transport_run=run_transport_lifecycle
     transport_result='Signed transport lifecycle: 1 passed; owner audit verified; scoped teardown command succeeded.'
     ;;
+  fresh-admission-custody)
+    transport_signed=true
+    transport_manifest=scripts/lib/live-fresh-custody.sha256
+    transport_manifest_pin=1ba0b798ce87651c5c0c9cc70355a58b66e57c5072164142803ca5b6d614d67a
+    transport_keycloak=scripts/lib/live-keycloak-transport-campus.py
+    transport_helper=scripts/lib/live-fresh-custody.sh
+    transport_workflow=.github/workflows/fresh-admission-custody-signed.yml
+    transport_run=run_fresh_custody
+    transport_result='Signed admission custody: three phases passed; exact synthetic response bytes and owner request audit verified; scoped teardown command succeeded.'
+    ;;
 esac
 check_transport_fixture() {
   printf '%s  %s\n' "$transport_manifest_pin" "$transport_manifest" | sha256sum --check --status &&
     sha256sum --check --status "$transport_manifest"
 }
 if [[ $transport_signed == true ]]; then
-  case ${GITHUB_REF:-} in
-    refs/heads/main|refs/heads/verify/transport-main-integration) ;;
+  case "$mode:${GITHUB_REF:-}" in
+    *:refs/heads/main|fresh-admission-custody:refs/heads/verify/fresh-admission-custody) ;;
+    custom-transport-campus:refs/heads/verify/transport-main-integration|standard-transport-lifecycle:refs/heads/verify/transport-main-integration) ;;
     *) die 'transport acceptance requires an approved integration or main ref.' ;;
   esac
   [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_EVENT_NAME:-} == push &&
@@ -270,7 +282,7 @@ tools=(docker java mvn python3 openssl timeout curl)
 signed_local=false
 case $mode in
   verified-applicant-status) signed_local=true; tools+=(flutter) ;;
-  admission-lifecycle|family-exam-revision|custom-transport-campus|standard-transport-lifecycle) signed_local=true; tools+=(node sha256sum) ;;
+  admission-lifecycle|family-exam-revision|custom-transport-campus|standard-transport-lifecycle|fresh-admission-custody) signed_local=true; tools+=(node sha256sum) ;;
   *) tools+=(npm node) ;;
 esac
 for tool in "${tools[@]}"; do
@@ -661,7 +673,7 @@ try:
     services = config["services"]
     if set(services) != {"postgres", "keycloak"}:
         sys.exit(1)
-    keycloak_port = {"verified-applicant-status": 18081, "admission-lifecycle": 8081, "family-exam-revision": 8081, "custom-transport-campus": 8081, "standard-transport-lifecycle": 8081}[sys.argv[2]]
+    keycloak_port = {"verified-applicant-status": 18081, "admission-lifecycle": 8081, "family-exam-revision": 8081, "custom-transport-campus": 8081, "standard-transport-lifecycle": 8081, "fresh-admission-custody": 8081}[sys.argv[2]]
     for name, published, target in (("postgres", 15432, 5432), ("keycloak", keycloak_port, 8080)):
         item = services[name]
         ports = item["ports"]
@@ -669,7 +681,7 @@ try:
                 or int(ports[0]["published"]) != published or int(ports[0]["target"]) != target
                 or ports[0].get("protocol", "tcp") != "tcp"):
             sys.exit(1)
-    if sys.argv[2] in {"family-exam-revision", "custom-transport-campus", "standard-transport-lifecycle"}:
+    if sys.argv[2] in {"family-exam-revision", "custom-transport-campus", "standard-transport-lifecycle", "fresh-admission-custody"}:
         for svc, source, target in (
             ("postgres", "infra/postgres/01-role.sh", "/docker-entrypoint-initdb.d/01-role.sh"),
             ("keycloak", "infra/keycloak/eduverse-realm.json", "/opt/keycloak/data/import/eduverse-realm.json"),
@@ -766,13 +778,34 @@ ready Keycloak "http://$probe_host:$kc_port/realms/eduverse/.well-known/openid-c
 
 fixture_args=()
 if [[ $signed_local == true ]]; then
-  fixture_args+=("--$mode")
+  if [[ $mode == fresh-admission-custody ]]; then
+    # This existing pinned provisioner creates the four actors without platform-admin access.
+    fixture_args+=(--custom-transport-campus)
+  else
+    fixture_args+=("--$mode")
+  fi
 fi
 if ! identities=$(export KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD EDUVERSE_SMOKE_PASSWORD EDUVERSE_SMOKE_INVITE_PASSWORD \
   EDUVERSE_SMOKE_OPERATOR_PASSWORD EDUVERSE_SMOKE_OWNER_PASSWORD TMPDIR="$tmp"
   timeout -k 5s 2m python3 "$compose_root/$keycloak_fixture" "$tmp/jwt-fixtures.json" "${fixture_args[@]}" 2>"$tmp/keycloak-setup.log"
 ); then die 'could not provision disposable Keycloak accounts or the JWT fixture.'; fi
 read -r registrar operator willow_registrar <<< "$identities"
+if [[ $mode == fresh-admission-custody ]]; then
+  custody_started=$SECONDS
+  if ! custody_identities=$(
+    export KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD EDUVERSE_SMOKE_PASSWORD EDUVERSE_SMOKE_INVITE_PASSWORD \
+      EDUVERSE_SMOKE_OPERATOR_PASSWORD EDUVERSE_SMOKE_OWNER_PASSWORD TMPDIR="$tmp"
+    timeout -k 3s 35s python3 -I "$compose_root/scripts/lib/live-custody-signers.py" "$tmp/lifecycle-signers.json"
+  ) 2>"$tmp/custody-identity.log"; then die 'could not mint the disposable custody actors.'; fi
+  read -r custody_registrar custody_reviewer custody_scanner custody_applicant custody_officer custody_extra <<< "$custody_identities"
+  custody_uuid='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+  [[ $custody_registrar == "$registrar" && $custody_reviewer == "$operator" && $custody_scanner =~ $custody_uuid &&
+     $custody_applicant =~ $custody_uuid && $custody_officer =~ $custody_uuid && -z $custody_extra ]] ||
+    die 'invalid disposable custody actor roles.'
+  custody_key=$(openssl rand -base64 32) || die 'could not create an ephemeral custody key.'
+  mkdir -m 700 -- "$tmp/lifecycle-home"
+  chain_deadline=$((custody_started + 150))
+fi
 
 printf 'Migrating PostgreSQL and loading synthetic school fixtures.\n'
 check_ports "$api_port"
@@ -786,6 +819,10 @@ check_ports "$api_port"
     export EDU_PLATFORM_PROVISIONER_SUBJECTS=
   else
     export EDU_PLATFORM_PROVISIONER_SUBJECTS=$operator
+  fi
+  if [[ $mode == fresh-admission-custody ]]; then
+    export EDU_ADMISSIONS_TEST_BLOB_STORE=true EDU_ADMISSIONS_TEST_BLOB_KEY=$custody_key
+    export EDU_DOCUMENT_SCANNER_SUBJECTS=$custody_scanner EDU_DOCUMENT_INGEST_SUBJECTS=
   fi
   export EDU_HTTP_BIND=127.0.0.1 SERVER_PORT=$api_port
   export SPRING_CONFIG_LOCATION=classpath:/application.yml

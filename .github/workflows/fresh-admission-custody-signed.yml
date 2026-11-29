@@ -1,0 +1,35 @@
+name: Private signed admission custody acceptance
+on:
+  push:
+    branches:
+      - main
+      - verify/fresh-admission-custody
+    paths:
+      - '.github/workflows/fresh-admission-custody-signed.yml'
+      - 'scripts/lib/live-fresh-custody*'
+      - 'scripts/lib/live-custody-signers.py'
+      - 'apps/web/qa-admission-fresh-custody-live/**'
+      - 'infra/postgres/live-admission-fresh-custody-*.sql'
+permissions:
+  contents: read
+jobs:
+  exact-fresh-admission-custody:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/verify/fresh-admission-custody') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.3'
+      - name: Check pinned disposable runner, no services
+        run: bash scripts/test-live.sh --fresh-admission-custody --preflight-only
+      - name: Verify exact signed synthetic attachment and owner checkpoints
+        run: bash scripts/test-live.sh --fresh-admission-custody
