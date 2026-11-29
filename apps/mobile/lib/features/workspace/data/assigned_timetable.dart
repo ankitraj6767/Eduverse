@@ -59,6 +59,7 @@ class TimetablePeriod {
   const TimetablePeriod._(
     this._term,
     this._entityId,
+    this._subjectId,
     this.subjectCode,
     this.subjectLabel,
     this.weekday,
@@ -68,6 +69,7 @@ class TimetablePeriod {
   );
 
   final String _entityId;
+  final String _subjectId;
   final AssignedTimetableTerm _term;
   final String subjectCode;
   final String subjectLabel;
@@ -80,7 +82,7 @@ class TimetablePeriod {
     AssignedTimetableTerm term,
     Map<String, Object?> json,
   ) {
-    _id(json, 'subjectId');
+    final subjectId = _id(json, 'subjectId');
     final code = _field(json, 'subjectCode', 24);
     final day = json['weekday'];
     final start = _clock(json, 'startsAt');
@@ -99,6 +101,7 @@ class TimetablePeriod {
     return TimetablePeriod._(
       term,
       _id(json),
+      subjectId,
       code,
       _field(json, 'subjectLabel', 100),
       day,
@@ -154,7 +157,18 @@ extension AssignedTimetableDirectory on SchoolDirectory {
       cancel: cancel,
       parse: (row) => TimetablePeriod._parse(term, row),
     );
-    if (periods.length > 500) throw _invalid;
+    if (periods.length > 500 ||
+        !timetableSubjectIdentityIsCoherent(
+          periods.map(
+            (period) => (
+              id: period._subjectId,
+              code: period.subjectCode,
+              label: period.subjectLabel,
+            ),
+          ),
+        )) {
+      throw _invalid;
+    }
     final ids = <String>{};
     TimetablePeriod? previous;
     for (final period in periods) {

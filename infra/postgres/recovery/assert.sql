@@ -34,9 +34,13 @@ begin
     then raise exception 'historical report revision does not match the reviewed tuple'; end if;
   if not exists(select 1 from school_report_card_review q
        join school_report_card_revision r on r.school_id=q.school_id and r.card_id=q.card_id and r.version=q.released_version
+       join school_report_card p on p.school_id=q.school_id and p.id=q.card_id
        where q.school_id=cedar and q.card_id=card and q.review_revision=4 and q.approved_version=2 and q.released_version=2
-         and r.snapshot='{"syntheticOnly":true,"revision":2}'::jsonb)
-    then raise exception 'published v2 changed'; end if;
+         and p.year_id='ab720000-0000-4000-8000-000000000001' and p.term_id='ab740000-0000-4000-8000-000000000001'
+         and p.class_id='ab730000-0000-4000-8000-000000000001' and p.student_id='ab710000-0000-4000-8000-000000000001'
+         and p.revision=2 and r.template_id='ab750000-0000-4000-8000-000000000001'
+         and r.snapshot='{"syntheticOnly":true,"revision":2}'::jsonb and r.created_at='2025-05-31T12:00:00Z'::timestamptz)
+    then raise exception 'published v2 or its report binding changed'; end if;
 
   select exists(select 1 from school_report_card r
       join school s on s.id=r.school_id and s.active

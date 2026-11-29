@@ -103,15 +103,18 @@ class FeeInvoiceService {
         schools.require(actor,school,"fees.issue");
         db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as draft_lock")
             .param("key","eduverse:fee-invoice:"+school+":"+plan+":"+student).query(Integer.class).single();
+        // Require current authority again before reading any prior issued or draft invoice.
+        requireCurrentIssuer(actor,school);
         var existing=db.sql("""
             select id from fee_invoice where school_id=:school and plan_id=:plan and student_id=:student
             """).param("school",school).param("plan",plan).param("student",student).query(UUID.class).optional();
         if(existing.isPresent()) return view(school,existing.get());
-        var schedule=db.sql("""
+        var reviewedPlan=db.sql("""
             select year_id,class_id,currency,published,revision from fee_plan
             where school_id=:school and id=:plan for share
-            """).param("school",school).param("plan",plan).query(BillablePlan.class).optional()
-            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+            """).param("school",school).param("plan",plan).query(BillablePlan.class).optional();
+        requireCurrentIssuer(actor,school);
+        var schedule=reviewedPlan.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
         if(schedule.revision()!=expected) throw new ResponseStatusException(HttpStatus.CONFLICT);
         if(!schedule.published()) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
         String eligible="""
@@ -173,6 +176,11 @@ class FeeInvoiceService {
             where school_id=:school and invoice_id=:id order by position
             """).param("school",school).param("id",id).query(FeeLine.class).list();
         return new FeeDraft(summary,lines,lines.stream().mapToLong(FeeLine::amountMinor).sum());
+    }
+
+    private void requireCurrentIssuer(String actor,UUID school) {
+        schools.require(actor,school,"fees.read");
+        schools.require(actor,school,"fees.issue");
     }
 
     private void access(String actor,UUID school) {

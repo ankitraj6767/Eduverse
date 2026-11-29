@@ -267,6 +267,57 @@ void main() {
     },
   );
 
+  test(
+    'weekly timetable binds exact subject codes without merging valid periods',
+    () async {
+      final repeated = {
+        ...literature,
+        'subjectId': mathematics['subjectId'],
+        'subjectCode': mathematics['subjectCode'],
+        'subjectLabel': mathematics['subjectLabel'],
+      };
+      var nextPeriod = repeated;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          myClassesPath => (200, [firstAssignment]),
+          termsPath => (200, [earlyTerm]),
+          firstTable => (200, [mathematics, nextPeriod]),
+          _ => (404, null),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final course = (await directory.myClasses(school)).single;
+      final term = (await directory.assignedTimetableTerms(
+        school,
+        course,
+      )).single;
+      Future<List<TimetablePeriod>> read() =>
+          directory.assignedWeeklyTimetable(school, course, term);
+      final periods = await read();
+      expect(periods.map((period) => period.subjectCode), ['MATH1', 'MATH1']);
+      expect(periods.map((period) => period.weekday), [1, 7]);
+
+      nextPeriod = {...repeated, 'subjectLabel': 'Another title'};
+      await expectLater(read(), failure(DirectoryFailureKind.invalidResponse));
+      nextPeriod = {...repeated, 'subjectCode': 'OTHER'};
+      await expectLater(read(), failure(DirectoryFailureKind.invalidResponse));
+      nextPeriod = {...literature, 'subjectCode': mathematics['subjectCode']};
+      await expectLater(read(), failure(DirectoryFailureKind.invalidResponse));
+      nextPeriod = {...literature, 'subjectLabel': mathematics['subjectLabel']};
+      expect((await read()).map((period) => period.subjectCode), [
+        'MATH1',
+        'LIT',
+      ]);
+      expect(
+        adapter.requests
+            .skip(2)
+            .every((r) => r.path == firstTable && r.method == 'GET'),
+        isTrue,
+      );
+    },
+  );
+
   testWidgets(
     'render recurring weekday and times without teacher identities or writes',
     (tester) async {

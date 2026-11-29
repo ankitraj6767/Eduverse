@@ -43,6 +43,7 @@ export function PermanentMarkPolicy({ schoolId, exam, scale }: {
 }
 
 type Transition = { action: 'APPROVE' | 'RELEASE' | 'WITHDRAW'; version: number; label: string; note: string };
+type TransitionChoice = Pick<Transition, 'action' | 'version'> & { scope: string };
 
 function RecordMarkForm({ value, maximumPoints, action, blocked, pending }: {
   value: StaffMark | null; maximumPoints: MarkSession['maximumPoints'];
@@ -71,13 +72,13 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value }: {
   schoolId: string; exam: MarkSession; studentId: string; permissions: string[]; value: StaffMark | null;
 }) {
   const ready = useSyncExternalStore(subscribe, client, server);
-  const [transition, selectTransition] = useState<Transition['action'] | ''>('');
+  const [transition, selectTransition] = useState<TransitionChoice | null>(null);
   const [state, action, pending] = useActionState<MarkActionReply, FormData>(async (previous, data) => {
     if (needsReload(previous.kind)) return previous;
     const reply = await (data.get('intent') === 'record' ?
       recordMark(schoolId, exam.id, studentId, data) :
       changeMark(schoolId, exam.id, studentId, data).catch(unconfirmedMarkTransition));
-    if (reply.kind === 'success') selectTransition('');
+    if (reply.kind === 'success') selectTransition(null);
     return reply;
   }, { kind: 'idle' });
   const maxed = value?.revision === Number.MAX_SAFE_INTEGER || value?.version === Number.MAX_SAFE_INTEGER;
@@ -98,12 +99,17 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value }: {
         note: 'I confirm withdrawing the version currently visible in linked portals.' });
     }
   }
-  const chosen = controls.find(({ action }) => action === transition);
+  // A refresh can replace this editor's record without remounting it.
+  // Never apply an earlier selection to a different mark/version.
+  const transitionScope = [schoolId, exam.id, studentId, exam.state, value?.revision ?? 0].join(':');
+  const chosen = transition?.scope === transitionScope
+    ? controls.find(({ action, version }) => action === transition.action && version === transition.version)
+    : undefined;
   return <div className={styles.form}>
     {/* Do not carry a locally edited score or status into a new exact review revision. */}
     {mayRecord && <RecordMarkForm key={schoolId + ':' + exam.id + ':' + studentId + ':' + (value?.revision ?? 0)}
       value={value} maximumPoints={exam.maximumPoints} action={action} blocked={blocked} pending={pending} />}
-    {value && controls.length > 0 && <form key={'transition-' + value.revision} className={styles.form + ' ' + styles.state}
+    {value && controls.length > 0 && <form key={'transition-' + transitionScope} className={styles.form + ' ' + styles.state}
       action={action} aria-label="Approve, release or withdraw exam mark" onReset={(event) => event.preventDefault()}
       onSubmit={(event) => { if (blocked) event.preventDefault(); }}>
       <h3>Mark workflow</h3>
@@ -111,7 +117,10 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value }: {
       <input type="hidden" name="expectedRevision" value={value.revision} />
       {chosen && <input type="hidden" name="version" value={chosen.version} />}
       <label>Mark action<select name="action" value={chosen?.action ?? ''} required disabled={blocked}
-        onChange={(event) => selectTransition(event.target.value as Transition['action'] | '')}>
+        onChange={(event) => {
+          const next = controls.find(({ action }) => action === event.target.value);
+          selectTransition(next ? { action: next.action, version: next.version, scope: transitionScope } : null);
+        }}>
         <option value="">Select action</option>{controls.map((row) => <option key={row.action} value={row.action}>
           {row.label} (version {row.version})
         </option>)}

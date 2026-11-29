@@ -291,7 +291,7 @@ test('a missing or failed approval preflight is a known unsent write, not an unc
 });
 
 type MarkInputProps = {
-  children?: ReactNode; name?: string; value?: string | number; defaultValue?: number; disabled?: boolean;
+  children?: ReactNode; name?: string; value?: string | number; defaultValue?: number; disabled?: boolean; type?: string;
   'aria-label'?: string; onChange?: (event: {target: {value: string}}) => void;
 };
 function findMarkElement(tree: ReactNode, match: (node: ReactElement<MarkInputProps>) => boolean): ReactElement<MarkInputProps> | undefined {
@@ -314,9 +314,12 @@ function authorEditor() {
     if (name.endsWith('/exam-mark-contracts')) return markContracts;
     return external(name);
   });
-  const render = (value: markContracts.StaffMark | null, editorPermissions = [markContracts.MARKS_ENTER]) => {
+  const renderTree = (value: markContracts.StaffMark | null, permissions: string[]) => {
     index = 0; state = rootState;
-    const tree = forms.MarkEditor({schoolId:receiptSchool,exam:workflowExam,studentId:receiptLearner,value,permissions:editorPermissions});
+    return forms.MarkEditor({schoolId:receiptSchool,exam:workflowExam,studentId:receiptLearner,value,permissions});
+  };
+  const render = (value: markContracts.StaffMark | null, editorPermissions = [markContracts.MARKS_ENTER]) => {
+    const tree = renderTree(value,editorPermissions);
     const direct = findMarkElement(tree, (node) => node.props['aria-label'] === 'Record private exam mark');
     if (direct) return direct;
     const child = findMarkElement(tree, (node) => typeof node.type === 'function' && node.type.name === 'RecordMarkForm');
@@ -334,7 +337,9 @@ function authorEditor() {
     // Native uncontrolled inputs do not require an onChange handler.
     field.props.onChange?.({target:{value}});
   };
-  return {render, input, edit};
+  const transition = (value: markContracts.StaffMark) =>
+    findMarkElement(renderTree(value,[markContracts.MARKS_PUBLISH]),(node)=>node.props['aria-label']==='Approve, release or withdraw exam mark');
+  return {render, input, edit, transition};
 }
 
 test('a teacher’s edited score survives a status toggle on the same exact record, but only scored marks send points', () => {
@@ -362,4 +367,34 @@ test('a changed exact record starts a clean editor at the verified new mark with
   assert.equal(f.input(f.render(corrected), 'status')?.props.value, 'ABSENT');
   assert.equal(f.input(f.render(corrected), 'points'), undefined);
   assert.equal(f.render(corrected,[markContracts.MARKS_APPROVE]), undefined);
+});
+
+
+test('a selected publication action is not transferred to a refreshed mark revision or corrected version',()=>{
+  const f=authorEditor();
+  const current=f.transition(workflowMark);
+  assert.ok(current);
+  f.edit(current,'action','RELEASE');
+  const confirmedSelection=f.transition(workflowMark);
+  assert.equal(f.input(confirmedSelection,'action')?.props.value,'RELEASE');
+  assert.equal(f.input(confirmedSelection,'version')?.props.value,2);
+  assert.equal(f.input(confirmedSelection,'expectedRevision')?.props.value,4);
+  assert.ok(f.input(confirmedSelection,'confirm'));
+
+  const next={...workflowMark,revision:5,version:3,approvedVersion:3,points:7.5};
+  const refreshed=f.transition(next);
+  assert.ok(refreshed);
+  assert.notEqual(refreshed.key,confirmedSelection?.key);
+  assert.equal(f.input(refreshed,'action')?.props.value,'');
+  assert.equal(f.input(refreshed,'expectedRevision')?.props.value,5);
+  assert.equal(f.input(refreshed,'version'),undefined);
+  assert.equal(f.input(refreshed,'confirm'),undefined);
+  assert.equal(findMarkElement(refreshed,(node)=>node.type==='button'&&node.props.type==='submit')?.props.disabled,true);
+
+  f.edit(refreshed,'action','RELEASE');
+  assert.equal(f.input(f.transition(next),'version')?.props.value,3);
+  assert.ok(f.input(f.transition(next),'confirm'));
+  const sameVersionNewRevision=f.transition({...next,revision:6});
+  assert.equal(f.input(sameVersionNewRevision,'action')?.props.value,'');
+  assert.equal(f.input(sameVersionNewRevision,'version'),undefined);
 });
