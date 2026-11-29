@@ -21,6 +21,7 @@ import 'homework_correction_draft.dart';
 import 'issued_invoice_identity.dart';
 import 'lesson_read_context.dart';
 import 'lesson_school_days.dart';
+import 'library_recovery_hold.dart';
 import 'placement_history_identity.dart';
 import 'recorded_fee_reconciliation.dart';
 import 'released_certificate_identity.dart';

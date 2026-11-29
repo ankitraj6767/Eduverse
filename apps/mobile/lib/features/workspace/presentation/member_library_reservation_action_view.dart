@@ -367,51 +367,70 @@ class _MemberLibraryReservationActionViewState
             ),
         signOut: widget.runtime.session.signOut,
         errorTitle: 'Your reservations could not be checked',
-        content: (data, page, first, next) => _List(
-          count: data.rows.length + 4,
-          item: (_, index) {
-            if (index == 0) {
-              return _Heading(
-                'Check my reservations',
-                widget.school.displayName,
-              );
-            }
-            if (index == 1) {
-              return _WorkspacePageStart(
-                page: page,
-                first: first,
-                label: 'Refresh my reservation check',
-              );
-            }
-            if (index == data.rows.length + 2) {
-              return _WorkspacePageEnd(
-                page: page,
-                empty: data.rows.isEmpty
-                    ? 'No reservations are shown on this page.'
-                    : null,
-                onNext: data.next == null ? null : () => next(data.next!),
-              );
-            }
-            if (index == data.rows.length + 3) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'If you still cannot confirm the request, you can review and retry the original unchanged request.',
-                  ),
-                  OutlinedButton(
-                    onPressed: () => setState(() {
-                      _retrying = true;
-                      _stage = _LibraryReservationActionStage.confirmation;
-                    }),
-                    child: const Text('Review original request'),
-                  ),
-                ],
-              );
-            }
-            return _LibraryReservationCard(data.rows[index - 2]);
-          },
-        ),
+        content: (data, page, first, next) {
+          final currentHold = _reserve?.hasCurrentHoldOn(data) ?? false;
+          return _List(
+            count: data.rows.length + 4,
+            item: (_, index) {
+              if (index == 0) {
+                return _Heading(
+                  'Check my reservations',
+                  widget.school.displayName,
+                );
+              }
+              if (index == 1) {
+                if (currentHold) {
+                  return Semantics(
+                    liveRegion: true,
+                    child: const Text(
+                      'The school lists a current hold for this edition. This does not confirm which request created it.',
+                    ),
+                  );
+                }
+                return _WorkspacePageStart(
+                  page: page,
+                  first: first,
+                  label: 'Refresh my reservation check',
+                );
+              }
+              if (index == data.rows.length + 2) {
+                return _WorkspacePageEnd(
+                  page: page,
+                  empty: data.rows.isEmpty
+                      ? 'No reservations are shown on this page.'
+                      : null,
+                  onNext: currentHold || data.next == null
+                      ? null
+                      : () => next(data.next!),
+                );
+              }
+              if (index == data.rows.length + 3) {
+                if (currentHold) {
+                  return OutlinedButton(
+                    onPressed: widget.onReturn,
+                    child: const Text('View my reservations'),
+                  );
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'If you still cannot confirm the request, you can review and retry the original unchanged request.',
+                    ),
+                    OutlinedButton(
+                      onPressed: () => setState(() {
+                        _retrying = true;
+                        _stage = _LibraryReservationActionStage.confirmation;
+                      }),
+                      child: const Text('Review original request'),
+                    ),
+                  ],
+                );
+              }
+              return _LibraryReservationCard(data.rows[index - 2]);
+            },
+          );
+        },
       );
 
   Widget _failure(LibraryReservationWriteIssue issue) {

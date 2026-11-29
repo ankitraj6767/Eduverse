@@ -26,6 +26,21 @@ class ReviewedLibraryReserve {
   final LibraryReservableBook selection;
   final String _operation;
 
+  bool hasCurrentHoldOn(MemberLibraryReservationsPage page) =>
+      currentLibraryHoldOnRecoveryPage(
+        selection.book._cursor,
+        page.rows.map(
+          (row) => (
+            edition: row._book,
+            ownScope: row._own && row._scope == selection._scope,
+            queueState:
+                row.state == LibraryReservationState.waiting ||
+                row.state == LibraryReservationState.ready,
+            rank: row.position,
+          ),
+        ),
+      );
+
   static ReviewedLibraryReserve? review(LibraryReservableBook selection) {
     if (selection.book.activeCopies <= 0) return null;
     final random = Random.secure();

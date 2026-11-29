@@ -388,6 +388,9 @@ void main() {
             ? (++writes == 1
                   ? (503, null)
                   : (200, {'id': _holdId(1), 'revision': 0}))
+            : r.path == _rows
+            // A same-title hold for another edition is not the reviewed one.
+            ? (200, [_hold(2)])
             : _standard(r),
       );
       await open(tester, adapter);
@@ -410,6 +413,38 @@ void main() {
       final sent = adapter.requests.where((r) => r.method == 'POST').toList();
       expect(jsonEncode(sent.first.data), jsonEncode(sent.last.data));
       expect(sent.every((r) => r.path == _reserve(1)), isTrue);
+    },
+  );
+
+  testWidgets(
+    'ranked own hold for the exact edition resolves retry guidance without replaying',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => r.method == 'POST' ? (503, null) : _standard(r),
+      );
+      await open(tester, adapter);
+      await chooseBook(tester);
+      await tap(tester, 'Confirm reservation request');
+      expect(adapter.requests.where((r) => r.method == 'POST'), hasLength(1));
+      expect(
+        find.text('The reservation change could not be confirmed'),
+        findsOneWidget,
+      );
+      await tap(tester, 'Check my reservations');
+      expect(
+        find.text(
+          'The school lists a current hold for this edition. This does not confirm which request created it.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Review original request'), findsNothing);
+      expect(find.text('Retry original reservation'), findsNothing);
+      expect(find.text('Reservation request confirmed'), findsNothing);
+      expect(adapter.requests.last.path, _rows);
+      expect(adapter.requests.last.method, 'GET');
+      await tap(tester, 'View my reservations');
+      expect(find.text('Status: Waiting'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.method != 'GET'), hasLength(1));
     },
   );
 
