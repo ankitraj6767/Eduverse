@@ -73,6 +73,8 @@ else:
         "unexpected-listener": ("select current_setting('listen_addresses')", "localhost"),
         "unexpected-data-dir": ("select current_setting('data_directory')", str(work/"other-pg")),
         "unexpected-socket-dir": ("select current_setting('unix_socket_directories')", str(work/"other-socket")),
+        "unexpected-socket-permissions": ("select current_setting('unix_socket_permissions')", "0777"),
+        "socket-permissions-query-refused": ("select current_setting('unix_socket_permissions')", None),
     }.get(mode)
     previews = {
         "partial-preview": "inert single preview row\ntrailing partial row",
@@ -132,11 +134,15 @@ else:
                     "select current_setting('listen_addresses')": "",
                     "select current_setting('data_directory')": str(work/"pg"),
                     "select current_setting('unix_socket_directories')": str(work/"socket"),
+                    "select current_setting('unix_socket_permissions')": "0700",
                     "select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')": "2000-01-01T00:00:00.000000Z",
                 }
                 if invalid_setting is not None:
-                    require(sql in tuple(checks)[:3])
+                    require(sql in tuple(checks)[:4])
                     trace("isolation probe mocked", sql)
+                    if sql == invalid_setting[0] and invalid_setting[1] is None:
+                        print("inert private socket query canary", file=sys.stderr)
+                        raise SystemExit(96)
                     print(invalid_setting[1] if sql == invalid_setting[0] else checks[sql])
                 elif sql in checks:
                     if mode in clock_modes and "clock_timestamp()" in sql:
@@ -243,6 +249,32 @@ class SnapshotBoundary(unittest.TestCase):
                 self.assertNotIn("Verified synthetic preview:", result.stdout)
                 self.assertNotIn("Reviewed repair verified:", result.stdout)
                 self.assertFalse((self.root / "private work").exists())
+
+    def test_unverified_socket_mode_aborts_before_any_restore_work(self):
+        reviewed = self.reviewed()
+        cases = (("unexpected-socket-permissions", "unexpected private socket permissions"),
+                 ("socket-permissions-query-refused", "could not verify private socket permissions"))
+        for mode, diagnostic in cases:
+            for arguments in ((), ("--apply-reviewed-synthetic", reviewed)):
+                with self.subTest(mode=mode, arguments=arguments):
+                    result, events = self.run_fixture(mode, *arguments)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stderr.strip(), "Recovery drill: " + diagnostic)
+                    self.assertNotIn("canary", result.stdout + result.stderr)
+                    self.assertEqual([row[1] for row in events if row[0] == "isolation probe mocked"], [
+                        "select current_setting('listen_addresses')",
+                        "select current_setting('data_directory')",
+                        "select current_setting('unix_socket_directories')",
+                        "select current_setting('unix_socket_permissions')",
+                    ])
+                    self.assertEqual([row[1] for row in events if row[0] == "runtime boundary"],
+                                     ["initdb", "pg_ctl", "psql", "psql", "psql", "psql", "pg_ctl"])
+                    self.assertEqual([row[1] for row in events if row[0] == "cluster operation mocked"],
+                                     ["start", "stop"])
+                    self.assertNotIn("Verified synthetic preview:", result.stdout)
+                    self.assertNotIn("Reviewed repair verified:", result.stdout)
+                    self.assertNotIn("Recovery rehearsal completed", result.stdout)
+                    self.assertFalse((self.root / "private work").exists())
 
     def assert_frozen_reads(self, apply):
         arguments = ("--apply-reviewed-synthetic", self.reviewed()) if apply else ()

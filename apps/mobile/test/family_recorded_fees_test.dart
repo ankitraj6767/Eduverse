@@ -511,6 +511,16 @@ void main() {
         ('GET', _detail),
         ('GET', _ledger),
       ]);
+      final beforeReturn = adapter.requests.length;
+      await tapList(tester, 'Return to issued invoice');
+      expect(find.text('Issued invoice'), findsOneWidget);
+      expect(find.text('Recorded fee receipts'), findsNothing);
+      await tester.scrollUntilVisible(find.text('Future term'), 120);
+      expect(find.textContaining('October 1, 2028'), findsOneWidget);
+      expect(
+        adapter.requests.skip(beforeReturn).map((r) => (r.method, r.path)),
+        [('GET', _detail)],
+      );
     },
   );
 

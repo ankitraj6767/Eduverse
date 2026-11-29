@@ -13,6 +13,8 @@ const web = fileURLToPath(new URL('../',import.meta.url));
 const requireExternal = createRequire(import.meta.url);
 const school = {id:'4b015a56-bceb-48ae-bdcd-536e529ee9e6',displayName:'Synthetic school'};
 const invoice = {id:'adf94945-9b5c-4614-874e-b7ef754ca903',reference:'INV-SYNTHETIC'};
+const exactIssuedAt='2026-03-01T00:15:45+05:30';
+const installmentDate='2026-03-01';
 const after = '24d52735-497f-468f-8065-1bd0d08924ba';
 const alert = 'This may include installments that are not yet due. Check the dates on the issued invoice.';
 
@@ -21,7 +23,7 @@ class FixtureApiError extends Error {
   constructor(status:number) { super('fixture API error'); this.status=status; }
 }
 
-type Errors = { invoiceStatus?:number; receiptStatus?:number; invalidLedger?:boolean; invoiceAfter?:string; calls?:string[] };
+type Errors = { invoiceDetail?:boolean; invoiceStatus?:number; receiptStatus?:number; invalidLedger?:boolean; invoiceAfter?:string; calls?:string[] };
 
 async function renderFixture(remainingMinor: number, cursor?: string, errors:Errors={}) {
   const modules = new Map<string, Record<string, unknown>>();
@@ -61,8 +63,17 @@ async function renderFixture(remainingMinor: number, cursor?: string, errors:Err
       if (path === paths.api) return {
         ApiError:FixtureApiError,
         memberships:async (token:string) => {assert.equal(token,session); calls.push('school'); return [school];},
+        response:async (path:string, token:string, body?:unknown, method='GET') => {
+          assert.ok(errors.invoiceDetail);
+          assert.deepEqual([path,token,body,method],['/api/v1/schools/'+school.id+'/my-fee-invoices/'+invoice.id,session,undefined,'GET']);
+          calls.push('invoice');
+          if(errors.invoiceStatus)throw new FixtureApiError(errors.invoiceStatus);
+          return Response.json({invoice:{...invoice,studentName:'Synthetic learner',issuedAt:exactIssuedAt,
+            totalMinor:1234,currencyMinorDigits:3,currency:'KWD'},
+            lines:[{label:'Spring installment',dueOn:installmentDate,amountMinor:1234}]});
+        },
       };
-      if (path === paths.invoice) return {
+      if (path === paths.invoice && !errors.invoiceDetail) return {
         familyInvoice:async (token:string,schoolId:string,invoiceId:string) => {
           assert.deepEqual([token,schoolId,invoiceId],[session,school.id,invoice.id]);
           calls.push('invoice');
@@ -89,12 +100,12 @@ async function renderFixture(remainingMinor: number, cursor?: string, errors:Err
   }
 
   type Props = {params:Promise<{schoolId:string;invoiceId:string}>;searchParams:Promise<{after?:string;invoiceAfter?:string}>};
-  const route = load(resolve(web,'app/workspace/[schoolId]/my-invoices/[invoiceId]/receipts/page.tsx')) as {
+  const route = load(resolve(web,'app/workspace/[schoolId]/my-invoices/[invoiceId]',errors.invoiceDetail?'page.tsx':'receipts/page.tsx')) as {
     default:(props:Props)=>Promise<ReactNode>;
   };
   const html = renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school.id,invoiceId:invoice.id}),
     searchParams:Promise.resolve({after:cursor,invoiceAfter:errors.invoiceAfter})}));
-  assert.deepEqual(calls,['school','invoice','receipts']);
+  assert.deepEqual(calls,errors.invoiceDetail?['school','invoice']:['school','invoice','receipts']);
   return html;
 }
 
@@ -146,4 +157,24 @@ test('authorization and invalid response failures still fail closed instead of o
   const unparsed:string[]=[];
   await assert.rejects(renderFixture(0,'bad-cursor',{calls:unparsed}),/fixture:notFound/);
   assert.deepEqual(unparsed,[]);
+});
+
+test('exact issued invoice distinguishes its verified issuance instant from the school installment date',async()=>{
+  const invoiceAfter='1e55254a-d379-4297-8c57-85ff992588ac';
+  const html=await renderFixture(0,undefined,{invoiceDetail:true,invoiceAfter});
+  assert.match(html,/<strong>Issued at:<\/strong> <time dateTime="2026-03-01T00:15:45\+05:30">28 Feb 2026[^<]*18:45:45 UTC<\/time>/i);
+  assert.match(html,/<th scope="col">Due date<\/th>/);
+  assert.match(html,/<time dateTime="2026-03-01">2026-03-01<\/time>/i);
+  assert.match(html,/INV-SYNTHETIC/);
+  assert.match(html,/KWD 1\.234/);
+  assert.ok(html.includes('/receipts?invoiceAfter='+invoiceAfter));
+  assert.doesNotMatch(html,/Receipt history|Recorded payments|Received on/);
+});
+
+test('an exact invoice denial never returns an issuance instant or reads its receipt ledger',async()=>{
+  for (const [invoiceStatus,failure] of [[401,/fixture:redirect:\/workspace/],[403,/fixture:notFound/],[404,/fixture:notFound/]] as const) {
+    const calls:string[]=[];
+    await assert.rejects(renderFixture(0,undefined,{invoiceStatus,invoiceDetail:true,calls}),failure);
+    assert.deepEqual(calls,['school','invoice']);
+  }
 });

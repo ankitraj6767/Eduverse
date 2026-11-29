@@ -6,6 +6,7 @@ class _FamilyRecordedFeesView extends StatelessWidget {
     required this.runtime,
     required this.family,
     required this.invoice,
+    required this.returnToInvoice,
     super.key,
   });
 
@@ -13,6 +14,7 @@ class _FamilyRecordedFeesView extends StatelessWidget {
   final WorkspaceRuntime runtime;
   final FamilyAccess family;
   final FamilyInvoiceLink invoice;
+  final VoidCallback returnToInvoice;
 
   @override
   Widget build(
@@ -60,6 +62,13 @@ class _FamilyRecordedFeesView extends StatelessWidget {
                   ),
                   const Text(
                     'Only offline payments recorded by the school count. Reversed entries are excluded.',
+                  ),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: OutlinedButton(
+                      onPressed: returnToInvoice,
+                      child: const Text('Return to issued invoice'),
+                    ),
                   ),
                 ],
               ),

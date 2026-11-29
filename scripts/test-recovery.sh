@@ -203,6 +203,9 @@ listener=$(sql postgres -At -c "select current_setting('listen_addresses')") || 
 data_dir=$(sql postgres -At -c "select current_setting('data_directory')") || die 'could not verify data directory'
 socket_dir=$(sql postgres -At -c "select current_setting('unix_socket_directories')") || die 'could not verify socket directory'
 [[ -z $listener && $data_dir == "$work/pg" && $socket_dir == "$work/socket" ]] || die 'unexpected listener or cluster paths'
+socket_mode=$(sql postgres -At -c "select current_setting('unix_socket_permissions')" 2>/dev/null) ||
+  die 'could not verify private socket permissions'
+[[ $socket_mode == 0700 ]] || die 'unexpected private socket permissions'
 sql postgres -c 'create role edu_app login nosuperuser nobypassrls'
 db drill_source
 db drill_backup

@@ -1317,6 +1317,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         runtime: widget.runtime,
         family: access,
         invoice: invoice,
+        returnToInvoice: () => setState(() => _showFamilyReceipts = false),
       );
     }
     return _FamilyInvoiceDetailView(
