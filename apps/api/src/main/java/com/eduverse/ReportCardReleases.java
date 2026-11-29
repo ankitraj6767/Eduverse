@@ -1,6 +1,7 @@
 package com.eduverse;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.util.List;
@@ -8,6 +9,7 @@ import java.util.Locale;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -65,6 +67,15 @@ class ReportCardReleases {
         return response(reports.released(SchoolDirectory.subject(jwt),school,year,term,null));
     }
 
+    // A separate path prevents an older server from silently ignoring the exact read precondition.
+    @GetMapping("/academic-years/{year}/terms/{term}/my-report-card/exact")
+    ResponseEntity<FamilyReportCard> exactOwn(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @PathVariable UUID year,@PathVariable UUID term,HttpServletRequest request,HttpServletResponse output) {
+        output.setHeader(HttpHeaders.CACHE_CONTROL,CacheControl.noStore().getHeaderValue());
+        var expected=ExactOwnReportSelection.from(request);
+        return response(reports.releasedOwnExact(SchoolDirectory.subject(jwt),school,year,term,expected));
+    }
+
     @GetMapping("/academic-years/{year}/terms/{term}/my-report-card/children/{child}")
     ResponseEntity<FamilyReportCard> child(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
             @PathVariable UUID year,@PathVariable UUID term,@PathVariable UUID child) {
@@ -93,6 +104,31 @@ record FamilyReportCard(long version,String studentName,String classLabel,String
                         List<ReportTemplateSection> sections,List<FamilyExamMark> exams,List<DraftAttendance> attendance,
                         String teacherRemarks,String principalRemarks) {}
 record FamilyReportSummary(UUID cursor,UUID yearId,UUID termId,String termLabel,String templateLabel,long version) {}
+record ExactOwnReportSelection(UUID cursor,long version) {
+    private static final String CURSOR_HEADER="X-Eduverse-Report-Cursor";
+    private static final String VERSION_HEADER="X-Eduverse-Report-Version";
+
+    static ExactOwnReportSelection from(HttpServletRequest request) {
+        String cursorText=single(request,CURSOR_HEADER), versionText=single(request,VERSION_HEADER);
+        if(cursorText.length()!=36||!versionText.matches("[1-9][0-9]{0,15}"))throw badInput();
+        try {
+            UUID cursor=UUID.fromString(cursorText);
+            long version=Long.parseLong(versionText);
+            if(!cursor.toString().equals(cursorText)||version>9_007_199_254_740_991L)throw badInput();
+            return new ExactOwnReportSelection(cursor,version);
+        } catch(IllegalArgumentException invalid) { throw badInput(); }
+    }
+
+    private static String single(HttpServletRequest request,String name) {
+        var values=request.getHeaders(name);
+        if(values==null||!values.hasMoreElements())throw badInput();
+        String value=values.nextElement();
+        if(values.hasMoreElements())throw badInput();
+        return value;
+    }
+
+    private static ResponseStatusException badInput() { return new ResponseStatusException(HttpStatus.BAD_REQUEST); }
+}
 record CardReleaseIdentity(UUID studentId,UUID id,long revision,long releasedVersion) {}
 
 @Service
@@ -262,8 +298,31 @@ class ReportCardReleaseService {
     }
 
     @Transactional
+    FamilyReportCard releasedOwnExact(String actor,UUID school,UUID year,UUID term,ExactOwnReportSelection expected) {
+        return readReleased(actor,school,year,term,null,java.util.Objects.requireNonNull(expected)).card();
+    }
+
+    @Transactional
     DeliveryProjection releasedForDelivery(String actor,UUID school,UUID year,UUID term,UUID child) {
+        return readReleased(actor,school,year,term,child,null);
+    }
+
+    private DeliveryProjection readReleased(String actor,UUID school,UUID year,UUID term,UUID child,ExactOwnReportSelection expected) {
         schools.scope(school);
+        var ref=findReleased(actor,school,year,term,child,expected);
+        var version=drafts.version(school,new ReportCardIdentity(ref.id(),ref.revision()),ref.releasedVersion());
+        if(!sourcesCurrent(school,ref.id(),ref.studentId(),version,false)) throw notFound();
+        // Reading the immutable snapshot and the source settings must not replace current authority.
+        if(expected!=null)findReleased(actor,school,year,term,null,expected);
+        var content=version.content();
+        var exams=content.exams().stream().map(e->new FamilyExamMark(e.examTitle(),e.subjectLabel(),e.status(),e.points(),
+            e.maximumPoints(),e.gradeLabel())).toList();
+        var card=new FamilyReportCard(version.version(),content.studentName(),content.classLabel(),content.section(),
+            content.termLabel(),content.templateLabel(),content.sections(),exams,content.attendance(),content.teacherRemarks(),content.principalRemarks());
+        return new DeliveryProjection(ref.studentId(),ref.id(),card);
+    }
+
+    private CardReleaseIdentity findReleased(String actor,UUID school,UUID year,UUID term,UUID child,ExactOwnReportSelection expected) {
         String link=child==null
             ? " and exists(select 1 from student_account a where a.school_id=c.school_id and a.student_id=c.student_id and a.subject=:actor and a.revoked_at is null)"
             : " and c.student_id=:child and exists(select 1 from guardian_relationship a where a.school_id=c.school_id and a.student_id=c.student_id and a.subject=:actor and a.revoked_at is null)";
@@ -273,17 +332,11 @@ class ReportCardReleaseService {
             join school_membership m on m.school_id=c.school_id and m.subject=:actor and m.active
             join school_report_card_review r on r.school_id=c.school_id and r.card_id=c.id and r.released_version is not null
             where c.school_id=:school and c.year_id=:year and c.term_id=:term
-            """+link).param("school",school).param("year",year).param("term",term).param("actor",actor);
+            """+link+(expected==null?"":" and c.id=:expectedCard and r.released_version=:expectedVersion"))
+            .param("school",school).param("year",year).param("term",term).param("actor",actor);
         if(child!=null) query.param("child",child);
-        var ref=query.query(CardReleaseIdentity.class).optional().orElseThrow(ReportCardReleaseService::notFound);
-        var version=drafts.version(school,new ReportCardIdentity(ref.id(),ref.revision()),ref.releasedVersion());
-        if(!sourcesCurrent(school,ref.id(),ref.studentId(),version,false)) throw notFound();
-        var content=version.content();
-        var exams=content.exams().stream().map(e->new FamilyExamMark(e.examTitle(),e.subjectLabel(),e.status(),e.points(),
-            e.maximumPoints(),e.gradeLabel())).toList();
-        var card=new FamilyReportCard(version.version(),content.studentName(),content.classLabel(),content.section(),
-            content.termLabel(),content.templateLabel(),content.sections(),exams,content.attendance(),content.teacherRemarks(),content.principalRemarks());
-        return new DeliveryProjection(ref.studentId(),ref.id(),card);
+        if(expected!=null) query.param("expectedCard",expected.cursor()).param("expectedVersion",expected.version());
+        return query.query(CardReleaseIdentity.class).optional().orElseThrow(ReportCardReleaseService::notFound);
     }
 
     @Transactional(readOnly=true)

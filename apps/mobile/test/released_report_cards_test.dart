@@ -23,10 +23,13 @@ const _proof = '/api/v1/schools/$schoolId/my-student';
 const _cards = '/api/v1/schools/$schoolId/my-report-cards';
 const _year = '225b8523-8548-4c76-90d6-71bc1ac11cee';
 const _term = 'f4a4aef0-d8b7-4961-8c7e-000000000001';
-const _detail =
+const _legacyDetail =
     '/api/v1/schools/$schoolId/academic-years/$_year/terms/$_term/my-report-card';
+const _detail = '$_legacyDetail/exact';
+const _cursorHeader = 'X-Eduverse-Report-Cursor';
+const _versionHeader = 'X-Eduverse-Report-Version';
 final _familyCards = '$_cards/children/${child(1)['studentId']}';
-final _familyDetail = '$_detail/children/${child(1)['studentId']}';
+final _familyDetail = '$_legacyDetail/children/${child(1)['studentId']}';
 const _remarks =
     'Improve your diagrams. <em>Practice</em> https://example.test/just-text';
 
@@ -190,13 +193,81 @@ void main() {
         _cards,
         _detail,
       ]);
+      expect(adapter.requests.last.queryParameters, isEmpty);
       for (final request in adapter.requests) {
         expect(request.method, 'GET');
         expect(request.headers['Authorization'], 'Bearer access-initial');
         expect(request.headers['Cache-Control'], 'no-store');
         expect(request.followRedirects, isFalse);
         expect(request.data, isNull);
+        expect(
+          request.headers[_cursorHeader],
+          request.path == _detail ? _summary(1)['cursor'] : isNull,
+        );
+        expect(
+          request.headers[_versionHeader],
+          request.path == _detail ? '7' : isNull,
+        );
       }
+    },
+  );
+
+  test(
+    'a relink after the reverified list cannot open another own report and never falls back',
+    () async {
+      final first = _summary(1);
+      final second = {...first, 'cursor': _summary(2)['cursor']};
+      var replaced = false;
+      final adapter = DirectoryAdapter((request) {
+        if (request.path == _cards) {
+          return (200, [replaced ? second : first]);
+        }
+        if (request.path == _detail) {
+          expect(request.headers[_versionHeader], '7');
+          if (!replaced) {
+            expect(request.headers[_cursorHeader], first['cursor']);
+            // The new link took effect after /my-student and the reloaded page.
+            replaced = true;
+            return (404, null);
+          }
+          expect(request.headers[_cursorHeader], second['cursor']);
+          return (200, _card);
+        }
+        // An old backend could return the new learner's same-looking report.
+        // It must never be requested as a fallback for the old selection.
+        if (request.path == _legacyDetail) return (200, _card);
+        return standard(request);
+      });
+      dio.httpClientAdapter = adapter;
+      await signIn();
+
+      final old = (await directory.releasedReportCards(school)).cards.single;
+      expect(await directory.releasedReportCard(school, old), isNull);
+      expect(adapter.requests.map((request) => request.path), [
+        _proof,
+        _cards,
+        _proof,
+        _cards,
+        _detail,
+      ]);
+
+      expect(await directory.releasedReportCard(school, old), isNull);
+      expect(adapter.requests.map((request) => request.path), [
+        _proof,
+        _cards,
+        _proof,
+        _cards,
+        _detail,
+        _proof,
+        _cards,
+      ]);
+
+      final current = (await directory.releasedReportCards(
+        school,
+      )).cards.single;
+      expect((await directory.releasedReportCard(school, current))?.version, 7);
+      expect(adapter.requests.where((r) => r.path == _detail), hasLength(2));
+      expect(adapter.requests.where((r) => r.path == _legacyDetail), isEmpty);
     },
   );
 
@@ -247,6 +318,8 @@ void main() {
           '/terms/${_summary(51)['termId']}/my-report-card/children/${child(1)['studentId']}',
         ),
       );
+      expect(adapter.requests.last.headers[_cursorHeader], isNull);
+      expect(adapter.requests.last.headers[_versionHeader], isNull);
       expect(
         adapter.requests.every((r) => r.path != _proof && r.path != _cards),
         isTrue,

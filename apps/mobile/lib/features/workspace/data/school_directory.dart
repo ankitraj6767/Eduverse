@@ -636,8 +636,12 @@ class SchoolDirectory {
     bool retryUnauthorized = true,
     bool rawJson = false,
     int? rawJsonByteLimit,
+    ExactOwnReportRead? exactOwnReport,
     required T Function(Object?) parse,
   }) async {
+    if (exactOwnReport != null && exactOwnReport.path != path) {
+      throw _invalid;
+    }
     AccessLease? rejected;
     for (var attempt = 0; attempt < 2; attempt++) {
       if (cancel?.isCancelled ?? false) throw _unavailable;
@@ -655,6 +659,7 @@ class SchoolDirectory {
         final options = Options(
           followRedirects: false,
           headers: {
+            ...?exactOwnReport?.headers,
             'Authorization': 'Bearer ${lease.token}',
             'Accept': 'application/json',
             'Cache-Control': 'no-store',

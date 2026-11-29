@@ -437,8 +437,12 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
     final root =
         '/api/v1/schools/${school.id}/academic-years/${current._yearId}'
         '/terms/${current._termId}/my-report-card';
+    final own = child == null
+        ? exactOwnReportRead(root, current._snapshotKey)
+        : null;
     return _read<ReleasedReportCard?>(
-      child == null ? root : '$root/children/${child._id}',
+      own?.path ?? '$root/children/${child!._id}',
+      exactOwnReport: own,
       cancel: cancel,
       onNotFound: () => null,
       rawJsonByteLimit: _maxReleasedReportBytes,

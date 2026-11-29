@@ -1,0 +1,99 @@
+openapi: 3.1.0
+info:
+  title: Exact own released report card
+  version: 1.0.0
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/terms/{term}/my-report-card/exact:
+    get:
+      operationId: readExactOwnReleasedReportCard
+      description: >-
+        Read the current release for the learner actively linked to the signed-in account.
+        Take the cursor and version from the same exact row of the authorized own report list.
+        A changed link, withdrawn or superseded release, or unavailable snapshot does not
+        select a different report. This endpoint does not change the existing guardian or PDF routes.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: school, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: year, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: term, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: X-Eduverse-Report-Cursor
+          in: header
+          required: true
+          description: Exact canonical lowercase cursor from the selected own report row. Send exactly one value.
+          schema:
+            type: string
+            format: uuid
+            pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        - name: X-Eduverse-Report-Version
+          in: header
+          required: true
+          description: Matching released version as one canonical decimal value with no sign, leading zero or whitespace.
+          schema: { type: integer, format: int64, minimum: 1, maximum: 9007199254740991 }
+      responses:
+        '200':
+          description: The selected report remains the current authorized release. No report or learner identifiers are added to this response.
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleasedReport'
+        '400':
+          description: Missing, malformed, repeated or out-of-range selection header.
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+        '401':
+          description: Missing or invalid authentication.
+        '404':
+          description: The exact selection is unavailable. Do not retry through the legacy unbound route.
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    ReleasedReport:
+      type: object
+      additionalProperties: false
+      required: [version, studentName, classLabel, section, termLabel, templateLabel, sections, exams, attendance, teacherRemarks, principalRemarks]
+      properties:
+        version: { type: integer, format: int64, minimum: 1, maximum: 9007199254740991 }
+        studentName: { type: string }
+        classLabel: { type: string }
+        section: { type: string }
+        termLabel: { type: string }
+        templateLabel: { type: string }
+        sections:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, heading]
+            properties:
+              kind: { enum: [EXAM_RESULTS, ATTENDANCE_SUMMARY, TEACHER_REMARKS, PRINCIPAL_REMARKS] }
+              heading: { type: string }
+        exams:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [examTitle, subjectLabel, status, points, maximumPoints, gradeLabel]
+            properties:
+              examTitle: { type: string }
+              subjectLabel: { type: string }
+              status: { type: string }
+              points: { type: [number, 'null'] }
+              maximumPoints: { type: number }
+              gradeLabel: { type: [string, 'null'] }
+        attendance:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [status, recordedDays]
+            properties:
+              status: { type: string }
+              recordedDays: { type: integer, minimum: 0 }
+        teacherRemarks: { type: [string, 'null'] }
+        principalRemarks: { type: [string, 'null'] }
