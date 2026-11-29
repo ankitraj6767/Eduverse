@@ -28,7 +28,12 @@ export default async function LinkedExamResult({ params, searchParams }: {
   const profile = query.view === 'self' ? await academicView(ownStudent(token, school.id)) : null;
   const children = query.view === 'family' ? await academicView(linkedChildren(token, school.id, query.childAfter)) : null;
   const visibleChildren = children?.slice(0, CHILD_PAGE_SIZE) ?? [];
-  if (query.view === 'family' && !visibleChildren.length) notFound();
+  const emptyChildPage = query.view === 'family' && !!query.childAfter && !query.child && !visibleChildren.length;
+  if (query.view === 'family' && !visibleChildren.length) {
+    // A later chooser page can become empty as links change. A still-authorized
+    // first page can recover navigation, never the missing child's result.
+    if (!emptyChildPage || !(await academicView(linkedChildren(token, school.id, undefined, 1))).length) notFound();
+  }
   const child = query.view === 'family' && query.child
     ? visibleChildren.find((item) => item.studentId === query.child)
     : undefined;
@@ -53,9 +58,13 @@ export default async function LinkedExamResult({ params, searchParams }: {
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private exam results" title="Released exam result">
     <p><a className="text-link" href={back}>Back to exam calendar</a></p>
     <section className={'panel ' + styles.panel} aria-labelledby="released-exam-title">
-      <h2 id="released-exam-title">{selectedResultUnavailable ? 'Result unavailable' : session.title}</h2>
-      {!selectedResultUnavailable && <p className="hint">{session.subjectLabel} · <time dateTime={session.examOn}>{session.examOn}</time></p>}
-      {student ? <>
+      <h2 id="released-exam-title">{emptyChildPage ? 'No linked children on this page' :
+        selectedResultUnavailable ? 'Result unavailable' : session.title}</h2>
+      {!selectedResultUnavailable && !emptyChildPage && <p className="hint">{session.subjectLabel} · <time dateTime={session.examOn}>{session.examOn}</time></p>}
+      {emptyChildPage ? <>
+        <p>Return to the first linked-child page to choose a child for this exam.</p>
+        <a className="button secondary" href={choice()}>First linked-child page</a>
+      </> : student ? <>
         {!selectedResultUnavailable && <p>Result for <strong>{student.displayName}</strong></p>}
         {result ? <dl>
           <dt className="hint">Status</dt>

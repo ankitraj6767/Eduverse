@@ -64,8 +64,11 @@ class FixtureApiError extends Error {
   readonly status:number;
   constructor(status:number){super('Synthetic endpoint result');this.status=status;}
 }
-async function renderResult(view:'family'|'self',selected:boolean,available:boolean){
-  const calls:unknown[][]=[];
+const missingPage = new Error('Synthetic unavailable fixture route');
+async function renderResult(view:'family'|'self',selected:boolean,available:boolean,options:{
+  laterEmpty?:boolean;firstEmpty?:boolean;examUnavailable?:boolean;startOnFirstPage?:boolean;calls?:unknown[][];
+}={}){
+  const calls=options.calls??[];
   const source='../app/workspace/[schoolId]/my-exams/[examId]/result/page.tsx';
   const resultApi=load<typeof import('../lib/personal-exam-result-api.ts')>('../lib/personal-exam-result-api.ts',{
     'server-only':{},'./personal-exam-result-contracts':resultContracts,
@@ -76,18 +79,20 @@ async function renderResult(view:'family'|'self',selected:boolean,available:bool
     }},
   });
   const page=load<typeof import('../app/workspace/[schoolId]/my-exams/[examId]/result/page.tsx')>(source,{
-    'next/navigation':{notFound:()=>{throw new Error('Unexpected missing fixture page');}},
+    'next/navigation':{notFound:()=>{throw missingPage;}},
     [lib+'academic-view']:{academicView:(r:Promise<unknown>)=>r,signedSchool:async(school:string)=>{
       assert.equal(school,id);return {school:{id,displayName:'Fixture school'},token};
     }},
     [lib+'contracts']:contracts,
-    [lib+'guardian-api']:{linkedChildren:async(key:string,school:string,cursor:string)=>{
-      calls.push(['children',key,school,cursor]);return [{studentId:child,displayName:learnerName}];
+    [lib+'guardian-api']:{linkedChildren:async(key:string,school:string,cursor?:string,limit?:number)=>{
+      calls.push(['children',key,school,cursor,...(limit===undefined?[]:[limit])]);
+      if(cursor ? options.laterEmpty : options.firstEmpty)return [];
+      return [{studentId:child,displayName:learnerName}];
     }},
     [lib+'guardian-contracts']:guardianContracts,
     [lib+'personal-exam-api']:{personalExams:async(key:string,school:string,cursor:string)=>{
       calls.push(['calendar',key,school,cursor]);
-      return [{id,title:examTitle,subjectLabel:'Synthetic exam subject',examOn:examDate}];
+      return options.examUnavailable?[]:[{id,title:examTitle,subjectLabel:'Synthetic exam subject',examOn:examDate}];
     }},
     [lib+'personal-exam-contracts']:examContracts,
     [lib+'personal-exam-result-api']:resultApi,
@@ -100,7 +105,9 @@ async function renderResult(view:'family'|'self',selected:boolean,available:bool
   });
   const rendered=await page.default({
     params:Promise.resolve({schoolId:id,examId:id}),
-    searchParams:Promise.resolve({view,after,...(view==='family'?{childAfter,...(selected?{child}:{})}: {})}),
+    searchParams:Promise.resolve({view,after,...(view==='family'?{
+      ...(!options.startOnFirstPage?{childAfter}:{}),...(selected?{child}:{}),
+    }: {})}),
   });
   return {html:renderToStaticMarkup(rendered),calls};
 }
@@ -129,4 +136,28 @@ test('available selected guardian results and the exact chooser and own-result v
   assert.ok(own.html.includes('Synthetic own learner'));
   assert.ok(own.html.includes(examTitle));
   assert.deepEqual(own.calls,[['student',token,id],['calendar',token,id,after],['result',resultBase+'/result',token]]);
+});
+
+test('an empty later guardian chooser page recovers exact first-page navigation without old exam or learner text or result fetch',async()=>{
+  const recovered=await renderResult('family',false,false,{laterEmpty:true});
+  assert.deepEqual(recovered.calls,[['children',token,id,childAfter],['children',token,id,undefined,1],
+    ['calendar',token,id,after]]);
+  const first=personalExamResultUrl(id,id,{view:'family',after}).replaceAll('&','&amp;');
+  assert.match(recovered.html,/<h2 id="released-exam-title">No linked children on this page<[/]h2>/);
+  assert.ok(recovered.html.includes('href="'+first+'">First linked-child page</a>'));
+  assert.ok(recovered.html.includes('href="/workspace/'+id+'/my-exams?after='+after+'">Back to exam calendar</a>'));
+  assert.doesNotMatch(recovered.html,/Synthetic selected child|Synthetic exact exam title|Synthetic exam subject|Fixture grade|View result for/);
+});
+
+test('an empty family chooser never recovers a selected, fully revoked, unlisted or first-page scope',async()=>{
+  for(const [selected,options,expected] of [
+    [true,{laterEmpty:true},[['children',token,id,childAfter]]],
+    [false,{laterEmpty:true,firstEmpty:true},[['children',token,id,childAfter],['children',token,id,undefined,1]]],
+    [false,{laterEmpty:true,examUnavailable:true},[['children',token,id,childAfter],['children',token,id,undefined,1],['calendar',token,id,after]]],
+    [false,{startOnFirstPage:true,firstEmpty:true},[['children',token,id,undefined]]],
+  ] as const){
+    const calls:unknown[][]=[];
+    await assert.rejects(renderResult('family',selected,false,{...options,calls}),missingPage);
+    assert.deepEqual(calls,expected);
+  }
 });
