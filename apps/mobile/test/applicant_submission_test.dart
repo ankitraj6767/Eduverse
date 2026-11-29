@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -8,7 +9,13 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, Size, TextField, ValueKey;
+    show
+        AppLifecycleState,
+        OutlinedButton,
+        Scrollable,
+        Size,
+        TextField,
+        ValueKey;
 
 import 'workspace_directory_test.dart' show DirectoryAdapter;
 import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
@@ -22,6 +29,7 @@ const _post = '$_form/applications';
 const _name = 'Synthetic Applicant';
 const _lookupLabel = 'Check and open this form';
 const _confirmLabel = 'Confirm and send application';
+const _statusLinkLabel = 'Go to my application status';
 const _timestamp = '2029-02-05T06:10:00Z';
 
 Map<String, Object?> _formPayload({String title = 'Senior school entry'}) => {
@@ -57,6 +65,31 @@ const _opaqueReceipt = {
   _post => (200, _opaqueReceipt),
   _ => (404, null),
 };
+
+class _StalledReceiptAdapter extends DirectoryAdapter {
+  _StalledReceiptAdapter(this.receipt) : super(_standard);
+
+  final Stream<Uint8List> receipt;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    if (options.method == 'POST' && options.path == _post) {
+      requests.add(options);
+      return ResponseBody(
+        receipt,
+        200,
+        headers: {
+          Headers.contentTypeHeader: ['application/json'],
+        },
+      );
+    }
+    return super.fetch(options, data, cancel);
+  }
+}
 
 Matcher _issue(ApplicantSubmissionIssue value) => throwsA(
   isA<ApplicantSubmissionFailure>().having((e) => e.issue, 'issue', value),
@@ -461,6 +494,72 @@ void main() {
         findsOneWidget,
       );
       expect(adapter.requests.where((r) => r.path == _post), hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'status navigation cannot interrupt an in-form send; a stalled body permits a later manual read',
+    (tester) async {
+      final cleanup = Completer<void>();
+      final onCancel = Completer<void>();
+      final receipt = StreamController<Uint8List>(
+        onCancel: () {
+          onCancel.complete();
+          return cleanup.future;
+        },
+      );
+      addTearDown(() {
+        cleanup.complete();
+        unawaited(receipt.close());
+      });
+      final adapter = _StalledReceiptAdapter(receipt.stream);
+      await mount(tester, adapter);
+      await fillReview(tester);
+      await tap(tester, _confirmLabel, settle: false);
+      for (var i = 0; i < 25 && !receipt.hasListener; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(receipt.hasListener, isTrue);
+      final sent = adapter.requests.last;
+      expect(sent.path, _post);
+      expect(sent.method, 'POST');
+      receipt.add(Uint8List.fromList([123])); // First byte only; no EOF.
+      await tester.pump();
+
+      final statusLink = find.widgetWithText(OutlinedButton, _statusLinkLabel);
+      expect(tester.widget<OutlinedButton>(statusLink).onPressed, isNull);
+      expect(
+        find.textContaining('Leaving this screen does not confirm'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(_name), findsNothing);
+      expect(sent.cancelToken?.isCancelled, isFalse);
+
+      await tester.pump(const Duration(seconds: 26));
+      await tester.pumpAndSettle();
+      expect(sent.cancelToken?.isCancelled, isTrue);
+      expect(onCancel.isCompleted, isTrue);
+      expect(cleanup.isCompleted, isFalse);
+      expect(
+        find.textContaining('may have reached the school'),
+        findsOneWidget,
+      );
+      expect(find.text(_lookupLabel), findsNothing);
+      expect(tester.widget<OutlinedButton>(statusLink).onPressed, isNotNull);
+
+      final count = adapter.requests.length;
+      await tap(tester, _statusLinkLabel);
+      expect(find.text('Application status'), findsOneWidget);
+      expect(adapter.requests, hasLength(count));
+      await tap(tester, 'Check my application');
+      expect(adapter.requests, hasLength(count + 1));
+      expect(adapter.requests.last.path, _status);
+      expect(adapter.requests.last.method, 'GET');
+      expect(
+        adapter.requests.where((request) => request.method == 'POST'),
+        hasLength(1),
+      );
+      expect(tester.takeException(), isNull);
     },
   );
 }

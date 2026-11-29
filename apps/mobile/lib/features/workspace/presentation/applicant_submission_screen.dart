@@ -257,6 +257,7 @@ class _ApplicationComposerState extends State<_ApplicationComposer> {
   Widget build(BuildContext context) {
     final form = _form;
     final review = _review;
+    final submitting = _request != null && _confirming;
     return _ApplicationFrame(
       back: widget.address.publicPreview,
       onSignOut: widget.runtime.session.signOut,
@@ -267,15 +268,24 @@ class _ApplicationComposerState extends State<_ApplicationComposer> {
         if (_message case final message?)
           Semantics(liveRegion: true, child: Text(message)),
         OutlinedButton(
-          onPressed: () => context.goNamed(
-            'applicant-status',
-            pathParameters: {
-              'slug': widget.address.slug.value,
-              'formKey': widget.address.formKey.value,
-            },
-          ),
+          onPressed: submitting
+              ? null
+              : () => context.goNamed(
+                  'applicant-status',
+                  pathParameters: {
+                    'slug': widget.address.slug.value,
+                    'formKey': widget.address.formKey.value,
+                  },
+                ),
           child: const Text('Go to my application status'),
         ),
+        if (submitting)
+          const Semantics(
+            liveRegion: true,
+            child: Text(
+              'Wait for the school’s response before checking status here. Leaving this screen does not confirm whether the school received the application.',
+            ),
+          ),
         if (_request != null)
           CircularProgressIndicator(
             semanticsLabel: _confirming
