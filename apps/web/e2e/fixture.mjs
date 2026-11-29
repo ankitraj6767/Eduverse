@@ -411,6 +411,7 @@ const fixtureCleanDoc = '96237f5a-792b-4d4d-84bc-905d01621061';
 const fixtureQuarantinedDoc = 'df3fcbbb-4da8-4b05-8ec0-6b7f68dadb22';
 let fixtureDocumentListUnavailable = false;
 const fixtureDocumentListRecoveryReads = [];
+let fixtureSlotStatusRecovery = null;
 const fixtureDocumentBytes = Buffer.from('%PDF-1.4\nSynthetic test bytes, not a real document.\n%%EOF\n');
 const fixtureSyntheticDocs = new Map([
   [fixtureCleanDoc, { id: fixtureCleanDoc, label: 'Clean PDF fixture', state: 'CLEAN' }],
@@ -959,6 +960,16 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/staff-terminology') return staffTerminologyFixture.health(json);
   if (path.pathname === '/health/subject-group') return subjectGroupFixture.health(json);
   if (campusDirectoryFixture.health(path.pathname, request.method, json)) return;
+  if (path.pathname === '/health/admission-document-slot-status-recovery') {
+    if (request.method === 'PUT') {
+      fixtureSlotStatusRecovery = { unavailable: true, availability: [], lists: [], contentReads: 0, writes: 0 };
+    } else if (request.method === 'PATCH' && fixtureSlotStatusRecovery) {
+      fixtureSlotStatusRecovery.unavailable = false;
+    } else if (request.method === 'DELETE') {
+      fixtureSlotStatusRecovery = null;
+    } else if (request.method !== 'GET') return json(405, {});
+    return json(200, fixtureSlotStatusRecovery);
+  }
   if (path.pathname === '/health/admission-document-list-recovery') {
     if (request.method === 'POST') {
       const { unavailable, reset } = JSON.parse(await read(request));
@@ -3355,10 +3366,19 @@ const requestHandler = async (request, response) => {
     const [, tenant, id, operation, docId, availability] = admissionDocumentRoute;
     if (tenant !== admissionDocumentsManager) return json(403, {});
     if (id !== staffCaseId) return json(404, {});
+    if (fixtureSlotStatusRecovery) {
+      if (request.method !== 'GET') fixtureSlotStatusRecovery.writes++;
+      else if (docId && !availability) fixtureSlotStatusRecovery.contentReads++;
+    }
     if (request.method === 'GET' && operation === 'document-content-capability') return json(200, { enabled: true });
     if (request.method === 'GET' && operation === 'documents' && !docId) {
       const after = path.searchParams.get('after') || '';
       const limit = Number(path.searchParams.get('limit') || '50');
+      if (fixtureSlotStatusRecovery && after === fixtureCleanDoc) {
+        const status = fixtureSlotStatusRecovery.unavailable ? 503 : 200;
+        fixtureSlotStatusRecovery.lists.push({ query: Object.fromEntries(path.searchParams), status });
+        if (status === 503) return json(503, { error: 'Private synthetic slot list failure' });
+      }
       // Only this exact synthetic recovery page is affected; slot and binary requests are unchanged.
       if (after === fixtureCleanDoc) {
         fixtureDocumentListRecoveryReads.push({ after, limit, status: fixtureDocumentListUnavailable ? 503 : 200 });
@@ -3376,6 +3396,11 @@ const requestHandler = async (request, response) => {
     const doc = fixtureSyntheticDocs.get(docId);
     if (!doc) return json(404, {});
     if (request.method === 'GET' && availability) {
+      if (fixtureSlotStatusRecovery && docId === fixtureQuarantinedDoc) {
+        const status = fixtureSlotStatusRecovery.unavailable ? 503 : 200;
+        fixtureSlotStatusRecovery.availability.push({ docId, status });
+        if (status === 503) return json(503, { error: 'Private synthetic slot availability failure' });
+      }
       return json(200, { state: doc.state, canUpload: doc.state === 'PENDING', canDownload: doc.state === 'CLEAN' });
     }
     if (request.method === 'PUT' && !availability) {

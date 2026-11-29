@@ -131,3 +131,64 @@ test('a temporary exact case-list outage permits a fresh same-page retry without
     await request.post(control, { data: { unavailable: false, reset: true } });
   }
 });
+
+test('staff retries exact unavailable test document status without losing either cursor', async ({ page, request }) => {
+  const control = 'http://127.0.0.1:8024/health/admission-document-slot-status-recovery';
+  const suffix = '?' + new URLSearchParams({ after: cleanId, caseListAfter: disabledCase });
+  const slot = docs + '/' + quarId + suffix;
+  const breadcrumb = docs + suffix;
+  const readTrace = async () => {
+    const response = await request.get(control);
+    expect(response.ok()).toBeTruthy();
+    return response.json();
+  };
+  const availability = (status: number) => ({ docId: quarId, status });
+  const list = (status: number) => ({ query: { after: cleanId, limit: '17' }, status });
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+
+  expect((await request.put(control)).ok()).toBeTruthy();
+  try {
+    const denied = await page.goto(reader + caseId + '/test-documents/' + quarId + suffix);
+    expect(denied?.status()).toBe(404);
+    await expect(page.getByRole('link', { name: 'Try checking the document again', exact: true })).toHaveCount(0);
+    expect(await readTrace()).toEqual({ unavailable: true, availability: [], lists: [], contentReads: 0, writes: 0 });
+
+    const outage = await page.goto(slot);
+    expect(outage?.headers()['cache-control']).toContain('no-store');
+    await expect(page.getByRole('heading', { level: 1, name: 'Test document status unavailable', exact: true })).toBeVisible();
+    const neutral = page.getByRole('region', { name: 'Check the requested document again', exact: true });
+    await expect(neutral.getByRole('status')).toHaveText('The requested test document could not be checked. No document details or file actions are shown.');
+    const retry = neutral.getByRole('link', { name: 'Try checking the document again', exact: true });
+    await expect(retry).toHaveAttribute('href', slot);
+    await expect(retry).toHaveAccessibleDescription(/The requested test document could not be checked/);
+    await expect(page.getByRole('navigation', { name: 'Breadcrumb', exact: true })
+      .getByRole('link', { name: 'Synthetic admission documents', exact: true })).toHaveAttribute('href', breadcrumb);
+    await expect(page.getByRole('main')).not.toContainText(/Quarantined|Exact slot|Upload and scan|Staff review/);
+    await expect(page.getByRole('main').locator('code')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Upload to this exact slot', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Download exact clean test file', exact: true })).toHaveCount(0);
+    expect(await outage?.text()).not.toContain('Private synthetic slot');
+    expect(await readTrace()).toEqual({
+      unavailable: true, availability: [availability(503)], lists: [list(503)], contentReads: 0, writes: 0,
+    });
+
+    expect((await request.patch(control)).ok()).toBeTruthy();
+    await retry.click();
+    await expect(page).toHaveURL((url) => url.pathname + url.search === slot);
+    await expect(page.getByRole('heading', { level: 1, name: 'Quarantined fixture', exact: true })).toBeVisible();
+    const custody = page.getByRole('region', { name: 'Test file custody', exact: true });
+    await expect(custody.getByText('Quarantined', { exact: true })).toBeVisible();
+    await expect(custody.locator('code')).toHaveText(quarId);
+    await expect(custody.getByRole('link', { name: 'Refresh slot status', exact: true })).toHaveAttribute('href', slot);
+    await expect(custody.getByRole('link', { name: 'Download exact clean test file', exact: true })).toHaveCount(0);
+    await expect(retry).toHaveCount(0);
+    expect(await readTrace()).toEqual({
+      unavailable: false, availability: [availability(503), availability(200)], lists: [list(503), list(200)],
+      contentReads: 0, writes: 0,
+    });
+  } finally {
+    expect((await request.delete(control)).ok()).toBeTruthy();
+  }
+});
