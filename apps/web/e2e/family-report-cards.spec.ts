@@ -12,7 +12,7 @@ const mark = '8.25 / 10 points · Grade A';
 const own = base + '?mode=student';
 const family = base + '?mode=children&child=' + child;
 const report = (root: string, version = 2) => root + '&report=' + reportId + '&version=' + version;
-type ReportRead = { detail: boolean; linkedChild: string | null; term: string | null };
+type ReportRead = { detail: boolean; linkedChild: string | null; term: string | null; exact?: true };
 async function reportReads(request: APIRequestContext): Promise<ReportRead[]> {
   const reply = await request.get(trace);
   expect(reply.ok()).toBeTruthy();
@@ -116,9 +116,16 @@ test('verified student can see own release, while an unlinked staff account cann
     await expect(ownPage.getByRole('link', { name: 'Choose a linked child' })).toHaveCount(0);
     await expect(ownPage.getByText('Fixture Student', { exact: true })).toHaveCount(0);
     await ownPage.getByRole('link', { name: 'View my report cards' }).click();
-    await ownPage.getByRole('link', { name: 'Open report card for Report Term 01, Fixture Progress Summary, version 2' }).click();
+    await expect(ownPage.getByRole('link', { name: 'Open report card for Report Term 01, Fixture Progress Summary, version 2' }))
+      .toHaveAttribute('href', report(own));
+    const beforeExact = await reportReads(request);
+    const exactResponse = await ownPage.goto(report(own));
+    expect(exactResponse?.status()).toBe(200);
+    expect(exactResponse?.headers()['cache-control']).toContain('no-store');
     await expect(ownPage.getByRole('article').getByText('Fixture Student', { exact: true })).toBeVisible();
-    const beforeRejected = await reportReads(request);
+    const beforeRejected = [...beforeExact, { detail: false, linkedChild: null, term: null },
+      { detail: true, linkedChild: null, term: reportTerm, exact: true }];
+    expect(await reportReads(request)).toEqual(beforeRejected);
     expect((await ownPage.goto(report(family)))?.status()).toBe(404);
     expect(await reportReads(request)).toEqual(beforeRejected);
     expect((await request.post(trace, { data: { released: false } })).ok()).toBeTruthy();

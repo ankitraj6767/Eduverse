@@ -10,7 +10,8 @@ export class ApiError extends Error {
   }
 }
 
-export async function response(path: string, accessToken?: string, body?: unknown, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET') {
+export async function response(path: string, accessToken?: string, body?: unknown, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET',
+    reportSelection?: { cursor: string; version: string }) {
   const base = new URL(process.env.EDUVERSE_API_ORIGIN ?? 'http://localhost:8080');
   if (!['https:', 'http:'].includes(base.protocol)) throw new Error('Invalid API origin');
   const res = await fetch(new URL(path, base.origin), {
@@ -19,6 +20,9 @@ export async function response(path: string, accessToken?: string, body?: unknow
       Accept: 'application/json',
       ...(accessToken ? { Authorization: 'Bearer ' + accessToken } : {}),
       ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...(reportSelection ? {
+        'X-Eduverse-Report-Cursor': reportSelection.cursor, 'X-Eduverse-Report-Version': reportSelection.version,
+      } : {}),
     },
     redirect: 'error',
     cache: 'no-store',

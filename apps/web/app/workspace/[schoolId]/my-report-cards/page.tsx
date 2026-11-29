@@ -65,8 +65,13 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   if (records && report && (!selected || version === undefined || version > selected.version)) notFound();
   let releaseChanged = !!selected && version !== undefined && version < selected.version;
   let detailUnverified = false;
+  let ownSelectionUnavailable = false;
   let details = selected && !releaseChanged
-    ? await academicView(releasedReport(token, school.id, selected, child)).catch((error: unknown) => {
+    ? await academicView(releasedReport(token, school.id, selected, child).catch((error: unknown) => {
+        if (mode !== 'student' || !(error instanceof ApiError) || error.status !== 404) throw error;
+        ownSelectionUnavailable = true;
+        return null;
+      })).catch((error: unknown) => {
         if (!(error instanceof InvalidReleasedReportDetail ||
               (error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
               (error instanceof DOMException && error.name === 'TimeoutError'))) throw error;
@@ -74,7 +79,17 @@ export default async function MyReportCardsPage({ params, searchParams }: {
         return null;
       })
     : null;
+  if (ownSelectionUnavailable && selected) {
+    // An exact 404 may also mean loss of authority or a withdrawn report.
+    // Only an authorized newer row on the same page proves a release change.
+    // Never open a different detail (or retry through the legacy own route).
+    const updated = (await loadReportPage())?.slice(0, FAMILY_REPORT_PAGE).find(({ cursor, yearId, termId }) =>
+      cursor === selected.cursor && yearId === selected.yearId && termId === selected.termId);
+    if (!updated || updated.version <= selected.version) notFound();
+    releaseChanged = true;
+  }
   if (details && selected && !matchesReleasedSummary(selected, details)) {
+    if (mode === 'student') notFound();
     // A new revision may release between the authorized list and exact detail reads.
     // Never render either payload as this requested revision.
     if (details.version <= selected.version) notFound();

@@ -28,12 +28,14 @@ const detailFor=(row=subject,version=row.version)=>({
   sections:[{kind:'TEACHER_REMARKS',heading:'Teacher remarks'}],exams:[],attendance:[],teacherRemarks:'Synthetic private remark',
 });
 const detailApi=schoolApi+'/academic-years/'+subject.yearId+'/terms/'+subject.termId+'/my-report-card';
+const ownDetailApi=detailApi+'/exact';
 
 
-function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],detail=detailFor(),membership=true,availability=false,rawList,refreshedList}:{
-  rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:string;refreshedList?:ReturnType<typeof report>[]|number|string;
+function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],detail=detailFor(),membership=true,availability=false,rawList,refreshedList,verifiedOwn=true}:{
+  verifiedOwn?:boolean;rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:string;refreshedList?:ReturnType<typeof report>[]|number|string;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
+  const exactSelections:Record<string,string|null>[]=[];
   let reportLists=0;
   const cache=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
@@ -42,17 +44,29 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
     assert.equal(options?.method,'GET');
     assert.equal(options?.cache,'no-store');
     assert.equal(options?.body,undefined);
-    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
+    const headers=new Headers(options?.headers);
+    assert.equal(headers.get('Authorization'),'Bearer '+token);
     const path=url.pathname;
+    const cursor=headers.get('X-Eduverse-Report-Cursor'),version=headers.get('X-Eduverse-Report-Version');
+    if(path===ownDetailApi){
+      assert.equal(url.search,'');
+      assert.equal(options?.redirect,'error');
+      assert.equal(headers.get('Accept'),'application/json');
+      assert.ok(options?.signal instanceof AbortSignal);
+      exactSelections.push({cursor,version});
+    } else {
+      assert.equal(cursor,null);
+      assert.equal(version,null);
+    }
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===member)return Response.json(membership?[{...school,permissions:[]}]:[]);
     if(path===linkedApi)return Response.json(linked?linkedChildren:[]);
-    if(path===ownApi)return Response.json({displayName:child.displayName});
+    if(path===ownApi)return verifiedOwn?Response.json({displayName:child.displayName}):new Response(null,{status:404});
     if(path===detailApi+'/children/'+child.studentId+'/pdf'){
       assert.equal(url.searchParams.get('version'),'1');
       return new Response('%PDF-1.4\n1 0 obj\n<< >>\nendobj\n%%EOF\n',{headers:{'Content-Type':'application/pdf'}});
     }
-    if(path===detailApi||path===detailApi+'/children/'+child.studentId){
+    if(path===ownDetailApi||path===detailApi+'/children/'+child.studentId){
       if(detail instanceof Error)throw detail;
       if(detail instanceof Response)return detail;
       return typeof detail==='number'?new Response('Internal body',{status:detail}):Response.json(detail);
@@ -92,7 +106,7 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
   };
   const tree=(query:Query={mode:'student'})=>entry.default({params:Promise.resolve({schoolId:school.id}),
     searchParams:Promise.resolve(query)});
-  return {calls,paths:()=>calls.map(({path})=>path),tree,async render(query?:Query){
+  return {calls,exactSelections,paths:()=>calls.map(({path})=>path),tree,async render(query?:Query){
     return renderToStaticMarkup(await tree(query));
   },async download(query:Record<string,string>){
     const pdf=load(resolve(web,'app/workspace/[schoolId]/my-report-cards/pdf/route.ts')) as {
@@ -156,7 +170,7 @@ test('an unlinked child still cannot read names, reports or their released metad
 const childCursor=id(10),reportCursor=id(20);
 const childLink={mode:'children',child:child.studentId,childAfter:childCursor,after:reportCursor,report:subject.cursor,version:'1'};
 const listQuery={mode:'children',child:child.studentId,childAfter:childCursor,after:reportCursor};
-function expectRecovery(html:string){
+function expectRecovery(html:string,target:Query=listQuery){
   assert.match(html,/A newer report version is available/);
   assert.match(html,/role="status">This link does not open the current released version/);
   assert.doesNotMatch(html,/Released report card"|Download PDF|Print report card|Private student name|Synthetic private remark|Open report card|Check report availability/);
@@ -164,7 +178,7 @@ function expectRecovery(html:string){
   assert.ok(anchor);
   const resolved=new URL(anchor.replaceAll('&amp;','&'),origin);
   assert.equal(resolved.pathname,app);
-  assert.deepEqual(Object.fromEntries(resolved.searchParams),listQuery);
+  assert.deepEqual(Object.fromEntries(resolved.searchParams),target);
 }
 test('an authorized old release link recovers exact child and page without fetching or rendering a different release',async()=>{
   const current={...subject,version:2};
@@ -172,6 +186,52 @@ test('an authorized old release link recovers exact child and page without fetch
   expectRecovery(await f.render(childLink));
   assert.deepEqual(f.calls,[{path:member,query:{}},{path:linkedApi,query:{limit:'25',after:childCursor}},
     {path:reportsApi+'/children/'+child.studentId,query:{limit:'21',after:reportCursor}}]);
+});
+
+const ownListQuery={mode:'student',after:reportCursor};
+const ownLink={...ownListQuery,report:subject.cursor,version:'1'};
+const ownRead=[member,ownApi,reportsApi,ownDetailApi];
+test('own detail sends only the exact selected summary headers to the private exact route',async()=>{
+  const actual=25;
+  const chosen={...subject,version:actual};
+  const f=fixture({rows:[chosen],detail:detailFor(chosen)});
+  const html=await f.render({...ownLink,version:String(actual)});
+  assert.deepEqual(f.paths(),ownRead);
+  assert.deepEqual(f.exactSelections,[{cursor:chosen.cursor,version:String(actual)}]);
+  assert.deepEqual(f.calls.at(-2)?.query,{limit:'21',after:reportCursor});
+  assert.match(html,/Private student name from the report detail/);
+  assert.match(html,/Download PDF/);
+  assert.doesNotMatch(html,/Internal body|A newer report version/);
+});
+test('own exact 404 rechecks only the same page and gives neutral recovery only for the same newer released pointer',async()=>{
+  const newer={...subject,version:2,templateLabel:'Changed private report template'};
+  const f=fixture({rows:[subject],detail:404,refreshedList:[newer],availability:true});
+  const html=await f.render(ownLink);
+  expectRecovery(html,ownListQuery);
+  assert.doesNotMatch(html,/Changed private report template|Internal body/);
+  assert.deepEqual(f.paths(),[...ownRead,reportsApi]);
+  assert.deepEqual(f.calls.at(-1)?.query,f.calls.at(-3)?.query);
+  assert.deepEqual(f.exactSelections,[{cursor:subject.cursor,version:'1'}]);
+});
+test('own unlinked, withdrawn, ambiguous, and mismatched results cannot open or resolve to another release',async()=>{
+  const unlinked=fixture({verifiedOwn:false});
+  await assert.rejects(unlinked.render(ownLink),denied);
+  assert.deepEqual(unlinked.paths(),[member,ownApi]);
+  for(const refreshedList of [[],[subject],[{...subject,cursor:alternative.cursor,version:2}],
+    [{...subject,version:2,termId:alternative.termId}], '[','403',403] as const){
+    const f=fixture({rows:[subject],detail:404,refreshedList:typeof refreshedList==='object'?[...refreshedList]:refreshedList});
+    await assert.rejects(f.render(ownLink),denied);
+    assert.deepEqual(f.paths(),[...ownRead,reportsApi]);
+    assert.equal(f.exactSelections.length,1);
+  }
+  for(const detail of [401,403,429,detailFor(subject,2),{...detailFor(subject),termLabel:'Unrelated term'}]){
+    const f=fixture({rows:[subject],detail,refreshedList:[{...subject,version:2}]});
+    await assert.rejects(f.render(ownLink));
+    assert.deepEqual(f.paths(),ownRead);
+  }
+  const stale=fixture({rows:[{...subject,version:2}]});
+  expectRecovery(await stale.render(ownLink),ownListQuery);
+  assert.deepEqual(stale.paths(),ownRead.slice(0,-1));
 });
 test('a coherent higher detail revision during a race is discarded and a manual exact list link is offered',async()=>{
   const f=fixture({rows:[subject],detail:detailFor(subject,2)});

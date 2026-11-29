@@ -1955,12 +1955,12 @@ const requestHandler = async (request, response) => {
     response.end(blob);
     return;
   }
-  const familyReportDetail = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/terms\/([0-9a-f-]+)\/my-report-card(?:\/children\/([0-9a-f-]+))?$/);
+  const familyReportDetail = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/terms\/([0-9a-f-]+)\/my-report-card(?:\/children\/([0-9a-f-]+)|\/(exact))?$/);
   if (familyReportList || familyReportDetail) {
     const detail = Boolean(familyReportDetail);
-    const [, tenant, yearOrChild, term, detailChild] = familyReportDetail || familyReportList;
+    const [, tenant, yearOrChild, term, detailChild, exact] = familyReportDetail || familyReportList;
     const linkedChild = detail ? detailChild : yearOrChild;
-    familyReportRequests.push({ detail, linkedChild: linkedChild ?? null, term: term ?? null });
+    familyReportRequests.push({ detail, linkedChild: linkedChild ?? null, term: term ?? null, ...(exact ? { exact: true } : {}) });
     if (request.method !== 'GET') return json(405, {});
     if (tenant !== school || (linkedChild ? !family || !familyReportLinked || linkedChild !== fixtureStudentId : !student))
       return json(404, {});
@@ -1972,8 +1972,16 @@ const requestHandler = async (request, response) => {
     }
     const selected = familyReportReleased ? fixtureFamilyReports.find((row) => row.yearId === yearOrChild && row.termId === term) : null;
     if (!selected) return json(404, {});
+    if (exact) {
+      const cursor = request.headersDistinct['x-eduverse-report-cursor'];
+      const version = request.headersDistinct['x-eduverse-report-version'];
+      if (path.search || cursor?.length !== 1 || version?.length !== 1 ||
+          !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(cursor[0]) ||
+          !/^[1-9][0-9]{0,15}$/.test(version[0]) || !Number.isSafeInteger(Number(version[0]))) return json(400, {});
+      if (cursor[0] !== selected.cursor || version[0] !== String(selected.version)) return json(404, {});
+    }
     return json(200, {
-      version: familyReportMismatch ? selected.version + 1 : selected.version,
+      version: !exact && familyReportMismatch ? selected.version + 1 : selected.version,
       studentName: linkedChild ? 'Synthetic Learner' : 'Fixture Student',
       classLabel: 'Grade 1', section: 'A', termLabel: selected.termLabel, templateLabel: selected.templateLabel,
       sections: [{ kind: 'TEACHER_REMARKS', heading: 'Teacher note' },
