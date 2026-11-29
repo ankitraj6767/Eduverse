@@ -1,0 +1,6 @@
+6de2b7ad1f92a279387da330bec326e6333bda261869828151679ce5a1d01b07  scripts/lib/synthetic-report-fonts.py
+6b02a531a34f9cb6f3b4f89f1b3ece431c9ddf177307b808d1ad26ce01da1ef8  scripts/lib/live-admission-active-report.sh
+da3ce7b4e70d3735895ef1d8352a7654d2ac8f041c44acc16abd9cd003636d32  scripts/lib/active-admission-report-boundary.py
+69996acba119c7af148aac6e35e887fd0f1d1c8d6748369c4fed8df97ed2d5b2  infra/postgres/live-admission-active-report.sql
+82140511d21dfdcff9d6c645ec2238c16aa59b866ad9f5f2b0a53d930d4433e2  infra/postgres/live-admission-active-report-owner-audit.sql
+6b627bf1d75d5271a83db651f69d903ea338583d9da07895935a54c7eb845f94  apps/web/qa-admission-active-report-live/before-first-promotion.test.mjs

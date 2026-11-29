@@ -4,8 +4,12 @@ set +x
 set -euo pipefail
 umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_EVENT_NAME:-} == push &&
-   ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse &&
-   ${GITHUB_REF:-} == refs/heads/acceptance/signed-admission-lifecycle ]] || exit 64
+   ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse ]] || exit 64
+case ${GITHUB_REF:-} in
+  refs/heads/acceptance/signed-admission-lifecycle) (( $# == 0 )) || exit 64; flags=(--include-report-release --include-report-pdf-v1) ;;
+  refs/heads/acceptance/active-class-first-report) (( $# == 0 )) || exit 64; flags=(--include-active-report) ;;
+  *) exit 64 ;;
+esac
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 # Ubuntu's signed package brings both Poppler tools into this disposable job.
 # Install no tools or dependencies on any other branch or application host.
@@ -51,4 +55,4 @@ if ! timeout -k 5s 6m mvn -B -f apps/api/pom.xml -DskipTests clean package >"$fo
   exit 1
 fi
 EDUVERSE_QA_PDF_FONT_SOURCE="$font_home/faces" \
-  bash scripts/test-live.sh --admission-lifecycle --include-report-release --include-report-pdf-v1
+  bash scripts/test-live.sh --admission-lifecycle "${flags[@]}"
