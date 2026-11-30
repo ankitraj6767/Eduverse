@@ -1,0 +1,30 @@
+name: Synthetic encrypted document archive rehearsal
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/synthetic-document-archive.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  private-v41-archive:
+    if: >-
+      ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
+          github.event_name == 'push' && github.run_attempt == 1 &&
+          github.event.before == 'be9ad8a64af7be176856d5b1f63c5730cef75ab4' &&
+          github.event.created == false && github.event.deleted == false && github.event.forced == false }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    env:
+      REVIEWED_PARENT: 'be9ad8a64af7be176856d5b1f63c5730cef75ab4'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 40
+      - name: Rehearse one private synthetic encrypted document archive
+        shell: bash
+        run: /usr/bin/python3 -B -I scripts/recovery-document-hosted.py
