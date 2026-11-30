@@ -67,6 +67,7 @@ class FixtureApiError extends Error {
 const missingPage = new Error('Synthetic unavailable fixture route');
 async function renderResult(view:'family'|'self',selected:boolean,available:boolean,options:{
   laterEmpty?:boolean;firstEmpty?:boolean;examUnavailable?:boolean;startOnFirstPage?:boolean;calls?:unknown[][];
+  resultFailure?:Error; route?:Record<string,string>;
 }={}){
   const calls=options.calls??[];
   const source='../app/workspace/[schoolId]/my-exams/[examId]/result/page.tsx';
@@ -74,6 +75,7 @@ async function renderResult(view:'family'|'self',selected:boolean,available:bool
     'server-only':{},'./personal-exam-result-contracts':resultContracts,
     './api':{ApiError:FixtureApiError,response:async(path:string,key:string)=>{
       calls.push(['result',path,key]);
+      if(options.resultFailure)throw options.resultFailure;
       if(!available)throw new FixtureApiError(404);
       return Response.json({...scored,gradeLabel:'Fixture grade'});
     }},
@@ -83,6 +85,7 @@ async function renderResult(view:'family'|'self',selected:boolean,available:bool
     [lib+'academic-view']:{academicView:(r:Promise<unknown>)=>r,signedSchool:async(school:string)=>{
       assert.equal(school,id);return {school:{id,displayName:'Fixture school'},token};
     }},
+    [lib+'api']:{ApiError:FixtureApiError},
     [lib+'contracts']:contracts,
     [lib+'guardian-api']:{linkedChildren:async(key:string,school:string,cursor?:string,limit?:number)=>{
       calls.push(['children',key,school,cursor,...(limit===undefined?[]:[limit])]);
@@ -105,7 +108,7 @@ async function renderResult(view:'family'|'self',selected:boolean,available:bool
   });
   const rendered=await page.default({
     params:Promise.resolve({schoolId:id,examId:id}),
-    searchParams:Promise.resolve({view,after,...(view==='family'?{
+    searchParams:Promise.resolve(options.route??{view,after,...(view==='family'?{
       ...(!options.startOnFirstPage?{childAfter}:{}),...(selected?{child}:{}),
     }: {})}),
   });
@@ -159,5 +162,53 @@ test('an empty family chooser never recovers a selected, fully revoked, unlisted
     const calls:unknown[][]=[];
     await assert.rejects(renderResult('family',selected,false,{...options,calls}),missingPage);
     assert.deepEqual(calls,expected);
+  }
+});
+
+
+for(const [view,reason,failure] of [
+  ['self','503',new FixtureApiError(503)],
+  ['family','timeout',new DOMException('Synthetic private timeout','TimeoutError')],
+] as const){
+  test('exact '+view+' result '+reason+' has a neutral manual retry on the same authorized published exam selection',async()=>{
+    const selected=view==='family';
+    const unavailable=await renderResult(view,selected,true,{resultFailure:failure});
+    assert.match(unavailable.html,/<h2 id="released-exam-title">Could not check this released result<[/]h2>/);
+    assert.doesNotMatch(unavailable.html,/Synthetic exact exam title|Synthetic selected child|Synthetic own learner|Synthetic exam subject|Synthetic private timeout|Fixture grade|No released result is available/);
+    assert.ok(!unavailable.html.includes(examDate));
+    assert.ok(unavailable.html.includes('href="/workspace/'+id+'/my-exams?after='+after+'">Back to exam calendar</a>'));
+    const href=unavailable.html.match(/href="([^"]+)">Retry this result<[/]a>/)?.[1];
+    assert.ok(href);
+    const target=new URL(href.replaceAll('&amp;','&'),'https://eduverse.example');
+    assert.equal(target.pathname,'/workspace/'+id+'/my-exams/'+id+'/result');
+    const route=Object.fromEntries(target.searchParams);
+    assert.deepEqual(route,{view,after,...(selected?{child,childAfter}:{})});
+    const expected=[
+      selected?['children',token,id,childAfter]:['student',token,id],['calendar',token,id,after],
+      ['result',resultBase+(selected?'/children/'+child:'')+'/result',token],
+    ];
+    assert.deepEqual(unavailable.calls,expected);
+    if(selected){
+      const chooser=personalExamResultUrl(id,id,{view:'family',after,childAfter}).replaceAll('&','&amp;');
+      assert.ok(unavailable.html.includes('href="'+chooser+'">Choose a different child</a>'));
+    }else assert.doesNotMatch(unavailable.html,/Choose a different child/);
+
+    const recovered=await renderResult(view,selected,true,{route});
+    assert.match(recovered.html,/8\.10 out of 10\.00|Fixture grade/);
+    assert.doesNotMatch(recovered.html,/Could not check this released result/);
+    assert.deepEqual(recovered.calls,expected);
+    const changed:unknown[][]=[];
+    await assert.rejects(renderResult(view,selected,true,{route,calls:changed,laterEmpty:true,examUnavailable:true}),missingPage);
+    assert.deepEqual(changed,selected?[['children',token,id,childAfter]]:[['student',token,id],['calendar',token,id,after]]);
+  });
+}
+
+test('denied, invalid and unexpected exact result failures do not become a temporary read recovery',async()=>{
+  for(const error of [new FixtureApiError(401),new FixtureApiError(403),new FixtureApiError(429),
+    new TypeError('Unexpected synthetic result error'),new DOMException('Synthetic interruption','AbortError')]){
+    const calls:unknown[][]=[];
+    await assert.rejects(renderResult('family',true,true,{resultFailure:error,calls}),error);
+    assert.deepEqual(calls,[['children',token,id,childAfter],['calendar',token,id,after],
+      ['result',resultBase+'/children/'+child+'/result',token]]);
   }
 });

@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../../lib/academic-view';
+import { ApiError } from '../../../../../../lib/api';
 import { schoolIdSchema } from '../../../../../../lib/contracts';
 import { linkedChildren } from '../../../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../../../lib/guardian-contracts';
@@ -50,7 +51,15 @@ export default async function LinkedExamResult({ params, searchParams }: {
     view: 'family', after: query.after, child: studentId, childAfter,
   });
   const student = profile ?? child;
-  const result = student ? await academicView(releasedExamResult(token, school.id, session.id, child?.studentId)) : null;
+  const resultRead = student ? await academicView(releasedExamResult(token, school.id, session.id, child?.studentId))
+    .then((result) => ({ kind: 'loaded' as const, result }))
+    .catch((error: unknown) => {
+      if ((error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')) return { kind: 'temporarily-unavailable' as const };
+      throw error;
+    }) : null;
+  const temporaryFailure = resultRead?.kind === 'temporarily-unavailable';
+  const result = resultRead?.kind === 'loaded' ? resultRead.result : null;
   // An unavailable exact child result does not reprove the earlier calendar or learner context.
   const selectedResultUnavailable = child !== undefined && result === null;
   const lastChild = visibleChildren.at(-1);
@@ -59,11 +68,15 @@ export default async function LinkedExamResult({ params, searchParams }: {
     <p><a className="text-link" href={back}>Back to exam calendar</a></p>
     <section className={'panel ' + styles.panel} aria-labelledby="released-exam-title">
       <h2 id="released-exam-title">{emptyChildPage ? 'No linked children on this page' :
-        selectedResultUnavailable ? 'Result unavailable' : session.title}</h2>
-      {!selectedResultUnavailable && !emptyChildPage && <p className="hint">{session.subjectLabel} · <time dateTime={session.examOn}>{session.examOn}</time></p>}
+        temporaryFailure ? 'Could not check this released result' : selectedResultUnavailable ? 'Result unavailable' : session.title}</h2>
+      {!temporaryFailure && !selectedResultUnavailable && !emptyChildPage && <p className="hint">{session.subjectLabel} · <time dateTime={session.examOn}>{session.examOn}</time></p>}
       {emptyChildPage ? <>
         <p>Return to the first linked-child page to choose a child for this exam.</p>
         <a className="button secondary" href={choice()}>First linked-child page</a>
+      </> : temporaryFailure ? <>
+        <p role="alert">No result was shown. You can retry the same selection.</p>
+        <a className="button secondary" href={personalExamResultUrl(school.id, session.id, query)}>Retry this result</a>
+        {child && <a className="text-link" href={choice(undefined, query.childAfter)}>Choose a different child</a>}
       </> : student ? <>
         {!selectedResultUnavailable && <p>Result for <strong>{student.displayName}</strong></p>}
         {result ? <dl>
