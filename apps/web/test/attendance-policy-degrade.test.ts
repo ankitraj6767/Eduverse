@@ -56,7 +56,8 @@ const capability = (requiresApprovalForExisting: boolean) =>
 
 type Options = { writeCapabilities?: unknown; writeError?: Error; policy?: unknown; policyError?: Error; rosterError?: Error; eligible?: boolean; mark?: boolean; session?: boolean; assigned?: boolean;
   markBody?: marks.AttendanceMark; markError?: Error; membershipError?: Error; rosterResponse?: unknown;
-  editorState?: marks.AttendanceMarkState; clientTransportError?: Error; };
+  editorState?: marks.AttendanceMarkState; clientTransportError?: Error;
+  otherAssigned?: typeof group; writePolicyForPath?: (path: string) => unknown; };
 
 function fixture(route: Route, options: Options = {}) {
   const calls: unknown[][] = [], writes: unknown[][] = [], revalidations: string[] = [], updates: unknown[] = [];
@@ -90,7 +91,7 @@ function fixture(route: Route, options: Options = {}) {
       if(path.endsWith('/batch/capabilities')){
         calls.push(['write policy',path,key]);
         if(options.writeError) throw options.writeError;
-        return {json:async()=>options.writeCapabilities??{closed:false,requiresApprovalForExisting:false}};
+        return {json:async()=>options.writePolicyForPath?.(path)??options.writeCapabilities??{closed:false,requiresApprovalForExisting:false}};
       }
       calls.push(['correction policy', path, key]);
       if (options.policyError) throw options.policyError;
@@ -109,7 +110,7 @@ function fixture(route: Route, options: Options = {}) {
     'next/link': ({children, prefetch: _prefetch, ...props}: {children: ReactNode; href: string; prefetch?: boolean}) => createElement('a', props, children),
     'next/headers': {headers: async () => new Headers({origin})},
     'next/cache': {revalidatePath: (path: string) => revalidations.push(path)},
-    'react/jsx-runtime': external('react/jsx-runtime'),
+    'react/jsx-runtime': external('react/jsx-runtime'), zod: external('zod'),
     '../../../../lib/api': api, '../../../../lib/attendance-contracts': marks,
     '../../../../lib/auth': {appOrigin: () => origin, sessionToken: async () => options.session === false ? null : token},
     '../../../../lib/contracts': {cursorSchema, schoolIdSchema},
@@ -122,7 +123,7 @@ function fixture(route: Route, options: Options = {}) {
       attendancePlacementReturnToken: {safeParse: (value: unknown) => {assert.equal(value,undefined); return {success:false};}},
       openAttendancePlacementReturn: () => assert.fail('No placement return token in this fixture'),
     },
-    '../../../../lib/assigned-class-api': {assignedClasses: async () => options.assigned === false ? [] : [assigned]},
+    '../../../../lib/assigned-class-api': {assignedClasses: async () => options.assigned === false ? [] : [assigned, ...(options.otherAssigned ? [options.otherAssigned] : [])]},
     '../../../../lib/homework-contracts': homework,
     '../homework/homework.module.css': {},
     '../../../mark': {EduverseMark: () => null},
@@ -182,7 +183,7 @@ test('optional denial is not treated as transient; known 5xx and typed transport
       assert.ok(html.includes('href="' + retryPath(route) + '">Reload attendance</a>'));
       assert.deepEqual(f.calls.filter(([kind]) => kind !== 'membership'), [
         ['roster', token, schoolId, yearId, classId, date, cursor], ['correction policy', policyRequest, token],
-        ...(route==='attendance' ? [['write policy', writePolicyRequest, token]] : []),
+        ['write policy', writePolicyRequest, token],
       ]);
       assert.deepEqual(f.writes, []);
     }
@@ -415,6 +416,68 @@ test('an unknown direct-write policy does not hide the verified roster or permit
   await assert.rejects(fixture('attendance',{writeError:new ApiError(401)}).page,/fixture-redirect \/workspace/);
   const viewer=fixture('attendance',{mark:false,eligible:false,writeError:new ApiError(401)});
   assert.match(await viewer.page(),/Your account can view attendance but cannot edit it/);
+  assert.ok(viewer.calls.every(([kind])=>kind!=='write policy'));
+});
+
+test('assigned teacher rechecks exact write policy after changing class, date and roster page', async () => {
+  const otherClass = '8eca3aac-9850-4a0f-a905-623427775c55';
+  const nextDay = '2026-11-25';
+  const otherCursor = 'PAGE-02';
+  const otherPolicy = writePolicyRequest.replace('/classes/'+classId+'/attendance/'+date+'/',
+    '/classes/'+otherClass+'/attendance/'+nextDay+'/');
+  const f = fixture('my-classes', {
+    eligible:false,
+    markBody:{studentId:newId,status:'PRESENT',revision:1},
+    otherAssigned:{...group,classId:otherClass,section:'B'},
+    writePolicyForPath:(path)=>{
+      assert.ok(path===writePolicyRequest || path===otherPolicy);
+      return {closed:path===otherPolicy,requiresApprovalForExisting:false};
+    },
+  });
+  const open = await f.page();
+  assert.match(open,/Mark attendance for Synthetic initial.*expectedRevision" value="0"/);
+  const form = new FormData();
+  form.set('expectedRevision','0');
+  form.set('status','PRESENT');
+  const result = await f.actions.saveAssignedMark({...scope,studentId:newId},form);
+  assert.deepEqual(result.saved,{studentId:newId,status:'PRESENT',revision:1});
+  const changed = await f.page({class:otherClass,date:nextDay,after:otherCursor});
+  assert.match(changed,/Attendance marking is closed for this day/);
+  assert.match(changed,/Synthetic recorded/);
+  assert.doesNotMatch(changed,/Mark attendance for|Batch attendance/);
+  assert.deepEqual(f.calls.filter(([kind])=>kind!=='membership'),[
+    ['roster',token,schoolId,yearId,classId,date,cursor],['write policy',writePolicyRequest,token],
+    ['roster',token,schoolId,yearId,otherClass,nextDay,otherCursor],['write policy',otherPolicy,token],
+  ]);
+  assert.deepEqual(f.writes,[[token,schoolId,yearId,classId,date,newId,{status:'PRESENT',expectedRevision:0}]]);
+});
+
+test('assigned teacher keeps an unavailable day read-only and retries its exact cursor; approval allows first marks only', async () => {
+  const restricted = fixture('my-classes',{eligible:false,writeCapabilities:{closed:false,requiresApprovalForExisting:true}});
+  const initialOnly = await restricted.page();
+  assert.match(initialOnly,/Existing marks require an approved correction/);
+  assert.match(initialOnly,/Mark attendance for Synthetic initial.*expectedRevision" value="0"/);
+  assert.doesNotMatch(initialOnly,/Mark attendance for Synthetic recorded|>Attendance corrections</);
+  for (const options of [
+    {writeCapabilities:{closed:false}},
+    {writeError:new ApiError(400)},
+    {writeError:new ApiError(403)},
+    {writeError:new ApiError(503)},
+    {writeError:new DOMException('Synthetic timeout','TimeoutError')},
+    {writeError:new TypeError('fetch failed',{cause:new Error('Synthetic connection loss')})},
+  ]) {
+    const f=fixture('my-classes',{...options,eligible:false});
+    const page = await f.page();
+    assert.match(page,/Synthetic recorded/);
+    assert.match(page,/Attendance marking availability could not be verified/);
+    assert.doesNotMatch(page,/Mark attendance for|Batch attendance/);
+    assert.ok(page.includes('href="'+retryPath('my-classes')+'">Reload attendance</a>'));
+    assert.deepEqual(f.writes,[]);
+  }
+  await assert.rejects(fixture('my-classes',{writeError:new ApiError(401)}).page,/fixture-redirect \/workspace/);
+  await assert.rejects(fixture('my-classes',{writeError:new TypeError('unexpected policy failure')}).page,/unexpected policy failure/);
+  const viewer=fixture('my-classes',{mark:false,eligible:false,writeError:new ApiError(401)});
+  assert.match(await viewer.page(),/Your class assignment lets you view attendance, but not change it/);
   assert.ok(viewer.calls.every(([kind])=>kind!=='write policy'));
 });
 

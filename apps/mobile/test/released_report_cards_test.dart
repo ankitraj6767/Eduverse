@@ -1329,6 +1329,112 @@ void main() {
   );
 
   testWidgets(
+    'guardian retry rechecks the exact historical page and never switches to another learner',
+    (tester) async {
+      const historicalYear = '225b8523-8548-4c76-90d6-71bc1ac11cea';
+      const historicalTerm = 'Synthetic original-year term';
+      const classLabel = 'Synthetic original classroom';
+      final first = List.generate(50, (i) => _summary(i + 1));
+      final historical = {
+        ..._summary(51),
+        'yearId': historicalYear,
+        'termLabel': historicalTerm,
+      };
+      final after = first.last['cursor'];
+      final exactReport =
+          '/api/v1/schools/$schoolId/academic-years/$historicalYear'
+          '/terms/${historical['termId']}/my-report-card/children/${child(1)['studentId']}';
+      final otherReports = '$_cards/children/${child(2)['studentId']}';
+      var unavailable = false;
+      var revoked = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == childrenPath && revoked) return (200, [child(2)]);
+        if (r.path == _familyCards) {
+          return r.queryParameters['after'] == after
+              ? (200, [historical])
+              : (200, first);
+        }
+        if (r.path == exactReport) {
+          return unavailable
+              ? (503, null)
+              : (
+                  200,
+                  {
+                    ..._card,
+                    'termLabel': historicalTerm,
+                    'classLabel': classLabel,
+                  },
+                );
+        }
+        if (r.path == otherReports) return (200, []);
+        return standard(r);
+      });
+      await mount(tester, adapter);
+      await tapInList(tester, 'Linked report cards');
+      await tapInList(tester, 'Linked child 1');
+      await tapInList(tester, 'Next page', 300);
+      await tapInList(tester, historicalTerm);
+      expect(find.textContaining(classLabel), findsOneWidget);
+
+      Future<void> failRefresh() async {
+        unavailable = true;
+        final before = adapter.requests.length;
+        await tapInList(tester, 'Refresh report card');
+        expect(adapter.requests.skip(before).map((r) => r.path), [
+          childrenPath,
+          _familyCards,
+          exactReport,
+        ]);
+        expect(find.text('Report card could not be verified'), findsOneWidget);
+        expect(find.textContaining(classLabel), findsNothing);
+        expect(find.text(_remarks), findsNothing);
+      }
+
+      await failRefresh();
+      unavailable = false;
+      var before = adapter.requests.length;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        childrenPath,
+        _familyCards,
+        exactReport,
+      ]);
+      expect(adapter.requests[before + 1].queryParameters, {
+        'limit': 50,
+        'after': after,
+      });
+      expect(find.textContaining(classLabel), findsOneWidget);
+
+      await failRefresh();
+      revoked = true;
+      before = adapter.requests.length;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.skip(before).map((r) => r.path), [childrenPath]);
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Try again'), findsNothing);
+      expect(find.textContaining(classLabel), findsNothing);
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Access no longer available'), findsOneWidget);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose a linked child'), findsOneWidget);
+      expect(find.text('Linked child 1'), findsNothing);
+      expect(find.text('Linked child 2'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path == otherReports), isEmpty);
+      await tapInList(tester, 'Linked child 2');
+      expect(adapter.requests.last.path, otherReports);
+      expect(adapter.requests.last.queryParameters, {'limit': 50});
+      expect(find.textContaining(classLabel), findsNothing);
+      expect(find.text(_remarks), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
     'privacy lock cancels pending details and never restores the report',
     (tester) async {
       final pending = Completer<(int, Object?)>();

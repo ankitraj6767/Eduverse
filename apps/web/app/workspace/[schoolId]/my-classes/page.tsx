@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
+import { ZodError } from 'zod';
 import { ApiError, attendanceRoster, classRoster, DIRECTORY_LIMIT, memberships } from '../../../../lib/api';
 import { assignedClasses } from '../../../../lib/assigned-class-api';
 import { AttendanceRosterResponseError, attendanceDateSchema, attendanceStatusLabels } from '../../../../lib/attendance-contracts';
@@ -11,6 +12,7 @@ import homeworkStyles from '../homework/homework.module.css';
 import { attendanceCorrectionOptions } from '../../../../lib/attendance-correction-api';
 import { CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionsUrl } from '../../../../lib/attendance-correction-contracts';
 import { attendanceBatchUrl } from '../../../../lib/attendance-batch-contracts';
+import { readAttendanceWriteCapabilities } from '../../../../lib/attendance-batch-api';
 import { EduverseMark } from '../../../mark';
 import { AssignedMarkForm } from './mark-form';
 
@@ -53,11 +55,24 @@ export default async function MyClasses({ params, searchParams }: {
     throw error;
   }) : null;
   const scope = group && date ? { schoolId: school.id, yearId: group.yearId, classId: group.classId, date } : null;
-  const correctionPolicy = scope && marks && [CORRECTIONS_REQUEST, CORRECTIONS_DECIDE].some((key) => school.permissions.includes(key)) ?
-    await checked(attendanceCorrectionOptions(token, scope)) : null;
+  const [correctionPolicy, writeCapabilities] = await Promise.all([
+    scope && marks && [CORRECTIONS_REQUEST, CORRECTIONS_DECIDE].some((key) => school.permissions.includes(key)) ?
+      checked(attendanceCorrectionOptions(token, scope)) : null,
+    // A class assignment alone does not prove that a selected school-local day permits writes.
+    scope && marks && group?.canMarkAttendance ?
+      readAttendanceWriteCapabilities(token, { ...scope, after: cursor.data, view: 'assigned' }).catch((error: unknown) => {
+        if (error instanceof ApiError && error.status === 401) redirect('/workspace');
+        if (error instanceof ApiError || error instanceof ZodError || error instanceof SyntaxError ||
+            (error instanceof DOMException && error.name === 'TimeoutError') ||
+            (error instanceof TypeError && error.message === 'fetch failed' && error.cause instanceof Error)) return null;
+        throw error;
+      }) : null,
+  ]);
   const correctionOptions = correctionPolicy?.kind === 'available' ? correctionPolicy.capabilities : null;
   const correctionPolicyUnavailable = correctionPolicy?.kind === 'temporarily-unavailable';
-  const canEditRecorded = !correctionPolicyUnavailable && !correctionOptions?.requiresApprovalForExisting;
+  const requiresApproval = writeCapabilities?.requiresApprovalForExisting || correctionOptions?.requiresApprovalForExisting;
+  const canMarkDate = !!writeCapabilities && !writeCapabilities.closed;
+  const canEditRecorded = !correctionPolicyUnavailable && !requiresApproval;
   const next = (marks ?? roster)?.at(DIRECTORY_LIMIT - 1)?.studentNumber;
   const more = (marks ?? roster ?? []).length > DIRECTORY_LIMIT;
   const base = '/workspace/' + school.id + '/my-classes';
@@ -109,20 +124,26 @@ export default async function MyClasses({ params, searchParams }: {
       </section>}
       {group && date && marks && <section className="panel attendance-roster" aria-labelledby="assigned-attendance">
         <h2 id="assigned-attendance">Attendance for <time dateTime={date}>{date}</time></h2>
-        {scope && group.canMarkAttendance && !correctionPolicyUnavailable && <p><a className="button secondary" href={attendanceBatchUrl(scope, 'assigned')}>Batch attendance</a></p>}
+        {scope && canMarkDate && !correctionPolicyUnavailable && <p><a className="button secondary" href={attendanceBatchUrl(scope, 'assigned')}>Batch attendance</a></p>}
         {scope && correctionOptions && <p><a className="button secondary" href={correctionsUrl(scope)}>Attendance corrections</a></p>}
         {correctionPolicyUnavailable && <p className="hint" role="status">
           The correction policy could not be loaded. Recorded marks are read-only here until it is available.{' '}
           <a href={classUrl(group.yearId, group.classId, date, cursor.data)}>Reload attendance</a>
         </p>}
-        {correctionOptions?.requiresApprovalForExisting && <p className="hint">Existing marks require an approved correction. New marks still use the attendance form.</p>}
+        {canMarkDate && requiresApproval && <p className="hint">Existing marks require an approved correction. New marks still use the attendance form.</p>}
+        {writeCapabilities?.closed && <p className="hint" role="status">Attendance marking is closed for this day. The roster is read-only.</p>}
+        {group.canMarkAttendance && !writeCapabilities && <p className="hint" role="status">
+          Attendance marking availability could not be verified. The roster is read-only.{' '}
+          <a href={classUrl(group.yearId, group.classId, date, cursor.data)}>Reload attendance</a>
+        </p>}
         {!group.canMarkAttendance && <p className="hint">Your class assignment lets you view attendance, but not change it.</p>}
         {marks.length ? <ul className="attendance-list">{marks.slice(0, DIRECTORY_LIMIT).map((row) => {
           const mark = row.status === null ? undefined : { studentId: row.studentId, status: row.status, revision: row.revision };
           return <li key={row.studentId}><div><strong>{row.displayName}</strong><p className="hint">Student number: {row.studentNumber}</p></div>
             <div><p className="attendance-status">{mark ? attendanceStatusLabels[mark.status] : 'Not marked'}</p>
-              {group.canMarkAttendance && (!mark || canEditRecorded) && <AssignedMarkForm key={date + ':' + row.studentId} studentName={row.displayName + ' (' + row.studentNumber + ')'}
-                context={{ schoolId: school.id, yearId: group.yearId, classId: group.classId, date, studentId: row.studentId }} current={mark} initialOnly={correctionPolicyUnavailable} />}
+              {canMarkDate && (!mark || canEditRecorded) && <AssignedMarkForm
+                key={[school.id, group.yearId, group.classId, date, cursor.data, row.studentId].join(':')} studentName={row.displayName + ' (' + row.studentNumber + ')'}
+                context={{ schoolId: school.id, yearId: group.yearId, classId: group.classId, date, studentId: row.studentId }} current={mark} initialOnly={!canEditRecorded} />}
             </div></li>;
         })}</ul> : <p className="hint">No students are listed on this page.</p>}
       </section>}
