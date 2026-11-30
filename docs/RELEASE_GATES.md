@@ -924,6 +924,21 @@ This does not qualify admissions custody or payment in the same journey.
 It does not verify outbound notifications, real school data, native
 release sign-in, or production readiness. No deployment occurred.
 
+## Signed same-learner report replacement
+
+The [signed same-stack replacement workflow](https://github.com/ankitraj6767/Eduverse/actions/runs/46411729487)
+at `26c682dad198866ef09f5bbc2b9f401a7a2863e0` passed the reports-only path.
+It first verified a newly admitted learner's original guardian PDF. The
+first signed PDF and JSON stayed unchanged during the replacement draft
+and independent approval. After the separate publisher released the new
+revision, the guardian received the new PDF, while the older exact guardian
+PDF was no longer available. A separate owner audit confirmed that the
+immutable first release remained stored. The disposable stack was removed.
+
+This is a one-learner report replacement qualification, not a run that
+combines both revisions with later promotion, verified guardian checkout,
+document officer review, notification delivery, or production sign-in.
+
 ## Exact private report availability
 
 The optional availability API is off by default. At the first eligible
