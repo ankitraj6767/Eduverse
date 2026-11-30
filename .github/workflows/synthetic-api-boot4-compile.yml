@@ -13,7 +13,7 @@ permissions:
 jobs:
   compile-compatibility:
     if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
-      github.event_name == 'push' && github.event.before == 'ce93e9d33f7005fe7a3f73fa36bca13e5f2e9b4a' &&
+      github.event_name == 'push' && github.event.before == '0326cb25b902c9608f42d1074b8d22ab944ab69b' &&
       github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 18
@@ -31,9 +31,9 @@ jobs:
           umask 077
           export GIT_NO_REPLACE_OBJECTS=1
           refuse() { printf 'Boot 4 compile qualification refused: %s.\n' "$1" >&2; exit 1; }
-          parent=ce93e9d33f7005fe7a3f73fa36bca13e5f2e9b4a
+          parent=0326cb25b902c9608f42d1074b8d22ab944ab69b
           base_api=1cb2ba60135db6d0b99e729c1c755277ee29be6b
-          candidate_api=e70a48c66fe8f27bfdcbf52f61dbe21767b7f04d
+          candidate_api=3699ddae7804acb502a2fb9399669a0f3a8a3dd3
           workflow=.github/workflows/synthetic-api-boot4-compile.yml
           patch=scripts/qa/synthetic-api-boot4.patch
           [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux &&
@@ -44,11 +44,11 @@ jobs:
              ${GITHUB_SHA:-} =~ ^[a-f0-9]{40}$ && ${GITHUB_WORKFLOW_SHA:-} == "$GITHUB_SHA" &&
              ${GITHUB_RUN_ATTEMPT:-} == 1 && $(git rev-parse HEAD) == "$GITHUB_SHA" &&
              $(git rev-list --parents -n 1 HEAD) == "$GITHUB_SHA $parent" &&
-             $(git diff-tree --no-commit-id --name-status -r HEAD) == "$(printf 'M\t%s' "$workflow")" &&
+             $(git diff-tree --no-commit-id --name-status -r HEAD) == "$(printf 'M\t%s\nM\t%s' "$workflow" "$patch")" &&
              -z $(git status --porcelain --untracked-files=normal) ]] || refuse hosted-source
           [[ $(git rev-parse "$parent:apps/api") == "$base_api" &&
              $(git rev-parse "HEAD:apps/api") == "$base_api" &&
-             $(sha256sum -- "$patch") == "28786cc0f265fc679d5073ce4377bf7b9ddb1f79203fddec20ea8e6ac1aa7203  $patch" ]] ||
+             $(sha256sum -- "$patch") == "86a4183e85386a5c06cd5d2a017a077df2723bb89f2cba1c1b5a4409f6aba0d3  $patch" ]] ||
              refuse reviewed-overlay
           work=$(mktemp -d /tmp/eduverse-boot4-ci.XXXXXXXX)
           cleanup() {
@@ -94,8 +94,9 @@ jobs:
           # the first concrete Maven event; print fixed categories, never data.
           outcome() {
             local labels
-            if ! labels=$(/usr/bin/python3 -I - "$1" 2>/dev/null <<'PY_MAVEN_FIRST_EVENT'
-          """Private first-event resolver parser. Prints only fixed tokens."""
+            if ! labels=$(/usr/bin/python3 -I - "$1" "$2" 2>/dev/null <<'PY_MAVEN_FIRST_EVENT'
+          """Private first-event Maven parser. Prints only fixed tokens."""
+          from pathlib import Path
           import re
           import sys
 
@@ -195,9 +196,62 @@ jobs:
               return event("maven-other", "")
 
 
-          def first_event(stream):
+          # Deliberately small public source-class labels. Never print source coordinates,
+          # arbitrary names, diagnostic payloads, symbols or continuation lines.
+          COMPILE_COMPONENTS = {
+              ("main", "ApiErrors"): "api-error-mapping",
+              ("main", "ApiSecurity"): "api-security",
+              ("main", "EduverseApplication"): "api-bootstrap",
+              ("main", "ReportCardReleases"): "report-release",
+              ("main", "SchoolCertificatePdf"): "school-certificate-pdf",
+              ("main", "SchoolOperationsExport"): "school-operations-export",
+              ("test", "AdmissionEnrollmentReplayContractTest"): "admission-enrollment-contract",
+              ("test", "FamilyAttendanceCursorRangeContractTest"): "family-attendance-contract",
+              ("test", "PlacementProvenanceTest"): "placement-provenance",
+              ("test", "ReportCardPdfDownloadBoundaryContractTest"): "report-pdf-boundary",
+              ("test", "ReportSchedulePrecisionContractTest"): "report-schedule-contract",
+          }
+          COMPILE_LEAF = re.compile(
+              r"src/(?P<scope>main|test)/java/com/eduverse/(?P<leaf>[A-Za-z][A-Za-z0-9]{0,110})\.java:"
+              r"\[[1-9][0-9]{0,8},[1-9][0-9]{0,8}\]\s(?P<description>.+)"
+          )
+          COMPILE_KINDS = (
+              (r"cannot find symbol(?:$|:)", "missing-symbol"),
+              (r"package [A-Za-z_$][A-Za-z0-9_.$]{0,511} does not exist(?:$|:)", "missing-package"),
+              (r"incompatible types(?:$|:)", "incompatible-types"),
+              (r"(?:method [A-Za-z_$][A-Za-z0-9_$]{0,80} in .* cannot be applied to given types|"
+               r"no suitable (?:method|constructor) found for|constructor .* cannot be applied to given types)", "call-signature"),
+              (r"reference to [A-Za-z_$][A-Za-z0-9_$]{0,80} is ambiguous(?:$|:)", "ambiguous-call"),
+              (r"method does not override or implement a method from a supertype(?:$|:)", "override-signature"),
+              (r"cannot access(?:$|[: ])", "unavailable-type"),
+              (r"unreported exception(?:$|[: ])", "checked-exception"),
+          )
+
+
+          def compilation_location(message, api_dir):
+              # Accept diagnostic locations only under the selected, verified source tree.
+              prefix = api_dir + "/"
+              if not api_dir.startswith("/") or not message.startswith(prefix):
+                  return None
+              match = COMPILE_LEAF.fullmatch(message[len(prefix):])
+              if match is None:
+                  return None
+              scope, leaf = match.group("scope", "leaf")
+              source = Path(api_dir) / "src" / scope / "java" / "com" / "eduverse" / (leaf + ".java")
+              if not source.is_file() or source.is_symlink():
+                  return None
+              diagnostic = "other"
+              for pattern, label in COMPILE_KINDS:
+                  if re.match(pattern, match.group("description")):
+                      diagnostic = label
+                      break
+              return "java-compile", "java-" + scope + "-compilation", COMPILE_COMPONENTS.get((scope, leaf), "other"), diagnostic
+
+
+          def first_event(stream, api_dir):
               fallback = event("maven-other", "")
               pending_envelope = False
+              pending_compilation = False
               # Fixed scan cap and fixed per-line bound; unknown if incomplete. Never
               # follow an overlong line, unrecognized primary, or second concrete error.
               for _ in range(60000):
@@ -212,6 +266,16 @@ jobs:
                   line = matched.group(1)
                   if line in {"", SCHEMA_BANNER, OTHER_BANNER}:
                       continue
+                  if pending_compilation:
+                      return compilation_location(line, api_dir) or fallback
+                  if not pending_envelope:
+                      if re.fullmatch(r"COMPILATION ERROR\s*:?\s*", line):
+                          fallback = event("java-compilation", "")
+                          pending_compilation = True
+                          continue
+                      direct_compilation = compilation_location(line, api_dir)
+                      if direct_compilation is not None:
+                          return direct_compilation
                   wrapped = WRAPPER.fullmatch(line)
                   if wrapped is not None:
                       if pending_envelope:
@@ -229,7 +293,7 @@ jobs:
 
 
           with open(sys.argv[1], "rb") as file:
-              print(*first_event(file))
+              print(*first_event(file, sys.argv[2]))
           PY_MAVEN_FIRST_EVENT
             ); then
               labels='maven-execution maven-other unknown unknown'
@@ -257,7 +321,7 @@ jobs:
               elif [[ $rc == 137 ]]; then
                 printf '%s' 'phase-killed not-applicable not-applicable not-applicable'
               else
-                outcome "$work/$side-compile.log"
+                outcome "$work/$side-compile.log" "$work/$side/apps/api"
               fi
             fi
           }
@@ -290,11 +354,17 @@ jobs:
           comparison=$(compare_outcomes "$baseline_result" "$candidate_result")
           printf 'Boot 4 strict compile baseline: %s.\n' "$baseline_result"
           printf 'Boot 4 strict compile candidate: %s.\n' "$candidate_result"
-          if [[ $baseline_stage != not-applicable ]]; then
+          if [[ $baseline_result == java-compile ]]; then
+            printf 'Boot 4 baseline first compiler event: stage=%s component=%s diagnostic=%s.\n' \
+              "$baseline_stage" "$baseline_family" "$baseline_kind"
+          elif [[ $baseline_stage != not-applicable ]]; then
             printf 'Boot 4 baseline first Maven event: stage=%s component=%s transfer=%s.\n' \
               "$baseline_stage" "$baseline_family" "$baseline_kind"
           fi
-          if [[ $candidate_stage != not-applicable ]]; then
+          if [[ $candidate_result == java-compile ]]; then
+            printf 'Boot 4 candidate first compiler event: stage=%s component=%s diagnostic=%s.\n' \
+              "$candidate_stage" "$candidate_family" "$candidate_kind"
+          elif [[ $candidate_stage != not-applicable ]]; then
             printf 'Boot 4 candidate first Maven event: stage=%s component=%s transfer=%s.\n' \
               "$candidate_stage" "$candidate_family" "$candidate_kind"
           fi

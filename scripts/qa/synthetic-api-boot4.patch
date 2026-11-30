@@ -631,3 +631,76 @@
  import org.springframework.boot.test.context.SpringBootTest;
  import org.springframework.boot.test.context.TestConfiguration;
  import org.springframework.context.annotation.Bean;
+diff --git a/apps/api/src/test/java/com/eduverse/ReportCardPdfDownloadBoundaryContractTest.java b/apps/api/src/test/java/com/eduverse/ReportCardPdfDownloadBoundaryContractTest.java
+index f28a255..f15cc71 100644
+--- a/apps/api/src/test/java/com/eduverse/ReportCardPdfDownloadBoundaryContractTest.java
++++ b/apps/api/src/test/java/com/eduverse/ReportCardPdfDownloadBoundaryContractTest.java
+@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
+ import static org.junit.jupiter.api.Assertions.assertFalse;
+ import static org.junit.jupiter.api.Assertions.assertSame;
+ import static org.junit.jupiter.api.Assertions.assertThrows;
++import static org.junit.jupiter.api.Assertions.assertTrue;
+
+ import java.nio.charset.StandardCharsets;
+ import java.util.ArrayDeque;
+@@ -38,7 +39,7 @@ final class ReportCardPdfDownloadBoundaryContractTest {
+         var refusal = assertThrows(ResponseStatusException.class,
+                 () -> route.child(principal(GUARDIAN), SCHOOL, YEAR, TERM, CHILD, 2));
+         assertEquals(HttpStatus.NOT_FOUND, refusal.getStatusCode());
+-        assertFalse(refusal.getHeaders().containsKey(HttpHeaders.CONTENT_DISPOSITION));
++        assertFalse(hasContentDisposition(refusal.getHeaders()));
+         assertEquals(List.of("resolved exact report"), events);
+     }
+
+@@ -51,7 +52,7 @@ final class ReportCardPdfDownloadBoundaryContractTest {
+         var unavailable = assertThrows(ResponseStatusException.class,
+                 () -> route.own(principal(LEARNER), SCHOOL, YEAR, TERM, 1));
+         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, unavailable.getStatusCode());
+-        assertFalse(unavailable.getHeaders().containsKey(HttpHeaders.CONTENT_DISPOSITION));
++        assertFalse(hasContentDisposition(unavailable.getHeaders()));
+         assertFalse(unavailable.getMessage().contains(PRIVATE_LABEL));
+         assertEquals(List.of("resolved exact report"), events);
+     }
+@@ -96,7 +97,7 @@ final class ReportCardPdfDownloadBoundaryContractTest {
+         var refusal = assertThrows(ResponseStatusException.class,
+                 () -> route.child(principal(GUARDIAN), SCHOOL, YEAR, TERM, CHILD, 1));
+         assertEquals(HttpStatus.NOT_FOUND, refusal.getStatusCode());
+-        assertFalse(refusal.getHeaders().containsKey(HttpHeaders.CONTENT_DISPOSITION));
++        assertFalse(hasContentDisposition(refusal.getHeaders()));
+         assertEquals(List.of("resolved exact report", "rendered exact report", "resolved exact report"), events);
+     }
+
+@@ -117,7 +118,7 @@ final class ReportCardPdfDownloadBoundaryContractTest {
+         var refusal = assertThrows(ResponseStatusException.class,
+                 () -> route.own(principal(LEARNER), SCHOOL, YEAR, TERM, 1));
+         assertEquals(HttpStatus.NOT_FOUND, refusal.getStatusCode());
+-        assertFalse(refusal.getHeaders().containsKey(HttpHeaders.CONTENT_DISPOSITION));
++        assertFalse(hasContentDisposition(refusal.getHeaders()));
+         assertEquals(List.of("resolved exact report", "rendered exact report", "resolved exact report"), events);
+     }
+
+@@ -141,11 +142,23 @@ final class ReportCardPdfDownloadBoundaryContractTest {
+             var denied=assertThrows(ResponseStatusException.class,
+                 () -> route.own(principal(LEARNER),SCHOOL,YEAR,TERM,1));
+             assertEquals(HttpStatus.NOT_FOUND,denied.getStatusCode());
+-            assertFalse(denied.getHeaders().containsKey(HttpHeaders.CONTENT_DISPOSITION));
++            assertFalse(hasContentDisposition(denied.getHeaders()));
+             assertEquals(List.of("resolved exact report","rendered exact report","resolved exact report"),events);
+         }
+     }
+
++    @Test void attachmentHeaderPresenceIncludesEmptyValueListsAndIgnoresHeaderCasing() {
++        var headers=new HttpHeaders();
++        assertFalse(hasContentDisposition(headers));
++        headers.put("content-disposition",List.of());
++        assertTrue(hasContentDisposition(headers));
++    }
++
++    private static boolean hasContentDisposition(HttpHeaders headers) {
++        return headers.headerSet().stream()
++            .anyMatch(entry -> HttpHeaders.CONTENT_DISPOSITION.equalsIgnoreCase(entry.getKey()));
++    }
++
+     private record Read(String actor, UUID school, UUID year, UUID term, UUID child) {}
+
+     private static ReportCardReleaseService reports(List<String> events, Read expected, FamilyReportCard... answers) {
