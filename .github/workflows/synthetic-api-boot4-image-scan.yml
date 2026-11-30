@@ -11,7 +11,7 @@ permissions:
 jobs:
   boot4-api-image-scan:
     if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
-            github.event_name == 'push' && github.event.before == 'ca70668351f4d47e7015c7e03f76f121cb03a285' &&
+            github.event_name == 'push' && github.event.before == '88889ddcfae9e1369b929a9c0ffb9f3769958069' &&
             github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
     runs-on: ubuntu-22.04
     timeout-minutes: 35
@@ -29,7 +29,7 @@ jobs:
           umask 077
           export GIT_NO_REPLACE_OBJECTS=1
           refuse() { printf '%s\n' "Synthetic Boot 4 API image scan refused: $1." >&2; exit 1; }
-          trigger_parent=ca70668351f4d47e7015c7e03f76f121cb03a285
+          trigger_parent=88889ddcfae9e1369b929a9c0ffb9f3769958069
           source=48c1c41ea71eb543618490229523416d5cd0d8b8
           workflow=.github/workflows/synthetic-api-boot4-image-scan.yml
           scanner=scripts/check-synthetic-api-boot4-image-scan.py
@@ -167,8 +167,8 @@ jobs:
               git apply --whitespace=nowarn "$work/overlay.patch"
           ) >"$work/overlay.log" 2>&1 || refuse 'reviewed overlay apply'
           verify_tree "$candidate_api" >"$work/candidate-tree.log" 2>&1 || refuse 'exact Boot 4 candidate tree'
-          # Authorize this diagnostic build only: the verified frozen Boot 4.0.10
-          # tree must precede one exact parent-version mutation in the temp copy.
+          # Keep the prior frozen Boot 4.2.0 differential exact. Change only the
+          # documented Tomcat version property in the verified temporary API POM.
           pom="$work/source/apps/api/pom.xml"
           [[ $(git hash-object "$pom") == d59d9db8cc7004de3b35ba2fdc81c77e0bbbb7de ]] || refuse 'frozen Boot 4.0.10 pom'
           /usr/bin/python3 -I - "$pom" <<'PY_ONLY_BOOT_PARENT' >"$work/boot-parent.log" 2>&1 || refuse 'exact Boot 4.2.0 parent candidate'
@@ -184,11 +184,25 @@ jobs:
           PY_ONLY_BOOT_PARENT
           [[ $(git hash-object "$pom") == aa7e7b57120dc67d1cdf21c0e30c6844b2ffbf63 ]] || refuse 'exact synthetic Boot 4.2.0 pom'
           verify_tree 1827224bf8b0ce715d1891d46eeb6b542add4455 >"$work/boot42-tree.log" 2>&1 || refuse 'exact synthetic Boot 4.2.0 dependency trial tree'
+          /usr/bin/python3 -I - "$pom" <<'PY_ONLY_TOMCAT_PATCH' >"$work/tomcat-patch.log" 2>&1 || refuse 'reviewed maintenance property trial'
+          from pathlib import Path
+          import sys
+
+          pom = Path(sys.argv[1])
+          data = pom.read_bytes()
+          old = b"<properties><java.version>21</java.version></properties>"
+          new = b"<properties><java.version>21</java.version><tomcat.version>11.0.29</tomcat.version></properties>"
+          assert data.count(old) == 1 and b"tomcat.version" not in data
+          pom.write_bytes(data.replace(old, new))
+          PY_ONLY_TOMCAT_PATCH
+          [[ $(git hash-object "$pom") == 1a5e0d2afd3cae09e179a77634fc146a955009a1 ]] || refuse 'exact maintenance trial pom'
+          verify_tree 1828e94f800dd20f1b3990db432c9b12d0224686 >"$work/maintenance-tree.log" 2>&1 || refuse 'exact maintenance API trial tree'
           [[ $(git hash-object "$work/source/apps/api/Dockerfile") == fb6a29ab1df3789859579decbac27899a6d853ef &&
              $(git hash-object "$work/source/apps/api/.dockerignore") == 67205fe3d2878702121efa0751b153c3e1c98167 ]] ||
             refuse 'reviewed unchanged container recipe'
           # Strengthen package resolution in this temp copy only. Check actual executable
-          # jar includes the specific Boot release, before the existing restrictive stage.
+          # jar includes the exact Boot release and approved runtime patch with no
+          # mixed embedded release, before the existing restrictive stage.
           # Use the pristine extracted API tree for provenance; never mutate repo source.
           /usr/bin/python3 -I - "$work/source/apps/api/Dockerfile" <<'PY_STRICT_RECIPE' >"$work/recipe.log" 2>&1 || refuse 'strict temporary packaging recipe'
           from pathlib import Path
@@ -200,6 +214,10 @@ jobs:
           copy = b'    && install -D -m 0444 "$1" /out/school-api.jar'
           check = b'    && jar tf "$1" > /tmp/boot-package-list ' + bytes((92,10))
           check += b"    && grep -qx 'BOOT-INF/lib/spring-boot-4.2.0.jar' /tmp/boot-package-list " + bytes((92,10))
+          for module in (b"core", b"el", b"websocket"):
+              check += (b"    && grep -qx 'BOOT-INF/lib/tomcat-embed-" + module +
+                        b"-11.0.29.jar' /tmp/boot-package-list " + bytes((92,10)))
+          check += b"    && test \"$(grep -cE '^BOOT-INF/lib/tomcat-embed-[^/]+[.]jar$' /tmp/boot-package-list)\" = 3 " + bytes((92,10))
           assert data.count(old) == data.count(copy) == 1
           recipe.write_bytes(data.replace(old, strict).replace(copy, check+copy))
           PY_STRICT_RECIPE

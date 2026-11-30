@@ -21,6 +21,11 @@ GRYPE = "0.122.1"
 DB_SCHEMA = "v6.1.10"
 DB_BUILT = "2026-11-30T06:29:54Z"
 API_PACKAGE = "pkg:maven/org.springframework.boot/spring-boot@4.2.0"
+TOMCAT_EMBED_PREFIX = "pkg:maven/org.apache.tomcat.embed/"
+TOMCAT_EMBED = frozenset(
+    f"{TOMCAT_EMBED_PREFIX}tomcat-embed-{module}@11.0.29"
+    for module in ("core", "el", "websocket")
+)
 LABEL = "org.eduverse.synthetic-boot4-build"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 RUN_KEY = re.compile(r"[1-9][0-9]{0,19}-1")
@@ -157,6 +162,8 @@ def inventory(cdx, run_key):
             if re.fullmatch(r"pkg:maven/[^/@]+/[^/@]+@[^/@]+", coordinate):
                 java.add(coordinate)
     need(distro and system and API_PACKAGE in java, "runtime-package-inventory")
+    need({p for p in java if p.startswith(TOMCAT_EMBED_PREFIX)} == TOMCAT_EMBED,
+         "runtime-package-inventory")
     return {"operatingSystem": "ubuntu-24.04", "osPackageCoordinates": len(system),
             "mavenPackageCoordinates": len(java), "requiredRuntimeFrameworkObserved": True}
 
@@ -273,7 +280,7 @@ def inspect(root, iid, run_key, scanner_exit, now):
             "scanPerformedByThisTool": False, "inputsAuthenticatedByThisTool": False}
 
 
-PARENT = "ca70668351f4d47e7015c7e03f76f121cb03a285"
+PARENT = "88889ddcfae9e1369b929a9c0ffb9f3769958069"
 REPO = "ankitraj6767/Eduverse"
 WORKFLOW = ".github/workflows/synthetic-api-boot4-image-scan.yml"
 RUNNER = "scripts/check-synthetic-api-boot4-image-scan.py"
