@@ -11,7 +11,7 @@ permissions:
 jobs:
   api-archive-witness:
     if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
-            github.event_name == 'push' && github.event.before == 'd27c93390151234ef2c3ffb94d2db6e0a406a4e0' &&
+            github.event_name == 'push' && github.event.before == '24c1e90ec97a66faeffbd300d68b3f5643186ba1' &&
             github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
     runs-on: ubuntu-22.04
     timeout-minutes: 25
@@ -20,7 +20,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 12
+          fetch-depth: 14
       - name: Verify exactly one private temporary API archive
         shell: bash
         run: |
@@ -28,11 +28,13 @@ jobs:
           set -euo pipefail
           umask 077
           refuse() { printf '%s\n' "Synthetic API private archive witness refused: $1." >&2; exit 1; }
+          trigger_parent=24c1e90ec97a66faeffbd300d68b3f5643186ba1
+          observed_attempt=07840ddaa906bd80e17307270fee25470b4157af
           source=d27c93390151234ef2c3ffb94d2db6e0a406a4e0
           proven=83b60d03c172d5716ce36a4dabd293ec17a97323
           workflow=.github/workflows/synthetic-api-archive-witness.yml
           helper=scripts/check-synthetic-api-archive.py
-          expected=$(printf 'A\t%s\nA\t%s' "$workflow" "$helper")
+          expected=$(printf 'M\t%s\nM\t%s' "$workflow" "$helper")
           platform=linux/amd64
           [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && $(uname -m) == x86_64 && $(id -u) != 0 &&
              ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse && ${GITHUB_EVENT_NAME:-} == push &&
@@ -40,11 +42,11 @@ jobs:
              ${GITHUB_WORKFLOW_REF:-} == "ankitraj6767/Eduverse/$workflow@refs/heads/main" &&
              ${GITHUB_SHA:-} =~ ^[a-f0-9]{40}$ && ${GITHUB_WORKFLOW_SHA:-} == "$GITHUB_SHA" &&
              $(git rev-parse HEAD) == "$GITHUB_SHA" && -z $(git status --porcelain --untracked-files=normal) &&
-             $(git rev-list --parents -n 1 HEAD) == "$GITHUB_SHA $source" &&
+             $(git rev-list --parents -n 1 HEAD) == "$GITHUB_SHA $trigger_parent" &&
              $(git diff-tree --no-commit-id --name-status -r HEAD) == "$expected" &&
              ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ && ${GITHUB_RUN_ATTEMPT:-} == 1 &&
               -S /var/run/docker.sock && -x /usr/bin/docker ]] || refuse 'exact hosted push or source'
-          /usr/bin/python3 -I - "$source" "$GITHUB_SHA" "${GITHUB_EVENT_PATH:?}" <<'PY_EVENT' || refuse 'exact push event'
+          /usr/bin/python3 -I - "$trigger_parent" "$GITHUB_SHA" "${GITHUB_EVENT_PATH:?}" <<'PY_EVENT' || refuse 'exact push event'
           import json, sys
           from pathlib import Path
           before, after, filename = sys.argv[1:]
@@ -60,6 +62,8 @@ jobs:
           assert (event["before"], event["after"], event["ref"]) == (before, after, "refs/heads/main")
           assert all(event[key] is False for key in ("created", "deleted", "forced"))
           PY_EVENT
+          git merge-base --is-ancestor "$observed_attempt" "$trigger_parent" &&
+            git merge-base --is-ancestor "$source" "$observed_attempt" || refuse 'archive proof ancestry'
           git merge-base --is-ancestor "$proven" "$source" || refuse 'verified API source ancestry'
           for pinned_path in apps/api scripts/export-image-source.py scripts/image_build_plan.py scripts/verify_image_runtime_metadata.py; do
             proven_object=$(git rev-parse --verify "$proven:$pinned_path" 2>/dev/null) ||
@@ -68,7 +72,7 @@ jobs:
               refuse 'frozen API source object'
             [[ "$proven_object" =~ ^[0-9a-f]{40}$ && "$proven_object" == "$source_object" ]] || refuse 'historical API source changed'
           done
-          [[ $(git hash-object -- "$helper") == c523dc092d70e83e703f3b089ea63304a891b715 ]] || refuse 'archive helper exact Git pin'
+          [[ $(git hash-object -- "$helper") == 4c78cb219bef08020aae533308c4f3b5914266d4 ]] || refuse 'archive helper exact Git pin'
           maven=docker.io/library/maven:3.9-eclipse-temurin-21-noble@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
           jre=docker.io/library/eclipse-temurin:21-jre-noble@sha256:54999a956a8bf8be9af0052790a6a832bf91a62fad3199fd194c3cc28057fc62
           work=$(mktemp -d /tmp/eduverse-ci-api-image.XXXXXXXX)
@@ -270,7 +274,9 @@ jobs:
           else
             category=$(<"$work/archive-witness.err")
             case "$category" in
-              archive-input|archive-format|archive-manifest|archive-identity|archive-layers|archive-closure|archive-size|archive-changed)
+              archive-input|archive-format|archive-manifest|archive-identity|archive-layers|archive-size|archive-changed|\
+              archive-closure-missing-member|archive-closure-descriptor|archive-closure-oci-manifest|archive-closure-directories|\
+              archive-closure-legacy-config-chain|archive-closure-extra-unknown)
                 refuse "$category";;
               *) refuse 'archive observation';;
             esac

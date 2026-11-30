@@ -48,9 +48,9 @@ def original(st):
 
 
 def lookup(archive, files, path):
-    require(isinstance(path, str) and path in files and files[path].isreg(), "archive-closure")
+    require(isinstance(path, str) and path in files and files[path].isreg(), "archive-closure-missing-member")
     stream = archive.extractfile(files[path])
-    require(stream is not None, "archive-closure")
+    require(stream is not None, "archive-closure-missing-member")
     return stream
 
 
@@ -73,10 +73,10 @@ def sha_stream(stream, cap):
 
 
 def descriptor(raw, known, cap):
-    require(isinstance(raw, dict) and "urls" not in raw and "data" not in raw, "archive-closure")
+    require(isinstance(raw, dict) and "urls" not in raw and "data" not in raw, "archive-closure-descriptor")
     digest, media, size = raw.get("digest"), raw.get("mediaType"), raw.get("size")
     require(isinstance(digest, str) and SHA.fullmatch(digest) and media in known
-            and type(size) is int and 0 < size <= cap, "archive-closure")
+            and type(size) is int and 0 < size <= cap, "archive-closure-descriptor")
     return digest, media, size
 
 
@@ -89,6 +89,60 @@ def member_map(archive):
                                  m.name), "archive-format")
         members[m.name] = m
     return members
+
+
+def legacy_config_chain_shape(archive, members, extras, count, cfg):
+    """Diagnostic only. Even matching the exact classic shape must still fail."""
+    if not (0 < len(extras) == count <= 64):
+        return False
+    intermediate = {"id", "parent", "created", "container_config", "os"}
+    v1_fields = intermediate | {"comment", "container", "docker_version", "author",
+                                "config", "architecture", "variant", "Size"}
+    hex_id = re.compile(r"[a-f0-9]{64}")
+    topo = {}
+    try:
+        for path in extras:
+            if not re.fullmatch(r"blobs/sha256/[a-f0-9]{64}", path) or not members[path].isreg():
+                return False
+            if not 0 < members[path].size <= 65536:
+                return False
+            raw, obj = read_json(archive, members, path)
+            if hashlib.sha256(raw).hexdigest() != path.rsplit("/",1)[1]:
+                return False
+            if not isinstance(obj,dict) or not set(obj) <= v1_fields or obj.get("os") != "linux":
+                return False
+            key, parent = obj.get("id"), obj.get("parent","")
+            if (not isinstance(key,str) or not hex_id.fullmatch(key) or key in topo
+                    or not isinstance(parent,str) or (parent and not hex_id.fullmatch(parent))):
+                return False
+            topo[key] = obj
+        children = {}
+        for key, cfg_v1 in topo.items():
+            parent = cfg_v1.get("parent","")
+            if parent in children or (parent and parent not in topo):
+                return False
+            children[parent] = key
+        last = ""
+        for i in range(count):
+            if last not in children:
+                return False
+            last = children[last]
+            current = topo[last]
+            if i < count-1:
+                container = current.get("container_config",{})
+                if (not set(current) <= intermediate or current.get("created") != "1970-01-01T00:00:00Z"
+                        or not isinstance(container,dict)
+                        or not all(v in (None,False,0,"",[],{}) for v in container.values())):
+                    return False
+            else:
+                final = current.get("config")
+                if (current.get("architecture") != "amd64" or current.get("created") != cfg.get("created")
+                        or not isinstance(final,dict)
+                        or not all(final.get(k) == v for k,v in cfg["config"].items())):
+                    return False
+        return last not in children
+    except (Failure, OSError, ValueError, TypeError, KeyError, RecursionError, EOFError, tarfile.TarError):
+        return False
 
 
 def witness(archive, iid):
@@ -117,7 +171,7 @@ def witness(archive, iid):
     require(len(mb) == ms and hashlib.sha256(mb).hexdigest() == md[7:]
             and isinstance(image_manifest,dict) and image_manifest.get("schemaVersion") == 2
             and image_manifest.get("mediaType") in IMAGE_TYPE and "subject" not in image_manifest,
-            "archive-closure")
+            "archive-closure-oci-manifest")
     cfg_digest, _, cfg_size = descriptor(image_manifest.get("config"), CONFIG_TYPE, MAX_JSON)
     cp = "blobs/sha256/" + iid[7:]
     require(cfg_digest == iid and d.get("Config") == cp, "archive-identity")
@@ -159,8 +213,12 @@ def witness(archive, iid):
             expanded += n
             require(observed == diff and expanded <= MAX_DIFF_BYTES, "archive-layers")
         allowed.add(bp)
-    require(set(members) <= allowed and all(members[k].isdir() for k in ("blobs","blobs/sha256") if k in members),
-            "archive-closure")
+    require(all(members[k].isdir() for k in ("blobs","blobs/sha256") if k in members),
+            "archive-closure-directories")
+    extras = set(members) - allowed
+    if extras:
+        known = legacy_config_chain_shape(archive, members, extras, len(refs), cfg)
+        raise Failure("archive-closure-legacy-config-chain" if known else "archive-closure-extra-unknown")
     return {"layout":"docker-save-oci-single-image-v1", "ociManifestDigest":md,
             "dockerManifestSha256":"sha256:"+hashlib.sha256(native).hexdigest(),
             "layers":len(refs), "compressionCounts":compression,
