@@ -52,7 +52,7 @@ export default async function ReportCardReview({ params, searchParams }: {
   const releasedVersion = review.releasedVersion;
   const sourceReviewLink = releasedVersion !== null && canReviewReleasedReportSources(school.permissions)
     ? await sealReportSourceReview(key(),token,{...scope.data,version:releasedVersion})
-      .then((selection)=>releasedReportReviewPath(scope.data,selection)).catch(()=>null)
+      .then((selection)=>withReportReviewReturn(releasedReportReviewPath(scope.data,selection), verifiedReturn)).catch(()=>null)
     : null;
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Review report card">

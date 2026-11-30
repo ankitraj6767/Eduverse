@@ -45,6 +45,10 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
   const form=published.kind==='loaded'?published.form:null;
   const cancellation=token&&receipt?.outcome==='OPEN'
     ?await getApplicantCancellation(token,{slug,formKey}).catch(()=>null):null;
+  // The separate owner-verified reads may straddle a stage change. Keep
+  // the immutable receipt facts, but do not choose either mutable outcome.
+  const outcomeUnverified=receipt?.outcome==='OPEN'&&!!cancellation&&cancellation.outcome!==receipt.outcome;
+  const statusUrl=applicantCancellationPath({slug,formKey});
   const signIn='/auth/login?'+new URLSearchParams({applySchool:slug,applyForm:formKey});
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
@@ -57,22 +61,25 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
       {receipt?<section className="panel" aria-labelledby="submission-status">
         <RevalidatePrivatePage/>
         <h2 id="submission-status">Application status</h2>
-        <p className="lead">{status[receipt.outcome]}</p>
+        {outcomeUnverified?<>
+          <p id="application-outcome-unverified" role="alert">We couldn’t verify the current application outcome. The receipt below is still your submission record.</p>
+          <p><a className="button secondary" aria-describedby="application-outcome-unverified" href={statusUrl}>Check application status again</a></p>
+        </>:<p className="lead">{status[receipt.outcome]}</p>}
         <dl>
           <dt>Application reference</dt><dd><code>{receipt.reference}</code></dd>
           <dt>Submitted at</dt><dd><time dateTime={receipt.submittedAt}>{submittedAt.format(new Date(receipt.submittedAt))} UTC</time></dd>
         </dl>
         <p>Keep this reference. You can return here with the same account even after the form closes.</p>
         {published.kind==='loaded'&&!form&&<p>New applications are not currently available through this form. You can still track the application you submitted.</p>}
-        {receipt.outcome==='OPEN'&&<p>While your application is under review, you do not need to submit another one.{' '}
-          <a className="text-link" href={applicantCancellationPath({slug,formKey})}>Refresh application status</a>
+        {receipt.outcome==='OPEN'&&!outcomeUnverified&&<p>While your application is under review, you do not need to submit another one.{' '}
+          <a className="text-link" href={statusUrl}>Refresh application status</a>
         </p>}
-        {cancellation?.canCancel&&<p><a className="text-link" href={applicantCancellationPath({slug,formKey},true)}>Review application cancellation</a></p>}
+        {!outcomeUnverified&&cancellation?.canCancel&&<p><a className="text-link" href={applicantCancellationPath({slug,formKey},true)}>Review application cancellation</a></p>}
         {receipt.outcome==='ADMITTED'&&<p>Approval is not confirmation of enrollment. Contact the school for next steps.</p>}
       </section>:receiptRead?.kind==='unavailable'?<section className="panel" aria-labelledby="receipt-unavailable">
         <h2 id="receipt-unavailable">Application status temporarily unavailable</h2>
         <p role="alert">We couldn’t check your application status. Check again before trying to submit an application.</p>
-        <a className="button secondary" href={applicantCancellationPath({slug,formKey})}>Try checking application status again</a>
+        <a className="button secondary" href={statusUrl}>Try checking application status again</a>
       </section>:<section className="panel">
         {form?<p className="lead">{form.guidance}</p>:<p className="lead">This form is not currently accepting applications.{!signInAgain&&' If you already applied, sign in with the same account to check your status.'}</p>}
         {signInAgain&&<p role="status">We couldn’t check your application status. Sign in again. If you already applied, use the same account.</p>}

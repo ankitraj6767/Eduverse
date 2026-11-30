@@ -36,8 +36,8 @@ function statusAnchor(node:ReactNode):StatusAnchor|undefined {
     if(nested)return nested;
   }
 }
-function fixture({token=owner,context=initial,reply=200,mode='uncertain',replaced=false,client=false,browserLost=false}:{
-  token?:string|null;context?:Context;reply?:number;mode?:Mode;replaced?:boolean;client?:boolean;browserLost?:boolean;
+function fixture({token=owner,context=initial,reply=200,mode='uncertain',replaced=false,client=false,browserLost=false,firstReceiptOutcome}:{
+  token?:string|null;context?:Context;reply?:number;mode?:Mode;replaced?:boolean;client?:boolean;browserLost?:boolean;firstReceiptOutcome?:string;
 }={}){
   const modules=new Map<string,Record<string,unknown>>();
   const issued:string[]=[];
@@ -66,7 +66,11 @@ function fixture({token=owner,context=initial,reply=200,mode='uncertain',replace
     assert.ok(path===cancellation||path===status,path);
     assert.equal(bearer,'Bearer '+token);
     if(token!==owner||replaced)return new Response(null,{status:404});
-    if(path===status)return Response.json({reference,outcome:active.outcome,submittedAt:'2026-11-20T12:30:00Z'});
+    if(path===status){
+      const outcome=firstReceiptOutcome??active.outcome;
+      firstReceiptOutcome=undefined;
+      return Response.json({reference,outcome,submittedAt:'2026-11-20T12:30:00Z'});
+    }
     if(method==='GET')return reply===200?Response.json(active):new Response('Private upstream denial',{status:reply});
     assert.equal(method,'PUT');
     assert.equal(init?.body,JSON.stringify({expectedRevision:2}));
@@ -301,5 +305,42 @@ test('terminal cancellation never steals focus from another control or after an 
     const result=await before.action({kind:'idle'},fields);
     assert.equal(render(result).commit(settle),0);
     assert.equal(f.calls.filter(({method})=>method==='PUT').length,1);
+  }
+});
+
+
+test('a signed original receipt keeps its reference but does not announce a disputed review outcome',async()=>{
+  for(const [outcome,label] of [['WITHDRAWN','Withdrawn'],['ADMITTED','Approved'],['REJECTED','Not approved']] as const){
+    const f=fixture({context:{outcome,revision:3,canCancel:false},firstReceiptOutcome:'OPEN'});
+    const stale=await f.status();
+    assert.match(stale,/role="alert">We couldn’t verify the current application outcome/);
+    assert.ok(stale.includes(reference));
+    assert.match(stale,/aria-describedby="application-outcome-unverified"/);
+    assert.match(stale,/<time dateTime="2026-11-20T12:30:00Z">/i);
+    assert.doesNotMatch(stale,/Under review|>Withdrawn<|>Approved<|>Not approved<|While your application is under review|Review application cancellation|Unexpected intake form/);
+    assert.ok(stale.includes('href="'+app+'">Check application status again</a>'));
+    assert.deepEqual(f.calls.map(({path,method,bearer})=>[path,method,bearer]),[
+      [upstream,'GET',null],[status,'GET','Bearer '+owner],[cancellation,'GET','Bearer '+owner],
+    ]);
+    const verified=await f.status();
+    assert.ok(verified.includes('>'+label+'<'));
+    assert.ok(verified.includes(reference));
+    assert.doesNotMatch(verified,/Check application status again|We couldn’t verify the current application outcome/);
+    assert.deepEqual(f.calls.slice(3).map(({path,method})=>[path,method]),[[upstream,'GET'],[status,'GET']]);
+  }
+});
+
+test('consistent or unavailable optional cancellation context does not change the original open receipt',async()=>{
+  const steady=fixture();
+  const ok=await steady.status();
+  assert.match(ok,/>Under review</);
+  assert.match(ok,/Review application cancellation/);
+  for(const reply of [401,403,404,503]){
+    const f=fixture({reply});
+    const original=await f.status();
+    assert.match(original,/>Under review</);
+    assert.ok(original.includes(reference));
+    assert.doesNotMatch(original,/Review application cancellation|Check application status again|We couldn’t verify/);
+    assert.deepEqual(f.calls.map(({path,method})=>[path,method]),[[upstream,'GET'],[status,'GET'],[cancellation,'GET']]);
   }
 });

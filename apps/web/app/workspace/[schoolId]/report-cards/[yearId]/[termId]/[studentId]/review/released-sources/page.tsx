@@ -3,6 +3,7 @@ import {notFound} from 'next/navigation';
 import {academicView,signedSchool} from '../../../../../../../../../lib/academic-view';
 import {key} from '../../../../../../../../../lib/auth';
 import {REPORT_CARD_DRAFT,reportCardDraftUrl} from '../../../../../../../../../lib/report-card-draft-contracts';
+import {openReportReviewReturn,withReportReviewReturn} from '../../../../../../../../../lib/report-card-review-return-ticket';
 import {getReleasedReportSources} from '../../../../../../../../../lib/report-card-source-review-api';
 import {canCompareReleasedAttendance,canReviewReleasedReportSources,examSourceMessages,releasedAttendanceMessage,releasedReportReviewPath,releasedReportScope,reportSourceQuery}
   from '../../../../../../../../../lib/report-card-source-review-contracts';
@@ -19,7 +20,8 @@ export default async function ReleasedSourceReviewPage({params,searchParams}:{
   params:Promise<{schoolId:string;yearId:string;termId:string;studentId:string}>;
   searchParams:Promise<Record<string,string|string[]|undefined>>;
 }){
-  const scope=releasedReportScope.safeParse(await params), query=reportSourceQuery.safeParse(await searchParams);
+  const {reviewRoster,...sourceQuery}=await searchParams;
+  const scope=releasedReportScope.safeParse(await params), query=reportSourceQuery.safeParse(sourceQuery);
   if(!scope.success||!query.success)notFound();
   const {school,token}=await signedSchool(scope.data.schoolId);
   if(!canReviewReleasedReportSources(school.permissions))notFound();
@@ -29,13 +31,18 @@ export default async function ReleasedSourceReviewPage({params,searchParams}:{
   const canCompare=canCompareReleasedAttendance(school.permissions);
   if(compareAttendance&&!canCompare)notFound();
   const sources=await academicView(getReleasedReportSources(token,selected,compareAttendance));
-  const passivePath=releasedReportReviewPath(scope.data,query.data.review);
+  const canDraft=school.permissions.includes(REPORT_CARD_DRAFT);
+  // This value is navigation only, separate from the exact source selector and comparison opt-in.
+  const verifiedReturn=!canDraft && typeof reviewRoster==='string' && await openReportReviewReturn(key(),token,scope.data,reviewRoster)
+    ? reviewRoster : undefined;
+  const back=withReportReviewReturn(releasedReportReviewPath(scope.data),verifiedReturn);
+  const passivePath=withReportReviewReturn(releasedReportReviewPath(scope.data,query.data.review),verifiedReturn);
   const exams=examSourceMessages[sources.examSources],attendance=releasedAttendanceMessage(sources.attendanceSources,compareAttendance);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Released report source review">
     {compareAttendance?<RestorePassiveReview href={passivePath}/>:<RevalidatePrivatePage/>}
-    <p><a className="text-link" href={releasedReportReviewPath(scope.data)}>Back to exact report review</a></p>
+    <p><a className="text-link" href={back}>Back to exact report review</a></p>
     <h2>Released version {sources.version}</h2>
-    {school.permissions.includes(REPORT_CARD_DRAFT)&&<p><a className="button secondary"
+    {canDraft&&<p><a className="button secondary"
       href={reportCardDraftUrl(scope.data,{version:selected.version})}>Open saved draft version {selected.version}</a></p>}
     <p>This read-only view covers only source information for this exact released version. It does not establish report or full-term currentness,
       change the report, or make a delivery decision.</p>
@@ -50,6 +57,7 @@ export default async function ReleasedSourceReviewPage({params,searchParams}:{
         {compareAttendance?<p><a className="text-link" href={passivePath}>Back to source review without comparing</a></p>:
           canCompare&&sources.attendanceSources!=='NOT_INCLUDED'&&<form method="get">
             <input type="hidden" name="review" value={query.data.review}/>
+            {verifiedReturn&&<input type="hidden" name="reviewRoster" value={verifiedReturn}/>}
             <button type="submit" className="button secondary" name="compareAttendance" value="true">Compare captured attendance</button>
           </form>}
       </section>

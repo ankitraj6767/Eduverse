@@ -410,3 +410,76 @@ test('schedule does not relay navigation from a direct visit, different session 
   await assert.rejects(prohibited.schedule({reviewRoster}),denied);
   assert.deepEqual(prohibited.paths(),['/api/v1/me/schools']);
 });
+
+test('explicit attendance comparison returns through passive or exact review to the original roster for a scoped publisher',async()=>{
+  const f=fixture({permissions:[...sourceGrants,'attendance.read'],released:true});
+  const opened=link(await f.list(),'Review report card');
+  const source=link(await f.review(opened.query),'Review sources for released version 2');
+  assert.deepEqual(Object.keys(source.query),['review','reviewRoster']);
+  assert.ok(source.query.review.length<=1700);
+  assert.ok(source.query.reviewRoster.length<=1000);
+  assert.ok(source.query.reviewRoster===opened.query.reviewRoster,'source link must relay the original ticket only');
+  assert.ok(!source.query.review.includes(opened.query.reviewRoster));
+  const start=f.received.length;
+  const passive=await f.sources(source.query);
+  assert.match(passive,/Attendance records have not been compared on this view/);
+  assert.ok(passive.includes('name="review" value="'+source.query.review+'"'));
+  assert.ok(passive.includes('name="reviewRoster" value="'+opened.query.reviewRoster+'"'));
+  assert.doesNotMatch(passive,/Open saved draft version/);
+  const compared=await f.sources({...source.query,compareAttendance:'true'});
+  assert.match(compared,/Captured attendance rows match/);
+  const restored=link(compared,'Back to source review without comparing');
+  assert.deepEqual(restored,source);
+  const next=await f.sources(restored.query);
+  assert.doesNotMatch(next,/Captured attendance rows match/);
+  assert.deepEqual(f.received.slice(start).filter(({path})=>path!== '/api/v1/me/schools'),[
+    {path:draftApi+'/source-review',query:{version:'2'}},
+    {path:draftApi+'/source-review',query:{version:'2',compareAttendance:'true'}},
+    {path:draftApi+'/source-review',query:{version:'2'}},
+  ]);
+  for(const view of [passive,compared,next]){
+    const back=link(view,'Back to exact report review');
+    assert.equal(back.path,opened.path);
+    assert.ok(back.query.reviewRoster===opened.query.reviewRoster,'original roster must survive, unchanged');
+    assert.deepEqual(link(await f.review(back.query),'Back to class report roster'),{path:base,query:discovered});
+  }
+  const withoutAttendance=fixture({permissions:sourceGrants,released:true});
+  await assert.rejects(withoutAttendance.sources({...source.query,compareAttendance:'true'}),denied);
+  assert.ok(!withoutAttendance.paths().includes(draftApi+'/source-review'));
+  const canDraftNow=fixture({permissions:[...sourceGrants,'reports.cards.draft'],released:true});
+  assert.deepEqual(link(await canDraftNow.sources(source.query),'Back to exact report review'),{path:draft+'/review',query:{}});
+});
+
+test('invalid or absent roster navigation never changes exact source reads or comparison authority',async()=>{
+  const f=fixture({permissions:[...sourceGrants,'attendance.read'],released:true});
+  const source=link(await f.review({}),'Review sources for released version 2');
+  assert.deepEqual(Object.keys(source.query),['review']);
+  const valid=link(await f.list(),'Review report card').query.reviewRoster;
+  const another=fixture({permissions:sourceGrants,released:true,session:'different-source-test-session'});
+  const different=link(await another.list(),'Review report card').query.reviewRoster;
+  for(const reviewRoster of [undefined,[valid,valid],'a'.repeat(1701),different]){
+    const before=f.received.length;
+    const passive=await f.sources({...source.query,reviewRoster});
+    assert.deepEqual(link(passive,'Back to exact report review'),{path:draft+'/review',query:{}});
+    assert.doesNotMatch(passive,/name="reviewRoster"/);
+    assert.deepEqual(f.received.slice(before),[
+      {path:'/api/v1/me/schools',query:{}},{path:draftApi+'/source-review',query:{version:'2'}},
+    ]);
+  }
+  const before=f.received.length;
+  await assert.rejects(f.sources({...source.query,reviewRoster:valid,compareAttendance:'false'}),denied);
+  assert.equal(f.received.length,before);
+  await assert.rejects(f.sources({...source.query,reviewRoster:valid,review:['duplicated','source']}),denied);
+  assert.equal(f.received.length,before);
+});
+
+test('an expired original roster ticket drops only navigation while a fresh exact released source remains usable',async(t)=>{
+  const f=fixture({permissions:[...sourceGrants,'attendance.read'],released:true});
+  const expiredRoster=link(await f.list(),'Review report card').query.reviewRoster;
+  t.mock.timers.enable({apis:['Date'],now:Date.now()+482_000});
+  const fresh=link(await f.review({}),'Review sources for released version 2');
+  const compared=await f.sources({...fresh.query,reviewRoster:expiredRoster,compareAttendance:'true'});
+  assert.match(compared,/Captured attendance rows match/);
+  assert.deepEqual(link(compared,'Back to exact report review'),{path:draft+'/review',query:{}});
+  assert.deepEqual(link(compared,'Back to source review without comparing'),fresh);
+});
