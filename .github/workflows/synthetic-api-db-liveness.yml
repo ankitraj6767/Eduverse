@@ -11,7 +11,7 @@ permissions:
 jobs:
   isolated-api-db:
     if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
-            github.event_name == 'push' && github.event.before == '0e73cafa7cda378712d9d36c1fcb9cb956258dd2' &&
+            github.event_name == 'push' && github.event.before == '3d2b515efacca1feea117447428eb4d20062216d' &&
             github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
     runs-on: ubuntu-22.04
     timeout-minutes: 25
@@ -28,11 +28,11 @@ jobs:
           set -euo pipefail
           umask 077
           refuse() { printf '%s\n' "Synthetic API image qualification refused: $1." >&2; exit 1; }
-          source=0e73cafa7cda378712d9d36c1fcb9cb956258dd2
+          source=3d2b515efacca1feea117447428eb4d20062216d
           workflow=.github/workflows/synthetic-api-db-liveness.yml
           platform=linux/amd64
           guard=scripts/check-synthetic-api-db-liveness.py
-          expected=$(printf 'A\t%s\nA\t%s\n' "$workflow" "$guard")
+          expected=$(printf 'M\t%s\n' "$workflow")
           [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && $(uname -m) == x86_64 &&
              ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse && ${GITHUB_EVENT_NAME:-} == push &&
              ${GITHUB_REF:-} == refs/heads/main  &&
@@ -303,7 +303,7 @@ jobs:
           } >"$work/api.env"
           unset db_secret app_secret
           db_started=1
-          db_id=$(runtime 35s run --detach --pull=never --name "$db_name" --label "$label"   --network none --user 999:999 --read-only --no-healthcheck --log-driver none   --cap-drop ALL --security-opt no-new-privileges --memory 512m --cpus 2 --pids-limit 128   --tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,noexec,size=320m,mode=0700,uid=999,gid=999   --tmpfs /var/run/postgresql:rw,nosuid,nodev,noexec,size=4m,mode=0775,uid=999,gid=999   --mount "type=bind,source=$work/01-role.sh,target=/docker-entrypoint-initdb.d/01-role.sh,readonly"   --env-file "$work/db.env" "$pg_iid" postgres -c listen_addresses=127.0.0.1 -c port=5432 -c shared_buffers=32MB -c max_connections=40 2>"$work/db-start") ||
+          db_id=$(runtime 35s run --detach --pull=never --name "$db_name" --label "$label"   --network none --user 999:999 --read-only --no-healthcheck --log-driver none   --cap-drop ALL --security-opt no-new-privileges --memory 512m --cpus 2 --pids-limit 128   --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777   --tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,noexec,size=320m,mode=0700,uid=999,gid=999   --tmpfs /var/run/postgresql:rw,nosuid,nodev,noexec,size=4m,mode=0775,uid=999,gid=999   --mount "type=bind,source=$work/01-role.sh,target=/docker-entrypoint-initdb.d/01-role.sh,readonly"   --env-file "$work/db.env" "$pg_iid" postgres -c listen_addresses=127.0.0.1 -c port=5432 -c shared_buffers=32MB -c max_connections=40 2>"$work/db-start") ||
             refuse 'disposable PostgreSQL start'
           [[ $db_id =~ ^[0-9a-f]{64}$ ]] || refuse 'exact created database identity'
           projection='{"id":{{json .Id}},"image":{{json .Image}},"network":{{json .HostConfig.NetworkMode}},"publishAll":{{json .HostConfig.PublishAllPorts}},"bindings":{{json .HostConfig.PortBindings}},"privileged":{{json .HostConfig.Privileged}},"readonly":{{json .HostConfig.ReadonlyRootfs}},"user":{{json .Config.User}},"entrypoint":{{json .Config.Entrypoint}},"capDrop":{{json .HostConfig.CapDrop}},"securityOpt":{{json .HostConfig.SecurityOpt}},"logDriver":{{json .HostConfig.LogConfig.Type}},"tmpfs":{{json .HostConfig.Tmpfs}},"mounts":{{json .Mounts}}}'
