@@ -21,6 +21,7 @@ INNER="scripts/recovery-document-private-pg.sh"
 SUPPORT="infra/postgres/recovery-document"
 JAVA_REPAIR_PARENT="d031427e2ad8cb01cd941e22794a774a41d09a99"
 MANIFEST_DIAGNOSTIC_PARENT="630d1d6806d2f8caee6c923441f1a07860f3f72a"
+OCI_SHAPE_OBSERVED_PARENT="33d6db8061c1c40363725f7e809420527b6ec670"
 UNCHANGED_SUPPORT={
     INNER: "f5cfac51fa00cba4e80465bca2cec477ad1dd728",
     SUPPORT+"/envelope.java.in": "16269c764d7347b4c8f97662f209323c0a5352ef",
@@ -116,6 +117,7 @@ def context(env, here):
     git(ws,"merge-base","--is-ancestor",DONOR,parent)
     git(ws,"merge-base","--is-ancestor",JAVA_REPAIR_PARENT,parent)
     git(ws,"merge-base","--is-ancestor",MANIFEST_DIAGNOSTIC_PARENT,parent)
+    git(ws,"merge-base","--is-ancestor",OCI_SHAPE_OBSERVED_PARENT,parent)
     for path,pin in UNCHANGED_SUPPORT.items():
         blob(ws,sha,path,pin)
     need(Path("/var/run/docker.sock").is_socket() and Path(DOCKER).is_file(),"stock-local-builder")
@@ -331,38 +333,6 @@ def canon_record(data):
     need(0<len(data)<=300 and re.fullmatch(pattern,data),"closed-envelope-format")
     return data
 
-def refused_manifest_shape(doc):
-    if "mediaType" not in doc:
-        return "official-manifest-media-absent"
-    kind=doc.get("mediaType")
-    if kind in ("application/vnd.oci.image.index.v1+json",
-                "application/vnd.docker.distribution.manifest.list.v2+json"):
-        return "official-manifest-index-refused"
-    if kind!="application/vnd.oci.image.manifest.v1+json":
-        return "official-manifest-media-unrecognized"
-    if "manifests" in doc:
-        return "official-manifest-oci-mixed-selectors"
-    descriptor=doc.get("config")
-    if not (isinstance(descriptor,dict) and descriptor.get("digest")==IMAGE_ID and
-            "urls" not in descriptor and "data" not in descriptor and
-            type(descriptor.get("size")) is int and descriptor["size"]>0):
-        return "official-manifest-oci-config-refused"
-    media=descriptor.get("mediaType")
-    if media not in ("application/vnd.oci.image.config.v1+json",
-                     "application/vnd.docker.container.image.v1+json"):
-        return "official-manifest-oci-config-media-refused"
-    layers=doc.get("layers")
-    if not (isinstance(layers,list) and 1<=len(layers)<=32 and all(isinstance(x,dict) and
-        isinstance(x.get("digest"),str) and DIGEST.fullmatch(x["digest"]) and
-        type(x.get("size")) is int and x["size"]>0 and
-        x.get("mediaType") in ("application/vnd.oci.image.layer.v1.tar+gzip","application/vnd.docker.image.rootfs.diff.tar.gzip") and
-        "urls" not in x and "data" not in x for x in layers)):
-        return "official-manifest-oci-layer-refused"
-    if media=="application/vnd.oci.image.config.v1+json":
-        return "official-manifest-oci-direct-oci-config-observed"
-    return "official-manifest-oci-direct-docker-config-observed"
-
-
 def manifest(raw):
     verify=lambda b: "sha256:"+hashlib.sha256(b).hexdigest()
     if verify(raw)!=CHILD and raw.endswith(b"\n"):
@@ -370,20 +340,34 @@ def manifest(raw):
     need(verify(raw)==CHILD,"official-manifest-digest")
     doc=parsed(raw)
     need(isinstance(doc,dict),"official-manifest-top-level")
-    need(doc.get("schemaVersion")==2,"official-manifest-schema")
-    if doc.get("mediaType")!="application/vnd.docker.distribution.manifest.v2+json":
-        # Only distinguish possible media-shape refusals after exact digest.
-        # Do not convert another format, resolve an index, or acquire anything
-        # when these diagnostic-only branches match.
-        raise Refuse(refused_manifest_shape(doc))
+    need(type(doc.get("schemaVersion")) is int and doc["schemaVersion"]==2,"official-manifest-schema")
+    need("mediaType" in doc,"official-manifest-media-absent")
+    kind=doc["mediaType"]
+    need(kind not in ("application/vnd.oci.image.index.v1+json",
+                      "application/vnd.docker.distribution.manifest.list.v2+json"),
+         "official-manifest-index-refused")
+    oci=kind=="application/vnd.oci.image.manifest.v1+json"
+    need(oci or kind=="application/vnd.docker.distribution.manifest.v2+json",
+         "official-manifest-media-unrecognized")
+    need(not any(field in doc for field in ("manifests","artifactType","subject","urls","data")),
+         "official-manifest-mixed-selectors")
+
+    # 46452168159 observed this exact digest as a direct OCI image with an
+    # OCI image config. It did not authorize other descriptors or resolution.
+    expected_config=("application/vnd.oci.image.config.v1+json" if oci else
+                     "application/vnd.docker.container.image.v1+json")
     descriptor=doc.get("config")
     need(isinstance(descriptor,dict) and descriptor.get("digest")==IMAGE_ID and
-         descriptor.get("mediaType")=="application/vnd.docker.container.image.v1+json"
-         and "urls" not in descriptor and "data" not in descriptor,"official-image-config")
+         descriptor.get("mediaType")==expected_config and
+         "urls" not in descriptor and "data" not in descriptor and
+         (not oci or (type(descriptor.get("size")) is int and descriptor["size"]>0)),
+         "official-image-config")
     layers=doc.get("layers")
+    gzip_oci="application/vnd.oci.image.layer.v1.tar+gzip"
+    allowed_layers=(gzip_oci,) if oci else (gzip_oci,"application/vnd.docker.image.rootfs.diff.tar.gzip")
     need(isinstance(layers,list) and 1<=len(layers)<=32 and all(isinstance(x,dict) and
-        DIGEST.fullmatch(x.get("digest","")) and type(x.get("size")) is int and x["size"]>0 and
-        x.get("mediaType") in ("application/vnd.oci.image.layer.v1.tar+gzip","application/vnd.docker.image.rootfs.diff.tar.gzip") and
+        isinstance(x.get("digest"),str) and DIGEST.fullmatch(x["digest"]) and
+        type(x.get("size")) is int and x["size"]>0 and x.get("mediaType") in allowed_layers and
         "urls" not in x and "data" not in x for x in layers),"official-layer-descriptors")
 
 def definitive_output(output, before):

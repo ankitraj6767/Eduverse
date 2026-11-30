@@ -13,12 +13,12 @@ jobs:
     if: >-
       ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
           github.event_name == 'push' && github.run_attempt == 1 &&
-          github.event.before == 'a135c9bfc306c896d4fa5e1af1cc4f9df42db4d1' &&
+          github.event.before == '78c93bb631031ed7f9034c26f69fa91a6bc8771c' &&
           github.event.created == false && github.event.deleted == false && github.event.forced == false }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     env:
-      REVIEWED_PARENT: 'a135c9bfc306c896d4fa5e1af1cc4f9df42db4d1'
+      REVIEWED_PARENT: '78c93bb631031ed7f9034c26f69fa91a6bc8771c'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
