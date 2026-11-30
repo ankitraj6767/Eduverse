@@ -6,8 +6,9 @@ import { key } from '../../../../../../../../lib/auth';
 import { canReviewReleasedReportSources, releasedReportReviewPath } from '../../../../../../../../lib/report-card-source-review-contracts';
 import { sealReportSourceReview } from '../../../../../../../../lib/report-card-source-review-ticket';
 import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftUrl, reportCardScopeSchema } from '../../../../../../../../lib/report-card-draft-contracts';
-import { draftRosterSourceForTerm, withDraftRosterSource } from '../../../../../../../../lib/report-card-discovery-contracts';
+import { draftRosterSourceForTerm, reportCardDiscoveryUrl, withDraftRosterSource } from '../../../../../../../../lib/report-card-discovery-contracts';
 import { reviewedReport } from '../../../../../../../../lib/report-card-review-api';
+import { openReportReviewReturn } from '../../../../../../../../lib/report-card-review-return-ticket';
 import { availableReviewActions, REPORT_CARD_PUBLISH, REPORT_CARD_REVIEW_READ, reportCardReviewUrl } from '../../../../../../../../lib/report-card-review-contracts';
 import { reportScheduleAvailable } from '../../../../../../../../lib/report-card-schedule-api';
 import { manualScheduleReleaseQuery, reportScheduleUrl } from '../../../../../../../../lib/report-card-schedule-contracts';
@@ -16,7 +17,7 @@ import { ReportDraftSnapshot } from '../snapshot';
 import styles from '../draft.module.css';
 import { ReportReviewForm } from './form';
 
-export const metadata: Metadata = { title: 'Review report card', robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: 'Review report card', robots: { index: false, follow: false }, referrer: 'no-referrer' };
 export const dynamic = 'force-dynamic';
 
 export default async function ReportCardReview({ params, searchParams }: {
@@ -37,6 +38,10 @@ export default async function ReportCardReview({ params, searchParams }: {
   // Review does not carry an authoritative class ID. Relay same-term navigation
   // only; the destination draft still verifies the current class before using it.
   const rosterSource = canDraft ? draftRosterSourceForTerm(query, scope.data.termId) : undefined;
+  const reviewRoster = !canDraft && typeof query.reviewRoster === 'string'
+    ? await openReportReviewReturn(key(), token, scope.data, query.reviewRoster) : null;
+  const back = canDraft ? withDraftRosterSource(reportCardDraftUrl(scope.data), rosterSource) :
+    reportCardDiscoveryUrl(school.id, reviewRoster ?? {});
   const canPublish = school.permissions.includes(REPORT_CARD_PUBLISH);
   const oldHandoff = handoff?.success && (handoff.data.scheduleVersion !== current.version ||
     handoff.data.scheduleReviewRevision !== review.reviewRevision ||
@@ -51,8 +56,8 @@ export default async function ReportCardReview({ params, searchParams }: {
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Review report card">
     <p className="lead">Review the latest immutable draft and its approval and release status.</p>
-    <p><Link className="text-link" href={canDraft ? withDraftRosterSource(reportCardDraftUrl(scope.data), rosterSource) : '/workspace/' + school.id + '/report-cards'}
-      prefetch={false}>{canDraft ? 'Back to report card draft' : 'Back to report card review list'}</Link></p>
+    <p><Link className="text-link" href={back}
+      prefetch={false}>{canDraft ? 'Back to report card draft' : reviewRoster ? 'Back to class report roster' : 'Back to report card review list'}</Link></p>
     {schedulingEnabled && <p><Link className="button secondary" href={reportScheduleUrl(scope.data)} prefetch={false}>Manage release schedule</Link></p>}
     <div className={styles.layout}>
       <section className={'panel ' + styles.panel} aria-labelledby="report-review-status">

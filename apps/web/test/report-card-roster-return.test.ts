@@ -35,9 +35,9 @@ const currentTemplate={...templates[0],sections:[{kind:'TEACHER_REMARKS',heading
 const target={classId:classroom,classLabel:'Grade 5',section:'A',studentName:'Synthetic learner',termLabel:'Term one',
   startsOn:'2026-01-01',endsOn:'2026-12-31'};
 
-function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext}:{
+function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,session=token}:{
   permissions?:string[];context?:typeof target;contextStatus?:number;reviewStatus?:number;membership?:boolean;released?:boolean;sourceStatus?:number;wrongSnapshot?:boolean;
-  scheduleContext?:{version:number;reviewRevision:number;releasedVersion?:number};
+  session?:string; scheduleContext?:{version:number;reviewRevision:number;releasedVersion?:number};
 }={}) {
   const received:Array<{path:string; query:Record<string,string>}>=[];
   const modules=new Map<string,Record<string,unknown>>();
@@ -47,7 +47,7 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
     assert.equal(init?.method,'GET');
     assert.equal(init?.cache,'no-store');
     assert.equal(init?.body,undefined);
-    assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+token);
+    assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+session);
     const path=input.pathname, query=Object.fromEntries(input.searchParams);
     received.push({path,query});
     if(path==='/api/v1/me/schools')return Response.json(membership?[{...school,permissions}]:[]);
@@ -95,7 +95,7 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
       if(name.endsWith('.module.css'))return {};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,key:()=>new Uint8Array(32).fill(21)};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>session,key:()=>new Uint8Array(32).fill(21)};
       if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/review/schedule/forms'))return {ReleaseScheduleForms:()=>null};
       if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/review/form'))return {ReportReviewForm:()=>createElement('span',null,'Synthetic review form')};
       if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/form'))return {ReportDraftForm:()=>createElement('span',null,'Synthetic draft form')};
@@ -112,7 +112,13 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id,yearId:year,termId:term,studentId:learner}),
       searchParams:Promise.resolve(query)}));
   };
-  return {received,paths:()=>received.map(({path})=>path),list:(query:Query=discovered)=>render('',query),
+  const inspectReturn=(ticket:string, scope:{schoolId:string;yearId:string;termId:string;studentId:string})=>{
+    const proof=load(resolve(web,'lib/report-card-review-return-ticket.ts')) as {
+      openReportReviewReturn:(key:Uint8Array,token:string,scope:{schoolId:string;yearId:string;termId:string;studentId:string},value:string)=>Promise<unknown>;
+    };
+    return proof.openReportReviewReturn(new Uint8Array(32).fill(21),session,scope,ticket);
+  };
+  return {received,inspectReturn,paths:()=>received.map(({path})=>path),list:(query:Query=discovered)=>render('',query),
     compose:(query:Query)=>render('[yearId]/[termId]/[studentId]',query),review:(query:Query)=>render('[yearId]/[termId]/[studentId]/review',query),
     sources:(query:Query)=>render('[yearId]/[termId]/[studentId]/review/released-sources',query),
     schedule:(query:Query={})=>render('[yearId]/[termId]/[studentId]/review/schedule',query)};
@@ -153,7 +159,7 @@ test('template selection, template next page and exact draft history preserve re
   assert.deepEqual(link(version,'Back to class report roster'),{path:base,query:discovered});
   assert.deepEqual(link(latest,'Review saved report card'),{path:draft+'/review',query:fromDiscovery});
 });
-test('direct, tampered, stale-class and review-only journeys do not acquire a scoped return',async()=>{
+test('direct, tampered and stale-class drafts reject raw scoped returns; reviewer still cannot draft',async()=>{
   for(const [f,query] of [
     [fixture(),{}],
     [fixture(),{...fromDiscovery,roster:term+'~'+id(92)}],
@@ -168,7 +174,10 @@ test('direct, tampered, stale-class and review-only journeys do not acquire a sc
     assert.doesNotMatch(html,/roster(?:CohortAfter|After)?=|example\.invalid/);
   }
   const reviewer=fixture({permissions:['reports.cards.approve']});
-  assert.deepEqual(link(await reviewer.list(),'Review report card'),{path:draft+'/review',query:{}});
+  const reviewLink = link(await reviewer.list(),'Review report card');
+  assert.equal(reviewLink.path,draft+'/review');
+  assert.deepEqual(Object.keys(reviewLink.query),['reviewRoster']);
+  assert.ok(!reviewLink.query.reviewRoster.includes(cohort));
   await assert.rejects(reviewer.compose(fromDiscovery),denied);
   assert.ok(!reviewer.paths().includes(draftApi+'/context'));
 });
@@ -196,7 +205,7 @@ test('review round trip from a paged roster restores exactly its cohort and both
   assert.deepEqual(back,{path:draft,query:fromDiscovery});
   assert.deepEqual(link(await f.compose(back.query),'Back to class report roster'),{path:base,query:discovered});
 });
-test('direct, malformed, out-of-term and review-only return never renders or forwards roster hints',async()=>{
+test('direct, malformed, out-of-term and reviewer-supplied raw returns never render hints',async()=>{
   for(const query of [{},{...fromDiscovery,roster:id(99)+'~'+classroom},{...fromDiscovery,roster:[cohort,cohort]},
     {...fromDiscovery,rosterAfter:'https://example.invalid/away'}] as Query[]){
     const f=fixture();
@@ -211,6 +220,47 @@ test('direct, malformed, out-of-term and review-only return never renders or for
   assert.doesNotMatch(html,/Back to report card draft|rosterCohortAfter=|rosterAfter=/);
   assert.deepEqual(reviewer.paths(),['/api/v1/me/schools',draftApi+'/review']);
 });
+test('review-only staff keep their exact authorized roster and both cursors without another report read',async()=>{
+  const f=fixture({permissions:['reports.cards.approve']});
+  const toReview=link(await f.list(),'Review report card');
+  assert.equal(toReview.path,draft+'/review');
+  assert.deepEqual(Object.keys(toReview.query),['reviewRoster']);
+  const before=f.received.length;
+  const review=await f.review(toReview.query);
+  assert.match(review,/Review status/);
+  assert.deepEqual(f.paths().slice(before),['/api/v1/me/schools',draftApi+'/review']);
+  const back=link(review,'Back to class report roster');
+  assert.deepEqual(back,{path:base,query:discovered});
+  assert.doesNotMatch(review,/Back to report card draft/);
+  assert.match(await f.list(back.query),/Review report card/);
+  assert.deepEqual(f.received.filter(({path})=>path===rosterApi),[
+    {path:rosterApi,query:{limit:'25',after}},{path:rosterApi,query:{limit:'25',after}}]);
+  assert.deepEqual(f.received.filter(({path})=>path===cohortApi),[
+    {path:cohortApi,query:{limit:'25',after:cohortAfter}},{path:cohortApi,query:{limit:'25',after:cohortAfter}}]);
+});
+test('review-only staff cannot use an altered, repeated or different session navigation ticket',async()=>{
+  const permissions=['reports.cards.approve'];
+  const origins=fixture({permissions});
+  const value=link(await origins.list(),'Review report card').query.reviewRoster;
+  const scope={schoolId:school.id,yearId:year,termId:term,studentId:learner};
+  assert.deepEqual(await origins.inspectReturn(value,scope),discovered);
+  for (const key of Object.keys(scope) as Array<keyof typeof scope>){
+    assert.equal(await origins.inspectReturn(value,{...scope,[key]:id(99)}),null);
+  }
+  const parts=value.split('.');
+  parts[3]=(parts[3][0]==='A'?'B':'A')+parts[3].slice(1);
+  for(const [f,query] of [
+    [fixture({permissions}),{reviewRoster:parts.join('.')}],
+    [fixture({permissions}),{reviewRoster:[value,value]}],
+    [fixture({permissions,session:'another-synthetic-signed-session'}),{reviewRoster:value}],
+  ] as const) {
+    const html=await f.review(query as Query);
+    assert.deepEqual(link(html,'Back to report card review list'),{path:base,query:{}});
+    assert.doesNotMatch(html,/Back to class report roster/);
+    assert.deepEqual(f.paths(),['/api/v1/me/schools',draftApi+'/review']);
+  }
+});
+
 test('same-term wrong-class context cannot bypass the destination review or draft authorization',async()=>{
   const others={...fromDiscovery,roster:term+'~'+id(93)};
   const f=fixture();

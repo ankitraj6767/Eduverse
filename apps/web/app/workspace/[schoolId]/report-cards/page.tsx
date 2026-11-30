@@ -2,10 +2,12 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { key } from '../../../../lib/auth';
 import { reportCardCohorts, reportCardRoster } from '../../../../lib/report-card-discovery-api';
 import { REPORT_CARD_COHORT_PAGE, REPORT_CARD_ROSTER_PAGE, reportCardDiscoveryQuery, reportCardDiscoveryUrl, withDraftRosterSource } from '../../../../lib/report-card-discovery-contracts';
 import { REPORT_CARD_DRAFT, reportCardDraftUrl } from '../../../../lib/report-card-draft-contracts';
 import { REPORT_CARD_REVIEW_READ, reportCardReviewUrl } from '../../../../lib/report-card-review-contracts';
+import { sealReportReviewReturn } from '../../../../lib/report-card-review-return-ticket';
 import { HomeworkFrame } from '../homework/frame';
 import styles from './[yearId]/[termId]/[studentId]/draft.module.css';
 
@@ -32,6 +34,18 @@ export default async function ReportCardDiscovery({ params, searchParams }: {
   const roster = selected ? await academicView(reportCardRoster(token, school.id, selected, after)) : [];
   const visibleRoster = roster.slice(0, REPORT_CARD_ROSTER_PAGE);
   const lastStudent = visibleRoster.at(-1);
+  const rows = selected ? await Promise.all(visibleRoster.map(async (row) => {
+    const scope = { schoolId: school.id, yearId: selected.yearId, termId: selected.termId, studentId: row.studentId };
+    if (canDraft) return {...row, href:withDraftRosterSource(reportCardDraftUrl(scope), { cohort, cohortAfter, after })};
+    const review = reportCardReviewUrl(scope);
+    // Discovery, not the review URL, has this class authorized and in scope.
+    try {
+      const reviewRoster = await sealReportReviewReturn(key(), token, scope, { cohort, cohortAfter, after });
+      return {...row, href:review + '?' + new URLSearchParams({reviewRoster})};
+    } catch {
+      return {...row, href:review};
+    }
+  })) : [];
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title={canDraft ? 'Report card drafts' : 'Report card review'}>
     <p className="lead">{canDraft ? 'Choose an available class and term, then open one student’s private draft.' :
@@ -40,12 +54,11 @@ export default async function ReportCardDiscovery({ params, searchParams }: {
       <p><Link className="text-link" href={reportCardDiscoveryUrl(school.id, { cohortAfter })} prefetch={false}>Back to class and term choices</Link></p>
       <h2 id="report-roster-heading">{selected.classLabel} · Section {selected.section}</h2>
       <p className="hint">{selected.yearLabel} · {selected.termLabel}</p>
-      {visibleRoster.length ? <ul className={styles.list}>{visibleRoster.map(({ studentId, studentName }) => {
-        const scope = { schoolId: school.id, yearId: selected.yearId, termId: selected.termId, studentId };
+      {visibleRoster.length ? <ul className={styles.list}>{rows.map(({ studentId, studentName, href }) => {
         return <li className={styles.item} key={studentId}>
           <strong>{studentName}</strong>
           <Link className="text-link" aria-label={(canDraft ? 'Open report draft for ' : 'Review report card for ') + studentName}
-            href={canDraft ? withDraftRosterSource(reportCardDraftUrl(scope), { cohort, cohortAfter, after }) : reportCardReviewUrl(scope)} prefetch={false}>
+            href={href} prefetch={false}>
             {canDraft ? 'Open private report draft' : 'Review report card'}
           </Link>
         </li>;
