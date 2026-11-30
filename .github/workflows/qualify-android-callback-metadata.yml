@@ -1,0 +1,120 @@
+name: One-time Android packaged callback metadata
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qualify-android-callback-metadata.yml']
+permissions:
+  contents: read
+jobs:
+  inspect-packaged-metadata:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' && github.event.before == '4f5025ef8ece0f203bcf178fadab46d960b95213' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact reviewed sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          parent=4f5025ef8ece0f203bcf178fadab46d960b95213
+          workflow=.github/workflows/qualify-android-callback-metadata.yml
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+             ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse &&
+             ${GITHUB_REF:-} == refs/heads/main && ${GITHUB_RUN_ATTEMPT:-} == 1 &&
+             ${GITHUB_WORKFLOW_REF:-} == "ankitraj6767/Eduverse/$workflow@refs/heads/main" && $(id -u) != 0 ]]
+          head=$(/usr/bin/git rev-parse HEAD)
+          [[ $head == "${GITHUB_SHA:-}" && $head == "${GITHUB_WORKFLOW_SHA:-}" ]]
+          [[ $(/usr/bin/git cat-file commit "$head" | sed -n -e '/^$/q' -e 's/^parent //p') == "$parent" ]]
+          [[ $(/usr/bin/git diff --no-renames --name-status "$parent" "$head") == $'A\t'"$workflow" ]]
+          [[ $(/usr/bin/git rev-parse "$head:apps/mobile") == 83d3976c95020fa25ae0407ac14e4fdd3a934267 &&
+             $(/usr/bin/git rev-parse "$head:scripts/check_mobile_callback_metadata.py") == b2bbd7c4bcc78572828302c46f383805fb82b1a2 &&
+             -z $(/usr/bin/git status --porcelain=v1 --untracked-files=all) ]]
+          python3 -I - "$parent" "$head" "${GITHUB_EVENT_PATH:?}" <<'PY'
+          import json, sys
+          from pathlib import Path
+          before, after, filename = sys.argv[1:]
+          e = json.loads(Path(filename).read_text())
+          assert (e["before"], e["after"], e["ref"]) == (before, after, "refs/heads/main")
+          assert all(e[k] is False for k in ("created", "deleted", "forced"))
+          PY
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Inspect debug, profile and release ARM64 manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          phase=setup
+          ready=false
+          sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+          jdk=${JAVA_HOME:?}
+          [[ -d $sdk && -d ${RUNNER_TEMP:?} && -x $jdk/bin/java ]]
+          work=$(mktemp -d "$RUNNER_TEMP/eduverse-callback-metadata.XXXXXX")
+          cleanup() {
+            local result=$? clean=false
+            trap - EXIT
+            trap '' INT TERM
+            cd -- "$RUNNER_TEMP" || exit 1
+            for n in 0 1 2 3; do
+              if (( n > 0 )); then sleep "$n"; fi
+              if rm -rf -- "$work" 2>/dev/null && [[ ! -e $work && ! -L $work ]]; then
+                clean=true
+                break
+              fi
+            done
+            if [[ $clean != true ]]; then
+              printf 'Android callback metadata: cleanup failed (phase: %s).\n' "$phase" >&2
+              exit 1
+            fi
+            if [[ $ready != true || $result != 0 ]]; then
+              printf 'Android callback metadata: did not qualify (phase: %s).\n' "$phase" >&2
+              exit 1
+            fi
+            printf '%s\n' 'Android ARM64: packaged debug, profile and release callback metadata passed; private files removed, nothing uploaded.'
+          }
+          trap cleanup EXIT
+          trap 'phase=interrupted; exit 130' INT
+          trap 'phase=interrupted; exit 143' TERM
+          mkdir -m 700 -- "$work/source" "$work/home" "$work/gradle" "$work/tmp"
+          /usr/bin/git archive HEAD apps/mobile scripts/check_mobile_callback_metadata.py | tar -x -C "$work/source"
+          chmod 0400 -- "$work/source/scripts/check_mobile_callback_metadata.py"
+          printf '%s\n' 'org.gradle.daemon=false' >"$work/gradle/gradle.properties"
+          env_args=(env -i "PATH=$jdk/bin:/usr/bin:/bin" "HOME=$work/home" "TMPDIR=$work/tmp"
+            "ANDROID_HOME=$sdk" "ANDROID_SDK_ROOT=$sdk" "JAVA_HOME=$jdk" "PUB_CACHE=$work/pub"
+            "GRADLE_USER_HOME=$work/gradle" GRADLE_OPTS=-Dorg.gradle.daemon=false
+            CI=true FLUTTER_SUPPRESS_ANALYTICS=true LANG=C.UTF-8)
+          phase=android-sdk
+          analyzer="$sdk/cmdline-tools/latest/bin/apkanalyzer"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          [[ -x $analyzer && -x $sdkmanager && -f $sdk/platforms/android-36/android.jar ]]
+          if [[ ! -f $sdk/ndk/28.2.13676358/source.properties ]]; then
+            timeout -k 5s 300s "${env_args[@]}" "$sdkmanager" --sdk_root="$sdk" 'ndk;28.2.13676358'               </dev/null >"$work/ndk.log" 2>&1
+          fi
+          grep -Eq '^Pkg.Revision[[:space:]]*=[[:space:]]*28\.2\.13676358([[:space:]]*)$' "$sdk/ndk/28.2.13676358/source.properties"
+          phase=flutter-sdk
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https'             --retry 2 --max-time 420             https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.1-stable.tar.xz             --output "$work/flutter.tar.xz" >"$work/sdk.log" 2>&1
+          printf '%s  %s\n' 4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678 "$work/flutter.tar.xz" | sha256sum --check --status
+          tar -xJf "$work/flutter.tar.xz" -C "$work"
+          rm -- "$work/flutter.tar.xz"
+          flutter="$work/flutter/bin/flutter"
+          phase=locked-pub
+          cd -- "$work/source/apps/mobile"
+          [[ $(/usr/bin/git hash-object pubspec.lock) == dd2ce9acc1a272c5b47e00cfc1dd781f365847d2 ]]
+          timeout -k 5s 240s "${env_args[@]}" "$flutter" --no-version-check pub get --enforce-lockfile >"$work/pub.log" 2>&1
+          [[ $(/usr/bin/git hash-object pubspec.lock) == dd2ce9acc1a272c5b47e00cfc1dd781f365847d2 ]]
+          for variant in debug profile release; do
+            phase="build-$variant"
+            artifact="build/app/outputs/flutter-apk/app-$variant.apk"
+            [[ ! -e $artifact && ! -L $artifact ]]
+            timeout -k 10s 720s "${env_args[@]}" "$flutter" --no-version-check build apk "--$variant"               --target-platform android-arm64 --no-pub >"$work/$variant.log" 2>&1
+            [[ -s $artifact && ! -L $artifact ]]
+            phase="metadata-$variant"
+            timeout -k 5s 45s "${env_args[@]}" "$analyzer" manifest print "$PWD/$artifact"               >"$work/$variant.xml" 2>"$work/$variant-analyzer.log"
+            python3 -I "$work/source/scripts/check_mobile_callback_metadata.py" --platform android               --variant "$variant" "$work/$variant.xml" >"$work/$variant-check.log" 2>&1
+          done
+          ready=true
