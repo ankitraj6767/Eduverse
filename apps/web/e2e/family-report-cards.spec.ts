@@ -259,3 +259,53 @@ test('guardian retries a temporarily unavailable linked-child report page withou
     expect((await request.post(trace, { data: { listOutage: false, linked: true, released: true } })).ok()).toBeTruthy();
   }
 });
+
+test('verified learner must manually choose a replacement after an exact own release changes', async ({ page, context, request }) => {
+  await context.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await signIn(page);
+  const ownList: ReportRead = { detail: false, linkedChild: null, term: null };
+  const ownExact: ReportRead = { detail: true, linkedChild: null, term: reportTerm, exact: true };
+  const pdfTrace = 'http://127.0.0.1:8024/health/report-pdf';
+  const pdfBefore = await (await request.get(pdfTrace)).json();
+  try {
+    await page.goto(own);
+    const saved = page.getByRole('link', { name: 'Open report card for Report Term 01, Fixture Progress Summary, version 2', exact: true });
+    await expect(saved).toHaveAttribute('href', report(own));
+    const before = await reportReads(request);
+    expect((await request.post(trace, { data: { advanceOwnAfterList: true } })).ok()).toBeTruthy();
+    // Act on the old link. Its first authorized list snapshot is still v2,
+    // but the intervening release makes the exact v2 read unavailable.
+    const response = await page.goto(report(own));
+    expect(response?.status()).toBe(200);
+    expect(response?.headers()['cache-control']).toContain('no-store');
+    const recovery = page.getByRole('region', { name: 'A newer report version is available', exact: true });
+    await expect(recovery.getByRole('status')).toHaveText('This link does not open the current released version. Return to the list to choose it.');
+    const back = recovery.getByRole('link', { name: 'Back to released reports', exact: true });
+    await expect(back).toHaveAttribute('href', own);
+    await expect(page.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /Open report card/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Download PDF|Print report card|Check report availability/ })).toHaveCount(0);
+    const body = await response?.text();
+    for (const privateValue of ['Fixture Student', 'Literal comment', mark, 'private-fixture-report@example.test'])
+      expect(body).not.toContain(privateValue);
+    const afterRace = [...before, ownList, ownExact, ownList];
+    expect(await reportReads(request)).toEqual(afterRace);
+
+    await back.click();
+    await expect(page).toHaveURL(own);
+    await expect(page.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
+    const current = page.getByRole('link', { name: 'Open report card for Report Term 01, Fixture Progress Summary, version 3', exact: true });
+    await expect(current).toHaveAttribute('href', report(own, 3));
+    await expect(saved).toHaveCount(0);
+    expect(await reportReads(request)).toEqual([...afterRace, ownList]);
+    await current.click();
+    await expect(page).toHaveURL(report(own, 3));
+    const card = page.getByRole('article', { name: 'Released report card' });
+    await expect(card.getByText('Report Term 01', { exact: true })).toBeVisible();
+    await expect(card.getByText('Fixture Student', { exact: true })).toBeVisible();
+    expect(await reportReads(request)).toEqual([...afterRace, ownList, ownList, ownExact]);
+    expect(await (await request.get(pdfTrace)).json()).toEqual(pdfBefore);
+  } finally {
+    expect((await request.post(trace, { data: { advanceOwnAfterList: false } })).ok()).toBeTruthy();
+  }
+});

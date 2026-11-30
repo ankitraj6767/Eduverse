@@ -841,6 +841,7 @@ let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
 let guardianReportAdvance = 'idle';
+let ownReportAdvance = 'idle';
 let familyReportListOutage = false;
 const familyReportRequests = [];
 let familyAttendanceEnabled = true;
@@ -883,7 +884,7 @@ const fixtureFamilyReports = Array.from({ length: 21 }, (_, index) => ({
   termLabel: 'Report Term ' + String(index+1).padStart(2,'0'), templateLabel: 'Fixture Progress Summary', version: 2,
   shadowName: 'Do not display student name before a report is opened', draft: 'Unreleased report detail not in projection',
 }));
-const currentFixtureFamilyReport = (row, child) => child && guardianReportAdvance === 'advanced' &&
+const currentFixtureFamilyReport = (row, child) => (child ? guardianReportAdvance : ownReportAdvance) === 'advanced' &&
   row.cursor === fixtureFamilyReports[0].cursor ? { ...row, version: row.version + 1 } : row;
 let linkedExamCalendarEnabled = true;
 const personalResultRequests = [];
@@ -1818,6 +1819,7 @@ const requestHandler = async (request, response) => {
     if (typeof body.linked === 'boolean') familyReportLinked = body.linked;
     if (typeof body.mismatch === 'boolean') familyReportMismatch = body.mismatch;
     if (typeof body.advanceAfterList === 'boolean') guardianReportAdvance = body.advanceAfterList ? 'armed' : 'idle';
+    if (typeof body.advanceOwnAfterList === 'boolean') ownReportAdvance = body.advanceOwnAfterList ? 'armed' : 'idle';
     if (typeof body.listOutage === 'boolean') familyReportListOutage = body.listOutage;
     return json(200, { updated: true });
   }
@@ -2059,6 +2061,8 @@ const requestHandler = async (request, response) => {
       // for subsequent reads once the response snapshot containing it has been built.
       if (linkedChild && guardianReportAdvance === 'armed' && rows.some(({cursor}) => cursor === fixtureFamilyReports[0].cursor))
         guardianReportAdvance = 'advanced';
+      if (!linkedChild && ownReportAdvance === 'armed' && rows.some(({cursor}) => cursor === fixtureFamilyReports[0].cursor))
+        ownReportAdvance = 'advanced'; // The previous own summary may race the new exact pointer.
       return json(200, snapshot);
     }
     const selected = familyReportReleased ? fixtureFamilyReports.find((row) => row.yearId === yearOrChild && row.termId === term) : null;
@@ -2069,7 +2073,8 @@ const requestHandler = async (request, response) => {
       if (path.search || cursor?.length !== 1 || version?.length !== 1 ||
           !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(cursor[0]) ||
           !/^[1-9][0-9]{0,15}$/.test(version[0]) || !Number.isSafeInteger(Number(version[0]))) return json(400, {});
-      if (cursor[0] !== selected.cursor || version[0] !== String(selected.version)) return json(404, {});
+      if (cursor[0] !== selected.cursor || version[0] !== String(currentFixtureFamilyReport(selected, null).version))
+        return json(404, {});
     }
     return json(200, {
       version: linkedChild && familyReportMismatch ? selected.version + 1 : currentFixtureFamilyReport(selected, linkedChild).version,
