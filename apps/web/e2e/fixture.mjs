@@ -640,6 +640,7 @@ const reportScheduleStudent = '1deba9b5-0382-4d04-afbb-49377920e00f';
 const reportScheduleReview = { reviewRevision: 1, approvedVersion: 2, releasedVersion: null };
 let reportSchedulingEnabled = false;
 let reviewSchedule = null;
+let publisherRosterSchedule = null;
 const reportScheduleCalls = { availability: 0, detailCalls: 0, writeCalls: [] };
 const reportReviewStudent = 'daf6859c-c5c8-4414-a29f-30c1fce67bd7';
 let currentReportSources = true;
@@ -657,7 +658,7 @@ const extraReportClasses = Array.from({ length: 24 }, (_, i) => ({
 const extraReportStudents = Array.from({ length: 24 }, (_, i) => ({
   studentId: '90000000-0000-4000-a222-' + String(i + 1).padStart(12, '0'), studentName: 'Synthetic roster only learner ' + (i + 1),
 }));
-// Only the approve-only school exercises returning to a second cohort and roster page.
+// The approve-only roster and opt-in publisher schedule each exercise both continuation pages.
 const approvalReportClasses = extraReportClasses.map((row) => ({ ...row, id: row.id.replace(/^9/, '1') }));
 const approvalReportStudents = extraReportStudents.map((row) => ({ ...row, studentId: row.studentId.replace(/^9/, '1') }));
 const fixtureReportTemplates = new Map([
@@ -1755,6 +1756,15 @@ const requestHandler = async (request, response) => {
     if (block && reviewSchedule?.state === 'PENDING') reviewSchedule = { ...reviewSchedule, state: 'BLOCKED',
       processedAt: new Date().toISOString(), scheduleRevision: reviewSchedule.scheduleRevision + 1 };
     return json(200, { enabled: reportSchedulingEnabled });
+  }
+  if (path.pathname === '/health/report-card-publisher-roster') {
+    if (request.method !== 'POST') return json(405, {});
+    const { enabled } = JSON.parse(await read(request));
+    if (typeof enabled !== 'boolean') return json(400, {});
+    // Independent, read-only pending history for the exact existing publish-only learner.
+    publisherRosterSchedule = enabled ? { scheduleRevision: 1, cardVersion: 2, state: 'PENDING',
+      publishAt: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(), processedAt: null } : null;
+    return json(200, { enabled });
   }
   if (path.pathname === '/health/report-card-review') {
     if (request.method === 'GET') return json(200, { putCalls: reportReviewPutCalls });
@@ -3659,6 +3669,12 @@ const requestHandler = async (request, response) => {
     const [, tenant, year, term, student, kind] = cardSchedule;
     if (kind === 'availability') reportScheduleCalls.availability++;
     else reportScheduleCalls.detailCalls++;
+    if (publisherRosterSchedule && tenant === reportPublisherSchool && year === seedYear &&
+        term === draftTerms.id && student === reportReviewStudent) {
+      if (request.method !== 'GET' || kind === 'cancel') return json(405, {});
+      response.setHeader('Cache-Control', 'no-store');
+      return json(200, kind === 'availability' ? { enabled: true } : publisherRosterSchedule);
+    }
     if (!reportSchedulingEnabled || tenant !== school || year !== seedYear || term !== draftTerms.id || student !== reportScheduleStudent)
       return json(404, {});
     response.setHeader('Cache-Control', 'no-store');
@@ -3750,7 +3766,7 @@ const requestHandler = async (request, response) => {
     const rows = tenant === school ? [{ id: seedGrade, label: 'Grade 1' }, ...extraReportClasses] :
       tenant === instructorSchool ? [{ id: instructorClasses[0].classId, label: instructorClasses[0].label }] :
         tenant === reportApproverSchool ? [...approvalReportClasses, { id: seedGrade, label: 'Grade 1' }] :
-          tenant === reportPublisherSchool ? [{ id: seedGrade, label: 'Grade 1' }] : [];
+          tenant === reportPublisherSchool ? [...(publisherRosterSchedule ? approvalReportClasses : []), { id: seedGrade, label: 'Grade 1' }] : [];
     const limit = Number(path.searchParams.get('limit') || '50');
     const after = path.searchParams.get('after') || '';
     return json(200, rows.map(({ id, label }) => ({ cursor: draftTerms.id + '~' + id,
@@ -3769,7 +3785,7 @@ const requestHandler = async (request, response) => {
     if (term !== draftTerms.id || (!matchesSchool && !matchesInstructor && !matchesReviewOnly)) return json(404, {});
     const rows = matchesInstructor ? [{ studentId: instructorReportStudent, studentName: 'Synthetic assigned learner' }]
       : matchesReviewOnly ? [
-        ...(tenant === reportApproverSchool ? approvalReportStudents : []),
+        ...(tenant === reportApproverSchool || (tenant === reportPublisherSchool && publisherRosterSchedule) ? approvalReportStudents : []),
         { studentId: reportReviewStudent, studentName: 'Synthetic review learner' },
       ]
         : [...extraReportStudents, { studentId: fixtureStudentId, studentName: 'Synthetic scoped learner' }];

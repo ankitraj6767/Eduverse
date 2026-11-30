@@ -71,3 +71,42 @@ test('unconfirmed keyboard submission preserves focus already moved outside the 
   await expect(outside).toBeFocused();
   expect(await (await request.get(fixture)).json()).toEqual({ attempts: 1, committed: true });
 });
+
+test('duplicate configured applicant questions have distinct native names and keep exact answer keys', async ({ page, request }) => {
+  const choiceForm = 'synthetic-choice-labels';
+  const entry = '/schools/synthetic-submission-focus/apply/' + choiceForm;
+  const choiceTrace = fixture + '?' + new URLSearchParams({ form: choiceForm });
+  await page.goto(entry);
+  await page.getByRole('button', { name: 'Sign in to apply', exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(entry + '$'));
+  const form = page.getByRole('form', { name: 'Application details', exact: true });
+  const name = form.getByLabel('Applicant name', { exact: true });
+  await expect(name).toBeEnabled();
+  await name.fill('Synthetic Choice Applicant');
+
+  const first = form.getByRole('combobox', { name: 'Question 1: Preferred grade (required)', exact: true });
+  const second = form.getByRole('combobox', { name: 'Question 2: Preferred grade (required)', exact: true });
+  await expect(first).toBeVisible();
+  await expect(second).toBeVisible();
+  await first.selectOption({ value: 'Grade  5' });
+  await second.selectOption({ value: 'Grade 6 & 7' });
+  await expect(first).toHaveValue('Grade  5');
+  await expect(second).toHaveValue('Grade 6 & 7');
+  await form.getByRole('checkbox', { name: /reviewed these details/ }).check();
+  await form.getByRole('button', { name: 'Submit application', exact: true }).click();
+
+  const heading = page.getByRole('heading', { name: 'Application status', exact: true });
+  const openStatus = form.getByRole('link', { name: 'Check application status', exact: true });
+  await expect(heading.or(openStatus)).toBeVisible();
+  if (await openStatus.isVisible()) {
+    await expect(openStatus).toHaveAttribute('href', entry);
+    await openStatus.click();
+  }
+  await expect(heading).toBeVisible();
+  await expect(page.getByText(receipt, { exact: true })).toBeVisible();
+  expect(await (await request.get(choiceTrace)).json()).toEqual({
+    attempts: 1,
+    answers: { 'first-choice': 'Grade  5', 'second-choice': 'Grade 6 & 7' },
+  });
+  expect(await (await request.get(fixture)).json()).toEqual({ attempts: 0, committed: false });
+});

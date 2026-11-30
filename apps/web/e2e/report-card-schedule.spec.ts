@@ -78,3 +78,66 @@ test('publisher confirms offset-aware exact schedule, rejects a concurrent stale
     await request.post(health, { data: { enabled: false } });
   }
 });
+
+test('publish-only staff keep the exact paged roster through schedule Back and the version-bound manual review', async ({ page, request }) => {
+  const publisher = '/workspace/f275342e-e3ad-4d50-b0f1-ddde456f0471';
+  const rosterFixture = 'http://127.0.0.1:8024/health/report-card-publisher-roster';
+  const reviewWrites = 'http://127.0.0.1:8024/health/report-card-review';
+  const expectedReview = publisher + '/report-cards/' + year + '/' + term + '/daf6859c-c5c8-4414-a29f-30c1fce67bd7/review';
+  expect((await request.post(rosterFixture, { data: { enabled: true } })).ok()).toBeTruthy();
+  try {
+    const beforeReview = (await (await request.get(reviewWrites)).json()).putCalls;
+    const beforeSchedule = (await (await request.get(health)).json()).writeCalls;
+    await page.goto('/workspace');
+    await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+    await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+    await page.goto(publisher);
+    await page.getByRole('link', { name: 'Report card review' }).click();
+    await page.getByRole('navigation', { name: 'Report-card class and term pages' }).getByRole('link', { name: 'Next page' }).click();
+    await page.getByRole('link', { name: 'View roster for Grade 1, Fixture report term, Fixture report year' }).click();
+    const learner = page.getByRole('link', { name: 'Review report card for Synthetic review learner' });
+    await expect(learner).toHaveCount(0);
+    await page.getByRole('navigation', { name: 'Report-card roster pages' }).getByRole('link', { name: 'Next page' }).click();
+    await expect(learner).toBeVisible();
+    const exactRoster = new URL(page.url());
+    for (const key of ['cohort', 'cohortAfter', 'after']) expect(exactRoster.searchParams.has(key)).toBe(true);
+
+    await learner.click();
+    await expect(page.getByRole('heading', { name: 'Review report card' })).toBeVisible();
+    const openedReview = new URL(page.url());
+    expect(openedReview.pathname).toBe(expectedReview);
+    expect(openedReview.searchParams.has('reviewRoster')).toBe(true);
+    const manage = page.getByRole('link', { name: 'Manage release schedule' });
+    await manage.click();
+    await expect(page.getByRole('heading', { name: 'Report release schedule' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Schedule status' }).getByText('Pending', { exact: true })).toBeVisible();
+    await page.getByRole('link', { name: 'Back to report card review' }).click();
+    await expect(page).toHaveURL(openedReview.href);
+    await page.getByRole('link', { name: 'Back to class report roster' }).click();
+    await expect(page).toHaveURL(exactRoster.href);
+    await expect(learner).toBeVisible();
+
+    await learner.click();
+    await expect(page.getByRole('heading', { name: 'Review report card' })).toBeVisible();
+    const secondOpenedReview = new URL(page.url());
+    await manage.click();
+    await page.getByRole('link', { name: 'Open manual release review for version 2' }).click();
+    await expect(page.getByRole('heading', { name: 'Review report card' })).toBeVisible();
+    const manual = new URL(page.url());
+    expect(manual.pathname).toBe(expectedReview);
+    expect(manual.searchParams.get('scheduleVersion')).toBe('2');
+    expect(manual.searchParams.get('scheduleReviewRevision')).toBe('0');
+    expect(manual.searchParams.get('reviewRoster') === secondOpenedReview.searchParams.get('reviewRoster')).toBe(true);
+    expect(manual.hash).toBe('#report-review-action-title');
+    await expect(page.getByRole('radio', { name: 'Release version 2' })).toBeVisible();
+    await expect(page.getByRole('radio', { name: /Approve/ })).toHaveCount(0);
+    await page.getByRole('link', { name: 'Back to class report roster' }).click();
+    await expect(page).toHaveURL(exactRoster.href);
+    await expect(learner).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Review report card for Synthetic roster only learner 1', exact: true })).toHaveCount(0);
+    expect((await (await request.get(reviewWrites)).json()).putCalls).toEqual(beforeReview);
+    expect((await (await request.get(health)).json()).writeCalls).toEqual(beforeSchedule);
+  } finally {
+    expect((await request.post(rosterFixture, { data: { enabled: false } })).ok()).toBeTruthy();
+  }
+});

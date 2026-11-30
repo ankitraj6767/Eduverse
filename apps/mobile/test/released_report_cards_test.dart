@@ -855,6 +855,78 @@ void main() {
     },
   );
 
+  testWidgets(
+    'own report refresh respects the chosen section without retaining pending content',
+    (tester) async {
+      Completer<(int, Object?)>? pending;
+      var omitRemarks = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path != _detail) return standard(r);
+        final waiting = pending;
+        if (waiting != null) return waiting.future;
+        if (!omitRemarks) return standard(r);
+        return (200, {
+          ..._card,
+          'sections': [
+            {'kind': 'EXAM_RESULTS', 'heading': 'Assessment details'},
+          ],
+          'attendance': [],
+          'teacherRemarks': null,
+        });
+      });
+      await mount(tester, adapter);
+      await tapInList(tester, 'My report cards');
+      await tapInList(tester, 'Synthetic term 1');
+      await tapInList(tester, 'Teacher remarks only');
+      expect(find.text('Learning reflections'), findsOneWidget);
+      expect(find.text('Assessment details'), findsNothing);
+
+      final receipt = Completer<(int, Object?)>();
+      pending = receipt;
+      final readsBefore = adapter.requests.length;
+      final refresh = find.text('Refresh report card').hitTestable();
+      await tester.scrollUntilVisible(
+        refresh,
+        -125,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(refresh);
+      for (var i = 0; i < 25 && adapter.requests.length < readsBefore + 3; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(adapter.requests.skip(readsBefore).map((r) => r.path), [
+        _proof,
+        _cards,
+        _detail,
+      ]);
+      expect(find.text('Learning reflections'), findsNothing);
+      expect(find.text(_remarks), findsNothing);
+      expect(find.text('Assessment details'), findsNothing);
+      pending = null;
+      receipt.complete((200, _card));
+      await tester.pumpAndSettle();
+      expect(find.text('Reading: Teacher remarks'), findsOneWidget);
+      expect(find.text('Learning reflections'), findsOneWidget);
+      expect(find.text('School attendance'), findsNothing);
+      expect(find.text('Assessment details'), findsNothing);
+
+      // A response without the chosen section must not silently broaden reading.
+      omitRemarks = true;
+      await tapInList(tester, 'Refresh report card', -125);
+      expect(
+        find.textContaining('That section is not present in this report.'),
+        findsOneWidget,
+      );
+      expect(find.text(_remarks), findsNothing);
+      expect(find.text('Assessment details'), findsNothing);
+      final count = adapter.requests.length;
+      await tapInList(tester, 'Full report');
+      expect(find.text('Assessment details'), findsOneWidget);
+      expect(adapter.requests, hasLength(count));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   for (final guardian in [false, true]) {
     testWidgets(
       '${guardian ? 'guardian' : 'own'} historical report returns to its exact fresh source page',

@@ -157,7 +157,7 @@ class _ReleasedReportCardsView extends StatelessWidget {
 
 typedef _ReportDetailState = ({ReleasedReportCard? card});
 
-class _ReleasedReportCardView extends StatelessWidget {
+class _ReleasedReportCardView extends StatefulWidget {
   const _ReleasedReportCardView({
     required this.school,
     required this.runtime,
@@ -174,18 +174,26 @@ class _ReleasedReportCardView extends StatelessWidget {
   final VoidCallback backToList;
 
   @override
+  State<_ReleasedReportCardView> createState() => _ReleasedReportCardViewState();
+}
+
+class _ReleasedReportCardViewState extends State<_ReleasedReportCardView> {
+  // A local display preference for this exact own-report view, not report data.
+  ReleasedReportSectionKind? _ownReading;
+
+  @override
   Widget build(
     BuildContext context,
   ) => _WorkspacePager<_ReportDetailState, Never>(
     load: (_, cancel) async => (
-      card: await runtime.directory.releasedReportCard(
-        school,
-        selection,
-        child: child,
+      card: await widget.runtime.directory.releasedReportCard(
+        widget.school,
+        widget.selection,
+        child: widget.child,
         cancel: cancel,
       ),
     ),
-    signOut: runtime.session.signOut,
+    signOut: widget.runtime.session.signOut,
     errorTitle: 'Report card could not be verified',
     content: (data, page, first, _) {
       final card = data.card;
@@ -193,15 +201,19 @@ class _ReleasedReportCardView extends StatelessWidget {
         return _Notice(
           'Released report card not available',
           'This version may have changed or been withdrawn. Go back to refresh the list.',
-          actions: [('Back to report cards', backToList)],
-          announceTitle: child == null,
+          actions: [('Back to report cards', widget.backToList)],
+          announceTitle: widget.child == null,
         );
       }
       return _ReleasedReportContents(
         card: card,
-        schoolName: school.displayName,
+        schoolName: widget.school.displayName,
         page: page,
         refresh: first,
+        initialReading: widget.child == null ? _ownReading : null,
+        rememberReading: widget.child == null
+            ? (kind) => _ownReading = kind
+            : null,
       );
     },
   );
@@ -213,12 +225,16 @@ class _ReleasedReportContents extends StatefulWidget {
     required this.schoolName,
     required this.page,
     required this.refresh,
+    this.initialReading,
+    this.rememberReading,
   });
 
   final ReleasedReportCard card;
   final String schoolName;
   final int page;
   final VoidCallback refresh;
+  final ReleasedReportSectionKind? initialReading;
+  final ValueChanged<ReleasedReportSectionKind?>? rememberReading;
 
   @override
   State<_ReleasedReportContents> createState() =>
@@ -226,12 +242,20 @@ class _ReleasedReportContents extends StatefulWidget {
 }
 
 class _ReleasedReportContentsState extends State<_ReleasedReportContents> {
-  ReleasedReportSectionKind? _selected;
+  late ReleasedReportSectionKind? _selected;
+
+  @override
+  void initState() {
+    super.initState();
+    _selected = widget.initialReading;
+  }
 
   @override
   void didUpdateWidget(covariant _ReleasedReportContents oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.card, widget.card)) _selected = null;
+    if (!identical(oldWidget.card, widget.card)) {
+      _selected = widget.initialReading;
+    }
   }
 
   Widget _readingChoices(List<ReleasedReportSection> sections) {
@@ -239,10 +263,15 @@ class _ReleasedReportContentsState extends State<_ReleasedReportContents> {
       label: Text(label),
       selected: _selected == kind,
       onSelected: (selected) {
-        if (selected) setState(() => _selected = kind);
+        if (!selected) return;
+        setState(() => _selected = kind);
+        widget.rememberReading?.call(kind);
       },
     );
 
+    final selected = _selected;
+    final missing =
+        selected != null && !sections.any((section) => section.kind == selected);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Column(
@@ -251,10 +280,14 @@ class _ReleasedReportContentsState extends State<_ReleasedReportContents> {
         children: [
           Semantics(
             liveRegion: true,
-            child: Text(switch (_selected) {
-              final section? => 'Reading: ${section.readingLabel}',
-              null => 'Choose what to read',
-            }),
+            child: Text(
+              missing
+                  ? 'That section is not present in this report. Choose what to read.'
+                  : switch (selected) {
+                      final section? => 'Reading: ${section.readingLabel}',
+                      null => 'Choose what to read',
+                    },
+            ),
           ),
           Wrap(
             spacing: 8,
@@ -289,7 +322,8 @@ class _ReleasedReportContentsState extends State<_ReleasedReportContents> {
         first: widget.refresh,
         label: 'Refresh report card',
       ),
-      if (card.sections.length > 1) _readingChoices(card.sections),
+      if (card.sections.length > 1 || _selected != null)
+        _readingChoices(card.sections),
       for (final section in visibleSections) ...[
         _ReportSectionHeading(section.heading),
         ...switch (section.kind) {
