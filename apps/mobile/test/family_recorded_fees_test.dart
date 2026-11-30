@@ -544,6 +544,102 @@ void main() {
   );
 
   testWidgets(
+    'selecting a different child invoice cannot inherit a pending receipt page',
+    (tester) async {
+      const secondLedger = '$_otherDetail/recorded-payments';
+      final lateFirst = Completer<(int, Object?)>();
+      var firstReads = 0;
+      var secondReads = 0;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == childrenPath) return (200, [child(1), child(2)]);
+        if (r.path == _ledger) {
+          if (++firstReads == 2) return lateFirst.future;
+          return _standard(r);
+        }
+        if (r.path == secondLedger) {
+          if (++secondReads == 1) return (503, null);
+          return (
+            200,
+            _page(
+              [
+                {..._receipt(3), 'amountMinor': 1},
+              ],
+              {..._balance, 'recordedMinor': 1, 'remainingMinor': 10000},
+            ),
+          );
+        }
+        return _standard(r);
+      });
+
+      await openInvoice(tester, adapter);
+      await tapList(tester, 'View recorded receipts');
+      expect(find.text('Recorded payments: KWD 9.999'), findsOneWidget);
+      expect(find.text('Remaining on this invoice: KWD 0.002'), findsOneWidget);
+      await tapList(tester, 'Refresh receipts', settle: false);
+      await tester.pump(const Duration(milliseconds: 30));
+      final oldRead = adapter.requests.last;
+      expect(oldRead.path, _ledger);
+      expect(firstReads, 2);
+      expect(find.text('Recorded payments: KWD 9.999'), findsNothing);
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(oldRead.cancelToken?.isCancelled, isTrue);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      await tapList(tester, 'Synthetic linked student 2');
+      expect(
+        find.textContaining('Synthetic linked student 2 ·'),
+        findsOneWidget,
+      );
+      expect(adapter.requests.where((r) => r.path == secondLedger), isEmpty);
+
+      final before = adapter.requests.length;
+      await tapList(tester, 'View recorded receipts');
+      expect(
+        find.text('Recorded receipts could not be loaded'),
+        findsOneWidget,
+      );
+      lateFirst.complete((200, _page([_receipt(1)])));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Recorded receipts could not be loaded'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Recorded payments:'), findsNothing);
+      expect(find.textContaining('Remaining on this invoice:'), findsNothing);
+      expect(find.textContaining('Status:'), findsNothing);
+      expect(find.textContaining('No offline payments'), findsNothing);
+
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Recorded payments: KWD 0.001'), findsOneWidget);
+      expect(
+        find.text('Remaining on this invoice: KWD 10.000'),
+        findsOneWidget,
+      );
+      expect(find.text('Recorded payments: KWD 9.999'), findsNothing);
+      await tester.scrollUntilVisible(find.text('Status: Recorded'), 120);
+      expect(
+        find.text(_receipt(3)['receiptReference']! as String),
+        findsOneWidget,
+      );
+      expect(
+        find.text(_receipt(1)['receiptReference']! as String),
+        findsNothing,
+      );
+      expect(adapter.requests.skip(before).map((r) => (r.method, r.path)), [
+        ('GET', _otherDetail),
+        ('GET', secondLedger),
+        ('GET', _otherDetail),
+        ('GET', secondLedger),
+      ]);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(find.text('Pay now'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'app lock cancels an outstanding ledger and ignores a late response',
     (tester) async {
       final pending = Completer<(int, Object?)>();

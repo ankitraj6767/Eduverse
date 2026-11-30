@@ -11,7 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
     show AppLifecycleState, Scrollable, ScrollableState, TextField;
 
-import 'my_children_test.dart' show activeMember, otherMember;
+import 'my_children_test.dart' show activeMember, anotherSchoolId, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
 import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 
@@ -291,6 +291,117 @@ void main() {
     expect(find.text('Access no longer available'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
   });
+
+  testWidgets(
+    'school switch discards pending own-account proof; retry gates assignment',
+    (tester) async {
+      const cedarProof = '/api/v1/schools/$anotherSchoolId/my-student';
+      const cedarTasks = '/api/v1/schools/$anotherSchoolId/my-student-homework';
+      const cedarStudent = 'Synthetic Cedar verified student';
+      final pendingOak = Completer<(int, Object?)>();
+      final pendingCedar = Completer<(int, Object?)>();
+      var cedarAttempts = 0;
+      final adapter = DirectoryAdapter((r) {
+        switch (r.path) {
+          case _memberships:
+            return (200, [activeMember, otherMember]);
+          case _proof:
+            return pendingOak.future;
+          case cedarProof:
+            cedarAttempts++;
+            return switch (cedarAttempts) {
+              1 => (503, null),
+              2 => pendingCedar.future,
+              _ => (404, null),
+            };
+          case cedarTasks:
+            return (200, [_task(2)]);
+          default:
+            return (404, null);
+        }
+      });
+
+      Future<void> openProof(String name) async {
+        await tester.tap(find.text(name));
+        await tester.pumpAndSettle();
+        final homework = find.text('My homework').hitTestable();
+        await tester.scrollUntilVisible(
+          homework,
+          100,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(homework);
+        await tester.pump();
+      }
+
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspaceProvider.overrideWithValue(
+              WorkspaceRuntime(session, directory),
+            ),
+          ],
+          child: const EduverseApp(initialLocation: '/workspace'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openProof('Oak Grove');
+      await tester.pump(const Duration(milliseconds: 30));
+      final oak = adapter.requests.last;
+      expect(oak.path, _proof);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(oak.cancelToken?.isCancelled, isTrue);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+
+      await openProof('Cedar Creek');
+      await tester.pumpAndSettle();
+      expect(find.text('Student homework could not be loaded'), findsOneWidget);
+      expect(cedarAttempts, 1);
+      expect(adapter.requests.where((r) => r.path == cedarTasks), isEmpty);
+      await tester.tap(find.text('Try again'));
+      await tester.pump(const Duration(milliseconds: 30));
+      expect(adapter.requests.last.path, cedarProof);
+      expect(cedarAttempts, 2);
+      // Complete A despite cancellation. Neither the old identity nor any
+      // assignments can appear while B's own verification is still pending.
+      pendingOak.complete((200, _student));
+      await tester.pump(const Duration(milliseconds: 30));
+      expect(find.textContaining(_student['displayName']!), findsNothing);
+      expect(find.textContaining(cedarStudent), findsNothing);
+      expect(find.text('Seed observation 2'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == cedarTasks), isEmpty);
+
+      pendingCedar.complete((200, {'displayName': cedarStudent}));
+      await tester.pumpAndSettle();
+      expect(find.text('$cedarStudent · Cedar Creek'), findsOneWidget);
+      expect(find.text('Seed observation 2'), findsOneWidget);
+      expect(find.textContaining(_student['displayName']!), findsNothing);
+
+      // Re-enter after the student's school link disappears. A 404 is not
+      // transient; it may not fall back to the former identity or assignment.
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      await tapInList(tester, 'My homework');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Try again'), findsNothing);
+      expect(find.textContaining(cedarStudent), findsNothing);
+      expect(find.text('Seed observation 2'), findsNothing);
+      expect(adapter.requests.map((r) => r.path), [
+        _memberships,
+        _proof,
+        _memberships,
+        cedarProof,
+        cedarProof,
+        cedarTasks,
+        cedarProof,
+      ]);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
 
   testWidgets('large text: only confirmation sends an answer', (tester) async {
     tester.view.devicePixelRatio = 1;
