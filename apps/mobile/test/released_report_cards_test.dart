@@ -1015,8 +1015,6 @@ void main() {
   testWidgets(
     'own report withdrawal announces the unavailable heading without recycling private content',
     (tester) async {
-      final semantics = tester.ensureSemantics();
-      addTearDown(semantics.dispose);
       const unavailable = 'Released report card not available';
       var withdraw = false;
       var denied = false;
@@ -1042,15 +1040,20 @@ void main() {
       ]);
       final heading = find.text(unavailable);
       expect(heading, findsOneWidget);
-      expect(
-        tester.semantics.find(heading),
-        isSemantics(
-          label: unavailable,
-          isHeader: true,
-          isLiveRegion: true,
-          hasTapAction: false,
-        ),
-      );
+      final semantics = tester.ensureSemantics();
+      try {
+        expect(
+          tester.semantics.find(heading),
+          isSemantics(
+            label: unavailable,
+            isHeader: true,
+            isLiveRegion: true,
+            hasTapAction: false,
+          ),
+        );
+      } finally {
+        semantics.dispose();
+      }
       expect(find.text('Teacher remarks only'), findsNothing);
       expect(find.text('Learning reflections'), findsNothing);
       await tapInList(tester, 'Back to report cards');
