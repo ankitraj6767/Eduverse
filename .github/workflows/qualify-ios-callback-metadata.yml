@@ -1,0 +1,156 @@
+name: One-time iOS packaged callback metadata
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qualify-ios-callback-metadata.yml']
+permissions:
+  contents: read
+jobs:
+  inspect-packaged-metadata:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' && github.event.before == '302f253c93edf3e1c9d2cb69a39f2b042d057a44' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
+    runs-on: macos-26
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact reviewed sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          parent=302f253c93edf3e1c9d2cb69a39f2b042d057a44
+          workflow=.github/workflows/qualify-ios-callback-metadata.yml
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+             ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse &&
+             ${GITHUB_REF:-} == refs/heads/main && ${GITHUB_RUN_ATTEMPT:-} == 1 &&
+             ${GITHUB_WORKFLOW_REF:-} == "ankitraj6767/Eduverse/$workflow@refs/heads/main" && $(id -u) != 0 ]]
+          head=$(/usr/bin/git rev-parse HEAD)
+          [[ $head == "${GITHUB_SHA:-}" && $head == "${GITHUB_WORKFLOW_SHA:-}" ]]
+          [[ $(/usr/bin/git cat-file commit "$head" | sed -n -e '/^$/q' -e 's/^parent //p') == "$parent" ]]
+          [[ $(/usr/bin/git diff --no-renames --name-status "$parent" "$head") == $'A\t'"$workflow" ]]
+          [[ $(/usr/bin/git rev-parse "$head:apps/mobile") == 83d3976c95020fa25ae0407ac14e4fdd3a934267 &&
+             $(/usr/bin/git rev-parse "$head:scripts/check_mobile_callback_metadata.py") == b2bbd7c4bcc78572828302c46f383805fb82b1a2 &&
+             -z $(/usr/bin/git status --porcelain=v1 --untracked-files=all) ]]
+          python3 -I - "$parent" "$head" "${GITHUB_EVENT_PATH:?}" <<'PY'
+          import json, sys
+          from pathlib import Path
+          before, after, filename = sys.argv[1:]
+          event = json.loads(Path(filename).read_bytes())
+          if ((event["before"], event["after"], event["ref"]) !=
+                  (before, after, "refs/heads/main") or
+                  any(event[k] is not False for k in ("created", "deleted", "forced"))):
+              raise SystemExit("Unreviewed push event")
+          PY
+      - name: Inspect iOS debug simulator and unsigned release device-SDK products
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          phase=runner
+          ready=false
+          [[ $(uname -m) == arm64 && -d ${RUNNER_TEMP:?} ]]
+          developer=/Applications/Xcode_26.6.app/Contents/Developer
+          python=$(command -v python3)
+          [[ -d $developer && $python == /* && -x $python ]]
+          work=$(mktemp -d "$RUNNER_TEMP/eduverse-ios-metadata.XXXXXX")
+          cleanup() {
+            local result=$? clean=false
+            trap - EXIT
+            trap '' INT TERM
+            cd -- "$RUNNER_TEMP" || exit 1
+            for n in 0 1 2 3; do
+              if (( n > 0 )); then sleep "$n"; fi
+              if rm -rf -- "$work" 2>/dev/null && [[ ! -e $work && ! -L $work ]]; then
+                clean=true
+                break
+              fi
+            done
+            if [[ $clean != true ]]; then
+              printf 'iOS callback metadata: cleanup failed (phase: %s).\n' "$phase" >&2
+              exit 1
+            fi
+            if [[ $ready != true || $result != 0 ]]; then
+              printf 'iOS callback metadata: did not qualify (phase: %s).\n' "$phase" >&2
+              exit 1
+            fi
+            printf '%s\n' 'iOS: packaged debug simulator and unsigned release device-SDK callback metadata passed; private files removed, nothing uploaded.'
+          }
+          trap cleanup EXIT
+          trap 'phase=interrupted; exit 130' INT
+          trap 'phase=interrupted; exit 143' TERM
+          mkdir -m 700 -- "$work/source" "$work/home" "$work/cache" "$work/tmp"
+          /usr/bin/git archive HEAD apps/mobile scripts/check_mobile_callback_metadata.py | tar -x -C "$work/source"
+          chmod 0400 -- "$work/source/scripts/check_mobile_callback_metadata.py"
+          env_args=(/usr/bin/env -i "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"
+            "HOME=$work/home" "CFFIXED_USER_HOME=$work/home" "XDG_CACHE_HOME=$work/cache"
+            "TMPDIR=$work/tmp" "DEVELOPER_DIR=$developer" "PUB_CACHE=$work/pub"
+            CI=true FLUTTER_SUPPRESS_ANALYTICS=true GIT_CONFIG_NOSYSTEM=1
+            GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 LANG=en_US.UTF-8)
+          bounded() {
+            "${env_args[@]}" "$python" -I - "$@" <<'PY'
+          import os, signal, subprocess, sys
+          seconds, *command = sys.argv[1:]
+          p = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True)
+          try:
+              raise SystemExit(p.wait(timeout=int(seconds)))
+          except subprocess.TimeoutExpired:
+              os.killpg(p.pid, signal.SIGKILL)
+              p.wait()
+              raise SystemExit(124)
+          PY
+          }
+          phase=xcode-sdk
+          bounded 45 /usr/bin/xcodebuild -version >"$work/xcode.log" 2>&1
+          grep -Fxq 'Xcode 26.6' "$work/xcode.log"
+          grep -Fxq 'Build version 17F113' "$work/xcode.log"
+          for sdk in iphonesimulator iphoneos; do
+            bounded 45 /usr/bin/xcrun --sdk "$sdk" --show-sdk-path >"$work/$sdk.log" 2>&1
+            [[ -d $(cat "$work/$sdk.log") ]]
+          done
+          phase=flutter-sdk
+          bounded 450 /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 2 --max-time 420 \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.50.1-stable.zip \
+            --output "$work/flutter.zip" >"$work/sdk.log" 2>&1
+          printf '%s  %s\n' 872883d49965e0cc1d8e477d2d87f2f45930d13f94b34889e53783586f04c715 "$work/flutter.zip" | /usr/bin/shasum -a 256 -c --status
+          bounded 240 /usr/bin/ditto -x -k "$work/flutter.zip" "$work" >"$work/extract.log" 2>&1
+          rm -- "$work/flutter.zip"
+          flutter="$work/flutter/bin/flutter"
+          phase=locked-pub
+          cd -- "$work/source/apps/mobile"
+          [[ $(/usr/bin/git hash-object pubspec.lock) == dd2ce9acc1a272c5b47e00cfc1dd781f365847d2 ]]
+          bounded 300 "$flutter" --no-version-check pub get --enforce-lockfile >"$work/pub.log" 2>&1
+          [[ $(/usr/bin/git hash-object pubspec.lock) == dd2ce9acc1a272c5b47e00cfc1dd781f365847d2 ]]
+          for variant in debug release; do
+            phase="build-$variant"
+            sdk=iphoneos
+            platform=iPhoneOS
+            if [[ $variant == debug ]]; then
+              sdk=iphonesimulator
+              platform=iPhoneSimulator
+            fi
+            app="build/ios/$sdk/Runner.app"
+            [[ ! -e $app && ! -L $app ]]
+            # Flutter only supports debug on the simulator. The release mode
+            # here builds an unsigned app for the device SDK, not for a device.
+            if [[ $variant == debug ]]; then
+              bounded 840 "$flutter" --no-version-check build ios --debug --simulator --no-codesign --no-pub >"$work/debug.log" 2>&1
+            else
+              bounded 840 "$flutter" --no-version-check build ios --release --no-codesign --no-pub >"$work/release.log" 2>&1
+            fi
+            [[ -d $app && ! -L $app && -f $app/Info.plist && ! -L $app/Info.plist &&
+               ! -e $app/embedded.mobileprovision && ! -L $app/embedded.mobileprovision &&
+               ! -e $app/_CodeSignature && ! -L $app/_CodeSignature ]]
+            phase="metadata-$variant"
+            bounded 45 "$python" -I -c '
+          import plistlib, sys
+          with open(sys.argv[1], "rb") as plist_file:
+              info = plistlib.load(plist_file)
+          if info.get("CFBundleSupportedPlatforms") != [sys.argv[2]]:
+              raise SystemExit("unexpected product SDK")
+          ' "$app/Info.plist" "$platform" >"$work/$variant-platform.log" 2>&1
+            bounded 45 "$python" -I "$work/source/scripts/check_mobile_callback_metadata.py" \
+              --platform ios --variant "$variant" "$app/Info.plist" >"$work/$variant-check.log" 2>&1
+          done
+          ready=true
