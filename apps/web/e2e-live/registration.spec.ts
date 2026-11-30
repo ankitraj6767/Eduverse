@@ -1,7 +1,27 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 const cedar = 'ab100000-0000-4000-8000-000000000001';
 const willow = 'ab100000-0000-4000-8000-000000000002';
+
+async function saveModuleBoundary(page: Page,label: string,enabled: 'true'|'false') {
+  const region=page.getByRole('region',{name:label,exact:true});
+  const choice=region.getByLabel(label+' status',{exact:true});
+  const save=region.getByRole('button',{name:'Save '+label.toLowerCase()+' settings',exact:true});
+  const revision=region.locator('input[type=hidden][name=revision]');
+  await expect(choice).toBeEnabled();
+  const before=await revision.inputValue();
+  expect(before).toMatch(/^(?:0|[1-9][0-9]{0,15})$/);
+  const next=Number(before)+1;
+  expect(Number.isSafeInteger(next)).toBe(true);
+  await choice.selectOption(enabled);
+  await save.click();
+  // A previous success and the user's choice can already be visible before
+  // this save completes. Wait for the exact compare-and-set receipt first.
+  await expect(revision).toHaveValue(String(next));
+  await expect(region.getByRole('status').filter({hasText:/^Module settings saved\.$/})).toBeVisible();
+  await expect(choice).toHaveValue(enabled);
+  await expect(save).toBeEnabled();
+}
 
 test('a synthetic registrar signs in through Keycloak and creates a tenant-scoped student', async ({ page, context, browser }) => {
   test.setTimeout(90_000);
@@ -90,20 +110,12 @@ test('a synthetic registrar signs in through Keycloak and creates a tenant-scope
       const eventSettings = page.getByRole('region', {name:'Event Registration',exact:true});
       const seatIntake = eventSettings.getByLabel('Event Registration status', {exact:true});
       await expect(seatIntake).toHaveValue('false');
-      for (const enabled of ['true','false']) {
-        await seatIntake.selectOption(enabled);
-        await eventSettings.getByRole('button', {name:'Save event registration settings'}).click();
-        await expect(eventSettings.getByRole('status')).toHaveText('Module settings saved.');
-        await expect(seatIntake).toHaveValue(enabled);
-      }
-      await page.getByLabel('Attendance status', {exact: true}).selectOption('false');
-      await page.getByRole('button', {name: 'Save attendance settings'}).click();
-      await expect(page.getByRole('status').filter({hasText: 'Module settings saved'})).toBeVisible();
+      await saveModuleBoundary(page,'Event Registration','true');
+      await saveModuleBoundary(page,'Event Registration','false');
+      await saveModuleBoundary(page,'Attendance','false');
       expect((await page.goto(attendanceUrl))?.status()).toBe(404);
       await page.goto(modulesUrl);
-      await page.getByLabel('Attendance status', {exact: true}).selectOption('true');
-      await page.getByRole('button', {name: 'Save attendance settings'}).click();
-      await expect(page.getByRole('status').filter({hasText: 'Module settings saved'})).toBeVisible();
+      await saveModuleBoundary(page,'Attendance','true');
       await page.goto(attendanceUrl);
       await expect(page.locator('.attendance-status').filter({hasText: /^Present$/})).toBeVisible();
     });
