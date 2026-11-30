@@ -68,7 +68,8 @@ export default async function AdmissionsPage({params, searchParams}: {
           <Link className="button secondary" href={url + '/forms'}>Admissions forms</Link>
         </nav>}
         {workflows.length ? <ul className="academic-list">{workflows.map((workflow) => <li key={workflow.id}>
-          <Link href={url + '/pipelines/' + workflow.id + caseListReturn}>{workflow.label}</Link>
+          {/* A directory entry opens the definition without reusing a previously visited stage fragment. */}
+          <a href={url + '/pipelines/' + workflow.id + caseListReturn}>{workflow.label}</a>
         </li>)}</ul> : <p>No admission pipelines have been configured for this school.</p>}
       </section>
     </main>
