@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import {
   DOCUMENT_BYTES, DOCUMENT_CONFIRM_HEADER, documentMime, documentUploadReceipt, matchesDocumentSignature,
 } from '../../../../../../../lib/admission-document-content-contracts';
@@ -15,14 +15,35 @@ const statusMessage: Partial<Record<number, string>> = {
   413: 'The test file exceeds 10 MiB.',
   415: 'The file does not match a supported PDF, PNG, or JPEG.',
 };
-export function SyntheticUploadForm({ url, docId, statusUrl }: { url: string; docId: string; statusUrl: string }) {
+type Slot = { url: string; docId: string; statusUrl: string };
+type Attempt = { controller: AbortController; deadline?: ReturnType<typeof setTimeout> };
+
+export function SyntheticUploadForm(slot: Slot) {
+  // A reused view must not inherit another slot's form, file or request state.
+  return <ExactSlotUpload key={JSON.stringify([slot.url, slot.docId, slot.statusUrl])} {...slot} />;
+}
+
+function ExactSlotUpload({ url, docId, statusUrl }: Slot) {
   const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
   const started = useRef(false);
+  const mounted = useRef(false);
+  const active = useRef<Attempt | null>(null);
   const uploadField = useRef<HTMLInputElement>(null);
   const refreshLink = useRef<HTMLAnchorElement>(null);
   const focusOnResult = useRef<{form: HTMLFormElement; target: 'file' | 'refresh'} | null>(null);
   const [result, setResult] = useState('');
   const [state, setState] = useState<'ready' | 'busy' | 'done'>('ready');
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      const request = active.current;
+      active.current = null;
+      focusOnResult.current = null;
+      if (request?.deadline !== undefined) clearTimeout(request.deadline);
+      request?.controller.abort();
+    };
+  }, []);
   useEffect(() => {
     const focus = focusOnResult.current;
     if (!focus || state === 'busy' || !result) return;
@@ -36,7 +57,7 @@ export function SyntheticUploadForm({ url, docId, statusUrl }: { url: string; do
   }, [result, state]);
   async function upload(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!hydrated || started.current || state !== 'ready') return;
+    if (!hydrated || !mounted.current || started.current || state !== 'ready') return;
     const form = e.currentTarget;
     const fields = new FormData(form);
     const file = fields.get('file');
@@ -50,28 +71,43 @@ export function SyntheticUploadForm({ url, docId, statusUrl }: { url: string; do
       return;
     }
     const startedInsideForm = form.contains(form.ownerDocument.activeElement);
+    const request: Attempt = { controller: new AbortController() };
+    const current = () => mounted.current && active.current === request;
     function finish(outcome: 'ready' | 'done', message: string) {
+      if (!current()) return;
       if (startedInsideForm) focusOnResult.current = { form, target: outcome === 'ready' ? 'file' : 'refresh' };
       setResult(message);
       setState(outcome);
     }
     // Close the event-to-render gap before reading the file or sending any request.
     started.current = true;
+    active.current = request;
     setState('busy');
     setResult('');
     try {
-      if (!matchesDocumentSignature(mime.data, new Uint8Array(await file.slice(0, 8).arrayBuffer()))) {
+      const prefix = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+      if (!current()) return;
+      if (!matchesDocumentSignature(mime.data, prefix)) {
         started.current = false;
         finish('ready', 'The file bytes do not match the selected PDF, PNG, or JPEG type.');
         return;
       }
+      request.deadline = setTimeout(() => request.controller.abort(), 30_000);
       const response = await fetch(url, {
         method: 'PUT', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
         headers: { 'Content-Type': mime.data, [DOCUMENT_CONFIRM_HEADER]: 'yes' },
-        body: file, signal: AbortSignal.timeout(30_000),
+        body: file, signal: request.controller.signal,
       });
+      if (!current() || request.controller.signal.aborted) {
+        void response.body?.cancel().catch(() => {});
+        if (!current()) return;
+        throw new Error('Upload confirmation timed out');
+      }
       if (response.status === 201) {
-        const receipt = documentUploadReceipt.parse(await response.json());
+        const body: unknown = await response.json();
+        if (!current()) return;
+        if (request.controller.signal.aborted) throw new Error('Upload confirmation timed out');
+        const receipt = documentUploadReceipt.parse(body);
         if (receipt.id !== docId) throw new Error('Unexpected document receipt');
         form.reset();
         finish('done', 'Test file received. The slot is awaiting a scan verdict; it is not available to download.');
@@ -84,8 +120,12 @@ export function SyntheticUploadForm({ url, docId, statusUrl }: { url: string; do
           statusMessage[response.status] ?? 'Upload could not be confirmed. Refresh the slot before trying again.');
       }
     } catch {
+      if (!current()) return;
       form.reset();
       finish('done', 'Upload could not be confirmed. Refresh the slot before trying again.');
+    } finally {
+      if (request.deadline !== undefined) clearTimeout(request.deadline);
+      if (active.current === request) active.current = null;
     }
   }
   return <form className="attendance-roster synthetic-document-upload" aria-label="Upload test file" onSubmit={upload}>

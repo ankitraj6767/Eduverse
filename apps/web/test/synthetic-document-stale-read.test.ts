@@ -1,0 +1,164 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+
+const web = fileURLToPath(new URL('../', import.meta.url));
+const external = createRequire(import.meta.url);
+const id = (n: number) => '1b853d80-cb19-4821-9cca-' + String(n).padStart(12, '0');
+const [schoolId, caseId, docId, siblingCase] = [1, 2, 3, 4].map(id) as [string, string, string, string];
+const scope = 'app/workspace/[schoolId]/admissions/[caseId]/test-documents/[docId]';
+const origin = 'http://127.0.0.1:8080';
+const member = '/api/v1/me/schools';
+const base = (admission: string) => '/api/v1/schools/' + schoolId + '/admission-cases/' + admission;
+const gate = (admission: string) => base(admission) + '/document-content-capability';
+const list = base(caseId) + '/documents';
+const content = list + '/' + docId + '/content';
+const availability = content + '/availability';
+const slotUrl = (admission: string) => '/workspace/' + schoolId + '/admissions/' + admission + '/test-documents/' + docId;
+const clean = { state: 'CLEAN', canUpload: false, canDownload: true };
+const denied = new Error('Unexpected page denial');
+
+function fixture() {
+  const calls: string[] = [];
+  const state = { grant: true, enabled: true, availability: clean, finalStatus: 404 };
+  const cached = new Map<string, Record<string, unknown>>();
+  const fetchFixture: typeof fetch = async (url, options) => {
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin, origin);
+    assert.equal(options?.method, 'GET');
+    assert.equal(options?.cache, 'no-store');
+    assert.equal(options?.body, undefined);
+    assert.equal(new Headers(options?.headers).get('Authorization'), 'Bearer synthetic-staff');
+    calls.push(url.pathname);
+    switch (url.pathname) {
+      case member:
+        return Response.json([{ id: schoolId, slug: 'synthetic', displayName: 'Synthetic', permissions:
+          ['admissions.read', ...(state.grant ? ['admissions.documents.manage'] : [])] }]);
+      case gate(caseId):
+        return state.enabled ? Response.json({ enabled: true }) : new Response(null, { status: 404 });
+      case gate(siblingCase):
+        return new Response(null, { status: 404 });
+      case list:
+        assert.equal(url.searchParams.get('limit'), '17');
+        return Response.json([{ id: docId, label: 'Fictional intake slot', state: 'CLEAN' }]);
+      case availability:
+        return Response.json(state.availability);
+      case content:
+        // No document payload exists in the fixture: the last authority denies custody.
+        return Response.json({ detail: 'Private upstream marker' }, { status: state.finalStatus });
+      default:
+        return assert.fail('Unexpected request: ' + url.pathname);
+    }
+  };
+  function load(file: string): Record<string, unknown> {
+    const prior = cached.get(file);
+    if (prior) return prior;
+    const { outputText, diagnostics } = ts.transpileModule(readFileSync(file, 'utf8'), { fileName: file, reportDiagnostics: true,
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022,
+        esModuleInterop: true, ignoreDeprecations: '6.0' } });
+    assert.deepEqual(diagnostics, []);
+    const module = { exports: {} };
+    cached.set(file, module.exports);
+    compileFunction(outputText, ['require', 'module', 'exports', 'fetch', 'process'], { filename: file })((name: string) => {
+      if (name === 'server-only') return {};
+      if (name === 'next/navigation') return { notFound: () => { throw denied; }, redirect: () => { throw denied; } };
+      if (name === 'next/link') return ({ children, href }: { children?: ReactNode; href: string }) => createElement('a', { href }, children);
+      if (!name.startsWith('.')) return external(name);
+      const path = resolve(dirname(file), name);
+      if (path === resolve(web, 'lib/auth')) return { appOrigin: () => origin, sessionToken: async () => 'synthetic-staff' };
+      if (path === resolve(web, scope, 'upload-form')) return { SyntheticUploadForm: () => assert.fail('No upload in read-only proof') };
+      return load([path, path + '.ts', path + '.tsx'].find(existsSync) ?? path);
+    }, module, module.exports, fetchFixture, { env: { EDUVERSE_API_ORIGIN: origin } });
+    return module.exports;
+  }
+  return { calls, state, async render() {
+    const { default: page } = load(resolve(web, scope, 'page.tsx')) as typeof import(
+      '../app/workspace/[schoolId]/admissions/[caseId]/test-documents/[docId]/page');
+    return renderToStaticMarkup(await page({
+      params: Promise.resolve({ schoolId, caseId, docId }), searchParams: Promise.resolve({}),
+    }));
+  }, async follow(admission = caseId) {
+    const { GET } = load(resolve(web, scope, 'content/route.ts')) as typeof import(
+      '../app/workspace/[schoolId]/admissions/[caseId]/test-documents/[docId]/content/route');
+    const url = new URL(slotUrl(admission) + '/content', origin);
+    // Browser-shaped headers enable only ordinary GET entry. No real session or navigation here.
+    return GET({
+      nextUrl: url, signal: new AbortController().signal, headers: new Headers({
+        'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', 'sec-fetch-user': '?1',
+      }),
+    } as Parameters<typeof GET>[0], { params: Promise.resolve({ schoolId, caseId: admission, docId }) });
+  } };
+}
+
+async function unavailable(response: Response) {
+  assert.equal(response.status, 404);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.equal(response.headers.get('content-disposition'), null);
+  assert.match(response.headers.get('content-type') ?? '', /^application\/json\b/);
+  assert.deepEqual(await response.json(), { message: 'The exact test document content is unavailable.' });
+}
+
+async function openedClean(f: ReturnType<typeof fixture>) {
+  const html = await f.render();
+  assert.ok(html.includes('href="' + slotUrl(caseId) + '/content">Download exact clean test file</a>'));
+  assert.match(html, /A clean scan is not a staff review or an admissions decision/);
+  assert.deepEqual(f.calls.splice(0), [member, gate(caseId), availability, list]);
+}
+
+test('a stale clean-slot link cannot fetch bytes after fresh exact availability reports quarantine', async () => {
+  const f = fixture();
+  await openedClean(f);
+  f.state.availability = { state: 'QUARANTINED', canUpload: false, canDownload: false };
+  await unavailable(await f.follow());
+  assert.deepEqual(f.calls, [member, gate(caseId), availability]);
+  const updated = await f.render();
+  assert.match(updated, /Quarantined/);
+  assert.doesNotMatch(updated, /Download exact clean test file/);
+});
+
+test('a stale clean-slot link also closes when a clean verdict no longer has available content', async () => {
+  const f = fixture();
+  await openedClean(f);
+  f.state.availability = { ...clean, canDownload: false };
+  await unavailable(await f.follow());
+  assert.deepEqual(f.calls, [member, gate(caseId), availability]);
+  const updated = await f.render();
+  assert.match(updated, /has a clean scan verdict, but no test file is currently available/);
+  assert.doesNotMatch(updated, /Download exact clean test file/);
+});
+
+test('a clean read followed by final exact content denial produces no attachment or automatic retry', async () => {
+  for (const finalStatus of [403, 404]) {
+    const f = fixture();
+    await openedClean(f);
+    f.state.finalStatus = finalStatus;
+    await unavailable(await f.follow());
+    assert.deepEqual(f.calls, [member, gate(caseId), availability, content]);
+  }
+});
+
+test('stale link stays closed after current permission or exact case capability disappears', async () => {
+  const revoked = fixture();
+  await openedClean(revoked);
+  revoked.state.grant = false;
+  await unavailable(await revoked.follow());
+  assert.deepEqual(revoked.calls, [member]);
+
+  const disabled = fixture();
+  await openedClean(disabled);
+  disabled.state.enabled = false;
+  await unavailable(await disabled.follow());
+  assert.deepEqual(disabled.calls, [member, gate(caseId)]);
+
+  const wrong = fixture();
+  await openedClean(wrong);
+  await unavailable(await wrong.follow(siblingCase));
+  assert.deepEqual(wrong.calls, [member, gate(siblingCase)]);
+});

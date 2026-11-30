@@ -39,9 +39,10 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
   ]);
   const receipt=receiptRead?.kind==='found'?receiptRead.receipt:null;
   const signInAgain=receiptRead?.kind==='sign-in';
-  // The public form is optional only once the exact signed receipt is proved.
-  // Never infer that a form closed or offer submission when its read failed.
-  if (published.kind==='unavailable'&&!receipt) throw published.error;
+  // A signed-in receipt outage can show the same exact read-only retry even
+  // if the public form is also unavailable. Neither read proved a form or an
+  // outcome; keep the existing failure for anonymous, missing and expired access.
+  if (published.kind==='unavailable'&&!receipt&&receiptRead?.kind!=='unavailable') throw published.error;
   const form=published.kind==='loaded'?published.form:null;
   const cancellation=token&&receipt?.outcome==='OPEN'
     ?await getApplicantCancellation(token,{slug,formKey}).catch(()=>null):null;

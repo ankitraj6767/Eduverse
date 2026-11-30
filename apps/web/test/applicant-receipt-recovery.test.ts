@@ -134,7 +134,7 @@ test('schema mismatch, authorization errors and non-timeout transport errors sti
   for(const error of [network,notTimeout,new DOMException('aborted','AbortError')]){
     await assert.rejects(fixture({publicReply:error}).render(),(returned)=>returned===error);
   }
-  for(const ownReply of [403,503,{reference:'forged-reference',outcome:'ADMITTED',submittedAt:'2026-01-01T00:00:00Z'}]){
+  for(const ownReply of [403,{reference:'forged-reference',outcome:'ADMITTED',submittedAt:'2026-01-01T00:00:00Z'}]){
     await assert.rejects(fixture({publicReply:503,ownReply}).render());
   }
 });
@@ -239,4 +239,30 @@ test('an in-review owner can refresh the same exact receipt without confusing un
   }
   const other=await fixture({session:'different-owner',publicReply:404,ownReply:404}).render();
   assert.doesNotMatch(other,/Refresh application status|you do not need to submit another one|Application reference/);
+});
+
+test('when both reads are unavailable an active session gets only an exact read-only receipt retry', async()=>{
+  const timeout=()=>new DOMException('Private timeout detail','TimeoutError');
+  for(const publicReply of [503,timeout()]){
+    for(const ownReply of [502,timeout()]){
+      const unavailable=fixture({publicReply,ownReply});
+      const html=await unavailable.render();
+      assert.match(html,/<h2 id="receipt-unavailable">Application status temporarily unavailable<[/]h2>/);
+      assert.match(html,/Check again before trying to submit an application/);
+      assert.doesNotMatch(html,/TEST: applicant form|Untrusted upstream body|Private timeout detail|Approved|Under review|Application reference|Submitted at|not currently accepting|Review application cancellation/);
+      const retry=html.match(/<a[^>]*href="([^"]+)"[^>]*>Try checking application status again<[/]a>/)?.[1];
+      assert.equal(retry,'/schools/'+school+'/apply/'+formKey);
+      assert.deepEqual(unavailable.received,ownReads);
+
+      // Follow the rendered href with a new read, after the owner receipt recovers.
+      // A genuinely closed public form must not remove a retained receipt.
+      const [, , linkedSchool, , linkedForm]=retry!.split('/');
+      const recovered=fixture({publicReply:404,ownReply:receipt});
+      const latest=await recovered.render(linkedSchool,linkedForm);
+      assert.match(latest,/>Approved</);
+      assert.ok(latest.includes(reference));
+      assert.doesNotMatch(latest,/TEST: applicant form|Try checking application status again/);
+      assert.deepEqual(recovered.received,ownReads);
+    }
+  }
 });
