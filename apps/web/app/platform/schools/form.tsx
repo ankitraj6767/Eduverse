@@ -8,6 +8,8 @@ import styles from './platform.module.css';
 const subscribe = () => () => {};
 const hydratedSnapshot = () => true;
 const serverSnapshot = () => false;
+// The async action can finish before React commits the receipt heading.
+const focusCreatedHeading = (element: HTMLHeadingElement | null) => { element?.focus(); };
 type Receipt = Omit<ProvisionedSchool, 'ownerInvitation'> & { expiresAt: string };
 
 export function ProvisionSchoolForm() {
@@ -22,12 +24,11 @@ export function ProvisionSchoolForm() {
     setReceipt({ ...school, expiresAt: ownerInvitation.expiresAt });
     setCode(ownerInvitation.token);
     setRevealed(false);
-    requestAnimationFrame(() => document.getElementById('private-school-created')?.focus());
     return { kind: 'idle' };
   }, { kind: 'idle' });
 
   if (receipt) return <section className={'panel ' + styles.panel} aria-labelledby="private-school-created">
-    <h2 id="private-school-created" tabIndex={-1}>Private school created</h2>
+    <h2 id="private-school-created" tabIndex={-1} ref={focusCreatedHeading}>Private school created</h2>
     <p className="success" role="status">{receipt.displayName} is unpublished. You have not been added to this school.</p>
     <dl className={styles.receipt}>
       <div><dt>School code</dt><dd>{receipt.slug}</dd></div>
