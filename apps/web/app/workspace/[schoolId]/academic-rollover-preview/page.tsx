@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import type {Metadata} from 'next';
 import {academicClasses,academicYears,ApiError} from '../../../../lib/api';
 import {academicView} from '../../../../lib/academic-view';
@@ -8,7 +9,8 @@ import {academicRolloverPath,rolloverChoice,rolloverYears,ROLLOVER_REASON_KEYS,R
 import {HomeworkFrame} from '../homework/frame';
 import styles from '../homework/homework.module.css';
 import {academicRolloverAccess} from './access';
-import {runRolloverDiagnostic} from './actions';
+import {checkRolloverReview,runRolloverDiagnostic} from './actions';
+import {RolloverCohortReview} from './review';
 import {ExactRolloverDiagnostic} from './diagnostic';
 
 export const metadata:Metadata={title:'Academic rollover preview',robots:{index:false,follow:false}};
@@ -120,6 +122,9 @@ export default async function AcademicRolloverPreviewPage({params,searchParams}:
         </dl>
         <p className="hint">These counts describe the current snapshot only. Nothing is reserved or approved.</p>
       </section>
+      <RolloverCohortReview key={randomUUID()}
+        check={checkRolloverReview.bind(null,scope,preview.snapshot,preview.schoolToday)}
+        refreshPath={academicRolloverPath(school.id,scope)}/>
       {preview.counts.total>0&&<section className="panel" aria-labelledby="exact-rollover-reason">
         <h2 id="exact-rollover-reason">Check one known learner</h2>
         <ExactRolloverDiagnostic diagnose={runRolloverDiagnostic.bind(null,scope,preview.snapshot)}

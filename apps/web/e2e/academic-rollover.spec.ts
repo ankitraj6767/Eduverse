@@ -15,6 +15,15 @@ async function signIn(page:Page){
   await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
 }
 function diagnostic(page:Page){return page.getByRole('form',{name:'Check one known learner against this preview'});}
+function cohortReview(page:Page){return page.getByRole('form',{name:'Review exact cohort snapshot'});}
+async function recheckCohort(page:Page){
+  const form=cohortReview(page);
+  const submit=form.getByRole('button',{name:'Recheck cohort for review'});
+  await expect(submit).toBeDisabled();
+  await form.getByRole('checkbox',{name:'Recheck the displayed cohort.'}).check();
+  await submit.click();
+}
+type TraceRow={method:string;student?:string;expected?:string;school:string;op:string};
 async function diagnose(page:Page,learner:string){
   const form=diagnostic(page);
   await form.getByLabel('Known learner ID').fill(learner);
@@ -42,6 +51,16 @@ test('authorized exact offered classes show aggregate counts only and one known 
   await expect(aggregate.locator('b')).toHaveCount(0);
   await expect(aggregate.locator('dd')).toHaveText(['6','2','1','1','1','1','0']);
   await expect(page.getByRole('button',{name:/promote|execute|export/i})).toHaveCount(0);
+  await expect(cohortReview(page).getByRole('status')).toHaveCount(0);
+  const before=await(await request.get(stats)).json() as TraceRow[];
+  await recheckCohort(page);
+  await expect(cohortReview(page).getByRole('status')).toContainText('Exceptions remain.');
+  await expect(cohortReview(page).getByRole('button',{name:/approve|promote|execute/i})).toHaveCount(0);
+  const after=await(await request.get(stats)).json() as TraceRow[];
+  expect(after.slice(before.length).map(call=>[call.method,call.school,call.op,call.student??null])).toEqual([
+    ['GET',guided,'academic-rollover/capabilities',null],
+    ['GET',guided,'academic-years/'+sourceYearId+'/classes/'+sourceClassId+'/rollover-preview',null],
+  ]);
   const urls:string[]=[];
   page.on('request',req=>urls.push(req.url()));
   await diagnose(page,known);
@@ -53,7 +72,7 @@ test('authorized exact offered classes show aggregate counts only and one known 
   await expect(diagnostic(page).getByRole('alert')).toContainText('No exact diagnostic');
   await expect(diagnostic(page).getByRole('status')).toHaveCount(0);
   expect((await page.goto(chosen(guided)))?.headers()['cache-control']).toContain('no-store');
-  const trace=await(await request.get(stats)).json() as {method:string;student?:string;expected?:string;school:string;op:string}[];
+  const trace=await(await request.get(stats)).json() as TraceRow[];
   expect(trace.some(call=>call.school===noGrant&&call.op==='academic-rollover/capabilities')).toBe(false);
   expect(trace.find(call=>call.student===known)?.expected).toBe('a'.repeat(64));
   expect(trace.every(call=>call.method==='GET')).toBe(true);
@@ -70,7 +89,15 @@ test('known scoped IDs do not add academic directory access, stale reason requir
   await diagnose(page,known);
   await expect(diagnostic(page).getByRole('alert')).toContainText('reviewed cohort preview changed');
   await expect(diagnostic(page).getByRole('status')).toHaveCount(0);
+  await recheckCohort(page);
+  await expect(cohortReview(page).getByRole('alert')).toContainText('The displayed preview changed');
+  await expect(cohortReview(page).getByRole('status')).toHaveCount(0);
+  await expect(cohortReview(page).getByRole('checkbox')).toBeDisabled();
+  await expect(cohortReview(page).getByRole('link',{name:'Refresh this cohort preview'})).toHaveAttribute('href',chosen(manual));
   await diagnostic(page).getByRole('link',{name:'Refresh the exact aggregate preview'}).click();
+  await expect(cohortReview(page).getByRole('alert')).toHaveCount(0);
+  await recheckCohort(page);
+  await expect(cohortReview(page).getByRole('status')).toContainText('Exceptions remain.');
   await diagnose(page,known);
   await expect(diagnostic(page).getByRole('status')).toContainText('Matching target placement already exists');
   await page.goto(chosen(limited));
@@ -78,7 +105,7 @@ test('known scoped IDs do not add academic directory access, stale reason requir
   await expect(oversizedPreview.getByRole('alert')).toContainText('No partial counts or learner diagnostics');
   await expect(page.getByRole('region',{name:'Exact class preview'})).toHaveCount(0);
   await expect(diagnostic(page)).toHaveCount(0);
-  const trace=await(await request.get(stats)).json() as {method:string;student?:string;expected?:string;school:string;op:string}[];
+  const trace=await(await request.get(stats)).json() as TraceRow[];
   expect(trace.some(call=>call.school===manual&&/academic-years$|\/classes$/.test(call.op))).toBe(false);
   expect(trace.filter(call=>call.school===manual&&call.student===known).map(call=>call.expected)).toEqual(['a'.repeat(64),'b'.repeat(64)]);
 });

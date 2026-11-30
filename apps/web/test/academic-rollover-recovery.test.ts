@@ -39,8 +39,8 @@ const statusError=(status:number)=>(error:unknown)=>
 const pickerMessage=/Academic year or class options could not be loaded/;
 const exactSection=/Exact class preview|Source cohort size|Check one known learner/;
 
-function fixture({permissions=[...ACADEMIC_ROLLOVER_GRANTS,'academics.read'],statuses={},body={},signedIn=true}:{
-  permissions?:string[];statuses?:Record<string,number>;body?:Record<string,unknown>;signedIn?:boolean;
+function fixture({permissions=[...ACADEMIC_ROLLOVER_GRANTS,'academics.read'],statuses={},body={},signedIn=true,origin='https://synthetic.example.test'}:{
+  permissions?:string[];statuses?:Record<string,number>;body?:Record<string,unknown>;signedIn?:boolean;origin?:string;
 }={}){
   const modules=new Map<string,Record<string,unknown>>();
   const calls:{path:string;query:Record<string,string>}[]=[];
@@ -74,14 +74,14 @@ function fixture({permissions=[...ACADEMIC_ROLLOVER_GRANTS,'academics.read'],sta
     modules.set(file,module.exports);
     const importPath=(name:string):unknown=>{
       if(name==='server-only')return {};
+      if(name==='next/headers')return {headers:async()=>new Headers({origin})};
       if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:(where:string)=>{assert.equal(where,'/workspace');throw signedOut;}};
       if(name==='next/link')return ({children,href,className}:{children?:ReactNode;href:string;className?:string})=>createElement('a',{href,className},children);
       if(name.endsWith('.module.css'))return {form:'form',layout:'layout',columns:'columns'};
       if(!name.startsWith('.'))return requireExternal(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>signedIn?'synthetic-only':null};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>signedIn?'synthetic-only':null,appOrigin:()=>'https://synthetic.example.test'};
       const route=resolve(web,'app/workspace/[schoolId]/academic-rollover-preview');
-      if(path===resolve(route,'actions'))return {runRolloverDiagnostic:()=>assert.fail('A page GET must not request a learner diagnostic')};
       if(path===resolve(route,'diagnostic'))return {ExactRolloverDiagnostic:()=>createElement('p',null,'Exact learner diagnostic control')};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
@@ -92,7 +92,15 @@ function fixture({permissions=[...ACADEMIC_ROLLOVER_GRANTS,'academics.read'],sta
   const route=load(resolve(web,'app/workspace/[schoolId]/academic-rollover-preview/page.tsx')) as {
     default:(args:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
   };
-  return {calls,paths:()=>calls.map(call=>call.path), async render(query:Query=choice,schoolId=school.id){
+  const actions=load(resolve(web,'app/workspace/[schoolId]/academic-rollover-preview/actions.ts')) as {
+    checkRolloverReview:(scope:unknown,snapshot:unknown,day:unknown,prior:string,form:FormData)=>Promise<string>;
+  };
+  return {async review({prior='individual-review',scope={school:school.id,...choice},snapshot=summary.snapshot,day=summary.schoolToday,
+      confirms=['yes']}:{prior?:string;scope?:unknown;snapshot?:string;day?:string;confirms?:string[]}={}) {
+    const form=new FormData();
+    for(const value of confirms)form.append('confirmCohortReview',value);
+    return actions.checkRolloverReview(scope,snapshot,day,prior,form);
+  },calls,paths:()=>calls.map(call=>call.path), async render(query:Query=choice,schoolId=school.id){
     return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId}),searchParams:Promise.resolve(query)}));
   }};
 }
@@ -223,4 +231,74 @@ test('rollover accepts a strictly later positive reply and preserves server-nega
     assert.deepEqual(f.paths(),[memberApi,cap,years,sourceClasses,targetClasses,preview]);
     assert.deepEqual(f.calls.at(-1),exactRequest);
   }
+});
+
+test('GET renders a deliberate closed cohort recheck without another HTTP read or approval',async()=>{
+  const f=fixture();
+  const html=await f.render();
+  assert.match(html,/Review this cohort snapshot/);
+  assert.match(html,/does not approve a rollover, reserve a place, or change any records/);
+  assert.match(html,/name="confirmCohortReview"/);
+  assert.doesNotMatch(html,/No blocking exceptions were found/);
+  assert.ok(!html.includes(summary.snapshot));
+  assert.deepEqual(f.paths(),[memberApi,cap,years,sourceClasses,targetClasses,preview]);
+});
+
+test('authorized review of unchanged scope reads only the established no-store aggregate',async()=>{
+  for(const prior of ['idle','individual-review','exceptions']){
+    const f=fixture();
+    assert.equal(await f.review({prior}),'individual-review');
+    assert.deepEqual(f.paths(),[memberApi,cap,preview]);
+    assert.deepEqual(f.calls.at(-1),exactRequest);
+  }
+});
+
+test('one exact intent and current origin, account, active school and module are required before review',async()=>{
+  for(const confirms of [[],['no'],['yes','yes']]){
+    const f=fixture();
+    assert.equal(await f.review({confirms}),'invalid');
+    assert.deepEqual(f.paths(),[]);
+  }
+  const otherOrigin=fixture({origin:'https://other.example.test'});
+  assert.equal(await otherOrigin.review(),'invalid');
+  assert.deepEqual(otherOrigin.paths(),[]);
+  const foreign=fixture();
+  await assert.rejects(foreign.review({scope:{school:id(200),...choice}}),(e)=>e===denied);
+  assert.deepEqual(foreign.paths(),[memberApi]);
+  const unsigned=fixture({signedIn:false});
+  await assert.rejects(unsigned.review(),(e)=>e===signedOut);
+  assert.deepEqual(unsigned.paths(),[]);
+  for(const path of [cap,memberApi]){
+    const deniedRequest=fixture({statuses:{[path]:403}});
+    await assert.rejects(deniedRequest.review(),(e)=>e===denied);
+    assert.ok(!deniedRequest.paths().includes(preview));
+  }
+});
+
+test('new day, stale snapshot or replaced cohort never yields the previous review disposition',async()=>{
+  for(const change of [{schoolToday:'2026-11-29'},{snapshot:'b'.repeat(64)}]){
+    const f=fixture({body:{[preview]:{...summary,...change}}});
+    assert.equal(await f.review(),'changed');
+    assert.deepEqual(f.paths(),[memberApi,cap,preview]);
+  }
+  assert.equal(await fixture({statuses:{[preview]:422}}).review(),'changed');
+  for(const status of [401,403,404,500])
+    assert.equal(await fixture({statuses:{[preview]:status}}).review(),'unavailable');
+  assert.equal(await fixture({body:{[preview]:{...summary,target:{...summary.target,classId:id(92)}}}}).review(),'unavailable');
+  assert.equal(await fixture({body:{[preview]:{...summary,counts:{...summary.counts,total:2}}}}).review(),'unavailable');
+});
+
+test('blocking target and other-promotion exceptions are distinct from no pending promotions',async()=>{
+  const settled={...summary.counts,readyNewPlacement:0,alreadyPromoted:1};
+  const overrides:[
+    Partial<typeof summary>, 'exceptions'|'target-not-next'|'no-pending'
+  ][]=[
+    [{counts:{...settled,alreadyPromoted:0,otherPromotion:1}},'exceptions'],
+    [{counts:{...settled,alreadyPromoted:0,targetClassConflict:1}},'exceptions'],
+    [{targetIsNextYear:false,counts:{...settled,alreadyPromoted:0,targetNotNextYear:1}},'target-not-next'],
+    [{counts:settled},'no-pending'],
+    [{counts:{...settled,total:0,alreadyPromoted:0}},'no-pending'],
+  ];
+  for(const [override,expect] of overrides)
+    assert.equal(await fixture({body:{[preview]:{...summary,...override}}}).review(),expect);
 });
