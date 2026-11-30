@@ -11,7 +11,7 @@ permissions:
 jobs:
   api-archive-witness:
     if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
-            github.event_name == 'push' && github.event.before == '24c1e90ec97a66faeffbd300d68b3f5643186ba1' &&
+            github.event_name == 'push' && github.event.before == 'a0b95faf38b9f6d331c045b52129803358bb7092' &&
             github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
     runs-on: ubuntu-22.04
     timeout-minutes: 25
@@ -20,7 +20,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 14
+          fetch-depth: 15
       - name: Verify exactly one private temporary API archive
         shell: bash
         run: |
@@ -28,7 +28,8 @@ jobs:
           set -euo pipefail
           umask 077
           refuse() { printf '%s\n' "Synthetic API private archive witness refused: $1." >&2; exit 1; }
-          trigger_parent=24c1e90ec97a66faeffbd300d68b3f5643186ba1
+          trigger_parent=a0b95faf38b9f6d331c045b52129803358bb7092
+          diagnostic_parent=24c1e90ec97a66faeffbd300d68b3f5643186ba1
           observed_attempt=07840ddaa906bd80e17307270fee25470b4157af
           source=d27c93390151234ef2c3ffb94d2db6e0a406a4e0
           proven=83b60d03c172d5716ce36a4dabd293ec17a97323
@@ -62,7 +63,8 @@ jobs:
           assert (event["before"], event["after"], event["ref"]) == (before, after, "refs/heads/main")
           assert all(event[key] is False for key in ("created", "deleted", "forced"))
           PY_EVENT
-          git merge-base --is-ancestor "$observed_attempt" "$trigger_parent" &&
+          git merge-base --is-ancestor "$diagnostic_parent" "$trigger_parent" &&
+            git merge-base --is-ancestor "$observed_attempt" "$diagnostic_parent" &&
             git merge-base --is-ancestor "$source" "$observed_attempt" || refuse 'archive proof ancestry'
           git merge-base --is-ancestor "$proven" "$source" || refuse 'verified API source ancestry'
           for pinned_path in apps/api scripts/export-image-source.py scripts/image_build_plan.py scripts/verify_image_runtime_metadata.py; do
@@ -72,7 +74,7 @@ jobs:
               refuse 'frozen API source object'
             [[ "$proven_object" =~ ^[0-9a-f]{40}$ && "$proven_object" == "$source_object" ]] || refuse 'historical API source changed'
           done
-          [[ $(git hash-object -- "$helper") == 4c78cb219bef08020aae533308c4f3b5914266d4 ]] || refuse 'archive helper exact Git pin'
+          [[ $(git hash-object -- "$helper") == beac33d0e638bb35ec45429b1bfbf06519297815 ]] || refuse 'archive helper exact Git pin'
           maven=docker.io/library/maven:3.9-eclipse-temurin-21-noble@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
           jre=docker.io/library/eclipse-temurin:21-jre-noble@sha256:54999a956a8bf8be9af0052790a6a832bf91a62fad3199fd194c3cc28057fc62
           work=$(mktemp -d /tmp/eduverse-ci-api-image.XXXXXXXX)
@@ -93,6 +95,13 @@ jobs:
             timeout -k 2s 12s "${cli[@]}" image ls --no-trunc --filter "reference=$tag" "$@" --format '{{.ID}}' 2>/dev/null
           }
           strict_digest() { [[ $1 =~ ^sha256:[a-f0-9]{64}$ ]]; }
+          reviewed_classic_writer() {
+            local versions storage
+            versions=$(timeout -k 2s 12s "${cli[@]}" version --format '{{.Client.Version}} {{.Server.Version}}' 2>/dev/null) &&
+              [[ $versions == '28.0.4 28.0.4' ]] || return 1
+            storage=$(timeout -k 2s 12s "${cli[@]}" info --format '{{.Driver}}' 2>/dev/null) &&
+              [[ $storage == overlay2 ]]
+          }
           clean() {
             local code=$? found owned
             trap - EXIT
@@ -142,6 +151,7 @@ jobs:
              $(git hash-object scripts/image_build_plan.py) == 10da57d2a6e9b41164ea1a7473916b881657b504 &&
              $(git hash-object scripts/verify_image_runtime_metadata.py) == 2b08024d1b1c025507f4ee170a31bf1a1e5bebf5 ]] ||
             refuse 'tracked build and verifier pins'
+          reviewed_classic_writer || refuse 'reviewed Docker classic writer'
           timeout -k 2s 20s "${cli[@]}" buildx inspect default >"$work/builder" 2>&1 ||
             refuse 'local builder identity'
           [[ $(grep -Ec '^Driver:[[:space:]]+docker$' "$work/builder") == 1 ]] || refuse 'default local Docker builder'
@@ -265,10 +275,11 @@ jobs:
           found=$(container_find) && [[ -z $found ]] || refuse 'isolated probe cleanup'
           probing=0
           found=$(image_find --filter "label=$label") && [[ $found == "$iid" ]] || refuse 'exact owned API image before save'
+          reviewed_classic_writer || refuse 'reviewed Docker classic writer before save'
           timeout -k 5s 100s "${cli[@]}" image save --platform "$platform" --output "$work/api-image.tar" "$iid" \
             >"$work/archive-save.log" 2>&1 || refuse 'local exact API image save'
           chmod 0600 -- "$work/api-image.tar" || refuse 'private archive file mode'
-          if witness=$(timeout -k 3s 120s /usr/bin/python3 -B -I "$helper" "$work" "$iid" 2>"$work/archive-witness.err"); then
+          if witness=$(timeout -k 3s 120s /usr/bin/python3 -B -I "$helper" "$work" "$iid" --require-classic-v28 2>"$work/archive-witness.err"); then
             [[ -n $witness && ${#witness} -le 1500 && $witness != *$'\n'* ]] ||
               refuse 'bounded archive shape receipt'
           else
@@ -276,7 +287,7 @@ jobs:
             case "$category" in
               archive-input|archive-format|archive-manifest|archive-identity|archive-layers|archive-size|archive-changed|\
               archive-closure-missing-member|archive-closure-descriptor|archive-closure-oci-manifest|archive-closure-directories|\
-              archive-closure-legacy-config-chain|archive-closure-extra-unknown)
+              archive-closure-legacy-chain|archive-classic-required)
                 refuse "$category";;
               *) refuse 'archive observation';;
             esac

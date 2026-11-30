@@ -91,58 +91,134 @@ def member_map(archive):
     return members
 
 
-def legacy_config_chain_shape(archive, members, extras, count, cfg):
-    """Diagnostic only. Even matching the exact classic shape must still fail."""
-    if not (0 < len(extras) == count <= 64):
+# Docker Engine v28.0.4's container.Config JSON struct. Without
+# omitempty these defaults appear in V1 but not always in OCI BuildKit config.
+CONTAINER_DEFAULTS = {
+    "Hostname":"", "Domainname":"", "User":"", "AttachStdin":False, "AttachStdout":False,
+    "AttachStderr":False, "Tty":False, "OpenStdin":False, "StdinOnce":False, "Env":None,
+    "Cmd":None, "Image":"", "Volumes":None, "WorkingDir":"", "Entrypoint":None,
+    "OnBuild":None, "Labels":None,
+}
+OPTIONAL_CONTAINER_FIELDS = {
+    "ExposedPorts", "Healthcheck", "ArgsEscaped", "NetworkDisabled", "MacAddress",
+    "StopSignal", "StopTimeout", "Shell",
+}
+V1_OPTIONAL_FIELDS = {"comment", "container", "docker_version", "author", "variant", "Size"}
+
+
+def same_json(a, b):
+    # In Python true/false compare equal to numbers. Keep typed JSON equality.
+    return json.dumps(a, sort_keys=True, separators=(",",":")) == json.dumps(b, sort_keys=True, separators=(",",":"))
+
+
+def config_projection(legacy, modern):
+    if not isinstance(legacy,dict) or not isinstance(modern,dict):
         return False
-    intermediate = {"id", "parent", "created", "container_config", "os"}
-    v1_fields = intermediate | {"comment", "container", "docker_version", "author",
-                                "config", "architecture", "variant", "Size"}
-    hex_id = re.compile(r"[a-f0-9]{64}")
-    topo = {}
-    try:
-        for path in extras:
-            if not re.fullmatch(r"blobs/sha256/[a-f0-9]{64}", path) or not members[path].isreg():
-                return False
-            if not 0 < members[path].size <= 65536:
-                return False
-            raw, obj = read_json(archive, members, path)
-            if hashlib.sha256(raw).hexdigest() != path.rsplit("/",1)[1]:
-                return False
-            if not isinstance(obj,dict) or not set(obj) <= v1_fields or obj.get("os") != "linux":
-                return False
-            key, parent = obj.get("id"), obj.get("parent","")
-            if (not isinstance(key,str) or not hex_id.fullmatch(key) or key in topo
-                    or not isinstance(parent,str) or (parent and not hex_id.fullmatch(parent))):
-                return False
-            topo[key] = obj
-        children = {}
-        for key, cfg_v1 in topo.items():
-            parent = cfg_v1.get("parent","")
-            if parent in children or (parent and parent not in topo):
-                return False
-            children[parent] = key
-        last = ""
-        for i in range(count):
-            if last not in children:
-                return False
-            last = children[last]
-            current = topo[last]
-            if i < count-1:
-                container = current.get("container_config",{})
-                if (not set(current) <= intermediate or current.get("created") != "1970-01-01T00:00:00Z"
-                        or not isinstance(container,dict)
-                        or not all(v in (None,False,0,"",[],{}) for v in container.values())):
-                    return False
-            else:
-                final = current.get("config")
-                if (current.get("architecture") != "amd64" or current.get("created") != cfg.get("created")
-                        or not isinstance(final,dict)
-                        or not all(final.get(k) == v for k,v in cfg["config"].items())):
-                    return False
-        return last not in children
-    except (Failure, OSError, ValueError, TypeError, KeyError, RecursionError, EOFError, tarfile.TarError):
+    keys = set(CONTAINER_DEFAULTS) | OPTIONAL_CONTAINER_FIELDS
+    if not set(CONTAINER_DEFAULTS) <= set(legacy) <= keys or not set(modern) <= keys:
         return False
+    if not all(k in legacy and same_json(legacy[k], v) for k,v in modern.items()):
+        return False
+    return all(k in CONTAINER_DEFAULTS and same_json(v, CONTAINER_DEFAULTS[k])
+               for k,v in legacy.items() if k not in modern)
+
+
+def raw_go_object(raw):
+    """Retain nested struct byte order for encoding/json map[string]*RawMessage."""
+    t = raw.decode("utf-8")
+    require(t.startswith("{") and t.endswith("}") and not re.search(r"[<>&  ]",t), "archive-closure-legacy-chain")
+    # Go marshals compact JSON. Recognized V1 members never need arbitrary
+    # formatting, comments, trailing whitespace or an alternate encoder.
+    string = escaped = False
+    for c in t:
+        if escaped:
+            escaped = False
+        elif string and c == chr(92):
+            escaped = True
+        elif c == '"':
+            string = not string
+        elif not string and c in " \t\r\n":
+            raise Failure("archive-closure-legacy-chain")
+    decoder = json.JSONDecoder()
+    i = 1
+    result = {}
+    while i < len(t)-1:
+        key, end = decoder.raw_decode(t, i)
+        require(isinstance(key,str) and key not in result and t[i:end] == json.dumps(key)
+                and t[end:end+1] == ":", "archive-closure-legacy-chain")
+        i = end+1
+        _, end = decoder.raw_decode(t, i)
+        result[key] = t[i:end]
+        if t[end:end+1] == "}":
+            i = end
+            break
+        require(t[end:end+1] == ",", "archive-closure-legacy-chain")
+        i = end+1
+    require(i == len(t)-1 and bool(result), "archive-closure-legacy-chain")
+    return result
+
+
+def classic_legacy_admission(archive, members, extras, diffs, cfg, layer_refs, sources, compression):
+    """Exactly Docker 28 classic V1 projection; never use it as an image selector."""
+    err = "archive-closure-legacy-chain"
+    require(2 <= len(diffs) == len(extras) <= 64 and compression == {"plain":len(diffs),"gzip":0}
+            and isinstance(sources,dict) and set(sources) == set(diffs) and len(sources) == len(diffs),err)
+    for diff, ref in zip(diffs,layer_refs):
+        legacy_desc = sources[diff]
+        require(isinstance(legacy_desc,dict) and ref.get("digest") == diff
+                and descriptor(legacy_desc, PLAIN_LAYER, MAX_LAYER) == descriptor(ref, PLAIN_LAYER, MAX_LAYER)
+                and set(legacy_desc) <= {"mediaType","digest","size","annotations","platform"}
+                and all(same_json(legacy_desc.get(k), ref.get(k)) for k in ("annotations","platform")),err)
+
+    intermediate = {"id","parent","created","container_config","os"}
+    v1_fields = intermediate | V1_OPTIONAL_FIELDS | {"config","architecture"}
+    children = {}
+    seen = set()
+    for member in extras:
+        require(re.fullmatch(r"blobs/sha256/[a-f0-9]{64}",member)
+                and members[member].isreg() and 0 < members[member].size <= 65536,err)
+        raw,obj = read_json(archive,members,member)
+        require(hashlib.sha256(raw).hexdigest() == member.rsplit("/",1)[1]
+                and isinstance(obj,dict) and set(obj) <= v1_fields and obj.get("os") == "linux",err)
+        key,parent = obj.get("id"),obj.get("parent","")
+        require(isinstance(key,str) and re.fullmatch(r"[a-f0-9]{64}",key) and key not in seen
+                and isinstance(parent,str) and (not parent or re.fullmatch(r"[a-f0-9]{64}",parent))
+                and parent not in children,err)
+        children[parent]=(key,obj,raw_go_object(raw))
+        seen.add(key)
+    require(all(not p or p in seen for p in children),err)
+
+    parent = ""
+    chain = ""
+    for i,diff in enumerate(diffs):
+        require(parent in children,err)
+        child,obj,fields = children[parent]
+        final = i == len(diffs)-1
+        if final:
+            require(obj.get("architecture") == "amd64" and "created" in obj
+                    and same_json(obj["created"], cfg.get("created"))
+                    and config_projection(obj.get("container_config"), cfg.get("container_config") or {})
+                    and config_projection(obj.get("config"),cfg.get("config"))
+                    and all(same_json(obj.get(k),cfg.get(k)) for k in V1_OPTIONAL_FIELDS),err)
+        else:
+            require(set(obj) <= intermediate and obj.get("created") == "1970-01-01T00:00:00Z"
+                    and config_projection(obj.get("container_config"),{}),err)
+            # saveImage adds Linux to intermediate blobs after v1.CreateID.
+            del fields["os"]
+        # Moby's v1.CreateID clears ID, hashes the ordered layer ChainID,
+        # and replaces the parent as a full digest for the ID calculation.
+        del fields["id"]
+        chain = diff if not chain else "sha256:"+hashlib.sha256((chain+" "+diff).encode("ascii")).hexdigest()
+        fields["layer_id"] = json.dumps(chain)
+        if parent:
+            fields["parent"] = json.dumps("sha256:"+parent)
+        else:
+            require("parent" not in fields,err)
+        encoded = "{" + ",".join(json.dumps(k)+":"+fields[k] for k in sorted(fields)) + "}"
+        require(hashlib.sha256(encoded.encode("utf-8")).hexdigest() == child,err)
+        parent = child
+    require(parent not in children,err)
+    return len(extras)
 
 
 def witness(archive, iid):
@@ -216,13 +292,11 @@ def witness(archive, iid):
     require(all(members[k].isdir() for k in ("blobs","blobs/sha256") if k in members),
             "archive-closure-directories")
     extras = set(members) - allowed
-    if extras:
-        known = legacy_config_chain_shape(archive, members, extras, len(refs), cfg)
-        raise Failure("archive-closure-legacy-config-chain" if known else "archive-closure-extra-unknown")
+    legacy = classic_legacy_admission(archive,members,extras,diffs,cfg,refs,d.get("LayerSources"),compression) if extras else 0
     return {"layout":"docker-save-oci-single-image-v1", "ociManifestDigest":md,
             "dockerManifestSha256":"sha256:"+hashlib.sha256(native).hexdigest(),
             "layers":len(refs), "compressionCounts":compression,
-            "orderedLayerDiffIdsVerified":True}
+            "orderedLayerDiffIdsVerified":True, "verifiedClassicV1CompatibilityConfigs":legacy}
 
 
 def run(root, iid):
@@ -257,8 +331,12 @@ def run(root, iid):
 
 def main():
     try:
-        require(len(sys.argv) == 3,"archive-input")
+        classic = len(sys.argv) == 4 and sys.argv[3] == "--require-classic-v28"
+        require(len(sys.argv) == 3 or classic,"archive-input")
         receipt = run(sys.argv[1],sys.argv[2])
+        if classic:
+            proof = receipt["witness"]
+            require(proof["verifiedClassicV1CompatibilityConfigs"] == proof["layers"] >= 2,"archive-classic-required")
         print(json.dumps(receipt,sort_keys=True,separators=(",",":")))
         return 0
     except Failure as e:
