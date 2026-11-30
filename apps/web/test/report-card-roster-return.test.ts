@@ -35,8 +35,8 @@ const currentTemplate={...templates[0],sections:[{kind:'TEACHER_REMARKS',heading
 const target={classId:classroom,classLabel:'Grade 5',section:'A',studentName:'Synthetic learner',termLabel:'Term one',
   startsOn:'2026-01-01',endsOn:'2026-12-31'};
 
-function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,session=token}:{
-  permissions?:string[];context?:typeof target;contextStatus?:number;reviewStatus?:number;membership?:boolean;released?:boolean;sourceStatus?:number;wrongSnapshot?:boolean;
+function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,reviewRange=false,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,session=token}:{
+  permissions?:string[];context?:typeof target;contextStatus?:number;reviewStatus?:number|Error;reviewRange?:boolean;membership?:boolean;released?:boolean;sourceStatus?:number;wrongSnapshot?:boolean;
   session?:string; scheduleContext?:{version:number;reviewRevision:number;releasedVersion?:number};
 }={}) {
   const received:Array<{path:string; query:Record<string,string>}>=[];
@@ -66,11 +66,15 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
     if(path===draftApi+'/schedule'&&scheduleContext)return Response.json({publishAt:'2027-01-01T00:00:00Z',
       scheduleRevision:4,cardVersion:scheduleContext.version,state:'PENDING',processedAt:null});
     if(path===draftApi)return Response.json(current);
-    if(path===draftApi+'/review')return reviewStatus===200
-      ? Response.json({current,review:scheduleContext?{reviewRevision:scheduleContext.reviewRevision,approvedVersion:scheduleContext.version,
-          releasedVersion:scheduleContext.releasedVersion??null}:released?{reviewRevision:2,approvedVersion:releasedVersion,releasedVersion}:
-          {reviewRevision:0,approvedVersion:null,releasedVersion:null}})
-      : new Response('Private review error',{status:reviewStatus});
+    if(path===draftApi+'/review'){
+      if(reviewStatus instanceof Error)throw reviewStatus;
+      return reviewStatus>=200&&reviewStatus<300
+        ? Response.json({current,review:scheduleContext?{reviewRevision:scheduleContext.reviewRevision,approvedVersion:scheduleContext.version,
+            releasedVersion:scheduleContext.releasedVersion??null}:released?{reviewRevision:2,approvedVersion:releasedVersion,releasedVersion}:
+            {reviewRevision:0,approvedVersion:null,releasedVersion:null}},
+            {status:reviewStatus,headers:reviewRange?{'Content-Range':'bytes 0-99/1024'}:{}})
+        : new Response('Private review error',{status:reviewStatus});
+    }
     if(path===templateApi)return Response.json(query.after?[]:templates);
     if(path.startsWith(templateApi+'/')){
       const found=templates.find(({id:template})=>path.endsWith('/'+template));
@@ -539,4 +543,48 @@ test('only fresh same-session same-version source context with current grants ca
   const expired=await ready.compose(same);
   assert.deepEqual(link(expired,'Back to report card drafts'),{path:base,query:{}});
   assert.doesNotMatch(expired,/Back to released report source review/);
+});
+
+test('incomplete report review hides private draft and controls, keeping the exact read-only scheduled-handoff retry', async()=>{
+  const permissions=['reports.cards.draft','reports.cards.publish'];
+  const pin={scheduleVersion:'2',scheduleReviewRevision:'4'};
+  const scheduleContext={version:2,reviewRevision:4};
+  const envelope=[
+    {reviewStatus:202}, {reviewStatus:206}, {reviewRange:true},
+    {reviewStatus:503}, {reviewStatus:new DOMException('Private timeout detail','TimeoutError')},
+  ] as const;
+  for(const trouble of envelope){
+    const unavailable=fixture({permissions,scheduleContext,...trouble});
+    const html=await unavailable.review({...fromDiscovery,...pin,other:'must not propagate'});
+    assert.match(html,/Review status temporarily unavailable/);
+    assert.doesNotMatch(html,/Synthetic learner|Historical original class|Version 2|Synthetic review form|Manage release schedule|Private (?:review|timeout)|must not propagate/);
+    const read=link(html,'Try checking report review again');
+    assert.deepEqual(read,{path:draft+'/review',query:{...pin,...fromDiscovery}});
+    assert.deepEqual(unavailable.paths(),['/api/v1/me/schools',draftApi+'/review']);
+
+    const fresh=fixture({permissions,scheduleContext});
+    assert.match(await fresh.review(read.query),/Synthetic review form/);
+    const changed=fixture({permissions,scheduleContext:{version:3,reviewRevision:5}});
+    const changedHtml=await changed.review(read.query);
+    assert.match(changedHtml,/This release handoff needs a fresh review/);
+    assert.doesNotMatch(changedHtml,/Synthetic review form/);
+  }
+  const reviewOnly=['reports.cards.publish'];
+  const seed=fixture({permissions:reviewOnly});
+  const ticket=link(await seed.list(),'Review report card').query.reviewRoster;
+  const reviewOnlyOutage=fixture({permissions:reviewOnly,reviewStatus:503});
+  const verified=await reviewOnlyOutage.review({...pin,reviewRoster:ticket});
+  const verifiedRetry=link(verified,'Try checking report review again');
+  assert.deepEqual(verifiedRetry,{path:draft+'/review',query:{...pin,reviewRoster:ticket}});
+  assert.deepEqual(reviewOnlyOutage.paths(),['/api/v1/me/schools',draftApi+'/review']);
+  const otherSession=fixture({permissions:reviewOnly,session:'changed-synthetic-session',reviewStatus:503});
+  assert.deepEqual(link(await otherSession.review(verifiedRetry.query),'Try checking report review again'),
+    {path:draft+'/review',query:pin});
+  for(const reviewStatus of [403,404]){
+    await assert.rejects(fixture({permissions,reviewStatus}).review(pin),denied);
+  }
+  await assert.rejects(fixture({permissions,reviewStatus:401}).review(pin),redirect);
+  const malformed=fixture({permissions,reviewStatus:503});
+  await assert.rejects(malformed.review({scheduleVersion:['2','2'],scheduleReviewRevision:'4'}),denied);
+  assert.deepEqual(malformed.paths(),['/api/v1/me/schools']);
 });

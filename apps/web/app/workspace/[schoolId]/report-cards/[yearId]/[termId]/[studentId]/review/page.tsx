@@ -7,7 +7,7 @@ import { canReviewReleasedReportSources, releasedReportReviewPath } from '../../
 import { sealReportSourceReview } from '../../../../../../../../lib/report-card-source-review-ticket';
 import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftUrl, reportCardScopeSchema } from '../../../../../../../../lib/report-card-draft-contracts';
 import { draftRosterSourceForTerm, reportCardDiscoveryUrl, withDraftRosterSource } from '../../../../../../../../lib/report-card-discovery-contracts';
-import { reviewedReport } from '../../../../../../../../lib/report-card-review-api';
+import { isReportReviewReadUnavailable, reviewedReport } from '../../../../../../../../lib/report-card-review-api';
 import { openReportReviewReturn, withReportReviewReturn } from '../../../../../../../../lib/report-card-review-return-ticket';
 import { availableReviewActions, REPORT_CARD_PUBLISH, REPORT_CARD_REVIEW_READ, reportCardReviewUrl } from '../../../../../../../../lib/report-card-review-contracts';
 import { reportScheduleAvailable } from '../../../../../../../../lib/report-card-schedule-api';
@@ -32,8 +32,10 @@ export default async function ReportCardReview({ params, searchParams }: {
   const wantsManual = query.scheduleVersion !== undefined || query.scheduleReviewRevision !== undefined;
   const handoff = wantsManual ? manualScheduleReleaseQuery.safeParse(query) : null;
   if (handoff && !handoff.success) notFound();
-  const report = await academicView(reviewedReport(token, scope.data));
-  const { current, review } = report;
+  const report = await academicView(reviewedReport(token, scope.data)).catch((error: unknown) => {
+    if (isReportReviewReadUnavailable(error)) return null;
+    throw error;
+  });
   const canDraft = school.permissions.includes(REPORT_CARD_DRAFT);
   // Review does not carry an authoritative class ID. Relay same-term navigation
   // only; the destination draft still verifies the current class before using it.
@@ -43,6 +45,20 @@ export default async function ReportCardReview({ params, searchParams }: {
   const verifiedReturn = reviewRoster ? reviewRosterTicket : undefined;
   const back = canDraft ? withDraftRosterSource(reportCardDraftUrl(scope.data), rosterSource) :
     reportCardDiscoveryUrl(school.id, reviewRoster ?? {});
+  if (!report) {
+    const retry = reportCardReviewUrl(scope.data) + (handoff?.success ? '?' + new URLSearchParams({
+      scheduleVersion: String(handoff.data.scheduleVersion), scheduleReviewRevision: String(handoff.data.scheduleReviewRevision),
+    }) : '');
+    const exactRetry = withReportReviewReturn(withDraftRosterSource(retry, rosterSource), verifiedReturn);
+    return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Review report card">
+      <section className={'panel ' + styles.panel} aria-labelledby="report-review-unavailable">
+        <h2 id="report-review-unavailable">Review status temporarily unavailable</h2>
+        <p id="report-review-unavailable-detail" role="status">We couldn’t check this report’s current draft or review status. No review actions are shown.</p>
+        <p><a className="button secondary" aria-describedby="report-review-unavailable-detail" href={exactRetry}>Try checking report review again</a></p>
+      </section>
+    </HomeworkFrame>;
+  }
+  const { current, review } = report;
   const canPublish = school.permissions.includes(REPORT_CARD_PUBLISH);
   const oldHandoff = handoff?.success && (handoff.data.scheduleVersion !== current.version ||
     handoff.data.scheduleReviewRevision !== review.reviewRevision ||

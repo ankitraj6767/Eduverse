@@ -73,7 +73,7 @@ class FixtureApiError extends Error {
   readonly status:number;
   constructor(status:number) {super('Synthetic API refusal');this.status=status;}
 }
-function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; latest?:Reviewed|Error; permissions?:string[]; renderState?:Reply; lostClient?:boolean}={}){
+function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; readEnvelope?:Response; latest?:Reviewed|Error; permissions?:string[]; renderState?:Reply; lostClient?:boolean}={}){
   const requests:unknown[][]=[], revalidations:string[]=[], clientUpdates:unknown[]=[];
   let dispatch: ((state:Reply,form:FormData)=>Promise<Reply>)|undefined;
   let clientCalls=0, reads=0;
@@ -89,7 +89,9 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
       assert.equal(path,apiPath); assert.equal(active,token);
       requests.push([method??'GET', input??null]);
       if(!method){
-        const value = ++reads===1 ? opts.readError??previous : opts.latest??previous;
+        const first = ++reads===1;
+        if(first&&opts.readEnvelope)return opts.readEnvelope;
+        const value = first ? opts.readError??previous : opts.latest??previous;
         if(value instanceof Error) throw value;
         return Response.json(value);
       }
@@ -312,5 +314,20 @@ test('staff review cannot confirm approval or release against two captured sourc
     assert.deepEqual(await uncertain.actions.saveReportReview(reportScope,approveForm),unconfirmed);
     assert.deepEqual(uncertain.requests,[['GET',null],['PUT',{action:operation,version:2,expectedReviewRevision:4}]]);
     assert.deepEqual(uncertain.revalidations,[]);
+  }
+});
+
+test('approval, release and withdrawal never send a write from an incomplete exact review read',async()=>{
+  for(const [action,version,current] of [
+    ['APPROVE',2,report],['RELEASE',2,approved],['WITHDRAW',1,approved],
+  ] as const){
+    for(const init of [{status:202},{status:206},{status:200,headers:{'Content-Range':'bytes 0-99/1024'}}]){
+      const fresh=wire(current,afterRelease,{readEnvelope:Response.json(current,init)});
+      const result=await fresh.actions.saveReportReview(reportScope,confirm(action,version));
+      assert.equal(result.kind,'error');
+      assert.match(result.message??'',/current report review could not be checked/);
+      assert.deepEqual(fresh.requests,[['GET',null]]);
+      assert.deepEqual(fresh.revalidations,[]);
+    }
   }
 });
