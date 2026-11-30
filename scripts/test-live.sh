@@ -655,9 +655,9 @@ for key in EDU_MIGRATION_PASSWORD EDU_DB_PASSWORD KEYCLOAK_BOOTSTRAP_ADMIN_PASSW
 done
 if [[ $signed_local == true ]]; then
   signed_log_driver=local
-  # The hosted lifecycle runner reported a logging configuration failure. Keep identical
-  # rotation bounds with the Engine's built-in JSON-file driver in this mode.
-  [[ $mode != admission-lifecycle && $mode != family-exam-revision && $transport_signed == false ]] || signed_log_driver=json-file
+  # Hosted lifecycle and verified-applicant startup reported logging configuration
+  # failures with local. Keep identical bounds with the built-in JSON-file driver.
+  [[ $mode != admission-lifecycle && $mode != family-exam-revision && $mode != verified-applicant-status && $transport_signed == false ]] || signed_log_driver=json-file
   cat >"$tmp/compose.override.yaml" <<YAML
 services:
   postgres:
