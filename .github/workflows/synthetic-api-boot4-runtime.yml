@@ -11,7 +11,7 @@ permissions:
 jobs:
   isolated-boot4-api-db:
     if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
-            github.event_name == 'push' && github.event.before == 'ae4cc5b10741f6239d8352ca6243b830ec200d3a' &&
+            github.event_name == 'push' && github.event.before == '84a142f6682c544a915aff850a989279c4468f00' &&
             github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
     runs-on: ubuntu-22.04
     timeout-minutes: 25
@@ -29,11 +29,11 @@ jobs:
           umask 077
           export GIT_NO_REPLACE_OBJECTS=1
           refuse() { printf '%s\n' "Synthetic Boot 4 liveness refused: $1." >&2; exit 1; }
-          source=ae4cc5b10741f6239d8352ca6243b830ec200d3a
+          source=84a142f6682c544a915aff850a989279c4468f00
           workflow=.github/workflows/synthetic-api-boot4-runtime.yml
           platform=linux/amd64
           guard=scripts/check-synthetic-api-db-liveness.py
-          expected=$(printf 'A\t%s\n' "$workflow")
+          expected=$(printf 'M\t%s\n' "$workflow")
           [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 && $(uname -m) == x86_64 && $(id -u) != 0 &&
              ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse && ${GITHUB_EVENT_NAME:-} == push &&
              ${GITHUB_REF:-} == refs/heads/main  &&
@@ -374,20 +374,151 @@ jobs:
           [[ $api_id =~ ^[0-9a-f]{64}$ && $api_id != "$db_id" ]] || refuse 'exact created API identity'
           topology api "$api_id" "$iid" "$db_id" || refuse 'exact ordinary API configuration and shared loopback only'
           runtime 8s exec "$api_id" /bin/sh -ec 'set -- /sys/class/net/*; [ "$#" = 1 ] && [ "$1" = /sys/class/net/lo ]'   >"$work/interfaces" 2>&1 || refuse 'actual loopback-only interfaces'
+          # Observe exactly one existing health path; capture non-200 bodies privately so
+          # an actual management response is not mistaken for a missing socket.
+          health_observation() {
+            /usr/bin/python3 -I - "$1" "$2" 2>/dev/null <<'PY_HEALTH_OBSERVATION'
+          """Classify only this fixed loopback health probe; never print observations."""
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          HTTP = {
+              b"200": "ok", b"401": "auth-denied", b"403": "auth-denied",
+              b"404": "not-found", b"503": "service-unavailable",
+          }
+          HEALTH = {
+              "UP": "up", "DOWN": "down", "OUT_OF_SERVICE": "out-of-service",
+              "UNKNOWN": "unknown",
+          }
+          TRANSPORT = {
+              "7": "connection-failed", "28": "curl-timeout", "63": "body-over-limit",
+              "124": "observer-timeout",
+          }
+          UNOBSERVED = ("none", "not-observed", "not-observed")
+
+
+          def unique(pairs):
+              item = {}
+              for key, value in pairs:
+                  if key in item:
+                      raise ValueError("duplicate observation key")
+                  item[key] = value
+              return item
+
+
+          def reject_constant(_):
+              raise ValueError("unrecognized observation value")
+
+
+          def classify(path, rc):
+              if rc != "0":
+                  # A partial/oversized reply can have a write-out code. It may be a useful
+                  # transport observation but is never a qualified response.
+                  return (TRANSPORT.get(rc, "observer-error"), *UNOBSERVED)
+              with path.open("rb") as handle:
+                  raw = handle.read(4097)
+              if len(raw) > 4096:
+                  return ("body-over-limit", *UNOBSERVED)
+              body, separator, code = raw.rpartition(b"\n")
+              if not separator or not re.fullmatch(rb"[1-5][0-9]{2}", code):
+                  return ("no-http-status", *UNOBSERVED)
+              status = HTTP.get(code, {"2": "other-success", "3": "redirect", "4": "client-error", "5": "server-error"}.get(chr(code[0]), "other"))
+              try:
+                  if not body or len(body) > 1024:
+                      raise ValueError()
+                  payload = json.loads(body, object_pairs_hook=unique, parse_constant=reject_constant)
+                  if not isinstance(payload, dict) or not isinstance(payload.get("status"), str):
+                      raise ValueError()
+              except (ValueError, RecursionError):
+                  return ("http-reached", status, "unrecognized", "unrecognized-shape")
+              health = HEALTH.get(payload["status"], "unrecognized")
+              shape = "unrecognized-shape"
+              if set(payload) == {"status"}:
+                  shape = "status-only"
+              elif set(payload) == {"status", "groups"}:
+                  groups = payload["groups"]
+                  if (isinstance(groups, list) and len(groups) == 2
+                          and all(isinstance(group, str) for group in groups)
+                          and set(groups) == {"liveness", "readiness"}):
+                      shape = "default-probe-groups"
+              return ("http-reached", status, health, shape)
+
+
+          try:
+              result = classify(Path(sys.argv[1]), sys.argv[2])
+          except (IndexError, OSError, ValueError):
+              result = ("observer-error", *UNOBSERVED)
+          print(*result)
+          PY_HEALTH_OBSERVATION
+          }
+          history_sql="select version||chr(9)||script||chr(9)||success::text from public.flyway_schema_history order by installed_rank"
+          jdbc_sql="select case when exists(select from pg_stat_activity where datname=current_database() and usename='edu_app' and application_name='eduverse-synthetic-api' and client_addr=inet '127.0.0.1') then 'yes' else 'no' end"
+          health_labels='not-observed none not-observed not-observed'
+          socket_observed=no
+          app_state=not-observed
+          health_failure() {
+            local history=not-observed jdbc=not-observed found
+            # Distinguish independent DB evidence without changing settings or assuming
+            # that a non-UP Actuator aggregate means a failed database indicator.
+            found=$(pg -c "select to_regclass('public.flyway_schema_history') is not null" 2>/dev/null) || found=
+            case "$found" in
+              f) history=absent ;;
+              t)
+                if pg -c "$history_sql" >"$work/diagnostic-history" 2>/dev/null; then
+                  if /usr/bin/python3 -I "$guard" migrations "$work/expected-migrations" "$work/diagnostic-history" >/dev/null 2>&1; then
+                    history=exact
+                  else
+                    history=not-exact
+                  fi
+                fi ;;
+            esac
+            found=$(pg -c "$jdbc_sql" 2>/dev/null) || found=
+            case "$found" in yes) jdbc=present ;; no) jdbc=absent ;; esac
+            local transport http health shape
+            read -r transport http health shape <<< "$health_labels"
+            printf 'Boot 4 health observation: app=%s socket-observed=%s transport=%s http=%s aggregate=%s shape=%s flyway=%s app-jdbc=%s.\n' \
+              "$app_state" "$socket_observed" "$transport" "$http" "$health" "$shape" "$history" "$jdbc"
+          }
           ready=0
           deadline=$((SECONDS+120))
           while ((SECONDS<deadline)); do
-            if runtime 8s exec "$api_id" curl --max-time 3 --fail --silent --noproxy '*'       --write-out '\n%{http_code}' http://127.0.0.1:8080/actuator/health >"$work/response" 2>"$work/curl-error" &&
-               /usr/bin/python3 -I "$guard" health "$work/response" >"$work/health-check" 2>&1; then ready=1; break; fi
-            [[ $(runtime 8s container inspect --format '{{.State.Running}}' "$api_id" 2>/dev/null) == true ]] ||
-              refuse 'API process terminated before healthy'
+            observed_rc=0
+            runtime 8s exec "$api_id" curl --max-time 3 --max-filesize 2048 --silent --noproxy '*' \
+              --write-out '\n%{http_code}' http://127.0.0.1:8080/actuator/health >"$work/response" 2>"$work/curl-error" ||
+                observed_rc=$?
+            health_labels=$(health_observation "$work/response" "$observed_rc") ||
+              health_labels='observer-error none not-observed not-observed'
+            case "$health_labels" in
+              'http-reached '*)
+                socket_observed=yes ;;
+            esac
+            case "$health_labels" in
+              'http-reached ok up status-only') ready=1; break ;;
+              'http-reached ok up default-probe-groups') ready=1; break ;;
+            esac
+            running=$(runtime 8s container inspect --format '{{.State.Running}}' "$api_id" 2>/dev/null) || running=
+            case "$running" in
+              true) app_state=running ;;
+              false) app_state=exited; health_failure; refuse 'API process terminated before healthy' ;;
+              *) app_state=state-unobserved; health_failure; refuse 'API process state could not be confirmed' ;;
+            esac
             sleep 1
           done
-          ((ready)) || refuse 'normal API aggregate health'
-          pg -c "select version||chr(9)||script||chr(9)||success::text from public.flyway_schema_history order by installed_rank" >"$work/history" &&
+          if ((!ready)); then
+            health_failure
+            refuse 'normal API aggregate health'
+          fi
+          case "$health_labels" in
+            'http-reached ok up status-only') printf '%s\n' 'Boot 4 health shape: status-only.' ;;
+            'http-reached ok up default-probe-groups') printf '%s\n' 'Boot 4 health shape: default-probe-groups.' ;;
+            *) refuse 'normal API aggregate health' ;;
+          esac
+          pg -c "$history_sql" >"$work/history" &&
             /usr/bin/python3 -I "$guard" migrations "$work/expected-migrations" "$work/history" >"$work/history-check" 2>&1 ||
             refuse 'exact successful source migrations'
-          [[ $(pg -c "select case when exists(select from pg_stat_activity where datname=current_database() and usename='edu_app' and application_name='eduverse-synthetic-api' and client_addr=inet '127.0.0.1') then 'yes' else 'no' end") == yes ]] ||
+          [[ $(pg -c "$jdbc_sql") == yes ]] ||
             refuse 'real exact API JDBC application-role session'
           runtime 8s exec "$api_id" /bin/sh -ec '
             test "$(id -u):$(id -g)" = 10001:10001
