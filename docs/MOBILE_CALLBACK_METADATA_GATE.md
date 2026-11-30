@@ -2,8 +2,9 @@
 
 This preflight covers the debug-only callback policy reviewed at
 `14ee4f6bc59dd4e3e0d2098fa6dea598fd3af08d`. Its tests use synthetic metadata.
-No packaged artifact or physical device has been checked with it yet. Do not
-use this preflight as evidence that release sign-in works.
+The hosted Android result below is packaged metadata evidence only. No iOS
+packaged artifact or physical device has been checked in this lane. Do not use
+this preflight as evidence that release sign-in works.
 
 ## Offline packaging preflight
 
@@ -36,6 +37,18 @@ configuration deliberately changes, review the real policy before updating this
 check. It does not prove that the OS resolves the intended universal/app link,
 that the OAuth callback path works, or that HTTPS association files, package
 signatures, entitlement ownership, PKCE handling or production sign-in exist.
+
+## Hosted Android packaging evidence
+
+[Hosted run 46388534717](https://github.com/ankitraj6767/Eduverse/actions/runs/46388534717)
+passed at commit `1de917bfe0cb27d72bc427bbb9ebe46eafbe91b4`. It built
+Android ARM64 debug, profile and release APKs and passed their actual merged
+manifests, extracted by Android SDK `apkanalyzer`, through the callback checker.
+The debug callback was present only in debug; profile and release did not
+register it. This was a disposable hosted packaging check: build files were
+removed and nothing was uploaded. It did not verify production signing,
+installed-device behavior, iOS packaging, HTTPS callback ownership or
+task-switcher privacy.
 
 ## Distinct physical privacy acceptance
 
