@@ -3,6 +3,7 @@ import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
 import {staffTransportDetail} from '../../../../../lib/transport-staff-api';
 import {nextTransportState,transportDetailQuery,transportId,TRANSPORT_STOP_LIMIT} from '../../../../../lib/transport-staff-contracts';
+import {canOpenTransportSupervisorGrants,transportSupervisorPath} from '../../../../../lib/transport-supervisor-contracts';
 import {HomeworkFrame} from '../../homework/frame';
 import styles from '../../homework/homework.module.css';
 import {transportStaffAccess} from '../access';
@@ -26,6 +27,8 @@ export default async function TransportRouteDetail({params,searchParams}:{
   const editor={school:school.id,route:route.id,revision:route.revision};
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={route.label} caption="Staff transport route">
     <a href={base} className="text-link">Back to transport routes</a>
+    {canOpenTransportSupervisorGrants(school.permissions,scope)&&
+      <p><a href={transportSupervisorPath(school.id,route.id)} className="text-link">View route supervisor grants</a></p>}
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="route-details">
       <h2 id="route-details">Exact route plan</h2>
       {scope==='assigned'&&<p className="hint">Read-only access to this assigned route. This does not include learner transport assignments.</p>}

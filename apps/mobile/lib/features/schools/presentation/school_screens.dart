@@ -110,14 +110,47 @@ class _FindSchoolScreenState extends State<FindSchoolScreen> {
   }
 }
 
-class SchoolScreen extends ConsumerWidget {
+class SchoolScreen extends ConsumerStatefulWidget {
   const SchoolScreen({required this.rawSlug, super.key});
 
   final String rawSlug;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final slug = SchoolSlug.tryParse(rawSlug);
+  ConsumerState<SchoolScreen> createState() => _SchoolScreenState();
+}
+
+class _SchoolScreenState extends ConsumerState<SchoolScreen> {
+  late final AppLifecycleListener _lifecycle;
+  ModalRoute<dynamic>? _route;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _reloadPublicProfile);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+  }
+
+  void _reloadPublicProfile() {
+    // Covered public profiles should not fetch or reset the active route.
+    if (!mounted || _route?.isCurrent != true) return;
+    final slug = SchoolSlug.tryParse(widget.rawSlug);
+    if (slug != null) ref.invalidate(schoolBrandProvider(slug));
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final slug = SchoolSlug.tryParse(widget.rawSlug);
     if (slug == null) {
       return const SchoolStatusScreen(
         title: 'Invalid school code',
