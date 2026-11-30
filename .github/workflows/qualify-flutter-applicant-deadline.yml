@@ -1,0 +1,314 @@
+name: One-time Flutter applicant deadline red and green
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qualify-flutter-applicant-deadline.yml']
+permissions:
+  contents: read
+jobs:
+  exact-synthetic-widget:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' && github.event.before == '442153686ca8cb4d215c6e317f6b59efa1e4c27a' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Require the exact one-file descendant on its first hosted run
+        shell: bash
+        run: |
+          set -euo pipefail
+          parent=442153686ca8cb4d215c6e317f6b59efa1e4c27a
+          workflow=.github/workflows/qualify-flutter-applicant-deadline.yml
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+             ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse &&
+             ${GITHUB_REF:-} == refs/heads/main && ${GITHUB_RUN_ATTEMPT:-} == 1 &&
+             ${GITHUB_WORKFLOW_REF:-} == "ankitraj6767/Eduverse/$workflow@refs/heads/main" ]]
+          head=$(/usr/bin/git rev-parse --verify HEAD)
+          [[ $head == "${GITHUB_SHA:-}" && $head == "${GITHUB_WORKFLOW_SHA:-}" ]]
+          [[ $(/usr/bin/git cat-file commit "$head" | sed -n -e '/^$/q' -e 's/^parent //p') == "$parent" ]]
+          [[ $(/usr/bin/git diff --no-renames --name-status "$parent" "$head") == $'A\t'"$workflow" ]]
+          [[ $(/usr/bin/git rev-parse "$head:apps/mobile") == d5c81bed70845b584157cd67beb72c76ca05593f &&
+             $(/usr/bin/git rev-parse "$parent:apps/mobile") == d5c81bed70845b584157cd67beb72c76ca05593f &&
+             $(/usr/bin/git rev-parse "$head:.github/workflows/clients.yml") == f37e2e18ec0cf6036daff3c6d6fa2f526e937782 ]]
+          [[ -z $(/usr/bin/git status --porcelain=v1 --untracked-files=all) ]]
+          python3 -I - "$parent" "$head" "${GITHUB_EVENT_PATH:?}" <<'PY'
+          import json, sys
+          from pathlib import Path
+          before, after, path = sys.argv[1:]
+          event = json.loads(Path(path).read_text())
+          if not (event.get("before") == before and event.get("after") == after
+                  and event.get("ref") == "refs/heads/main"
+                  and event.get("created") is False and event.get("deleted") is False
+                  and event.get("forced") is False):
+              sys.exit("Expected only the exact non-forced main push.")
+          PY
+      - name: Run the exact synthetic widget with and without the deadline
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ -z $(/usr/bin/git status --porcelain=v1 --untracked-files=all) ]]
+          work=$(mktemp -d "${RUNNER_TEMP:?}/eduverse-widget-qualify.XXXXXX")
+          phase=private-setup
+          passed=false
+          cleanup() {
+            local code=$?
+            trap - EXIT
+            trap '' INT TERM
+            if ! rm -rf -- "$work"; then
+              printf '%s\n' 'Deadline widget did not qualify: private cleanup failed.' >&2
+              exit 1
+            fi
+            if [[ $code == 0 && $passed == true ]]; then
+              printf '%s\n' 'Deadline widget: exact legacy assertion reproduced; exact candidate passed; private files removed.'
+            else
+              printf 'Deadline widget did not qualify (phase: %s).\n' "$phase" >&2
+              if [[ $code == 0 ]]; then code=1; fi
+            fi
+            exit "$code"
+          }
+          trap cleanup EXIT
+          trap 'phase=interrupted; exit 130' INT
+          trap 'phase=interrupted; exit 143' TERM
+          mkdir -m 700 -- "$work/home" "$work/cache" "$work/legacy" "$work/candidate"
+          parent=442153686ca8cb4d215c6e317f6b59efa1e4c27a
+          test=test/applicant_submission_test.dart
+          subject=lib/features/workspace/presentation/applicant_status_screen.dart
+          overlay="$work/overlay.patch"
+          base64 --decode >"$overlay" <<'OVERLAY_B64'
+          ZGlmZiAtLWdpdCBhL2FwcHMvbW9iaWxlL2xpYi9mZWF0dXJlcy93b3Jrc3BhY2UvcHJlc2VudGF0
+          aW9uL2FwcGxpY2FudF9zdGF0dXNfc2NyZWVuLmRhcnQgYi9hcHBzL21vYmlsZS9saWIvZmVhdHVy
+          ZXMvd29ya3NwYWNlL3ByZXNlbnRhdGlvbi9hcHBsaWNhbnRfc3RhdHVzX3NjcmVlbi5kYXJ0Cmlu
+          ZGV4IDY0MzFkNzQyZmUzYmE0ODU0NTM1MjMwZDM3NzhlZmJhMzc3YmU5MmIuLjVmMmE3MGE3ZDFh
+          Njk0ZWVlODlkNWMyZjUzY2NhN2M1NjRlNWVjMzMgMTAwNjQ0Ci0tLSBhL2FwcHMvbW9iaWxlL2xp
+          Yi9mZWF0dXJlcy93b3Jrc3BhY2UvcHJlc2VudGF0aW9uL2FwcGxpY2FudF9zdGF0dXNfc2NyZWVu
+          LmRhcnQKKysrIGIvYXBwcy9tb2JpbGUvbGliL2ZlYXR1cmVzL3dvcmtzcGFjZS9wcmVzZW50YXRp
+          b24vYXBwbGljYW50X3N0YXR1c19zY3JlZW4uZGFydApAQCAtMSwzICsxLDUgQEAKK2ltcG9ydCAn
+          ZGFydDphc3luYyc7CisKIGltcG9ydCAncGFja2FnZTpkaW8vZGlvLmRhcnQnOwogaW1wb3J0ICdw
+          YWNrYWdlOmZsdXR0ZXJfcml2ZXJwb2QvZmx1dHRlcl9yaXZlcnBvZC5kYXJ0JzsKIGltcG9ydCAn
+          cGFja2FnZTpnb19yb3V0ZXIvZ29fcm91dGVyLmRhcnQnOwpAQCAtMTMyLDYgKzEzNCw3IEBAIGNs
+          YXNzIF9BcHBsaWNhbnRMb29rdXAgZXh0ZW5kcyBTdGF0ZWZ1bFdpZGdldCB7CiAKIGNsYXNzIF9B
+          cHBsaWNhbnRMb29rdXBTdGF0ZSBleHRlbmRzIFN0YXRlPF9BcHBsaWNhbnRMb29rdXA+IHsKICAg
+          Q2FuY2VsVG9rZW4/IF9yZXF1ZXN0OworICBUaW1lcj8gX3N0YXR1c0RlYWRsaW5lOwogICBBcHBs
+          aWNhbnRTdGF0dXM/IF9yZXN1bHQ7CiAgIF9TdGF0dXNQcm9ibGVtPyBfcHJvYmxlbTsKICAgUmV2
+          aWV3ZWRBcHBsaWNhbnRDYW5jZWxsYXRpb24/IF9jYW5jZWxsYXRpb247CkBAIC0xNTksNiArMTYy
+          LDE2IEBAIGNsYXNzIF9BcHBsaWNhbnRMb29rdXBTdGF0ZSBleHRlbmRzIFN0YXRlPF9BcHBsaWNh
+          bnRMb29rdXA+IHsKICAgICAgIF9jYW5jZWxsYXRpb24gPSBudWxsOwogICAgICAgX2NhbmNlbGxh
+          dGlvbk5vdGljZSA9IG51bGw7CiAgICAgfSk7CisgICAgLy8gVGhlIHRyYW5zcG9ydCdzIHJlY2Vp
+          dmUgdGltZW91dCBpcyBiZXR3ZWVuIGNodW5rcywgbm90IGZvciB0aGUgd2hvbGUKKyAgICAvLyBs
+          b29rdXAuIFJldGlyZSB0aGlzIHJlYWQgZXZlbiBpZiB0cmFuc3BvcnQgY2xlYW51cCBoYXMgbm90
+          IGZpbmlzaGVkLgorICAgIGZpbmFsIGRlYWRsaW5lID0gX3N0YXR1c0RlYWRsaW5lID0gVGltZXIo
+          Y29uc3QgRHVyYXRpb24oc2Vjb25kczogMjUpLCAoKSB7CisgICAgICBpZiAoIWN1cnJlbnQoKSkg
+          cmV0dXJuOworICAgICAgc2V0U3RhdGUoKCkgeworICAgICAgICBfcmVxdWVzdCA9IG51bGw7Cisg
+          ICAgICAgIF9wcm9ibGVtID0gX1N0YXR1c1Byb2JsZW0ucmVxdWVzdEZhaWxlZDsKKyAgICAgIH0p
+          OworICAgICAgcmVxdWVzdC5jYW5jZWwoKTsKKyAgICB9KTsKICAgICBBcHBsaWNhbnRTdGF0dXM/
+          IHJlc3VsdDsKICAgICBfU3RhdHVzUHJvYmxlbT8gcHJvYmxlbTsKICAgICB0cnkgewpAQCAtMTc1
+          LDYgKzE4OCw5IEBAIGNsYXNzIF9BcHBsaWNhbnRMb29rdXBTdGF0ZSBleHRlbmRzIFN0YXRlPF9B
+          cHBsaWNhbnRMb29rdXA+IHsKICAgICAgIH07CiAgICAgfSBjYXRjaCAoXykgewogICAgICAgcHJv
+          YmxlbSA9IF9TdGF0dXNQcm9ibGVtLnJlcXVlc3RGYWlsZWQ7CisgICAgfSBmaW5hbGx5IHsKKyAg
+          ICAgIGRlYWRsaW5lLmNhbmNlbCgpOworICAgICAgaWYgKGlkZW50aWNhbChfc3RhdHVzRGVhZGxp
+          bmUsIGRlYWRsaW5lKSkgX3N0YXR1c0RlYWRsaW5lID0gbnVsbDsKICAgICB9CiAgICAgaWYgKCFj
+          dXJyZW50KCkpIHJldHVybjsKICAgICBzZXRTdGF0ZSgoKSB7CkBAIC0yNzIsNiArMjg4LDcgQEAg
+          Y2xhc3MgX0FwcGxpY2FudExvb2t1cFN0YXRlIGV4dGVuZHMgU3RhdGU8X0FwcGxpY2FudExvb2t1
+          cD4gewogCiAgIEBvdmVycmlkZQogICB2b2lkIGRpc3Bvc2UoKSB7CisgICAgX3N0YXR1c0RlYWRs
+          aW5lPy5jYW5jZWwoKTsKICAgICBfcmVxdWVzdD8uY2FuY2VsKCk7CiAgICAgX3Jlc3VsdCA9IG51
+          bGw7CiAgICAgX2NhbmNlbGxhdGlvbiA9IG51bGw7CmRpZmYgLS1naXQgYS9hcHBzL21vYmlsZS90
+          ZXN0L2FwcGxpY2FudF9zdWJtaXNzaW9uX3Rlc3QuZGFydCBiL2FwcHMvbW9iaWxlL3Rlc3QvYXBw
+          bGljYW50X3N1Ym1pc3Npb25fdGVzdC5kYXJ0CmluZGV4IDg3NmMwNGJjM2ZmYjEwZGQyYjdjNjdm
+          NTE0YzQzYWE4ZDA3MGMxMTAuLmNjYTg0NjlhNzYwZWE0MDY2N2QyODgzNTRlZjdmNjY5MmM4MmM3
+          MjMgMTAwNjQ0Ci0tLSBhL2FwcHMvbW9iaWxlL3Rlc3QvYXBwbGljYW50X3N1Ym1pc3Npb25fdGVz
+          dC5kYXJ0CisrKyBiL2FwcHMvbW9iaWxlL3Rlc3QvYXBwbGljYW50X3N1Ym1pc3Npb25fdGVzdC5k
+          YXJ0CkBAIC0xMSw2ICsxMSw3IEBAIGltcG9ydCAncGFja2FnZTpmbHV0dGVyX3Rlc3QvZmx1dHRl
+          cl90ZXN0LmRhcnQnOwogaW1wb3J0ICdwYWNrYWdlOm1hdGVyaWFsX3VpL21hdGVyaWFsX3VpLmRh
+          cnQnCiAgICAgc2hvdwogICAgICAgICBBcHBMaWZlY3ljbGVTdGF0ZSwKKyAgICAgICAgRmlsbGVk
+          QnV0dG9uLAogICAgICAgICBPdXRsaW5lZEJ1dHRvbiwKICAgICAgICAgU2Nyb2xsYWJsZSwKICAg
+          ICAgICAgU2l6ZSwKQEAgLTkxLDYgKzkyLDM2IEBAIGNsYXNzIF9TdGFsbGVkUmVjZWlwdEFkYXB0
+          ZXIgZXh0ZW5kcyBEaXJlY3RvcnlBZGFwdGVyIHsKICAgfQogfQogCitjbGFzcyBfUG9zdEhhbmRv
+          ZmZTdGF0dXNBZGFwdGVyIGV4dGVuZHMgRGlyZWN0b3J5QWRhcHRlciB7CisgIF9Qb3N0SGFuZG9m
+          ZlN0YXR1c0FkYXB0ZXIodGhpcy5wZW5kaW5nU3RhdHVzKSA6IHN1cGVyKF9zdGFuZGFyZCk7CisK
+          KyAgZmluYWwgU3RyZWFtPFVpbnQ4TGlzdD4gcGVuZGluZ1N0YXR1czsKKyAgaW50IHN0YXR1c0No
+          ZWNrcyA9IDA7CisKKyAgQG92ZXJyaWRlCisgIEZ1dHVyZTxSZXNwb25zZUJvZHk+IGZldGNoKAor
+          ICAgIFJlcXVlc3RPcHRpb25zIG9wdGlvbnMsCisgICAgU3RyZWFtPFVpbnQ4TGlzdD4/IGRhdGEs
+          CisgICAgRnV0dXJlPHZvaWQ+PyBjYW5jZWwsCisgICkgYXN5bmMgeworICAgIGlmIChvcHRpb25z
+          LnBhdGggPT0gX3N0YXR1cyAmJgorICAgICAgICByZXF1ZXN0cy5hbnkoKHJlcXVlc3QpID0+IHJl
+          cXVlc3QucGF0aCA9PSBfcG9zdCkpIHsKKyAgICAgIHJlcXVlc3RzLmFkZChvcHRpb25zKTsKKyAg
+          ICAgIGZpbmFsIGhlYWRlcnMgPSB7CisgICAgICAgIEhlYWRlcnMuY29udGVudFR5cGVIZWFkZXI6
+          IFsnYXBwbGljYXRpb24vanNvbiddLAorICAgICAgfTsKKyAgICAgIHJldHVybiArK3N0YXR1c0No
+          ZWNrcyA9PSAxCisgICAgICAgICAgPyBSZXNwb25zZUJvZHkocGVuZGluZ1N0YXR1cywgMjAwLCBo
+          ZWFkZXJzOiBoZWFkZXJzKQorICAgICAgICAgIDogUmVzcG9uc2VCb2R5LmZyb21TdHJpbmcoCisg
+          ICAgICAgICAgICAgICd7Im91dGNvbWUiOiJPUEVOIiwic3VibWl0dGVkQXQiOiIkX3RpbWVzdGFt
+          cCJ9JywKKyAgICAgICAgICAgICAgMjAwLAorICAgICAgICAgICAgICBoZWFkZXJzOiBoZWFkZXJz
+          LAorICAgICAgICAgICAgKTsKKyAgICB9CisgICAgcmV0dXJuIHN1cGVyLmZldGNoKG9wdGlvbnMs
+          IGRhdGEsIGNhbmNlbCk7CisgIH0KK30KKwogTWF0Y2hlciBfaXNzdWUoQXBwbGljYW50U3VibWlz
+          c2lvbklzc3VlIHZhbHVlKSA9PiB0aHJvd3NBKAogICBpc0E8QXBwbGljYW50U3VibWlzc2lvbkZh
+          aWx1cmU+KCkuaGF2aW5nKChlKSA9PiBlLmlzc3VlLCAnaXNzdWUnLCB2YWx1ZSksCiApOwpAQCAt
+          NDQ2LDYgKzQ3Nyw4NiBAQCB2b2lkIG1haW4oKSB7CiAgICAgfSwKICAgKTsKIAorICB0ZXN0V2lk
+          Z2V0cygKKyAgICAnYWZ0ZXIgc3VibWlzc2lvbiBhIHNsb3cgdmVyaWZpZWQgc3RhdHVzIGV4cGly
+          ZXMgYW5kIGNhbiBiZSBjaGVja2VkIGFnYWluIHdpdGhvdXQgYSBzZWNvbmQgc2VuZCcsCisgICAg
+          KHRlc3RlcikgYXN5bmMgeworICAgICAgZmluYWwgY2xlYW51cCA9IENvbXBsZXRlcjx2b2lkPigp
+          OworICAgICAgZmluYWwgY2FuY2VsbGVkID0gQ29tcGxldGVyPHZvaWQ+KCk7CisgICAgICBmaW5h
+          bCBkZWxheWVkID0gU3RyZWFtQ29udHJvbGxlcjxVaW50OExpc3Q+KAorICAgICAgICBvbkNhbmNl
+          bDogKCkgeworICAgICAgICAgIGNhbmNlbGxlZC5jb21wbGV0ZSgpOworICAgICAgICAgIHJldHVy
+          biBjbGVhbnVwLmZ1dHVyZTsKKyAgICAgICAgfSwKKyAgICAgICk7CisgICAgICBhZGRUZWFyRG93
+          bigoKSB7CisgICAgICAgIGNsZWFudXAuY29tcGxldGUoKTsKKyAgICAgICAgdW5hd2FpdGVkKGRl
+          bGF5ZWQuY2xvc2UoKSk7CisgICAgICB9KTsKKyAgICAgIGRpby5vcHRpb25zLnJlY2VpdmVUaW1l
+          b3V0ID0gY29uc3QgRHVyYXRpb24oc2Vjb25kczogMTIpOworICAgICAgZmluYWwgYWRhcHRlciA9
+          IF9Qb3N0SGFuZG9mZlN0YXR1c0FkYXB0ZXIoZGVsYXllZC5zdHJlYW0pOworICAgICAgYXdhaXQg
+          bW91bnQodGVzdGVyLCBhZGFwdGVyKTsKKyAgICAgIGF3YWl0IGZpbGxSZXZpZXcodGVzdGVyKTsK
+          KyAgICAgIGF3YWl0IHRhcCh0ZXN0ZXIsIF9jb25maXJtTGFiZWwpOworICAgICAgZmluYWwgaGFu
+          ZG9mZiA9IGFkYXB0ZXIucmVxdWVzdHMubGVuZ3RoOworICAgICAgYXdhaXQgdGFwKHRlc3Rlciwg
+          X3N0YXR1c0xpbmtMYWJlbCk7CisgICAgICBleHBlY3QoYWRhcHRlci5yZXF1ZXN0cywgaGFzTGVu
+          Z3RoKGhhbmRvZmYpKTsKKworICAgICAgYXdhaXQgdGFwKHRlc3RlciwgJ0NoZWNrIG15IGFwcGxp
+          Y2F0aW9uJywgc2V0dGxlOiBmYWxzZSk7CisgICAgICBmb3IgKHZhciBpID0gMDsgaSA8IDI1ICYm
+          ICFkZWxheWVkLmhhc0xpc3RlbmVyOyBpKyspIHsKKyAgICAgICAgYXdhaXQgdGVzdGVyLnB1bXAo
+          Y29uc3QgRHVyYXRpb24obWlsbGlzZWNvbmRzOiAyNSkpOworICAgICAgfQorICAgICAgZXhwZWN0
+          KGRlbGF5ZWQuaGFzTGlzdGVuZXIsIGlzVHJ1ZSk7CisgICAgICBmaW5hbCByZXRpcmVkID0gYWRh
+          cHRlci5yZXF1ZXN0cy5sYXN0OworICAgICAgZXhwZWN0KHJldGlyZWQucGF0aCwgX3N0YXR1cyk7
+          CisgICAgICBleHBlY3QocmV0aXJlZC5tZXRob2QsICdHRVQnKTsKKyAgICAgIGV4cGVjdChyZXRp
+          cmVkLmhlYWRlcnNbJ0NhY2hlLUNvbnRyb2wnXSwgJ25vLXN0b3JlJyk7CisgICAgICBmaW5hbCBj
+          aGVjayA9IGZpbmQud2lkZ2V0V2l0aFRleHQoRmlsbGVkQnV0dG9uLCAnQ2hlY2sgbXkgYXBwbGlj
+          YXRpb24nKTsKKyAgICAgIGV4cGVjdCh0ZXN0ZXIud2lkZ2V0PEZpbGxlZEJ1dHRvbj4oY2hlY2sp
+          Lm9uUHJlc3NlZCwgaXNOdWxsKTsKKyAgICAgIGZvciAodmFyIGkgPSAwOyBpIDwgNDsgaSsrKSB7
+          CisgICAgICAgIGRlbGF5ZWQuYWRkKFVpbnQ4TGlzdC5mcm9tTGlzdChbMzJdKSk7CisgICAgICAg
+          IGF3YWl0IHRlc3Rlci5wdW1wKGNvbnN0IER1cmF0aW9uKHNlY29uZHM6IDUpKTsKKyAgICAgICAg
+          ZXhwZWN0KHJldGlyZWQuY2FuY2VsVG9rZW4/LmlzQ2FuY2VsbGVkLCBpc0ZhbHNlKTsKKyAgICAg
+          IH0KKyAgICAgIC8vIEF0IDIwcyBieXRlcyBhcmUgc3RpbGwgYXJyaXZpbmcuIEF0IDI2cyB0aGUg
+          d2hvbGUtcmVhZCBkZWFkbGluZQorICAgICAgLy8gaGFzIHBhc3NlZCBidXQgRGlvJ3MgaW50ZXIt
+          Y2h1bmsgdGltZXIgaGFzIG5vdC4gRG8gbm90IHNldHRsZSBoZXJlOgorICAgICAgLy8gaXQgd291
+          bGQgYWR2YW5jZSBvbGQgaW1wbGVtZW50YXRpb25zIGludG8gdGhlaXIgbGF0ZXIgaWRsZSB0aW1l
+          b3V0LgorICAgICAgZGVsYXllZC5hZGQoVWludDhMaXN0LmZyb21MaXN0KFszMl0pKTsKKyAgICAg
+          IGF3YWl0IHRlc3Rlci5wdW1wKCk7CisgICAgICBhd2FpdCB0ZXN0ZXIucHVtcChjb25zdCBEdXJh
+          dGlvbihzZWNvbmRzOiA2KSk7CisgICAgICBhd2FpdCB0ZXN0ZXIucHVtcCgpOworICAgICAgZXhw
+          ZWN0KAorICAgICAgICByZXRpcmVkLmNhbmNlbFRva2VuPy5pc0NhbmNlbGxlZCwKKyAgICAgICAg
+          aXNUcnVlLAorICAgICAgICByZWFzb246CisgICAgICAgICAgICAndGhlIHdob2xlLXJlYWQgZGVh
+          ZGxpbmUgcmV0aXJlcyB0aGUgc3RhdHVzIEdFVCBiZWZvcmUgaWRsZSB0aW1lb3V0JywKKyAgICAg
+          ICk7CisgICAgICBleHBlY3QoY2FuY2VsbGVkLmlzQ29tcGxldGVkLCBpc1RydWUpOworICAgICAg
+          ZXhwZWN0KGNsZWFudXAuaXNDb21wbGV0ZWQsIGlzRmFsc2UpOworICAgICAgZXhwZWN0KAorICAg
+          ICAgICBmaW5kLnRleHQoJ1RoZSBhcHBsaWNhdGlvbiBzdGF0dXMgY291bGQgbm90IGJlIGNoZWNr
+          ZWQuIFRyeSBhZ2Fpbi4nKSwKKyAgICAgICAgZmluZHNPbmVXaWRnZXQsCisgICAgICApOworICAg
+          ICAgZXhwZWN0KGZpbmQudGV4dCgnVW5kZXIgcmV2aWV3JyksIGZpbmRzTm90aGluZyk7CisgICAg
+          ICBleHBlY3QoZmluZC50ZXh0Q29udGFpbmluZyhfdGltZXN0YW1wKSwgZmluZHNOb3RoaW5nKTsK
+          KyAgICAgIGV4cGVjdChhZGFwdGVyLnJlcXVlc3RzLCBoYXNMZW5ndGgoaGFuZG9mZiArIDEpKTsK
+          KyAgICAgIGV4cGVjdCh0ZXN0ZXIud2lkZ2V0PEZpbGxlZEJ1dHRvbj4oY2hlY2spLm9uUHJlc3Nl
+          ZCwgaXNOb3ROdWxsKTsKKworICAgICAgYXdhaXQgdGFwKHRlc3RlciwgJ0NoZWNrIG15IGFwcGxp
+          Y2F0aW9uJyk7CisgICAgICBleHBlY3QoZmluZC50ZXh0KCdVbmRlciByZXZpZXcnKSwgZmluZHNP
+          bmVXaWRnZXQpOworICAgICAgZXhwZWN0KGZpbmQudGV4dENvbnRhaW5pbmcoX3RpbWVzdGFtcCks
+          IGZpbmRzT25lV2lkZ2V0KTsKKyAgICAgIGV4cGVjdChmaW5kLnRleHRDb250YWluaW5nKF9uYW1l
+          KSwgZmluZHNOb3RoaW5nKTsKKyAgICAgIGV4cGVjdChmaW5kLnRleHRDb250YWluaW5nKCdBUFAt
+          JyksIGZpbmRzTm90aGluZyk7CisgICAgICBleHBlY3QoCisgICAgICAgIGFkYXB0ZXIucmVxdWVz
+          dHMKKyAgICAgICAgICAgIC5za2lwKGhhbmRvZmYpCisgICAgICAgICAgICAubWFwKChyZXF1ZXN0
+          KSA9PiAocmVxdWVzdC5tZXRob2QsIHJlcXVlc3QucGF0aCkpLAorICAgICAgICBbKCdHRVQnLCBf
+          c3RhdHVzKSwgKCdHRVQnLCBfc3RhdHVzKV0sCisgICAgICApOworICAgICAgZXhwZWN0KGFkYXB0
+          ZXIucmVxdWVzdHMud2hlcmUoKHIpID0+IHIucGF0aCA9PSBfcG9zdCksIGhhc0xlbmd0aCgxKSk7
+          CisgICAgICBleHBlY3QodGVzdGVyLnRha2VFeGNlcHRpb24oKSwgaXNOdWxsKTsKKyAgICB9LAor
+          ICApOworCiAgIHRlc3RXaWRnZXRzKCdsb2NrIGRpc3Bvc2VzIHJldmlld2VkIGlucHV0OyBhIGZy
+          ZXNoIGNoZWNrIG5ldmVyIGF1dG8tc2VuZHMnLCAoCiAgICAgdGVzdGVyLAogICApIGFzeW5jIHsK
+          OVERLAY_B64
+          phase=exact-source
+          printf '%s  %s\n' 2c2f2e86217f272bf7745e2328a9b394563a2c4b7f6b0fb3ed2fe2fc04a7408d "$overlay" | sha256sum --check --status
+          /usr/bin/git archive --format=tar "$parent" apps/mobile >"$work/mobile.tar"
+          [[ $(stat -c %s "$work/mobile.tar") -le 8388608 ]]
+          isolated_git=(env -i PATH=/usr/bin:/bin "HOME=$work/home" GIT_CONFIG_NOSYSTEM=1 /usr/bin/git
+            -c core.autocrlf=false -c core.filemode=true)
+          verify_tree() {
+            local project=$1 tree=$2
+            "${isolated_git[@]}" -C "$project" add -f -- .
+            [[ $("${isolated_git[@]}" -C "$project" write-tree) == "$tree" ]]
+          }
+          for lane in legacy candidate; do
+            dir="$work/$lane"
+            project="$dir/apps/mobile"
+            tar -xf "$work/mobile.tar" -C "$dir" --no-same-owner
+            [[ $(find "$project" -type f -printf '.' | wc -c) == 377 &&
+               -z $(find "$project" -type l -print -quit) ]]
+            "${isolated_git[@]}" -C "$project" init -q
+            verify_tree "$project" d5c81bed70845b584157cd67beb72c76ca05593f
+            opts=()
+            if [[ $lane == legacy ]]; then opts=(--include="apps/mobile/$test"); fi
+            "${isolated_git[@]}" -C "$dir" apply --check "${opts[@]}" "$overlay"
+            "${isolated_git[@]}" -C "$dir" apply "${opts[@]}" "$overlay"
+            [[ $(/usr/bin/git hash-object "$project/$test") == cca8469a760ea40667d288354ef7f6692c82c723 ]]
+            if [[ $lane == legacy ]]; then
+              [[ $(/usr/bin/git hash-object "$project/$subject") == 6431d742fe3ba4854535230d3778efba377be92b ]]
+              verify_tree "$project" eb92da1a76bb4ca8a565d50a4c359d00d320375a
+            else
+              [[ $(/usr/bin/git hash-object "$project/$subject") == 5f2a70a7d1a694eee89d5c2f53cca7c564e5ec33 ]]
+              verify_tree "$project" 83d3976c95020fa25ae0407ac14e4fdd3a934267
+            fi
+          done
+          rm -- "$work/mobile.tar" "$overlay"
+          phase=pinned-sdk
+          curl --fail --silent --show-error --location --retry 3 --max-time 240 \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.1-stable.tar.xz \
+            --output "$work/flutter.tar.xz" >"$work/sdk.log" 2>&1
+          printf '%s  %s\n' 4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678 "$work/flutter.tar.xz" | sha256sum --check --status
+          tar -xJf "$work/flutter.tar.xz" -C "$work"
+          rm -- "$work/flutter.tar.xz"
+          flutter=(env -i "PATH=$work/flutter/bin:/usr/bin:/bin" "HOME=$work/home"
+            "PUB_CACHE=$work/cache" CI=true FLUTTER_SUPPRESS_ANALYTICS=true DART_SUPPRESS_ANALYTICS=true
+            LANG=C.UTF-8 "$work/flutter/bin/flutter")
+          "${flutter[@]}" config --no-analytics >>"$work/sdk.log" 2>&1
+          "${flutter[@]}" precache --linux >>"$work/sdk.log" 2>&1
+          title='after submission a slow verified status expires and can be checked again without a second send'
+          for lane in legacy candidate; do
+            project="$work/$lane/apps/mobile"
+            phase=locked-widget-dependencies
+            flags=()
+            if [[ $lane == candidate ]]; then flags=(--offline); fi
+            (
+              cd -- "$project"
+              timeout -k 5s 150s "${flutter[@]}" pub get --enforce-lockfile "${flags[@]}"
+            ) >"$work/$lane-pub.log" 2>&1
+            [[ $(/usr/bin/git hash-object "$project/pubspec.lock") == dd2ce9acc1a272c5b47e00cfc1dd781f365847d2 &&
+               $(/usr/bin/git hash-object "$project/$test") == cca8469a760ea40667d288354ef7f6692c82c723 ]]
+            phase=$lane-widget
+            code=0
+            (
+              cd -- "$project"
+              timeout -k 5s 180s "${flutter[@]}" test --no-pub --concurrency=1 \
+                --plain-name "$title" --reporter=json "$test"
+            ) >"$work/$lane.json" 2>"$work/$lane-stderr.log" || code=$?
+            python3 -I - "$work/$lane.json" "$lane" "$code" "$title" <<'PY'
+          import json, re, sys
+          from pathlib import Path
+          path, lane, code, title = sys.argv[1:]
+          file = Path(path)
+          try:
+              assert file.stat().st_size <= 262144
+              events = [json.loads(line) for line in file.read_text().splitlines() if line.startswith("{")]
+              starts = [e["test"] for e in events if e.get("type") == "testStart" and e["test"]["name"] == title]
+              assert len(starts) == 1
+              test = starts[0]
+              identity = test["id"]
+              suite = [e["suite"] for e in events if e.get("type") == "suite" and e["suite"]["id"] == test["suiteID"]]
+              assert len(suite) == 1 and (suite[0]["path"] == "test/applicant_submission_test.dart" or
+                  suite[0]["path"].endswith("/apps/mobile/test/applicant_submission_test.dart"))
+              terminal = [e for e in events if e.get("type") == "done"]
+              completed = [e for e in events if e.get("type") == "testDone"]
+              this_result = [e for e in completed if e["testID"] == identity]
+              assert len(terminal) == 1 and len(this_result) == 1
+              assert this_result[0].get("skipped") is False and not this_result[0].get("hidden") and not this_result[0].get("retried")
+              assert all(e.get("result") == "success" and not e.get("skipped")
+                         for e in completed if e["testID"] != identity)
+              errors = [e for e in events if e.get("type") == "error"]
+              if lane == "legacy":
+                  # Flutter 3.50.1 prints the matcher details, then registers
+                  # a generic wrapper error on the same widget test ID.
+                  assert code == "1" and terminal[0].get("success") is False and this_result[0].get("result") == "error"
+                  assert len(errors) == 1 and errors[0].get("testID") == identity
+                  assert errors[0].get("error") == "Test failed. See exception logs above.\nThe test description was: " + title
+                  text = "\n".join(e.get("message","") for e in events if e.get("type") == "print" and e.get("testID") == identity)
+                  assert text.count("the whole-read deadline retires the status GET before idle timeout") == 1
+                  assert "The following TestFailure was thrown running a test:" in text
+                  assert re.search(r"Expected:\s*<?true>?", text) and re.search(r"Actual:\s*<?false>?", text)
+              else:
+                  assert lane == "candidate" and code == "0" and terminal[0].get("success") is True
+                  assert this_result[0].get("result") == "success" and not errors
+          except (AssertionError, OSError, ValueError, KeyError, TypeError):
+              sys.exit(1)
+          PY
+          done
+          [[ -z $(/usr/bin/git status --porcelain=v1 --untracked-files=all) ]]
+          passed=true
