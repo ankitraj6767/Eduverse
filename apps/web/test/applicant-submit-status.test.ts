@@ -76,6 +76,7 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
       if (url.pathname===mine+'/cancellation') return new Response(null,{status:404});
       assert.equal(url.pathname,mine);
       if(readback instanceof Error)throw readback;
+      if(readback instanceof Response)return readback;
       return typeof readback==='number'?new Response('Synthetic private receipt response',{status:readback}):Response.json(readback);
     }
     assert.equal(url.pathname,upstream);
@@ -317,6 +318,36 @@ test('a temporarily unavailable private receipt offers one neutral exact retry w
       assert.deepEqual(signedOut.reads,[[formApi,null]]);
     }
   }
+});
+
+test('only an exact 200 signed receipt confirms an outcome; other successful envelopes preserve manual read-only retry',async()=>{
+  for(const publicDefinition of [formView,404]){
+    for(const status of [201,202,204,206]){
+      for(const outcome of ['OPEN','ADMITTED'] as const){
+        const body={...exactReceipt,outcome};
+        const readback=new Response(status===204?null:JSON.stringify(body),{status,headers:{'Content-Type':'application/json'}});
+        let reads=0;
+        const decode=readback.json.bind(readback);
+        readback.json=async()=>{reads++;return decode();};
+        const f=fixture(exactReceipt,{publicDefinition,readback});
+        const html=await f.renderFreshStatus();
+        assert.match(html,/Application status temporarily unavailable/);
+        assert.ok(html.includes('href="'+formPage+'">Try checking application status again</a>'));
+        assert.doesNotMatch(html,/Application reference|APP-[A-Z0-9]+|Under review|>Approved<|Review application cancellation|Submit application|not currently accepting/);
+        assert.equal(reads,0,'an inexact envelope must not be decoded');
+        assert.deepEqual(f.reads,[[formApi,null],[mine,'Bearer '+token]]);
+        assert.deepEqual(f.writes,[]);
+        assert.deepEqual(f.invalidations,[]);
+      }
+    }
+  }
+  const exact=fixture(exactReceipt,{readback:Response.json({...exactReceipt,outcome:'ADMITTED'})});
+  const html=await exact.renderFreshStatus();
+  assert.match(html,/>Approved</);
+  assert.ok(html.includes(exactReceipt.reference));
+  assert.doesNotMatch(html,/Try checking application status again|Submit application/);
+  assert.deepEqual(exact.reads,[[formApi,null],[mine,'Bearer '+token]]);
+  assert.deepEqual(exact.writes,[]);
 });
 
 test('receipt retry never treats refusal, throttling, malformed data or a failed public-form read as an open form',async()=>{

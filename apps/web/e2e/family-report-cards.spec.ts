@@ -114,17 +114,41 @@ test('guardian deliberately chooses child and release, with ordered text, print 
   expect((await page.goto(foreign + '/my-report-cards'))?.status()).toBe(404);
   expect(await reportReads(request)).toEqual(afterStale);
 
+  const pdfTrace = 'http://127.0.0.1:8024/health/report-pdf';
+  const beforePdf = await (await request.get(pdfTrace)).json();
   try {
     expect((await request.post(trace, { data: { mismatch: true } })).ok()).toBeTruthy();
+    const mismatch = await page.goto(report(family));
+    expect(mismatch?.status()).toBe(404);
+    expect(mismatch?.headers()['cache-control']).toContain('no-store');
+    await expect(page.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'A newer report version is available' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Download PDF|Print report card|Check report availability/ })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /Open report card/ })).toHaveCount(0);
+    const mismatchBody = await mismatch?.text();
+    for (const canary of ['Synthetic Learner', 'Fixture Progress Summary', 'Literal comment', mark, 'private-fixture-report@example.test'])
+      expect(mismatchBody).not.toContain(canary);
+    const afterMismatch = [...afterStale, childList, childDetail, childList];
+    expect(await reportReads(request)).toEqual(afterMismatch);
+
+    expect((await request.post(trace, { data: { mismatch: false, advanceAfterList: true } })).ok()).toBeTruthy();
     await expectPrivateReleaseRecovery(page, report(family));
-    const afterRace = [...afterStale, childList, childDetail];
+    const afterRace = [...afterMismatch, childList, childDetail, childList];
     expect(await reportReads(request)).toEqual(afterRace);
-    expect((await request.post(trace, { data: { mismatch: false, linked: false } })).ok()).toBeTruthy();
+    await page.getByRole('link', { name: 'Back to released reports', exact: true }).click();
+    await expect(page.getByRole('link', { name: 'Open report card for Report Term 01, Fixture Progress Summary, version 3' }))
+      .toHaveAttribute('href', report(family, 3));
+    await expect(page.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
+    const afterManual = [...afterRace, childList];
+    expect(await reportReads(request)).toEqual(afterManual);
+
+    expect((await request.post(trace, { data: { advanceAfterList: false, linked: false } })).ok()).toBeTruthy();
     expect((await page.goto(report(family)))?.status()).toBe(404);
     await expect(page.getByRole('article')).toHaveCount(0);
-    expect(await reportReads(request)).toEqual(afterRace);
+    expect(await reportReads(request)).toEqual(afterManual);
+    expect(await (await request.get(pdfTrace)).json()).toEqual(beforePdf);
   } finally {
-    await request.post(trace, { data: { mismatch: false, linked: true, released: true } });
+    await request.post(trace, { data: { mismatch: false, advanceAfterList: false, linked: true, released: true } });
   }
 });
 

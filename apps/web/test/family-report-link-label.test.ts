@@ -234,10 +234,13 @@ test('own unlinked, withdrawn, ambiguous, and mismatched results cannot open or 
   expectRecovery(await stale.render(ownLink),ownListQuery);
   assert.deepEqual(stale.paths(),ownRead.slice(0,-1));
 });
-test('a coherent higher detail revision during a race is discarded and a manual exact list link is offered',async()=>{
-  const f=fixture({rows:[subject],detail:detailFor(subject,2)});
+test('a higher detail revision with unchanged labels waits for the exact refreshed guardian row and offers only manual list recovery',async()=>{
+  const next={...subject,version:2};
+  const f=fixture({rows:[subject],detail:detailFor(next),refreshedList:[next]});
   expectRecovery(await f.render(childLink));
-  assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId,detailApi+'/children/'+child.studentId]);
+  assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId,
+    detailApi+'/children/'+child.studentId,reportsApi+'/children/'+child.studentId]);
+  assert.deepEqual(f.calls.at(-1)?.query,{limit:'21',after:reportCursor});
 });
 test('revoked links, wrong or off-page cursor, future versions, and unrelated or denied details do not recover',async()=>{
   const noMembership=fixture({membership:false,rows:[{...subject,version:2}]});
@@ -509,4 +512,14 @@ test('the private PDF rechecks exact linked-child page integrity before any rele
   assert.deepEqual(intact.calls,[{path:member,query:{}},{path:linkedApi,query:{limit:'25',after:childCursor}},
     {path:reportsApi+'/children/'+child.studentId,query:{limit:'21',after:reportCursor}},
     {path:detailApi+'/children/'+child.studentId+'/pdf',query:{version:'1'}}]);
+});
+
+test('unchanged report labels are not proof that a newer exact guardian report remains selectable',async()=>{
+  for(const refreshedList of [undefined,[],[{...subject,version:2,yearId:alternative.yearId}],
+    [{...subject,version:2,cursor:alternative.cursor}],404]){
+    const f=fixture({rows:[subject],detail:detailFor(subject,2),refreshedList,availability:true});
+    await assert.rejects(f.render(childLink),denied);
+    assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId,
+      detailApi+'/children/'+child.studentId,reportsApi+'/children/'+child.studentId]);
+  }
 });

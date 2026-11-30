@@ -104,13 +104,11 @@ export default async function MyReportCardsPage({ params, searchParams }: {
     // A new revision may release between the authorized list and exact detail reads.
     // Never render either payload as this requested revision.
     if (details.version <= selected.version) notFound();
-    if (!matchesReleasedSummary({ ...selected, version: details.version }, details)) {
-      // A replacement may use a different template. Require a fresh authorized
-      // row for the same visible report scope before offering list recovery.
-      const updated = (await loadReportPage())?.slice(0, FAMILY_REPORT_PAGE).find(({ cursor, yearId, termId }) =>
-        cursor === selected.cursor && yearId === selected.yearId && termId === selected.termId);
-      if (!updated || !matchesReleasedSummary(updated, details)) notFound();
-    }
+    // A newer detail is not proof a replacement is still selectable, even if the labels match.
+    // Confirm the same report on the fresh authorized child list before offering list recovery.
+    const updated = (await loadReportPage())?.slice(0, FAMILY_REPORT_PAGE).find(({ cursor, yearId, termId }) =>
+      cursor === selected.cursor && yearId === selected.yearId && termId === selected.termId);
+    if (!updated || !matchesReleasedSummary(updated, details)) notFound();
     releaseChanged = true;
     details = null;
   }

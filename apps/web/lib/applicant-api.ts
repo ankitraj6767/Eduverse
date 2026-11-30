@@ -21,8 +21,14 @@ export async function publishedForm(school: string, form: string) {
 
 export async function privateReceipt(token: string, school: string, form: string) {
   try {
-    const receipt = receiptSchema.parse(await (await response(formPath(school,form) + '/my-application',token)).json());
-    return { kind: 'found' as const, receipt };
+    const result = await response(formPath(school,form) + '/my-application',token);
+    // The owner receipt getter is synchronous. Accepted, partial or other
+    // successful envelopes cannot establish a receipt or a missing submission.
+    if (result.status !== 200) {
+      await result.body?.cancel().catch(() => {});
+      return { kind: 'unavailable' as const };
+    }
+    return { kind: 'found' as const, receipt: receiptSchema.parse(await result.json()) };
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) return { kind: 'missing' as const };
     if (error instanceof ApiError && error.status === 401) return { kind: 'sign-in' as const };

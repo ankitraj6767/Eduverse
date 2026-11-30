@@ -110,10 +110,13 @@ and changed archive bytes. The separate seven-tool PostgreSQL 17.12 preflight
 checks tool versions and inventories SQL but starts no database server. None
 of these offline checks creates or restores a PostgreSQL backup.
 
-A genuine dump, restore, preview and reviewed apply remain open on an eligible
-isolated runner. This local rehearsal does not establish production recovery
-targets of 15 minutes (RPO) or four hours (RTO), identity recovery, or document
-decryption.
+The hosted [disposable preview](https://github.com/ankitraj6767/Eduverse/actions/runs/46360235365)
+and separate [reviewed apply qualification](https://github.com/ankitraj6767/Eduverse/actions/runs/46361838317)
+passed on pinned PostgreSQL 17.12. They verified a genuine synthetic dump, restore
+and exact single-row repair, along with current Cedar and Willow controls and
+cleanup. No production archive or connection was involved. Production recovery
+targets of 15 minutes (RPO) and four hours (RTO), identity recovery, and document
+decryption remain unverified.
 
 ## Native debug packaging rehearsal
 

@@ -103,6 +103,13 @@ The isolated signed V95 rerun passed all four canonical Chromium scenarios witho
 
 ### Recent exact checks
 
+- The hosted [PostgreSQL 17.12 restore preview](https://github.com/ankitraj6767/Eduverse/actions/runs/46360235365)
+  and [reviewed repair](https://github.com/ankitraj6767/Eduverse/actions/runs/46361838317)
+  both passed and removed their disposable databases. The repair reinserted exactly
+  one synthetic historical report-card revision. Newer history, revocation and
+  quarantine checks, and the other school's attendance stayed intact. This does
+  not qualify production backups, identity recovery, or document decryption.
+
 - On [`5cb578b`](https://github.com/ankitraj6767/Eduverse/commit/5cb578bbb0642bb0f7a7a48c6e36ec33ca598781), admissions staff could check the recorded class for the same enrolled learner after an unconfirmed placement response without resubmitting. Report review distinguished a rejected change from a lost response. The API verified the complete released report content again before delivering PDF bytes. The Flutter guardian list used the current verified child name, without changing the name in a published report. Passed 604 offline web tests, strict TypeScript, an optimized web build, 142 selected Java tests and 26 focused headless Flutter checks. This did not run the signed guardian browser journey or the mobile device scenario.
 - In the synthetic restore check on the same commit, a report revision with the wrong template, snapshot or creation time was not mistaken for an absent revision. Eight checks evaluated the changed predicates on standalone PostgreSQL 17.12. That did not exercise tenant policies or restore a backup.
 

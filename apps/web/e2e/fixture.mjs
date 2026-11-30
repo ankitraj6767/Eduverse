@@ -840,6 +840,7 @@ const myTimetableCoverFixture = createOwnTimetableCoverFixture({school, accessTo
 let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
+let guardianReportAdvance = 'idle';
 let familyReportListOutage = false;
 const familyReportRequests = [];
 let familyAttendanceEnabled = true;
@@ -882,6 +883,8 @@ const fixtureFamilyReports = Array.from({ length: 21 }, (_, index) => ({
   termLabel: 'Report Term ' + String(index+1).padStart(2,'0'), templateLabel: 'Fixture Progress Summary', version: 2,
   shadowName: 'Do not display student name before a report is opened', draft: 'Unreleased report detail not in projection',
 }));
+const currentFixtureFamilyReport = (row, child) => child && guardianReportAdvance === 'advanced' &&
+  row.cursor === fixtureFamilyReports[0].cursor ? { ...row, version: row.version + 1 } : row;
 let linkedExamCalendarEnabled = true;
 const personalResultRequests = [];
 let firstPersonalResultReleased = true;
@@ -1814,6 +1817,7 @@ const requestHandler = async (request, response) => {
     if (typeof body.released === 'boolean') familyReportReleased = body.released;
     if (typeof body.linked === 'boolean') familyReportLinked = body.linked;
     if (typeof body.mismatch === 'boolean') familyReportMismatch = body.mismatch;
+    if (typeof body.advanceAfterList === 'boolean') guardianReportAdvance = body.advanceAfterList ? 'armed' : 'idle';
     if (typeof body.listOutage === 'boolean') familyReportListOutage = body.listOutage;
     return json(200, { updated: true });
   }
@@ -2019,7 +2023,7 @@ const requestHandler = async (request, response) => {
     if (tenant !== school || !familyReportReleased || (child ? !family || !familyReportLinked || child !== fixtureStudentId : !student))
       return json(404, {});
     const card = fixtureFamilyReports.find((row) => row.yearId === year && row.termId === term);
-    if (!card || String(card.version) !== path.searchParams.get('version')) return json(404, {});
+    if (!card || String(currentFixtureFamilyReport(card, child).version) !== path.searchParams.get('version')) return json(404, {});
     if (reportPdfMode === 'busy') return json(503, {});
     const blob = reportPdfMode === 'bad-magic' ? Buffer.from('malformed image document %%EOF\n') :
       reportPdfMode === 'oversize' ? Buffer.alloc(3_000_001) : exampleReportPdf();
@@ -2049,7 +2053,13 @@ const requestHandler = async (request, response) => {
         familyReportRequests.at(-1).unavailableAfter = after;
         return json(503, { error: 'Synthetic hidden report-list cause' });
       }
-      return json(200, familyReportReleased ? fixtureFamilyReports.filter(({cursor}) => cursor > after).slice(0, limit) : []);
+      const rows = familyReportReleased ? fixtureFamilyReports.filter(({cursor}) => cursor > after).slice(0, limit) : [];
+      const snapshot = rows.map((row) => currentFixtureFamilyReport(row, linkedChild));
+      // Keep the first authorized guardian response on the old release. Advance only this exact card
+      // for subsequent reads once the response snapshot containing it has been built.
+      if (linkedChild && guardianReportAdvance === 'armed' && rows.some(({cursor}) => cursor === fixtureFamilyReports[0].cursor))
+        guardianReportAdvance = 'advanced';
+      return json(200, snapshot);
     }
     const selected = familyReportReleased ? fixtureFamilyReports.find((row) => row.yearId === yearOrChild && row.termId === term) : null;
     if (!selected) return json(404, {});
@@ -2062,7 +2072,7 @@ const requestHandler = async (request, response) => {
       if (cursor[0] !== selected.cursor || version[0] !== String(selected.version)) return json(404, {});
     }
     return json(200, {
-      version: !exact && familyReportMismatch ? selected.version + 1 : selected.version,
+      version: linkedChild && familyReportMismatch ? selected.version + 1 : currentFixtureFamilyReport(selected, linkedChild).version,
       studentName: linkedChild ? 'Synthetic Learner' : 'Fixture Student',
       classLabel: 'Grade 1', section: 'A', termLabel: selected.termLabel, templateLabel: selected.templateLabel,
       sections: [{ kind: 'TEACHER_REMARKS', heading: 'Teacher note' },
