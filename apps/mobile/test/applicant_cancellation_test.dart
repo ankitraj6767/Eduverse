@@ -27,6 +27,8 @@ const _accepted =
     'Cancellation was accepted. Check current status to verify the recorded outcome.';
 const _unknown =
     'Cancellation could not be confirmed. Check current status before taking another action.';
+const _notSent =
+    'This attempt did not send a cancellation request. Check current status before reviewing again.';
 
 Map<String, Object?> _statusBody([String outcome = 'OPEN']) => {
   'outcome': outcome,
@@ -51,9 +53,18 @@ Map<String, Object?> _receipt([int revision = 4]) => {
 Iterable<RequestOptions> _puts(DirectoryAdapter wire) =>
     wire.requests.where((r) => r.method == 'PUT');
 
-Matcher _issue(ApplicantCancellationIssue issue) => throwsA(
-  isA<ApplicantCancellationFailure>().having((e) => e.issue, 'issue', issue),
-);
+Matcher _issue(ApplicantCancellationIssue issue, {bool? beforeSubmit}) {
+  final error = isA<ApplicantCancellationFailure>().having(
+    (e) => e.issue,
+    'issue',
+    issue,
+  );
+  return throwsA(
+    beforeSubmit == null
+        ? error
+        : error.having((e) => e.beforeSubmit, 'beforeSubmit', beforeSubmit),
+  );
+}
 
 void main() {
   late WorkspaceSession session;
@@ -239,7 +250,7 @@ void main() {
             reviewed,
             cancel: CancelToken(),
           ),
-          _issue(expected),
+          _issue(expected, beforeSubmit: true),
         );
       }
 
@@ -315,6 +326,7 @@ void main() {
           ApplicantCancellationIssue.unconfirmed,
         ),
         (409, null, ApplicantCancellationIssue.stale),
+        (400, null, ApplicantCancellationIssue.notSent),
         (403, null, ApplicantCancellationIssue.unavailable),
       ]) {
         status = code;
@@ -327,7 +339,7 @@ void main() {
             reviewed,
             cancel: CancelToken(),
           ),
-          _issue(expected),
+          _issue(expected, beforeSubmit: false),
         );
         await expectLater(
           directory.confirmApplicantCancellation(
@@ -383,6 +395,49 @@ void main() {
     },
   );
 
+  for (final blockStatus in [true, false]) {
+    testWidgets(
+      '${blockStatus ? 'late applicant proof' : 'late cancellation eligibility'} denial is definitely not sent',
+      (tester) async {
+        var denied = false;
+        final blocked = blockStatus ? _status : _cancel;
+        final wire = DirectoryAdapter((r) {
+          if (denied && r.method == 'GET' && r.path == blocked) {
+            return (403, null);
+          }
+          return _ordinary(r);
+        });
+        await open(tester, wire);
+        await tap(tester, _check);
+        await tap(tester, _review);
+        denied = true;
+        var before = wire.requests.length;
+        await tap(tester, _confirm);
+        expect(wire.requests.skip(before).map((r) => (r.method, r.path)), [
+          ('GET', _status),
+          if (!blockStatus) ('GET', _cancel),
+        ]);
+        expect(_puts(wire), isEmpty);
+        expect(find.text(_notSent), findsOneWidget);
+        expect(find.text(_unknown), findsNothing);
+        expect(find.text(_accepted), findsNothing);
+        expect(find.text(_confirm), findsNothing);
+        expect(find.text('Under review'), findsNothing);
+
+        denied = false;
+        before = wire.requests.length;
+        await tap(tester, _fresh);
+        expect(wire.requests.skip(before).map((r) => (r.method, r.path)), [
+          ('GET', _status),
+        ]);
+        expect(find.text('Under review'), findsOneWidget);
+        expect(find.text(_notSent), findsNothing);
+        expect(_puts(wire), isEmpty);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets(
     'ambiguous request clears review, no automatic reads/writes and only manual recheck',
     (tester) async {
@@ -394,6 +449,7 @@ void main() {
         await tap(tester, label);
       }
       expect(find.text(_unknown), findsOneWidget);
+      expect(find.text(_notSent), findsNothing);
       expect(find.text(_confirm), findsNothing);
       expect(find.text('Under review'), findsNothing);
       expect(find.text('Withdrawn'), findsNothing);

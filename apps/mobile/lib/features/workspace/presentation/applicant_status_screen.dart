@@ -236,6 +236,12 @@ class _ApplicantLookupState extends State<_ApplicantLookup> {
     } on ApplicantCancellationFailure catch (failure) {
       if (failure.issue == ApplicantCancellationIssue.signInRequired) {
         signIn = _StatusProblem.signIn;
+        if (confirm && failure.beforeSubmit) {
+          notice = 'This attempt did not send a cancellation request.';
+        }
+      } else if (confirm && failure.beforeSubmit) {
+        notice =
+            'This attempt did not send a cancellation request. Check current status before reviewing again.';
       } else {
         notice = switch (failure.issue) {
           ApplicantCancellationIssue.unavailable =>

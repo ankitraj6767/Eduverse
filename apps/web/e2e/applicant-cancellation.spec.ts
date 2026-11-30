@@ -134,3 +134,45 @@ test('conflicting signed receipt outcome stays neutral until an exact manual sta
     expect((await get(request)).events).toEqual([originalRead,exactContext,originalRead]);
   }finally{await set(request,{mode:'off',reset:true});}
 });
+
+test('late cancellation context denial is unsent and focuses the exact receipt return',async({page,request})=>{
+  await set(request,{mode:'closed',reset:true});
+  try{
+    await signIn(page);
+    await openReview(page);
+    const checkbox=page.getByRole('checkbox',{name:'I want to cancel only this application.',exact:true});
+    await checkbox.check();
+    const confirm=confirmation(page);
+    await expect(confirm).toBeEnabled();
+    const prior=(await get(request)).events;
+    // The form was authorized when rendered. This now makes the real exact
+    // cancellation-context GET return 403 while keeping the owner's receipt.
+    expect((await set(request,{mode:'disabled'})).ok()).toBeTruthy();
+    await confirm.focus();
+    await expect(confirm).toBeFocused();
+    await page.keyboard.press('Enter');
+
+    const message='This attempt did not send a cancellation request. Return to application status to check the current outcome.';
+    await expect(page.getByRole('main').getByRole('alert')).toHaveText(message);
+    await expect(confirm).toHaveCount(0);
+    await expect(checkbox).toHaveCount(0);
+    const retained=page.getByRole('link',{name:'Return to application status',exact:true});
+    await expect(retained).toHaveCount(1);
+    await expect(retained).toHaveAttribute('href',status);
+    await expect(retained).toHaveAccessibleDescription(message);
+    await expect(retained).toBeFocused();
+    const contextRead={resource:'cancellation',method:'GET',original:true};
+    expect((await get(request)).events).toEqual([...prior,contextRead]);
+    expect(await mutations(request)).toEqual([]);
+
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(new RegExp(status+'$'));
+    await expect(page.getByRole('heading',{name:'Application status',exact:true})).toBeVisible();
+    await expect(page.getByText('Under review',{exact:true})).toBeVisible();
+    await expect(page.getByText('APP-ABCDEF0123456789ABCDEF0123456789',{exact:true})).toBeVisible();
+    await expect(page.getByRole('link',{name:'Review application cancellation',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Submit application',exact:true})).toHaveCount(0);
+    expect((await get(request)).events).toEqual([...prior,contextRead,{resource:'receipt',method:'GET',original:true},contextRead]);
+    expect(await mutations(request)).toEqual([]);
+  }finally{await set(request,{mode:'off',reset:true});}
+});

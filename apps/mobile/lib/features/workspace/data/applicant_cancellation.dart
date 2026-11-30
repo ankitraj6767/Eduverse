@@ -18,8 +18,11 @@ enum ApplicantCancellationIssue {
 }
 
 class ApplicantCancellationFailure implements Exception {
-  const ApplicantCancellationFailure(this.issue);
+  const ApplicantCancellationFailure(this.issue, {this.beforeSubmit = false});
   final ApplicantCancellationIssue issue;
+
+  /// Confirmation stopped before invoking the cancellation PUT.
+  final bool beforeSubmit;
 }
 
 const _applicantCancelUnavailable = ApplicantCancellationFailure(
@@ -124,22 +127,26 @@ extension ApplicantCancellationDirectory on SchoolDirectory {
     // A reviewed request is strictly single-use, even across concurrent taps
     // or an uncertain response. A fresh check/review is always required.
     reviewed._consumed = true;
-    final current = await reviewApplicantCancellation(
-      address,
-      reviewed._provedOpen,
-      cancel: cancel,
-    );
-    if (current._revision != reviewed._revision) throw _applicantCancelStale;
     final AccessLease lease;
     try {
-      lease = await _session.access();
-    } on NoWorkspaceSession {
-      throw _applicantCancelSignIn;
-    } catch (_) {
-      throw _applicantCancelNotSent;
+      final current = await reviewApplicantCancellation(
+        address,
+        reviewed._provedOpen,
+        cancel: cancel,
+      );
+      if (current._revision != reviewed._revision) throw _applicantCancelStale;
+      try {
+        lease = await _session.access();
+      } on NoWorkspaceSession {
+        throw _applicantCancelSignIn;
+      } catch (_) {
+        throw _applicantCancelNotSent;
+      }
+      _checkApplicantOwnerScope(address, reviewed._provedOpen, cancel);
+      if (!_session.isCurrent(lease)) throw _applicantCancelSignIn;
+    } on ApplicantCancellationFailure catch (failure) {
+      throw ApplicantCancellationFailure(failure.issue, beforeSubmit: true);
     }
-    _checkApplicantOwnerScope(address, reviewed._provedOpen, cancel);
-    if (!_session.isCurrent(lease)) throw _applicantCancelSignIn;
     bool stillCurrent() =>
         !cancel.isCancelled &&
         _session.isCurrent(lease) &&
