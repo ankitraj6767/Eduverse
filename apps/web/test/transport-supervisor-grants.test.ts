@@ -18,6 +18,10 @@ const directory='/api/v1/me/schools';
 const endpoint=prefix+'/routes/'+route+'/supervisors';
 const routePage='/workspace/'+school+'/transport-routes/'+route;
 const grantsPage=routePage+'/supervisors';
+const appOrigin='https://eduverse.invalid';
+const secret=new Uint8Array(32).fill(5);
+const exactRevoke=endpoint+'/'+id(3)+'/revoke';
+const form=(value='yes')=>{const data=new FormData();data.append('confirmed',value);return data;};
 const denied=new Error('Synthetic not found'),signedOut=new Error('Synthetic sign-in required');
 const grant=(n:number,subject='synthetic-account-'+n)=>({id:id(n),subject,active:true});
 type Query=Record<string,string|string[]|undefined>;
@@ -25,23 +29,34 @@ type Query=Record<string,string|string[]|undefined>;
 function fixture({permissions=[TRANSPORT_SUPERVISORS_MANAGE],status=200,rows=[grant(3)] as unknown[],signedIn=true}:{
   permissions?:string[];status?:number;rows?:unknown[];signedIn?:boolean;
 }={}){
-  const calls:string[]=[],cache=new Map<string,Record<string,unknown>>();
+  const calls:string[]=[],writes:string[]=[],cache=new Map<string,Record<string,unknown>>();
+  const state={permissions,rows,status,origin:appOrigin,token:actor,putStatus:200,receipt:null as unknown};
+  let renderedTicket:string|undefined;
+  let renderedFormCount=0;
   const fetchFixture:typeof fetch=async(input,init)=>{
     assert.ok(input instanceof URL);
     assert.equal(input.origin,'https://transport.invalid');
     assert.equal(init?.cache,'no-store');
     assert.equal(init?.redirect,'error');
-    assert.equal(init?.method,'GET');
     assert.equal(init?.body,undefined);
-    assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+actor);
+    assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+state.token);
     calls.push(input.pathname+input.search);
-    if(input.pathname===directory)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions}]);
+    if(input.pathname===exactRevoke){
+      assert.equal(init?.method,'PUT');
+      writes.push(input.pathname);
+      if(state.putStatus!==200)return new Response(null,{status:state.putStatus});
+      if(state.receipt!==null)return Response.json(state.receipt);
+      state.rows=state.rows.filter((row)=>(row as {id?:string}).id!==id(3));
+      return Response.json({...grant(3),active:false});
+    }
+    assert.equal(init?.method,'GET');
+    if(input.pathname===directory)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions:state.permissions}]);
     if(input.pathname===prefix+'/route-capabilities')return Response.json({canRead:true,canManage:false,timezone:'Asia/Kolkata'});
     if(input.pathname===prefix+'/routes/'+route)return Response.json({
       route:{id:route,code:'BUS_2',label:'Synthetic plan',state:'PUBLISHED',revision:2},stops:[],
     });
     assert.equal(input.pathname,endpoint);
-    return status===200?Response.json(rows):new Response(null,{status});
+    return state.status===200?Response.json(state.rows):new Response(null,{status:state.status});
   };
   function load(file:string):Record<string,unknown>{
     const existing=cache.get(file);
@@ -53,22 +68,36 @@ function fixture({permissions=[TRANSPORT_SUPERVISORS_MANAGE],status=200,rows=[gr
     const importer=(name:string):unknown=>{
       if(name==='server-only')return {};
       if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:(path:string)=>{assert.equal(path,'/workspace');throw signedOut;}};
+      if(name==='next/headers')return {headers:async()=>new Headers({origin:state.origin})};
       if(name==='next/link')return ({href,children}:{href:string;children:ReactNode})=>createElement('a',{href},children);
       if(name.endsWith('.module.css'))return {panel:'panel',items:'items',item:'item'};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>signedIn?actor:undefined};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>signedIn?state.token:undefined,appOrigin:()=>appOrigin,key:()=>secret};
       if(path===resolve(web,'app/workspace/[schoolId]/transport-routes/forms'))return {
         DraftRouteEditor:()=>{throw Error('Unexpected route editing');},
         RoutePublicationForm:()=>{throw Error('Unexpected route publication');},
       };
+      if(name==='./revoke-form'){
+        const actual=load(path+'.tsx') as {RouteSupervisorRevokeForm:(props:{school:string;route:string;ticket:string})=>ReactNode};
+        return {RouteSupervisorRevokeForm:(props:{school:string;route:string;ticket:string})=>{
+          renderedTicket=props.ticket;renderedFormCount++;
+          return createElement(actual.RouteSupervisorRevokeForm,props);
+        }};
+      }
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
     compileFunction(compiled.outputText,['require','module','exports','fetch','process'],{filename:file})(
       importer,mod,mod.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:'https://transport.invalid'}});
     return mod.exports;
   }
-  return {calls,async render(query:Query={},schoolId=school,routeId=route,isPlan=false){
+  return {calls,writes,state,get ticket(){return renderedTicket;},get formCount(){return renderedFormCount;},
+    async act(ticket:string,confirmation=form(),schoolId=school,routeId=route){
+    const actions=load(resolve(web,'app/workspace/[schoolId]/transport-routes/[routeId]/supervisors/actions.ts')) as {
+      revokeReviewedSupervisorGrant:(school:string,route:string,ticket:string,form:FormData)=>Promise<{kind:string;message:string}>;
+    };
+    return actions.revokeReviewedSupervisorGrant(schoolId,routeId,ticket,confirmation);
+  },async render(query:Query={},schoolId=school,routeId=route,isPlan=false){
     const relative='app/workspace/[schoolId]/transport-routes/[routeId]/'+(isPlan?'':'supervisors/');
     const screen=load(resolve(web,relative+'page.tsx')) as {
       default:(props:{params:Promise<{schoolId:string;routeId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
@@ -138,4 +167,109 @@ test('malformed active-grant payloads never appear as a partial or empty success
     Array.from({length:26},(_,index)=>grant(index+10)),
   ])await assert.rejects(fixture({rows}).render());
   await assert.rejects(fixture({rows:[grant(3)]}).render({after:id(3)}),/Unexpected transport supervisor grant order/);
+});
+
+
+function firstLocator(html:string) {
+  const locator=html.match(/review=([A-Za-z0-9_.-]+)/)?.[1];
+  assert.ok(locator);
+  return locator;
+}
+async function review(f:ReturnType<typeof fixture>,after?:string){
+  const location=firstLocator(await f.render(after?{after}:{}));
+  const html=await f.render({...(after?{after}:{}),review:location});
+  assert.ok(f.ticket);
+  return {location,ticket:f.ticket,html};
+}
+
+test('only deliberate separately rendered review can send one exact inactive grant confirmation',async()=>{
+  const f=fixture();
+  const first=await f.render();
+  assert.doesNotMatch(first,/Revoke route grant|Confirm revocation of this exact route grant/);
+  assert.ok(!first.includes(id(3)));
+  const after=id(2);
+  const {location,ticket,html}=await review(f,after);
+  assert.match(html,/Review route grant revocation/);
+  assert.match(html,/selected route grant for <bdi>synthetic-account-3/);
+  assert.match(html,/Confirm revocation of this exact route grant/);
+  assert.ok(!html.includes(id(3)));
+  f.calls.length=0;
+  const locatorIsNotConfirmation=await f.act(location);
+  assert.equal(locatorIsNotConfirmation.kind,'stale');
+  assert.deepEqual(f.calls,[directory]);
+  f.calls.length=0;
+  assert.deepEqual(await f.act(ticket),{kind:'confirmed',message:'This route supervisor grant is no longer active.'});
+  assert.deepEqual(f.calls,[directory,endpoint+'?limit=25&after='+after,exactRevoke]);
+  assert.equal((await f.act(ticket)).kind,'stale');
+  assert.deepEqual(f.writes,[exactRevoke]);
+});
+
+test('wrong route, changed session, wrong page, or broad management alone never authorize revocation',async()=>{
+  const f=fixture();
+  const {location,ticket}=await review(f);
+  f.calls.length=0;
+  assert.equal((await f.act(ticket,form(),school,id(8))).kind,'stale');
+  assert.deepEqual(f.calls,[directory]);
+  f.state.token='different-synthetic-session';
+  assert.equal((await f.act(ticket)).kind,'stale');
+  f.state.token=actor;
+  f.state.permissions=['transport.routes.manage','transport.routes.assigned'];
+  assert.equal((await f.act(ticket)).kind,'stale');
+  assert.deepEqual(f.calls,[directory,directory,directory]);
+  f.state.permissions=[TRANSPORT_SUPERVISORS_MANAGE];
+  const count=f.formCount;
+  const wrongPage=await f.render({after:id(2),review:location});
+  assert.match(wrongPage,/selected grant is not available on this page/);
+  assert.equal(f.formCount,count);
+  const incorrectAudience=await f.render({review:ticket});
+  assert.match(incorrectAudience,/selected grant is not available on this page/);
+  assert.equal(f.formCount,count);
+  assert.deepEqual(f.writes,[]);
+});
+
+test('invalid confirmation and current subject or authority loss leave the grant untouched',async()=>{
+  const f=fixture();
+  const {ticket}=await review(f);
+  f.calls.length=0;
+  f.state.origin='https://different.invalid';
+  assert.equal((await f.act(ticket)).kind,'invalid');
+  f.state.origin=appOrigin;
+  const double=form();
+  double.append('confirmed','yes');
+  assert.equal((await f.act(ticket,double)).kind,'invalid');
+  assert.equal((await f.act(ticket,form('no'))).kind,'invalid');
+  assert.deepEqual(f.calls,[]);
+  f.state.rows=[grant(3,'changed synthetic account')];
+  assert.equal((await f.act(ticket)).kind,'stale');
+  f.state.status=403;
+  const staleResult=await f.act(ticket);
+  assert.equal(staleResult.kind,'stale');
+  assert.doesNotMatch(staleResult.message,/changed synthetic account|synthetic-account-3/);
+  assert.deepEqual(f.writes,[]);
+});
+
+test('a failed or uncorroborated revoke never reports success or automatically writes again',async()=>{
+  for(const status of [403,409,503]){
+    const f=fixture();
+    const {ticket}=await review(f);
+    f.state.putStatus=status;
+    const result=await f.act(ticket);
+    assert.equal(result.kind,status===503?'uncertain':'stale');
+    assert.deepEqual(f.writes,[exactRevoke]);
+    assert.doesNotMatch(result.message,/synthetic-account-3/);
+  }
+  for(const receipt of [
+    {...grant(3),active:true},
+    {...grant(4),active:false},
+    {...grant(3,'different receipt subject'),active:false},
+    {...grant(3),active:false,unexpected:'x'},
+  ]){
+    const f=fixture();
+    const {ticket}=await review(f);
+    f.state.receipt=receipt;
+    const result=await f.act(ticket);
+    assert.equal(result.kind,'uncertain');
+    assert.match(result.message,/No automatic retry/);
+    assert.deepEqual(f.writes,[exactRevoke]);
+  }
 });

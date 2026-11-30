@@ -8,10 +8,12 @@ export function canOpenTransportSupervisorGrants(permissions:readonly string[],s
   return scope!=='assigned'&&permissions.includes(TRANSPORT_SUPERVISORS_MANAGE);
 }
 
-export const transportSupervisorQuery=z.strictObject({after:transportId.optional()});
+const transportSupervisorLocator=z.string().min(1).max(4096).regex(/^[A-Za-z0-9_.-]+$/);
+export const transportSupervisorQuery=z.strictObject({after:transportId.optional(),review:transportSupervisorLocator.optional()});
+export const transportSupervisorSubject=z.string().min(1).max(255).regex(/^[^\p{Cc}]+$/u);
 const activeGrant=z.strictObject({
   id:transportId,
-  subject:z.string().min(1).max(255).regex(/^[^\p{Cc}]+$/u),
+  subject:transportSupervisorSubject,
   active:z.literal(true),
 });
 const activeGrants=z.array(activeGrant).max(TRANSPORT_SUPERVISOR_PAGE+1);
@@ -24,7 +26,12 @@ export function verifyActiveTransportGrants(raw:unknown,after?:string) {
   return {shown,next};
 }
 
-export function transportSupervisorPath(school:string,route:string,after?:string) {
+export const revokedTransportSupervisorGrant=activeGrant.extend({active:z.literal(false)});
+
+export function transportSupervisorPath(school:string,route:string,after?:string,review?:string) {
   const path=transportStaffPath(transportId.parse(school),transportId.parse(route))+'/supervisors';
-  return after?path+'?'+new URLSearchParams({after:transportId.parse(after)}):path;
+  const query=new URLSearchParams();
+  if(after)query.set('after',transportId.parse(after));
+  if(review)query.set('review',transportSupervisorLocator.parse(review));
+  return query.size?path+'?'+query:path;
 }
