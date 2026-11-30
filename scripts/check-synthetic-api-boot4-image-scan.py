@@ -20,7 +20,7 @@ import tempfile
 GRYPE = "0.122.1"
 DB_SCHEMA = "v6.1.10"
 DB_BUILT = "2026-11-30T06:29:54Z"
-API_PACKAGE = "pkg:maven/org.springframework.boot/spring-boot@4.0.10"
+API_PACKAGE = "pkg:maven/org.springframework.boot/spring-boot@4.2.0"
 LABEL = "org.eduverse.synthetic-boot4-build"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 RUN_KEY = re.compile(r"[1-9][0-9]{0,19}-1")
@@ -225,7 +225,7 @@ def inspect(root, iid, run_key, scanner_exit, now):
             "scanPerformedByThisTool": False, "inputsAuthenticatedByThisTool": False}
 
 
-PARENT = "c8b7165f1d4e6308446a3b7d96ab508f21c0c4bb"
+PARENT = "bc8e46a1e1315e1eea3e91129b8807f5d68aa030"
 REPO = "ankitraj6767/Eduverse"
 WORKFLOW = ".github/workflows/synthetic-api-boot4-image-scan.yml"
 RUNNER = "scripts/check-synthetic-api-boot4-image-scan.py"
@@ -533,7 +533,7 @@ def scan_one(boot, work, iid, run_key, helper):
     finally:
         if temporary is not None:
             need(not os.path.lexists(temporary), "scanner-private-cleanup")
-    out = {"scope": "frozen-synthetic-boot4-api-image", "packageCoverage": proof["packageCoverage"],
+    out = {"scope": "frozen-synthetic-boot42-api-image", "packageCoverage": proof["packageCoverage"],
            "matchCounts": proof["matchCounts"], "blockingAttribution": proof["blockingAttribution"],
            "highCriticalBlocking": proof["blocked"],
            "scannerNetworkAndSocketSyscallsDenied": True, "privateScannerReportsRemoved": True}

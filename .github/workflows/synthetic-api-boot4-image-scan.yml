@@ -1,4 +1,4 @@
-name: Synthetic Boot 4 API local defensive image scan
+name: Synthetic Boot 4.2.0 API differential defensive image scan
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
 jobs:
   boot4-api-image-scan:
     if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
-            github.event_name == 'push' && github.event.before == 'c8b7165f1d4e6308446a3b7d96ab508f21c0c4bb' &&
+            github.event_name == 'push' && github.event.before == 'bc8e46a1e1315e1eea3e91129b8807f5d68aa030' &&
             github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
     runs-on: ubuntu-22.04
     timeout-minutes: 35
@@ -21,7 +21,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 20
-      - name: Prove and scan one private synthetic Boot 4 API archive
+      - name: Prove and scan one private synthetic Boot 4.2.0 API archive
         shell: bash
         run: |
           set +x
@@ -29,7 +29,7 @@ jobs:
           umask 077
           export GIT_NO_REPLACE_OBJECTS=1
           refuse() { printf '%s\n' "Synthetic Boot 4 API image scan refused: $1." >&2; exit 1; }
-          trigger_parent=c8b7165f1d4e6308446a3b7d96ab508f21c0c4bb
+          trigger_parent=bc8e46a1e1315e1eea3e91129b8807f5d68aa030
           source=48c1c41ea71eb543618490229523416d5cd0d8b8
           workflow=.github/workflows/synthetic-api-boot4-image-scan.yml
           scanner=scripts/check-synthetic-api-boot4-image-scan.py
@@ -167,6 +167,23 @@ jobs:
               git apply --whitespace=nowarn "$work/overlay.patch"
           ) >"$work/overlay.log" 2>&1 || refuse 'reviewed overlay apply'
           verify_tree "$candidate_api" >"$work/candidate-tree.log" 2>&1 || refuse 'exact Boot 4 candidate tree'
+          # Authorize this diagnostic build only: the verified frozen Boot 4.0.10
+          # tree must precede one exact parent-version mutation in the temp copy.
+          pom="$work/source/apps/api/pom.xml"
+          [[ $(git hash-object "$pom") == d59d9db8cc7004de3b35ba2fdc81c77e0bbbb7de ]] || refuse 'frozen Boot 4.0.10 pom'
+          /usr/bin/python3 -I - "$pom" <<'PY_ONLY_BOOT_PARENT' >"$work/boot-parent.log" 2>&1 || refuse 'exact Boot 4.2.0 parent candidate'
+          from pathlib import Path
+          import sys
+
+          pom = Path(sys.argv[1])
+          data = pom.read_bytes()
+          old = b"<artifactId>spring-boot-starter-parent</artifactId><version>4.0.10</version>"
+          new = b"<artifactId>spring-boot-starter-parent</artifactId><version>4.2.0</version>"
+          assert data.count(old) == 1 and new not in data
+          pom.write_bytes(data.replace(old, new))
+          PY_ONLY_BOOT_PARENT
+          [[ $(git hash-object "$pom") == aa7e7b57120dc67d1cdf21c0e30c6844b2ffbf63 ]] || refuse 'exact synthetic Boot 4.2.0 pom'
+          verify_tree 1827224bf8b0ce715d1891d46eeb6b542add4455 >"$work/boot42-tree.log" 2>&1 || refuse 'exact synthetic Boot 4.2.0 dependency trial tree'
           [[ $(git hash-object "$work/source/apps/api/Dockerfile") == fb6a29ab1df3789859579decbac27899a6d853ef &&
              $(git hash-object "$work/source/apps/api/.dockerignore") == 67205fe3d2878702121efa0751b153c3e1c98167 ]] ||
             refuse 'reviewed unchanged container recipe'
@@ -182,7 +199,7 @@ jobs:
           strict = b"RUN mvn --batch-mode --strict-checksums --no-transfer-progress -DskipTests package"
           copy = b'    && install -D -m 0444 "$1" /out/school-api.jar'
           check = b'    && jar tf "$1" > /tmp/boot-package-list ' + bytes((92,10))
-          check += b"    && grep -qx 'BOOT-INF/lib/spring-boot-4.0.10.jar' /tmp/boot-package-list " + bytes((92,10))
+          check += b"    && grep -qx 'BOOT-INF/lib/spring-boot-4.2.0.jar' /tmp/boot-package-list " + bytes((92,10))
           assert data.count(old) == data.count(copy) == 1
           recipe.write_bytes(data.replace(old, strict).replace(copy, check+copy))
           PY_STRICT_RECIPE
@@ -498,7 +515,7 @@ jobs:
           row = json.loads(raw, object_pairs_hook=unique)
           assert set(row) == {"scope", "packageCoverage", "matchCounts", "blockingAttribution", "highCriticalBlocking",
                               "scannerNetworkAndSocketSyscallsDenied", "privateScannerReportsRemoved"}
-          assert row["scope"] == "frozen-synthetic-boot4-api-image"
+          assert row["scope"] == "frozen-synthetic-boot42-api-image"
           assert row["privateScannerReportsRemoved"] is True and row["scannerNetworkAndSocketSyscallsDenied"] is True
           counts = row["matchCounts"]
           assert set(counts) == {"unknown", "negligible", "low", "medium", "high", "critical"}
