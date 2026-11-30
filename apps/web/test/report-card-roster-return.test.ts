@@ -35,9 +35,9 @@ const currentTemplate={...templates[0],sections:[{kind:'TEACHER_REMARKS',heading
 const target={classId:classroom,classLabel:'Grade 5',section:'A',studentName:'Synthetic learner',termLabel:'Term one',
   startsOn:'2026-01-01',endsOn:'2026-12-31'};
 
-function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,reviewRange=false,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,session=token}:{
+function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,reviewRange=false,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,session=token,reviewOutcome}:{
   permissions?:string[];context?:typeof target;contextStatus?:number;reviewStatus?:number|Error;reviewRange?:boolean;membership?:boolean;released?:boolean;sourceStatus?:number;wrongSnapshot?:boolean;
-  session?:string; scheduleContext?:{version:number;reviewRevision:number;releasedVersion?:number};
+  session?:string; reviewOutcome?:'conflict'|'unconfirmed'; scheduleContext?:{version:number;reviewRevision:number;releasedVersion?:number};
 }={}) {
   const received:Array<{path:string; query:Record<string,string>}>=[];
   const modules=new Map<string,Record<string,unknown>>();
@@ -97,11 +97,20 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
       if(name==='next/link')return ({children,href,prefetch}:{children?:ReactNode;href:string;prefetch?:boolean})=>
         createElement('a',{href,'data-prefetch':prefetch===false?'off':undefined},children);
       if(name.endsWith('.module.css'))return {};
+      if(reviewOutcome&&file.endsWith('/review/form.tsx')){
+        if(name==='react')return {
+          useActionState:()=>[{kind:reviewOutcome,message:'Safe terminal review result'},()=>assert.fail('No submission during reload'),false],
+          useState:(initial?:unknown)=>[initial,()=>assert.fail('No edit during reload')],
+          useSyncExternalStore:()=>true,
+        };
+        if(name==='./actions')return {saveReportReview:()=>assert.fail('Reload must not save a report')};
+      }
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>session,key:()=>new Uint8Array(32).fill(21)};
       if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/review/schedule/forms'))return {ReleaseScheduleForms:()=>null};
-      if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/review/form'))return {ReportReviewForm:()=>createElement('span',null,'Synthetic review form')};
+      if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/review/form')&&!reviewOutcome)
+        return {ReportReviewForm:()=>createElement('span',null,'Synthetic review form')};
       if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/form'))return {ReportDraftForm:()=>createElement('span',null,'Synthetic draft form')};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
@@ -587,4 +596,51 @@ test('incomplete report review hides private draft and controls, keeping the exa
   const malformed=fixture({permissions,reviewStatus:503});
   await assert.rejects(malformed.review({scheduleVersion:['2','2'],scheduleReviewRevision:'4'}),denied);
   assert.deepEqual(malformed.paths(),['/api/v1/me/schools']);
+});
+
+
+test('terminal report review reload preserves the verified original page and drops its one-action schedule handoff',async()=>{
+  const options={permissions:['reports.cards.publish'],scheduleContext:{version:2,reviewRevision:4}} as const;
+  const publishing=fixture({permissions:[...options.permissions],scheduleContext:options.scheduleContext,reviewOutcome:'unconfirmed'});
+  const opened=link(await publishing.list(),'Review report card');
+  const reviewRoster=opened.query.reviewRoster;
+  const before=publishing.received.length;
+  const terminal=await publishing.review({...opened.query,scheduleVersion:'2',scheduleReviewRevision:'4'});
+  assert.match(terminal,/role="alert"[^>]*>Safe terminal review result/);
+  assert.match(terminal,/<fieldset[^>]* disabled=""/);
+  const reload=link(terminal,'Reload review status');
+  assert.deepEqual(reload,{path:draft+'/review',query:{reviewRoster}});
+  assert.deepEqual(publishing.paths().slice(before),[
+    '/api/v1/me/schools',draftApi+'/review',draftApi+'/schedule/availability',
+  ]);
+  const refreshed=fixture({permissions:[...options.permissions],scheduleContext:{version:2,reviewRevision:5}});
+  const refreshedHtml=await refreshed.review(reload.query);
+  assert.doesNotMatch(refreshedHtml,/release handoff needs a fresh review/);
+  const back=link(refreshedHtml,'Back to class report roster');
+  assert.deepEqual(back,{path:base,query:discovered});
+  await refreshed.list(back.query);
+  assert.deepEqual(refreshed.received.filter(({path})=>path===rosterApi),[
+    {path:rosterApi,query:{limit:'25',after}},
+  ]);
+});
+
+test('terminal reload keeps only existing safe draft navigation and rejects an unverified publisher ticket',async()=>{
+  const draftEditor=fixture({permissions:['reports.cards.draft','reports.cards.approve'],reviewOutcome:'conflict'});
+  const verified=link(await draftEditor.review({...fromDiscovery,extra:'https://example.invalid'}),'Reload review status');
+  assert.deepEqual(verified,{path:draft+'/review',query:fromDiscovery});
+  const wrongTerm=link(await draftEditor.review({...fromDiscovery,roster:id(90)+'~'+classroom}),'Reload review status');
+  assert.deepEqual(wrongTerm,{path:draft+'/review',query:{}});
+  const permissions=['reports.cards.publish'];
+  const origin=fixture({permissions});
+  const {reviewRoster}=link(await origin.list(),'Review report card').query;
+  for(const [f,query] of [
+    [fixture({permissions,reviewOutcome:'conflict'}),{reviewRoster:'invalid'}],
+    [fixture({permissions,reviewOutcome:'conflict'}),{reviewRoster:[reviewRoster,reviewRoster]}],
+    [fixture({permissions,reviewOutcome:'conflict',session:'different-signed-session'}),{reviewRoster}],
+  ] as const){
+    const html=await f.review(query as Query);
+    assert.deepEqual(link(html,'Reload review status'),{path:draft+'/review',query:{}});
+    assert.deepEqual(link(html,'Back to report card review list'),{path:base,query:{}});
+    assert.deepEqual(f.paths(),['/api/v1/me/schools',draftApi+'/review',draftApi+'/schedule/availability']);
+  }
 });

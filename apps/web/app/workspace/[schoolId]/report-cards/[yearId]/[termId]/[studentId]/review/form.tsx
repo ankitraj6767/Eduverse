@@ -2,7 +2,7 @@
 
 import { useActionState, useState, useSyncExternalStore } from 'react';
 import { REPORT_CARD_APPROVE, type ReportCardScope } from '../../../../../../../../lib/report-card-draft-contracts';
-import { availableReviewActions, REPORT_CARD_PUBLISH, reportCardReviewUrl, reportReviewUnconfirmedMessage, type ReportReviewAction, type ReviewedReport } from '../../../../../../../../lib/report-card-review-contracts';
+import { availableReviewActions, REPORT_CARD_PUBLISH, reportReviewUnconfirmedMessage, type ReportReviewAction, type ReviewedReport } from '../../../../../../../../lib/report-card-review-contracts';
 import { saveReportReview, type ReviewSaveState } from './actions';
 import styles from '../draft.module.css';
 
@@ -12,8 +12,8 @@ const serverSnapshot = () => false;
 const titles = { APPROVE: 'Approve', RELEASE: 'Release', WITHDRAW: 'Withdraw' };
 const needsReload = (kind: ReviewSaveState['kind']) => kind === 'conflict' || kind === 'unconfirmed';
 
-export function ReportReviewForm({ scope, report, canApprove, canPublish }: {
-  scope: ReportCardScope; report: ReviewedReport; canApprove: boolean; canPublish: boolean;
+export function ReportReviewForm({ scope, report, canApprove, canPublish, reloadHref }: {
+  scope: ReportCardScope; report: ReviewedReport; canApprove: boolean; canPublish: boolean; reloadHref: string;
 }) {
   const hydrated = useSyncExternalStore(subscribe, clientSnapshot, serverSnapshot);
   const [selected, setSelected] = useState<ReportReviewAction | null>(null);
@@ -76,7 +76,7 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish }: {
       {!!options.length && <button type="submit" className="button" disabled={locked || !current || !confirmed}>
         {pending ? 'Applying…' : current ? titles[current.action] + ' version ' + current.version : 'Apply selected action'}
       </button>}
-      {needsReload(state.kind) && <a className="button secondary" href={reportCardReviewUrl(scope)}>Reload review status</a>}
+      {needsReload(state.kind) && <a className="button secondary" href={reloadHref}>Reload review status</a>}
     </div>
     {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'}
       className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}

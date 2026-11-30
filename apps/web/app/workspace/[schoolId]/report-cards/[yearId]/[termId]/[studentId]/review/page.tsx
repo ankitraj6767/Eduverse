@@ -43,6 +43,9 @@ export default async function ReportCardReview({ params, searchParams }: {
   const reviewRosterTicket = !canDraft && typeof query.reviewRoster === 'string' ? query.reviewRoster : undefined;
   const reviewRoster = reviewRosterTicket ? await openReportReviewReturn(key(), token, scope.data, reviewRosterTicket) : null;
   const verifiedReturn = reviewRoster ? reviewRosterTicket : undefined;
+  // A manual reload checks the current report independently of the original
+  // action handoff, while retaining only the allowed return navigation.
+  const reloadHref = withReportReviewReturn(withDraftRosterSource(reportCardReviewUrl(scope.data), rosterSource), verifiedReturn);
   const back = canDraft ? withDraftRosterSource(reportCardDraftUrl(scope.data), rosterSource) :
     reportCardDiscoveryUrl(school.id, reviewRoster ?? {});
   if (!report) {
@@ -91,10 +94,10 @@ export default async function ReportCardReview({ params, searchParams }: {
       {oldHandoff ? <section className={'panel ' + styles.panel} aria-labelledby="report-review-action-title">
         <h2 id="report-review-action-title">This release handoff needs a fresh review</h2>
         <p role="status">This link no longer identifies the same releasable version. No action was taken.</p>
-        <Link className="button secondary" href={withReportReviewReturn(withDraftRosterSource(reportCardReviewUrl(scope.data), rosterSource), verifiedReturn)}
+        <Link className="button secondary" href={reloadHref}
           prefetch={false}>Open latest report review</Link>
       </section> : <ReportReviewForm scope={scope.data} report={report} canApprove={school.permissions.includes(REPORT_CARD_APPROVE)}
-        canPublish={canPublish} />}
+        canPublish={canPublish} reloadHref={reloadHref} />}
     </div>
   </HomeworkFrame>;
 }

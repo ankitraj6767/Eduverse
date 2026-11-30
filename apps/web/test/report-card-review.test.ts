@@ -127,7 +127,7 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
   });
   const view=(report=previous,scope=reportScope)=>{
     hookIndex=0;
-    return forms.ReportReviewForm({scope,report,canApprove:true,canPublish:true});
+    return forms.ReportReviewForm({scope,report,canApprove:true,canPublish:true,reloadHref:reviewContracts.reportCardReviewUrl(scope)});
   };
   return {actions,requests,revalidations,clientUpdates,view,clientCalls:()=>clientCalls, dispatch:(state:Reply,f:FormData)=>{
     assert.ok(dispatch);return dispatch(state,f);
