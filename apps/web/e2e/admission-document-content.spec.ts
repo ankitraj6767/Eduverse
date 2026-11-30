@@ -1,3 +1,4 @@
+import { readFile, stat } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 
 const manager = '/workspace/b5333090-d26c-486e-9da3-9bcb53df42b1/admissions/';
@@ -84,11 +85,22 @@ test('an explicit clean download replaces upstream metadata and blocked files ne
   const downloadPromise = page.waitForEvent('download');
   await page.getByRole('link', { name: 'Download exact clean test file' }).click();
   const [download, response] = await Promise.all([downloadPromise, responsePromise]);
-  expect(download.suggestedFilename()).toBe('Eduverse-Synthetic-Admission-Document.pdf');
-  expect(response.status()).toBe(200);
-  expect(response.headers()['cache-control']).toContain('no-store');
-  expect(response.headers()['x-content-type-options']).toBe('nosniff');
-  expect(response.headers()['x-fixture-private']).toBeUndefined();
+  try {
+    expect(download.suggestedFilename()).toBe('Eduverse-Synthetic-Admission-Document.pdf');
+    expect(response.status()).toBe(200);
+    expect(response.headers()['cache-control']).toContain('no-store');
+    expect(response.headers()['x-content-type-options']).toBe('nosniff');
+    expect(response.headers()['x-fixture-private']).toBeUndefined();
+
+    // A download event starts before the browser has saved the full synthetic attachment.
+    const expected = Buffer.from('%PDF-1.4\nSynthetic test bytes, not a real document.\n%%EOF\n');
+    expect(await download.failure()).toBeNull();
+    const saved = await download.path();
+    expect((await stat(saved)).size).toBe(expected.length);
+    expect(await readFile(saved)).toEqual(expected);
+  } finally {
+    await download.delete();
+  }
 });
 
 test('a temporary exact case-list outage permits a fresh same-page retry without exposing stale slots or creation', async ({ page, request }) => {
