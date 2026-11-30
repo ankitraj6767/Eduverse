@@ -1142,6 +1142,85 @@ void main() {
   );
 
   testWidgets(
+    'guardian report refresh announces unavailable content without claiming a revoked link',
+    (tester) async {
+      const unavailable = 'Released report card not available';
+      Completer<(int, Object?)>? pending;
+      var denied = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == childrenPath && denied) return (200, [child(2)]);
+        final waiting = pending;
+        if (r.path == _familyDetail && waiting != null) {
+          return waiting.future;
+        }
+        return standard(r);
+      });
+      await mount(tester, adapter);
+      await tapInList(tester, 'Linked report cards');
+      await tapInList(tester, 'Linked child 1');
+      await tapInList(tester, 'Synthetic term 1');
+      expect(find.text('Learning reflections'), findsOneWidget);
+
+      final response = Completer<(int, Object?)>();
+      pending = response;
+      var before = adapter.requests.length;
+      final refresh = find.text('Refresh report card').hitTestable();
+      await tester.tap(refresh);
+      for (var i = 0; i < 25 && adapter.requests.length < before + 3; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        childrenPath,
+        _familyCards,
+        _familyDetail,
+      ]);
+      expect(find.text(unavailable), findsNothing);
+      expect(find.text('Learning reflections'), findsNothing);
+      expect(find.text(_remarks), findsNothing);
+      pending = null;
+      response.complete((404, null));
+      await tester.pumpAndSettle();
+
+      final heading = find.text(unavailable);
+      expect(heading, findsOneWidget);
+      final semantics = tester.ensureSemantics();
+      try {
+        expect(
+          tester.semantics.find(heading),
+          isSemantics(
+            label: unavailable,
+            isHeader: true,
+            isLiveRegion: true,
+            hasTapAction: false,
+          ),
+        );
+      } finally {
+        semantics.dispose();
+      }
+      expect(find.text('Access no longer available'), findsNothing);
+      expect(find.text('Learning reflections'), findsNothing);
+      expect(find.text(_remarks), findsNothing);
+
+      before = adapter.requests.length;
+      await tapInList(tester, 'Back to report cards');
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        childrenPath,
+        _familyCards,
+      ]);
+      expect(find.text('Synthetic term 1'), findsOneWidget);
+      expect(heading, findsNothing);
+
+      denied = true;
+      before = adapter.requests.length;
+      await tapInList(tester, 'Synthetic term 1');
+      expect(adapter.requests.skip(before).map((r) => r.path), [childrenPath]);
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(heading, findsNothing);
+      expect(find.text(_remarks), findsNothing);
+    },
+  );
+
+  testWidgets(
     'privacy lock cancels pending details and never restores the report',
     (tester) async {
       final pending = Completer<(int, Object?)>();

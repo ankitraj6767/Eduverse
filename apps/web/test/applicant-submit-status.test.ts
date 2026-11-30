@@ -36,7 +36,7 @@ const input=()=>{
 };
 type Reducer=(previous:ApplicationState,fields:FormData)=>ApplicationState|Promise<ApplicationState>;
 type FocusOwner='inside'|'body'|'outside';
-type Options={ready?:boolean; pending?:boolean; state?:ApplicationState; focusOwner?:FocusOwner};
+type Options={ready?:boolean; pending?:boolean; state?:ApplicationState; focusOwner?:FocusOwner; simulateSubmit?:boolean};
 type ResetFixture={preventDefault:()=>void;currentTarget:{querySelector:(selector:string)=>{checked:boolean}}};
 function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false,writeCode=200,readback=404,publicDefinition=formView,publicList=[],grants=['admissions.configure']}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean;writeCode?:number;readback?:number|object|Error;publicDefinition?:object|number;publicList?:object|number|Error;grants?:string[]}={}){
   const writes:unknown[][]=[], invalidations:string[]=[], reads:Array<[string,string|null]>=[];
@@ -45,7 +45,8 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
   const inside={},body={},outside={};
   const document={activeElement:inside,body};
   const returnLink={focus:()=>{focusCalls++;document.activeElement=returnLink;}};
-  const formElement={ownerDocument:document,contains:(element:unknown)=>element===inside||element===returnLink};
+  const reviewTitle={focus:()=>{focusCalls++;document.activeElement=reviewTitle;}};
+  const formElement={ownerDocument:document,contains:(element:unknown)=>element===inside||element===returnLink||element===reviewTitle};
   const focusOwner=(owner:FocusOwner)=>({inside,body,outside})[owner];
   const modules=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,init)=>{
@@ -152,7 +153,8 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
       assert.ok(reducer);
       const queued:Reducer=reducer;
       let blocked=false;
-      form.props.onSubmit?.({preventDefault:()=>{blocked=true;},currentTarget:formElement});
+      if(renderOpts.simulateSubmit!==false)
+        form.props.onSubmit?.({preventDefault:()=>{blocked=true;},currentTarget:formElement});
       const fieldset=form.props.children[1]!;
       assert.equal(fieldset.type,'fieldset');
       function resetAttempt(){
@@ -167,11 +169,14 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
       function commitFocus(owner:FocusOwner){
         const link=form.props.children.find((child)=>child?.type==='a');
         if(link?.props.ref)link.props.ref.current=returnLink;
+        const heading=form.props.children.find((child)=>child?.type==='h2');
+        if(heading?.props.ref)heading.props.ref.current=reviewTitle;
         document.activeElement=focusOwner(owner);
         effects.forEach((effect)=>effect());
         return focusCalls;
       }
-      return {html:renderToStaticMarkup(form),blocked,submitQueued:queued,fieldsetKey:fieldset.key,resetAttempt,commitFocus};
+      return {html:renderToStaticMarkup(form),blocked,submitQueued:queued,fieldsetKey:fieldset.key,resetAttempt,commitFocus,
+        focusedDetails:()=>document.activeElement===reviewTitle};
     },
   };
 }
@@ -516,7 +521,7 @@ test('an unconfirmed keyboard submission focuses only the exact status link afte
   assert.deepEqual(f.invalidations,[]);
 });
 
-test('status focus neither steals from outside the form nor treats ordinary corrections as receipts',async()=>{
+test('status focus does not steal from another control or activate on permission denials',async()=>{
   for(const initialOwner of ['inside','outside','body'] as const){
     const f=fixture(503);
     const result=await f.form({focusOwner:initialOwner}).submitQueued({kind:'idle'},input());
@@ -525,11 +530,47 @@ test('status focus neither steals from outside the form nor treats ordinary corr
     assert.equal(terminal.commitFocus(initialOwner==='inside'?'outside':'body'),0);
     assert.equal(terminal.commitFocus('body'),0);
   }
+  for(const denial of [401,403,404]){
+    const f=fixture(denial);
+    const result=await f.form({focusOwner:'inside'}).submitQueued({kind:'idle'},input());
+    assert.equal(result.kind,'error');
+    const failed=f.form({state:result,simulateSubmit:false});
+    assert.doesNotMatch(failed.html,reloadMarkup);
+    assert.equal(failed.commitFocus('body'),0);
+    assert.equal(failed.focusedDetails(),false);
+  }
+});
+
+
+test('definite applicant validation returns keyboard focus to the preserved draft, not the receipt path',async()=>{
   const f=fixture(400);
-  const result=await f.form({focusOwner:'inside'}).submitQueued({kind:'idle'},input());
+  const initial=f.form({focusOwner:'inside'});
+  const draft=input();
+  const result=await initial.submitQueued({kind:'idle'},draft);
   assert.equal(result.kind,'error');
-  const failed=f.form({state:result});
-  assert.doesNotMatch(failed.html,reloadMarkup);
-  assert.equal(failed.commitFocus('body'),0);
-  assert.equal(failed.blocked,false);
+  assert.equal(f.form({pending:true,simulateSubmit:false}).commitFocus('body'),0);
+  const correction=f.form({state:result,simulateSubmit:false});
+  assert.equal(correction.commitFocus('body'),1,'validation should restore a logical keyboard starting point');
+  assert.equal(correction.focusedDetails(),true);
+  assert.equal(correction.commitFocus('body'),1,'the same response must not steal focus again');
+  assert.match(correction.html,/<h2(?=[^>]*id="application-detail")(?=[^>]*tabindex="-1")(?=[^>]*aria-describedby="application-submission-result")[^>]*>Application details<[/]h2>/i);
+  assert.ok(correction.html.indexOf('>Application details</h2>') < correction.html.indexOf('name="applicantName"'),'the first input follows the heading');
+  assert.match(correction.html,/<p id="application-submission-result" role="alert"[^>]*>Check that you answered all required questions/);
+  assert.doesNotMatch(correction.html,reloadMarkup);
+  assert.equal(correction.fieldsetKey,initial.fieldsetKey,'validation must not replace the draft controls');
+  assert.deepEqual(correction.resetAttempt(),{prevented:true,reviewed:false},'only explicit review is cleared');
+  assert.deepEqual(f.writes,[[upstream,JSON.stringify({applicantName:'Synthetic applicant',answers:{attendance:'Choice A'}})]]);
+  assert.deepEqual(f.invalidations,[]);
+});
+
+test('validation does not move focus that started or ended outside the applicant details',async()=>{
+  for(const [initialOwner,settledOwner] of [['inside','outside'],['outside','body']] as const){
+    const f=fixture(400);
+    const result=await f.form({focusOwner:initialOwner}).submitQueued({kind:'idle'},input());
+    const correction=f.form({state:result,simulateSubmit:false});
+    assert.equal(correction.commitFocus(settledOwner),0);
+    assert.equal(correction.focusedDetails(),false);
+    assert.equal(correction.commitFocus('body'),0);
+    assert.equal(f.writes.length,1);
+  }
 });

@@ -1,7 +1,10 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { ZodError } from 'zod';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { ApiError } from '../../../../lib/api';
 import { schoolIdSchema } from '../../../../lib/contracts';
+import { linkedChildren } from '../../../../lib/guardian-api';
 import { familyHomework, InvalidFamilyHomeworkPage } from '../../../../lib/homework-api';
 import { HOMEWORK_PAGE } from '../../../../lib/homework-contracts';
 import { HomeworkFrame, HomeworkPager } from '../homework/frame';
@@ -16,10 +19,22 @@ export default async function FamilyHomeworkPage({ params, searchParams }: {
   const cursor = schoolIdSchema.optional().safeParse((await searchParams).after);
   if (!cursor.success) notFound();
   const after = cursor.data;
-  const records = await academicView(familyHomework(token, school.id, after)).catch((error: unknown) => {
+  let records = await academicView(familyHomework(token, school.id, after)).catch((error: unknown) => {
     if (error instanceof InvalidFamilyHomeworkPage) return null;
     throw error;
   });
+  // An empty response may also mean the last guardian link was revoked before this read.
+  // Confirm the current link only for an otherwise valid empty page; never expose the proof row.
+  if (records?.length === 0) {
+    const linked = await academicView(linkedChildren(token, school.id, undefined, 1)).catch((error: unknown) => {
+      if (error instanceof ZodError || error instanceof SyntaxError ||
+          (error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+      throw error;
+    });
+    if (linked === null) records = null;
+    else if (linked.length === 0) notFound();
+  }
   const visible = records?.slice(0, HOMEWORK_PAGE) ?? [];
   const last = visible.at(-1);
   const base = '/workspace/' + school.id + '/my-homework';

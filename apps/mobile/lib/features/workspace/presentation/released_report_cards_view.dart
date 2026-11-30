@@ -202,7 +202,7 @@ class _ReleasedReportCardViewState extends State<_ReleasedReportCardView> {
           'Released report card not available',
           'This version may have changed or been withdrawn. Go back to refresh the list.',
           actions: [('Back to report cards', widget.backToList)],
-          announceTitle: widget.child == null,
+          announceTitle: true,
         );
       }
       return _ReleasedReportContents(

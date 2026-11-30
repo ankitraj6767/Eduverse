@@ -43,7 +43,7 @@ async function signIn(page: Page) {
   await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
 }
 
-test('guardian deliberately chooses child and release, with ordered text, print layout and no eager data', async ({ page, context, request }) => {
+test('guardian deliberately chooses child and release, with ordered text, print layout and no eager data', async ({ page, context, request, browser, baseURL }) => {
   await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
   await signIn(page);
   const before = await (await request.get(trace)).json();
@@ -81,6 +81,30 @@ test('guardian deliberately chooses child and release, with ordered text, print 
   await expect(page.getByRole('button', { name: 'Print report card' })).toBeHidden();
   await expect(card.getByText(mark)).toBeVisible();
   await page.emulateMedia({ media: 'screen' });
+  // Warmed by the authorized guardian above; no session from that context may reach this visitor.
+  const beforePublic = await reportReads(request);
+  const visitor = await browser.newContext({ baseURL });
+  try {
+    const visitorPage = await visitor.newPage();
+    const schoolWebsite = await visitorPage.goto('/schools/orchard');
+    expect(schoolWebsite?.status()).toBe(200);
+    await expect(visitorPage.getByRole('heading', { name: 'Orchard Learning School', exact: true })).toBeVisible();
+    for (const url of ['/schools/orchard', report(family), report(family, 1)]) {
+      if (url !== '/schools/orchard') {
+        await visitorPage.goto(url);
+        await expect(visitorPage).toHaveURL(new URL('/workspace', baseURL).href);
+        await expect(visitorPage.getByRole('heading', { name: 'Sign in to Eduverse', exact: true })).toBeVisible();
+      }
+      await expect(visitorPage.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
+      await expect(visitorPage.getByRole('button', { name: /Download PDF|Print report card/ })).toHaveCount(0);
+      const html = await visitorPage.content();
+      for (const canary of ['Synthetic Learner', 'Fixture Progress Summary', 'Literal comment', mark])
+        expect(html).not.toContain(canary);
+    }
+    expect(await reportReads(request)).toEqual(beforePublic);
+  } finally {
+    await visitor.close();
+  }
   const beforeStale = await reportReads(request);
   await expectPrivateReleaseRecovery(page, report(family, 1));
   const afterStale = [...beforeStale, childList];

@@ -11,6 +11,7 @@ export function ApplicantForm({slug, formKey, questions}: {slug:string;formKey:s
   const ready=useSyncExternalStore(subscribe,()=>true,()=>false);
   const submitFocus = useRef<HTMLFormElement | null>(null);
   const checkStatus = useRef<HTMLAnchorElement | null>(null);
+  const detailsHeading = useRef<HTMLHeadingElement | null>(null);
   const [state, action, saving]=useActionState<ApplicationState,FormData>(
     // A second event may already be queued when the first receipt resolves.
     async (previous,fields) => {
@@ -23,6 +24,7 @@ export function ApplicantForm({slug, formKey, questions}: {slug:string;formKey:s
     },{kind:'idle'},
   );
   const statusCheck = needsStatusCheck(state);
+  const reviewDetails = state.kind==='error'&&state.reviewDetails===true;
   const disabled = !ready || saving || statusCheck;
   // Distinct keys may carry the same visible wording. Number the whole set
   // only when needed so the native control labels remain unique in form order.
@@ -34,13 +36,13 @@ export function ApplicantForm({slug, formKey, questions}: {slug:string;formKey:s
     if (saving) return;
     const form = submitFocus.current;
     submitFocus.current = null;
-    const link = checkStatus.current;
-    if (!statusCheck || !form || !link || !form.contains(link)) return;
+    const target = statusCheck ? checkStatus.current : reviewDetails ? detailsHeading.current : null;
+    if (!form || !target || !form.contains(target)) return;
     const { activeElement, body } = form.ownerDocument;
     // Disabled submission controls can leave focus on the page body. Do not
     // move it if the person has already gone to a different control.
-    if (activeElement === body || form.contains(activeElement)) link.focus();
-  }, [saving, statusCheck, state]);
+    if (activeElement === body || form.contains(activeElement)) target.focus();
+  }, [saving, statusCheck, reviewDetails, state]);
   return <form action={action} className="academic-form" aria-labelledby="application-detail"
     onSubmit={(event)=>{
       if (disabled) { event.preventDefault(); return; }
@@ -53,7 +55,8 @@ export function ApplicantForm({slug, formKey, questions}: {slug:string;formKey:s
       const reviewed=event.currentTarget.querySelector<HTMLInputElement>('input[name="reviewed"]');
       if(reviewed)reviewed.checked=false;
     }}>
-    <h2 id="application-detail">Application details</h2>
+    <h2 id="application-detail" ref={detailsHeading} tabIndex={reviewDetails?-1:undefined}
+      aria-describedby={reviewDetails&&state.message?'application-submission-result':undefined}>Application details</h2>
     <fieldset key={statusCheck?'status':'draft'} disabled={disabled} className="academic-fields" aria-label="Applicant information">
       <div><label htmlFor="applicant">Applicant name</label>
         <input id="applicant" name="applicantName" required maxLength={160} autoComplete="off" /></div>

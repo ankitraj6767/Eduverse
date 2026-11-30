@@ -61,7 +61,7 @@ test('teacher gets exact assigned classes, while read-only staff cannot see draf
   await expect(page.getByRole('heading', { name: 'Reader page exercise 01' })).toBeVisible();
 });
 
-test('draft, separate publish, stale revision, and withdrawal are reflected in the linked family portal', async ({ page, context, browser }) => {
+test('draft, separate publish, stale revision, and withdrawal are reflected in the linked family portal', async ({ page, context, browser, request }) => {
   await login(page);
   await page.goto(path(orchard));
   await page.getByRole('link', { name: 'Class homework' }).click();
@@ -114,6 +114,17 @@ test('draft, separate publish, stale revision, and withdrawal are reflected in t
     await expect(page.getByText('Withdrawn from the family portal. No notifications were sent.')).toBeVisible();
     await family.reload();
     await expect(family.getByRole('heading', { name: title })).toHaveCount(0);
+    await expect(family.getByText('No published homework is available', { exact: false })).toBeVisible();
+
+    // The family still belongs to this school, but the last guardian link is now gone.
+    const linkFixture = 'http://127.0.0.1:8024/health/family-reports';
+    expect((await request.post(linkFixture, { data: { linked: false } })).ok()).toBeTruthy();
+    try {
+      expect((await family.goto(path(orchard) + '/my-homework'))?.status()).toBe(404);
+      await expect(family.getByText('No published homework is available', { exact: false })).toHaveCount(0);
+    } finally {
+      expect((await request.post(linkFixture, { data: { linked: true } })).ok()).toBeTruthy();
+    }
     await stalePage.close();
   } finally { await env.close(); }
 });

@@ -108,12 +108,14 @@ const assignmentId=(n:number)=>'5501a26e-0b9b-43d2-bcfa-'+String(n).padStart(12,
 const syntheticSchool={id:uid,slug:'synthetic-school',displayName:'Synthetic family school'};
 const familyRoute='/workspace/'+uid+'/my-homework';
 const familyApi='/api/v1/schools/'+uid+'/my-homework',memberApi='/api/v1/me/schools';
+const linkedApi='/api/v1/schools/'+uid+'/my-children';
 const sampleRow=(n:number)=>({id:assignmentId(n),title:'Synthetic assignment '+n,instructions:'Private authorized instruction '+n,
   classLabel:'Fictional classroom',section:'A',subjectLabel:'Math',dueOn:'2028-02-29',studentId:'Incidental learner projection'});
 const missingFamily=new Error('Not found');
 const signedOutFamily=new Error('Signed out');
 
-function familyPageFixture(makeResponse:()=>Response,membership=true){
+function familyPageFixture(makeResponse:()=>Response,membership=true,
+  linkedResponse:()=>Response=()=>Response.json([{studentId:assignmentId(90),displayName:'Synthetic linked learner proof'}])){
   const external=createRequire(import.meta.url),cache=new Map<string,Record<string,unknown>>();
   const token='synthetic-linked-family',origin='http://127.0.0.1:8080';
   const calls:{path:string;query:Record<string,string>}[]=[];
@@ -126,6 +128,7 @@ function familyPageFixture(makeResponse:()=>Response,membership=true){
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
     calls.push({path:url.pathname,query:Object.fromEntries(url.searchParams)});
     if(url.pathname===memberApi)return Response.json(membership?[{...syntheticSchool,permissions:[]}]:[]);
+    if(url.pathname===linkedApi)return linkedResponse();
     assert.equal(url.pathname,familyApi);
     return makeResponse();
   };
@@ -201,4 +204,40 @@ test('a malformed, replayed or incomplete guardian homework page shows a same-sc
   const foreign=familyPageFixture(()=>assert.fail('foreign tenant must not read homework'),false);
   await assert.rejects(foreign.render(after),missingFamily);
   assert.deepEqual(foreign.calls,[{path:memberApi,query:{}}]);
+});
+
+
+test('a verified empty homework page requires a current linked-child proof without exposing the child',async()=>{
+  const after=assignmentId(40);
+  const expected=[{path:memberApi,query:{}},{path:familyApi,query:{limit:'31',after}},
+    {path:linkedApi,query:{limit:'1'}}];
+  const healthy=familyPageFixture(()=>Response.json([]));
+  const html=await healthy.render(after);
+  assert.match(html,/No published homework is available/);
+  assert.doesNotMatch(html,/Synthetic linked learner proof|Next page/);
+  assert.deepEqual(healthy.calls,expected);
+
+  const noLongerLinked=familyPageFixture(()=>Response.json([]),true,()=>Response.json([]));
+  await assert.rejects(noLongerLinked.render(after),missingFamily);
+  assert.deepEqual(noLongerLinked.calls,expected);
+
+  for(const proof of [
+    ()=>Response.json({error:'internal proof payload'},{status:503}),
+    ()=>Response.json([{studentId:'bad-id',displayName:'invalid proof payload'}]),
+    ()=>new Response('malformed private proof'),
+    ()=>{throw new DOMException('Internal timeout','TimeoutError');},
+  ]){
+    const unavailable=familyPageFixture(()=>Response.json([]),true,proof);
+    const result=await unavailable.render(after);
+    assert.match(result,/role="alert">Could not verify this page/);
+    assert.ok(result.includes('href="'+familyRoute+'?after='+after+'">Reload this homework page</a>'));
+    assert.doesNotMatch(result,/No published homework is available|internal proof payload|invalid proof payload|malformed private proof|Internal timeout|Next page/);
+    assert.deepEqual(unavailable.calls,expected);
+  }
+
+  for(const status of [401,403,404]){
+    const refused=familyPageFixture(()=>Response.json([]),true,()=>new Response(null,{status}));
+    await assert.rejects(refused.render(after),status===401?signedOutFamily:missingFamily);
+    assert.deepEqual(refused.calls,expected);
+  }
 });
