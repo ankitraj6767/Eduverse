@@ -146,6 +146,13 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   const equalReportNames = new Map<string,number>();
   for (const name of spokenReportNames) equalReportNames.set(name,(equalReportNames.get(name)??0)+1);
   const lastChild = children.at(-1);
+  const chooserNames = mode === 'children' && !selectedChild ? children.map(({ displayName }) =>
+    displayName.normalize('NFC').trim().replace(/\s+/gu, ' ')) : [];
+  const equalChooserNames = new Map<string, number>();
+  for (const name of chooserNames) {
+    const spoken = name.toLowerCase();
+    equalChooserNames.set(spoken, (equalChooserNames.get(spoken) ?? 0) + 1);
+  }
   return <div className={'page-shell ' + styles.frame}>
     <RevalidatePrivatePage />
     <header className={'masthead ' + styles.chrome}><a className="wordmark" href="/"><EduverseMark />Eduverse</a>
@@ -165,10 +172,18 @@ export default async function MyReportCardsPage({ params, searchParams }: {
       {mode === 'children' && !selectedChild && <section className={'panel ' + styles.panel}>
         <div className={styles.controls}><a className="button secondary" href={base}>Back to report choices</a></div>
         <h2>Choose a linked child</h2>
-        {children.length ? <ul className="academic-list">{children.map((row) => <li key={row.studentId}>
-          <strong>{row.displayName}</strong><a className="button secondary"
-            aria-label={'View reports for ' + row.displayName} href={route({ mode, child: row.studentId, childAfter })}>View reports</a>
-        </li>)}</ul> : <p>No linked children are available on this page.</p>}
+        {children.length ? <ul className="academic-list">{children.map((row, index) => {
+          const name = chooserNames[index]!;
+          const needsOrdinal = !name || (equalChooserNames.get(name.toLowerCase()) ?? 0) > 1;
+          const pagePosition = 'linked student ' + (index + 1) + ' on this page';
+          const label = 'View reports for ' + (name ? name + (needsOrdinal ? ', ' + pagePosition : '') : pagePosition);
+          return <li key={row.studentId}>
+            <div>{name && <strong>{row.displayName}</strong>}
+              {needsOrdinal && <p className="hint">Linked student {index + 1} on this page</p>}
+            </div>
+            <a className="button secondary" aria-label={label} href={route({ mode, child: row.studentId, childAfter })}>View reports</a>
+          </li>;
+        })}</ul> : <p>No linked children are available on this page.</p>}
         <Pagination label="Linked children pages" first={childAfter && route({ mode })} next={childPage && childPage.length > CHILD_PAGE_SIZE && lastChild ?
           route({ mode, childAfter: lastChild.studentId }) : undefined} />
       </section>}

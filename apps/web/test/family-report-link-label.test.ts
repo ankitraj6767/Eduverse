@@ -162,6 +162,41 @@ test('lookahead does not participate in visible naming or change the next page p
   assert.doesNotMatch(html,new RegExp(rows[20].cursor));
 });
 
+test('co-named linked children have distinct visible and accessible report choices on the exact chooser page',async()=>{
+  const named=[{studentId:id(11),displayName:'Alex Éxample'},{studentId:id(12),displayName:'Alex Éxample'},
+    {studentId:id(13),displayName:' ALEX  E\u0301XAMPLE '},{studentId:id(14),displayName:' '}
+  ];
+  const additional=Array.from({length:21},(_,index)=>({studentId:id(index+15),
+    displayName:index===20?'Synthetic linked 0':'Synthetic linked '+index,
+  }));
+  const f=fixture({linkedChildren:[...named,...additional],availability:true}),childAfter=id(10);
+  const html=await f.render({mode:'children',childAfter});
+  const links=Array.from(html.matchAll(/<a class="button secondary"\s+aria-label="([^"]+)" href="([^"]+)">(View reports)<[/]a>/g),
+    ([,label,href,visible])=>{const url=new URL(href!.replaceAll('&amp;','&'),origin);
+      return {label,visible,path:url.pathname,query:Object.fromEntries(url.searchParams)};
+    });
+  assert.deepEqual(links.slice(0,5).map(({label})=>label),[
+    'View reports for Alex Éxample, linked student 1 on this page',
+    'View reports for Alex Éxample, linked student 2 on this page',
+    'View reports for ALEX ÉXAMPLE, linked student 3 on this page',
+    'View reports for linked student 4 on this page',
+    'View reports for Synthetic linked 0',
+  ]);
+  assert.equal(links.length,24);
+  assert.ok(links.every(({label,visible,path,query})=>label!.startsWith(visible!) && !label!.includes(query.child!)&&path===app));
+  assert.deepEqual(links.slice(0,5).map(({query})=>query),[...named,additional[0]!].map(({studentId})=>({
+    mode:'children',child:studentId,childAfter,
+  })));
+  for(let i=1;i<=4;i++)assert.match(html,new RegExp('<p class="hint">Linked student '+i+' on this page<[/]p>'));
+  assert.doesNotMatch(html,/Linked student 5 on this page|Download PDF|Open report card|Check report availability/);
+  assert.ok(html.includes('childAfter='+additional[19]!.studentId+'">Next page'));
+  assert.deepEqual(f.calls,[{path:member,query:{}},{path:linkedApi,query:{limit:'25',after:childAfter}}]);
+  const second=await f.render(links[1]!.query);
+  assert.match(second,/Linked child: <strong>Alex Éxample/);
+  assert.deepEqual(f.calls.slice(2),[{path:member,query:{}},{path:linkedApi,query:{limit:'25',after:childAfter}},
+    {path:reportsApi+'/children/'+named[1]!.studentId,query:{limit:'21'}}]);
+});
+
 test('an unlinked child still cannot read names, reports or their released metadata',async()=>{
   const f=fixture({linked:false});
   await assert.rejects(f.render({mode:'children',child:child.studentId}),denied);
