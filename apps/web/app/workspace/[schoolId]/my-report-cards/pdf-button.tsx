@@ -7,6 +7,8 @@ const subscribe = () => () => {};
 const client = () => true;
 const server = () => false;
 const fallback = 'The report PDF is unavailable right now. You can print the report instead.';
+const downloadTimeout = 60_000;
+const timeoutMessage = 'The download timed out. Try again or print the report instead.';
 type DownloadState = { url: string; state: 'idle' | 'pending' | 'error' | 'started'; message?: string };
 
 export function ReportPdfButton({ url }: { url: string }) {
@@ -34,6 +36,14 @@ export function ReportPdfButton({ url }: { url: string }) {
       if (current()) setDownload({ url, state, message });
     };
     update('pending');
+    // The server bounds upstream calls, but the browser can still stall while receiving the response.
+    const deadline = window.setTimeout(() => {
+      if (!current()) return;
+      update('error', timeoutMessage);
+      active.current = null;
+      controller.abort();
+    }, downloadTimeout);
+    controller.signal.addEventListener('abort', () => window.clearTimeout(deadline), { once: true });
     try {
       const target = new URL(url, window.location.origin);
       if (target.origin !== window.location.origin) throw new Error('Invalid private report URL');
@@ -94,6 +104,7 @@ export function ReportPdfButton({ url }: { url: string }) {
     } catch {
       update('error', fallback);
     } finally {
+      window.clearTimeout(deadline);
       if (active.current === controller) active.current = null;
     }
   }

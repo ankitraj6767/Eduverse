@@ -30,6 +30,7 @@ function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityS
   status?:typeof cleanUnavailable;role?:boolean;gateStatus?:number;availabilityStatus?:number|Error;listStatus?:number|Error;listed?:{id:string;label:string;state:string}[];
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
+  const slotForms:{documentsUrl:string;caseListAfter?:string}[]=[];
   let currentListStatus=listStatus;
   let currentAvailabilityStatus=availabilityStatus;
   const cache=new Map<string,Record<string,unknown>>();
@@ -78,7 +79,10 @@ function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityS
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
       if(path===resolve(web,'app/workspace/[schoolId]/admissions/forms'))return {AdmissionUpdateForm:()=>assert.fail('No case write role')};
-      if(path===resolve(web,scope,'slot-form'))return {SyntheticSlotForm:()=>null};
+      if(path===resolve(web,scope,'slot-form'))return {SyntheticSlotForm:({documentsUrl,caseListAfter}:{documentsUrl:string;caseListAfter?:string})=>{
+        slotForms.push({documentsUrl,caseListAfter});
+        return null;
+      }};
       if(path===resolve(web,scope,'[docId]/upload-form')){
         return {SyntheticUploadForm:({statusUrl}:{statusUrl?:string})=>createElement('p',null,'Existing upload form',
           createElement('a',{href:statusUrl},'Refresh slot status'))};
@@ -93,7 +97,7 @@ function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityS
     default:(request:{params:Promise<{schoolId:string;caseId:string;docId:string}>;
       searchParams:Promise<ReturnQuery>})=>Promise<ReactNode>;
   };
-  return {calls,restoreAvailability:()=>{currentAvailabilityStatus=200;},restoreList:()=>{currentListStatus=200;},paths:()=>calls.map(({path})=>path),async renderList(after?:string,caseListAfter?:Cursor){
+  return {calls,slotForms,restoreAvailability:()=>{currentAvailabilityStatus=200;},restoreList:()=>{currentListStatus=200;},paths:()=>calls.map(({path})=>path),async renderList(after?:string,caseListAfter?:Cursor){
     const {default:Page}=load(resolve(web,scope,'page.tsx')) as
       typeof import('../app/workspace/[schoolId]/admissions/[caseId]/test-documents/page');
     return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:school.id,caseId}),searchParams:Promise.resolve({after,caseListAfter})}));
@@ -270,7 +274,9 @@ test('a paged admission case keeps its queue position across a gated existing sl
   assert.ok(!f.calls.some(({query})=>'caseListAfter' in query));
 
   const listed=Array.from({length:17},(_,i)=>({id:id(40+i),label:'Fictional slot '+i,state:'PENDING'}));
-  const paged=await fixture({listed}).renderList(after,caseListAfter);
+  const pagedRead=fixture({listed});
+  const paged=await pagedRead.renderList(after,caseListAfter);
+  assert.deepEqual(pagedRead.slotForms,[{documentsUrl:app+'?caseListAfter='+caseListAfter,caseListAfter}]);
   assert.deepEqual(href(paged,'Next page'),{path:app,query:{after:listed[15]!.id,caseListAfter}});
   const outage=await fixture({listStatus:503}).renderList(after,caseListAfter);
   assert.deepEqual(href(outage,'Reload this document list'),{path:app,query:{after,caseListAfter}});

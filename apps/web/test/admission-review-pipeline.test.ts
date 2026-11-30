@@ -33,14 +33,15 @@ type Query=Record<string,string|string[]>;
 const firstBatch=Array.from({length:24},(_,index)=>row(100+index,pipelineB.id,second.stageKey));
 const priorCursor=firstBatch.at(-1)!.id;
 const missing=new Error('Synthetic not found');
+const placementKey=new Uint8Array(32).fill(14);
 
 type HistoryEvent={revision:number;previousStage:string|null;nextStage:string;occurredAt:string};
-function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=false,stageUnlisted=false,approved=false,enrollmentResult=404,showEnrollmentForm=false,paged=false,historyRows,allowMove=false}:{
+function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=false,stageUnlisted=false,approved=false,enrollmentResult=404,showEnrollmentForm=false,paged=false,historyRows,allowMove=false,answersResult=404}:{
   permissions?:string[];caseError?:number;wrongPipeline?:boolean;stageUnlisted?:boolean;
   approved?:boolean;enrollmentResult?:number|object;showEnrollmentForm?:boolean;paged?:boolean;
-  historyRows?:HistoryEvent[];allowMove?:boolean;
+  historyRows?:HistoryEvent[];allowMove?:boolean;answersResult?:number|object|Error;
 }={}){
-  let currentEnrollment = enrollmentResult;
+  let currentEnrollment = enrollmentResult, currentAnswers = answersResult;
   let currentCase=approved?{...second,stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED',revision:paged?24:2}
     :paged?{...second,revision:24}:second;
   const calls:{path:string;query:Record<string,string>}[]=[];
@@ -65,7 +66,10 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
       if(currentEnrollment instanceof Error) throw currentEnrollment;
       return typeof currentEnrollment==='number'?new Response(null,{status:currentEnrollment}):Response.json(currentEnrollment);
     }
-    if(path===caseApi+'/'+second.id+'/form-answers')return new Response(null,{status:404});
+    if(path===caseApi+'/'+second.id+'/form-answers'){
+      if(currentAnswers instanceof Error)throw currentAnswers;
+      return typeof currentAnswers==='number'?new Response('Private synthetic answer failure',{status:currentAnswers}):Response.json(currentAnswers);
+    }
     if(path===caseApi+'/'+second.id+'/history') {
       const events=historyRows??(paged
         ?Array.from({length:25},(_,revision)=>({revision,previousStage:null,nextStage:second.stageKey,occurredAt:createdAt})) :[]);
@@ -92,7 +96,7 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
         createElement('a',{...props,'data-prefetch':prefetch===false?'off':undefined},children);
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,key:()=>placementKey};
       if(path===resolve(web,'app/workspace/[schoolId]/admissions/forms'))return {
         AdmissionIntakeForm:()=>assert.fail('Reviewer must not see intake'),
         AdmissionUpdateForm:({operation}:{operation:string})=>{
@@ -114,7 +118,12 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id,...params}),searchParams:Promise.resolve(query)}));
   };
   return {calls,setCase:(record:typeof second)=>{currentCase=record;},
-    setEnrollmentResult:(result:number|object)=>{currentEnrollment=result;},paths:()=>calls.map(({path})=>path),queue:(query?:Query)=>page(queuePage,{},query),
+    setEnrollmentResult:(result:number|object)=>{currentEnrollment=result;},
+    setAnswers:(result:number|object)=>{currentAnswers=result;},
+    async openPlacement(selection:unknown,actor=token){
+      const placement=load(resolve(web,'lib/academic-placement-entry.ts')) as typeof import('../lib/academic-placement-entry.ts');
+      return placement.openAcademicPlacement(placementKey,selection,actor,school.id);
+    },paths:()=>calls.map(({path})=>path),queue:(query?:Query)=>page(queuePage,{},query),
     detail:(query?:Query)=>page(casePage,{caseId:second.id},query),pipeline:(pipelineId:string)=>page(pipelinePage,{pipelineId})};
 }
 
@@ -323,4 +332,57 @@ test('a newer lookahead event invalidates an earlier case snapshot without rende
   assert.match(html,/Case status could not be verified/);
   assert.doesNotMatch(html,/Current stage|Next history page|Approved/);
   assert.deepEqual(renderedLink(html,'Reload this case'),{path:root+'/'+second.id,query:{caseListAfter:priorCursor}});
+});
+
+
+test('a transient answers outage cannot hide the already verified exact enrolled learner or placement handoff',async()=>{
+  const permissions=['admissions.read','students.read','admissions.enroll','students.create','academics.read','academics.manage'];
+  const studentId=id(301);
+  const enrollmentResult={caseId:second.id,studentId,studentNumber:'ENR.901',enrolledAt:createdAt};
+  const query={caseListAfter:priorCursor,revisionAfter:'23'};
+  const item=caseApi+'/'+second.id;
+  const expectedPaths=[member,item,summaryApi+'/'+pipelineB.id,item+'/history',item+'/enrollment',item+'/form-answers'];
+  for(const answersResult of [503,new DOMException('Private synthetic answer timeout','TimeoutError')]){
+    const f=fixture({permissions,approved:true,enrollmentResult,paged:true,answersResult});
+    const page=await f.detail(query);
+    assert.match(page,/role="status">Application form answers could not be checked/);
+    assert.doesNotMatch(page,/No public form submission|No multiple-choice answers|Private synthetic answer|Synthetic enrollment form|Synthetic move form/);
+    const learner=renderedLink(page,'ENR.901');
+    assert.equal(learner.path,'/workspace/'+school.id+'/students/'+studentId);
+    const placement=renderedLink(page,'Continue to class placement');
+    assert.equal(placement.path,'/workspace/'+school.id+'/academics');
+    assert.equal(placement.query.placement,learner.query.placement);
+    assert.deepEqual(await f.openPlacement(placement.query.placement),{
+      student:studentId,target:undefined,admissionReturn:{caseId:second.id,caseListAfter:priorCursor},
+    });
+    assert.equal(await f.openPlacement(placement.query.placement,'wrong synthetic session'),null);
+    const retry=renderedLink(page,'Reload application form answers');
+    assert.deepEqual(retry,{path:root+'/'+second.id,query});
+    assert.deepEqual(f.paths(),expectedPaths);
+    f.setAnswers([{label:'Preferred path',selected:'Synthetic route A'}]);
+    const refreshed=await f.detail(retry.query);
+    assert.match(refreshed,/Preferred path|Synthetic route A/);
+    assert.doesNotMatch(refreshed,/Application form answers could not be checked|Synthetic enrollment form/);
+    assert.deepEqual(f.paths(),[...expectedPaths,...expectedPaths]);
+  }
+});
+
+test('answer read degradation is not authority to show an unverified case or learner',async()=>{
+  const permissions=['admissions.read','students.read','admissions.enroll','students.create'];
+  const enrollmentResult={caseId:second.id,studentId:id(301),studentNumber:'ENR.901',enrolledAt:createdAt};
+  for(const unavailable of [
+    fixture({permissions,approved:true,enrollmentResult:404,answersResult:503}),
+    fixture({permissions,approved:true,enrollmentResult:503,answersResult:503}),
+    fixture({permissions:['admissions.read'],approved:true,enrollmentResult,answersResult:503}),
+    fixture({permissions,approved:false,enrollmentResult,answersResult:503}),
+  ])await assert.rejects(unavailable.detail(),/Eduverse API request failed/);
+  for(const answersResult of [401,403]){
+    await assert.rejects(fixture({permissions,approved:true,enrollmentResult,answersResult}).detail(),missing);
+  }
+  await assert.rejects(fixture({permissions,approved:true,enrollmentResult,answersResult:[{label:'Invalid'}]}).detail(),{name:'ZodError'});
+  const uncertain=fixture({permissions,approved:true,enrollmentResult,answersResult:503,
+    historyRows:[{revision:3,previousStage:'approved',nextStage:'approved',occurredAt:createdAt}]});
+  const changed=await uncertain.detail();
+  assert.match(changed,/Case status could not be verified/);
+  assert.doesNotMatch(changed,/ENR\.901|Continue to class placement|Application form answers could not be checked/);
 });

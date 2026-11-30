@@ -7,12 +7,12 @@ import { createSyntheticSlot, type SyntheticSlotResult } from './actions';
 const idle: SyntheticSlotResult = { kind: 'idle', message: '' };
 const subscribe = () => () => {};
 
-export function SyntheticSlotForm({ school, caseId, documentsUrl }: { school: string; caseId: string; documentsUrl: string }) {
+export function SyntheticSlotForm({ school, caseId, documentsUrl, caseListAfter }: { school: string; caseId: string; documentsUrl: string; caseListAfter?: string }) {
   const ready = useSyncExternalStore(subscribe, () => true, () => false);
   const [state, action, pending] = useActionState<SyntheticSlotResult, FormData>(async (previous, form) => {
     if (previous.kind === 'unconfirmed') return previous;
     try {
-      return await createSyntheticSlot(school, caseId, form);
+      return await createSyntheticSlot(school, caseId, form, caseListAfter);
     } catch (error) {
       // An exact successful receipt and access refusal retain Next's redirect/not-found semantics.
       unstable_rethrow(error);

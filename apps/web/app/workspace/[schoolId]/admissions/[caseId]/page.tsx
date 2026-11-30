@@ -18,6 +18,10 @@ export const metadata: Metadata = {title: 'Admission case', robots: {index: fals
 const date = (value: string, timeStyle: 'short' | 'medium' = 'short') =>
   new Intl.DateTimeFormat('en-IN', {dateStyle: 'medium', timeStyle, timeZone: 'UTC'}).format(new Date(value)) + ' UTC';
 
+const temporarilyUnavailable = (error: unknown) =>
+  (error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
+  (error instanceof DOMException && error.name === 'TimeoutError');
+
 export default async function AdmissionCasePage({params, searchParams}: {
   params: Promise<{schoolId: string; caseId: string}>; searchParams: Promise<{revisionAfter?: string; caseListAfter?: string | string[]}>;
 }) {
@@ -31,16 +35,20 @@ export default async function AdmissionCasePage({params, searchParams}: {
   const record = await loadCase(token, school.id, id.data).catch(onAdmissionError);
   const user = new Set(school.permissions);
   const approved = record.outcome === 'ADMITTED';
-  const [workflow, events, enrollmentRead, answers, syntheticDocumentsEnabled] = await Promise.all([
+  const [workflow, events, enrollmentRead, answersRead, syntheticDocumentsEnabled] = await Promise.all([
     pipeline(token, school.id, record.pipelineId), history(token, school.id, record.id, after),
     approved && user.has('students.read') ? enrollment(token, school.id, record.id)
       .then((enrolled) => ({kind:'loaded' as const,enrolled}))
       .catch((error: unknown) => {
-        if ((error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
-            (error instanceof DOMException && error.name === 'TimeoutError')) return {kind:'unavailable' as const};
+        if (temporarilyUnavailable(error)) return {kind:'unavailable' as const};
         throw error;
       }) : null,
-    staffFormAnswers(token, school.id, record.id),
+    staffFormAnswers(token, school.id, record.id)
+      .then((answers) => ({kind:'loaded' as const,answers}))
+      .catch((error: unknown) => {
+        if (temporarilyUnavailable(error)) return {kind:'unavailable' as const,error};
+        throw error;
+      }),
     user.has('admissions.documents.manage') ? hasSyntheticDocuments(token, school.id, record.id).catch(() => false) : false,
   ]).catch(onAdmissionError);
   // History is a separate read after the case. An observed newer stage event
@@ -48,6 +56,10 @@ export default async function AdmissionCasePage({params, searchParams}: {
   const newerHistory = events.some((event) => event.revision > record.revision);
   // An unavailable receipt cannot be used as proof there is no enrollment.
   const enrolled = enrollmentRead?.kind === 'loaded' ? enrollmentRead.enrolled : null;
+  // Unavailable answers must not interrupt a verified enrollment handoff.
+  // Before enrollment is verified, keep the existing failure with no actions.
+  if (answersRead.kind === 'unavailable' && !enrolled) throw answersRead.error;
+  const answers = answersRead.kind === 'loaded' ? answersRead.answers : null;
   const placementSelection = !newerHistory && enrolled && canOpenAcademicPlacement(school.permissions)
     ? await sealAdmissionPlacement(key(), token, school.id, enrolled.studentId, {
       caseId:record.id, caseListAfter:returnCursor.success ? returnCursor.data : undefined,
@@ -113,7 +125,10 @@ export default async function AdmissionCasePage({params, searchParams}: {
       </div>
       <section className="panel attendance-roster" aria-labelledby="case-answers">
         <h2 id="case-answers">Application form answers</h2>
-        {answers === null ? <p className="hint">No public form submission is linked to this case.</p> :
+        {answersRead.kind === 'unavailable' ? <>
+          <p id="case-answers-unavailable" className="hint" role="status">Application form answers could not be checked. The recorded enrollment is verified.</p>
+          <p><a className="text-link" href={historyUrl(after >= 0 ? after : undefined)} aria-describedby="case-answers-unavailable">Reload application form answers</a></p>
+        </> : answers === null ? <p className="hint">No public form submission is linked to this case.</p> :
           answers.length ? <dl className="academic-list">{answers.map((answer, index) => <div key={index} className="attendance-roster">
             <dt><strong>{answer.label}</strong></dt><dd>{answer.selected}</dd>
           </div>)}</dl> : <p className="hint">No multiple-choice answers were submitted.</p>}

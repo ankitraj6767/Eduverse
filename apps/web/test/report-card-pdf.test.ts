@@ -70,6 +70,8 @@ function browser(reply:()=>Promise<ReturnType<typeof pdfReply>>, brokenClick=fal
   const requests:Array<{path:string;signal:AbortSignal|null|undefined;options?:RequestInit}>=[];
   const changes:Array<{state:string;url:string;message?:string}>=[];
   const fired:string[][]=[],opened:Blob[]=[],revoked:string[]=[],removed:string[]=[],timers:Array<()=>void>=[];
+  const deadlines=new Map<number,()=>void>();
+  let nextTimer=0;
   const refs:Array<{current:unknown}>=[];
   let nextRef=0;
   let cleanup:(()=>void)|undefined;
@@ -104,7 +106,13 @@ function browser(reply:()=>Promise<ReturnType<typeof pdfReply>>, brokenClick=fal
     location:{origin},
     URL:{createObjectURL:(blob:Blob)=>{opened.push(blob);return 'blob:fixture-'+opened.length;},
       revokeObjectURL:(url:string)=>revoked.push(url)},
-    setTimeout:(run:()=>void,delay:number)=>{assert.equal(delay,10_000);timers.push(run);},
+    setTimeout:(run:()=>void,delay:number)=>{
+      const handle=++nextTimer;
+      if(delay===10_000)timers.push(run);
+      else {assert.equal(delay,60_000);deadlines.set(handle,run);}
+      return handle;
+    },
+    clearTimeout:(handle:number)=>{deadlines.delete(handle);},
   },{
     createElement:(tag:string)=>{assert.equal(tag,'a');return {
       href:'',download:'',hidden:false,
@@ -113,7 +121,8 @@ function browser(reply:()=>Promise<ReturnType<typeof pdfReply>>, brokenClick=fal
     };},
     body:{appendChild:()=>{}},
   });
-  return {requests,changes,fired,opened,revoked,removed,timers,
+  return {requests,changes,fired,opened,revoked,removed,timers,deadlines,
+    expireAttempt(){const attempt=[...deadlines.entries()];assert.equal(attempt.length,1);deadlines.delete(attempt[0][0]);attempt[0][1]();},
     render(url:string){nextRef=0;return renderToStaticMarkup(createElement(exports.ReportPdfButton,{url}));},
     currentHandler(){assert.ok(handler);return handler;},
     unmount(){cleanup?.();cleanup=undefined;},
@@ -281,4 +290,47 @@ test('guardian PDF checks stream bounds before buffering and releases the reader
   assert.deepEqual(new Uint8Array(await good.opened[0].arrayBuffer()),payload);
   assert.equal(cancelled,1);
   assert.equal(releasedLock,1);
+});
+
+test('a stalled guardian PDF attempt times out, offers manual retry, and ignores late headers',async()=>{
+  const firstReply=delayed<ReturnType<typeof pdfReply>>();
+  let issued=0;
+  const f=browser(()=>++issued===1?firstReply.result:Promise.resolve(pdfReply(async()=>pdfBlob())));
+  f.render(pdfPath);
+  const slow=f.currentHandler()();
+  assert.match(f.render(pdfPath),/Preparing PDF/);
+  assert.equal(f.requests.length,1);
+  f.expireAttempt();
+  assert.equal(f.requests[0].signal?.aborted,true);
+  assert.match(f.render(pdfPath),/The download timed out. Try again or print the report instead./);
+  assert.doesNotMatch(f.render(pdfPath),/Preparing PDF/);
+  assert.equal(f.requests.length,1,'there must be no automatic retry');
+  const manual=f.currentHandler()();
+  firstReply.finish(pdfReply(async()=>pdfBlob()));
+  await Promise.all([slow,manual]);
+  assert.deepEqual(f.requests.map(({path})=>path),[pdfPath,pdfPath]);
+  assert.deepEqual(f.fired,[['blob:fixture-1',pdfContract.REPORT_PDF_NAME]]);
+  assert.deepEqual(f.changes.map(({state})=>state),['pending','error','pending','started']);
+  assert.equal(f.deadlines.size,0);
+});
+
+test('an attempt deadline guards a stalled body read and is cleared when leaving the report',async()=>{
+  const body=delayed<Blob>(),entered=delayed<true>();
+  const f=browser(async()=>pdfReply(()=>{entered.finish(true);return body.result;}));
+  f.render(pdfPath);
+  const pending=f.currentHandler()();
+  await entered.result;
+  f.expireAttempt();
+  body.finish(pdfBlob());
+  await pending;
+  assert.equal(f.requests[0].signal?.aborted,true);
+  assert.deepEqual(f.opened,[]);
+  assert.deepEqual(f.changes.map(({state})=>state),['pending','error']);
+  f.render(pdfPath);
+  const detached=f.currentHandler()();
+  f.unmount();
+  await detached;
+  assert.equal(f.deadlines.size,0);
+  assert.equal(f.requests[1].signal?.aborted,true);
+  assert.deepEqual(f.changes.map(({state})=>state),['pending','error','pending']);
 });

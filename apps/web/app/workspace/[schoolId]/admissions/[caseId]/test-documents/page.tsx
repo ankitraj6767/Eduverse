@@ -67,7 +67,7 @@ export default async function SyntheticDocumentsPage({ params, searchParams }: {
       {documents && <section className="panel" aria-labelledby="new-test-document-slot">
         <h2 id="new-test-document-slot">Create a test slot</h2>
         <p className="hint">Creating a slot does not upload a file.</p>
-        <SyntheticSlotForm school={access.school.id} caseId={access.caseId} documentsUrl={firstUrl} />
+        <SyntheticSlotForm school={access.school.id} caseId={access.caseId} documentsUrl={firstUrl} caseListAfter={queueCursor.data} />
       </section>}
     </div>
   </main>;

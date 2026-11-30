@@ -33,7 +33,7 @@ function formFields(isConfirmed=true){
   return form;
 }
 
-function fixture(reply:()=>Response,params:{browserLost?:boolean;caseDenied?:boolean;hydrated?:boolean}={}){
+function fixture(reply:()=>Response,params:{browserLost?:boolean;caseDenied?:boolean;hydrated?:boolean;caseListAfter?:string}={}){
   const modules=new Map<string,unknown>();
   const calls:unknown[][]=[];
   let portalCalls=0,checks=0,viewState=idle;
@@ -62,6 +62,7 @@ function fixture(reply:()=>Response,params:{browserLost?:boolean;caseDenied?:boo
         if(params.caseDenied)router.notFound();
         return {school:{id:schoolId},caseId:admission,token,documentsUrl};
       }};
+      if(name.endsWith('/lib/contracts'))return {schoolIdSchema:requireModule('zod').z.uuid()};
       if(name.endsWith('/admission-document-content-contracts')||name==='./admission-document-content-contracts')
         return load('lib/admission-document-content-contracts.ts');
       if(name.endsWith('/admission-document-content-api'))return load('lib/admission-document-content-api.ts');
@@ -88,7 +89,7 @@ function fixture(reply:()=>Response,params:{browserLost?:boolean;caseDenied?:boo
   const form=load(scope+'/slot-form.tsx') as typeof import('../app/workspace/[schoolId]/admissions/[caseId]/test-documents/slot-form.tsx');
   return {calls,portalCalls:()=>portalCalls,checks:()=>checks,render(state=idle){
     viewState=state;
-    const tree=form.SyntheticSlotForm({school:schoolId,caseId:admission,documentsUrl});
+    const tree=form.SyntheticSlotForm({school:schoolId,caseId:admission,documentsUrl,caseListAfter:params.caseListAfter});
     let prevented=false;
     tree.props.onSubmit?.({preventDefault:()=>{prevented=true;}});
     return {html:renderToStaticMarkup(tree),prevented,dispatch:dispatch!};
@@ -137,4 +138,17 @@ test('exact created receipt redirects to that slot; routine invalid or forbidden
   const prerender=fixture(()=>assert.fail('unhydrated form cannot send'),{hydrated:false}).render();
   assert.equal(prerender.prevented,true);
   assert.match(prerender.html,/<fieldset disabled=""/);
+});
+
+test('an exact create receipt preserves the originating admissions queue cursor',async()=>{
+  const caseListAfter=id(12);
+  const f=fixture(()=>Response.json({id:slot,state:'PENDING'},{status:201}),{caseListAfter});
+  const created=documentsUrl+'/'+slot+'?caseListAfter='+caseListAfter;
+  await assert.rejects(f.render().dispatch(idle,formFields()),(error:unknown)=>
+    isRedirectError(error)&&redirectTools.getURLFromRedirectError(error)===created);
+  assert.equal(f.calls.length,1);
+  const denied=fixture(()=>assert.fail('no request may be sent with an invalid return context'),{caseListAfter:'malformed'});
+  assert.equal((await denied.render().dispatch(idle,formFields())).kind,'error');
+  assert.equal(denied.checks(),0);
+  assert.deepEqual(denied.calls,[]);
 });
