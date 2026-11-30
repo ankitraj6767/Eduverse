@@ -1013,8 +1013,11 @@ void main() {
   );
 
   testWidgets(
-    'withdrawing report clears details; student-proof denial is distinct',
+    'own report withdrawal announces the unavailable heading without recycling private content',
     (tester) async {
+      final semantics = tester.ensureSemantics();
+      addTearDown(semantics.dispose);
+      const unavailable = 'Released report card not available';
       var withdraw = false;
       var denied = false;
       final adapter = DirectoryAdapter(
@@ -1030,16 +1033,36 @@ void main() {
       expect(find.text('Learning reflections'), findsOneWidget);
       await tapInList(tester, 'Teacher remarks only');
       withdraw = true;
+      var before = adapter.requests.length;
       await tapInList(tester, 'Refresh report card');
-      expect(find.text('Released report card not available'), findsOneWidget);
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _proof,
+        _cards,
+        _detail,
+      ]);
+      final heading = find.text(unavailable);
+      expect(heading, findsOneWidget);
+      expect(
+        tester.semantics.find(heading),
+        isSemantics(
+          label: unavailable,
+          isHeader: true,
+          isLiveRegion: true,
+          hasTapAction: false,
+        ),
+      );
       expect(find.text('Teacher remarks only'), findsNothing);
       expect(find.text('Learning reflections'), findsNothing);
-      await tester.tap(find.byTooltip('Back'));
-      await tester.pumpAndSettle();
+      await tapInList(tester, 'Back to report cards');
+      expect(find.text('Synthetic term 1'), findsOneWidget);
+      expect(heading, findsNothing);
+
       denied = true;
+      before = adapter.requests.length;
       await tapInList(tester, 'Synthetic term 1');
+      expect(adapter.requests.skip(before).map((r) => r.path), [_proof]);
       expect(find.text('Access no longer available'), findsOneWidget);
-      expect(find.text('Released report card not available'), findsNothing);
+      expect(heading, findsNothing);
     },
   );
 

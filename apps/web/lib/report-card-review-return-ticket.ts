@@ -32,3 +32,11 @@ export async function openReportReviewReturn(key: Uint8Array, token: string, sco
     return null;
   }
 }
+
+/** Attach only the already verified original ticket. This does not reissue or extend it. */
+export function withReportReviewReturn(path: string, ticket?: string) {
+  if (!ticket) return path;
+  const [target, fragment] = path.split('#', 2);
+  return target + (target.includes('?') ? '&' : '?') + new URLSearchParams({reviewRoster:ticket}) +
+    (fragment === undefined ? '' : '#' + fragment);
+}

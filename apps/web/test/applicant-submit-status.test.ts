@@ -349,6 +349,38 @@ test('a required application choice renders its exact configured value, includin
   assert.deepEqual(f.writes,[[upstream,JSON.stringify({applicantName:'Synthetic applicant',answers:{attendance:'Grade  5'}})]]);
 });
 
+test('separate intake questions with the same spoken label have distinct visible exact select labels',async()=>{
+  const optional={key:'second-choice',label:'Preferred grade',required:false,options:['Grade 6','Grade 7']};
+  const unique={key:'route',label:'Travel choice',required:false,options:['Walk','Bus']};
+  for(const [firstLabel,firstRequired,secondLabel,secondRequired] of [
+    ['Preferred grade',true,'Preferred grade',true],
+    ['Préfèrred  grade',true,'PRE\u0301FE\u0300RRED grade',false],
+    ['Preferred grade',true,'Preferred grade (required)',false],
+  ] as const){
+    const first={...requiredExactChoice,label:firstLabel,required:firstRequired};
+    const second={...optional,label:secondLabel,required:secondRequired};
+    const f=fixture(exactReceipt,{publicDefinition:{...formView,questions:[first,second,unique]}});
+    const html=await f.renderFreshStatus();
+    const labels=Array.from(html.matchAll(/<label for="q-([^"]+)">([^<]+)<[/]label>/g),([,key,caption])=>[key,caption]);
+    assert.deepEqual(labels,[
+      [first.key,'Question 1: '+firstLabel+(firstRequired?' (required)':'')],
+      [second.key,'Question 2: '+secondLabel+(secondRequired?' (required)':'')],
+      [unique.key,'Question 3: Travel choice'],
+    ]);
+    assert.match(html,/<select(?=[^>]*name="q:attendance")(?=[^>]*required="")[^>]*>/);
+    assert.match(html,/<option value="Grade  5">Grade  5<[/]option>/);
+    const fields=input();
+    fields.set('q:attendance',first.options[0]);
+    fields.set('q:'+second.key,second.options[1]);
+    assert.equal((await f.apply(fields)).kind,'success');
+    assert.deepEqual(f.writes,[[upstream,JSON.stringify({applicantName:'Synthetic applicant',answers:{
+      attendance:first.options[0],[second.key]:second.options[1],
+    }})]]);
+  }
+  const uniqueLabels=fixture(exactReceipt,{publicDefinition:{...formView,questions:[requiredExactChoice,unique]}});
+  assert.doesNotMatch(await uniqueLabels.renderFreshStatus(),/Question [123]:/);
+});
+
 test('a corrupted public definition cannot render multiple controls for the same required answer',async()=>{
   const f=fixture(exactReceipt,{publicDefinition:{...formView,questions:[
     requiredExactChoice,{...requiredExactChoice,label:'Duplicate requested grade'},

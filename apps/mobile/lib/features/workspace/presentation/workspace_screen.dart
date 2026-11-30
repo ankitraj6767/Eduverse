@@ -1693,9 +1693,10 @@ class _Busy extends StatelessWidget {
 }
 
 class _Heading extends StatelessWidget {
-  const _Heading(this.title, this.message);
+  const _Heading(this.title, this.message, {this.announceTitle = false});
   final String title;
   final String message;
+  final bool announceTitle;
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 14),
@@ -1704,6 +1705,8 @@ class _Heading extends StatelessWidget {
       children: [
         Semantics(
           header: true,
+          container: announceTitle,
+          liveRegion: announceTitle ? true : null,
           child: Text(title, style: Theme.of(context).textTheme.headlineSmall),
         ),
         const SizedBox(height: 6),
@@ -1714,10 +1717,16 @@ class _Heading extends StatelessWidget {
 }
 
 class _Notice extends StatelessWidget {
-  const _Notice(this.title, this.message, {this.actions = const []});
+  const _Notice(
+    this.title,
+    this.message, {
+    this.actions = const [],
+    this.announceTitle = false,
+  });
   final String title;
   final String message;
   final List<(String, VoidCallback)> actions;
+  final bool announceTitle;
   @override
   Widget build(BuildContext context) => _List(
     count: 1,
@@ -1727,7 +1736,7 @@ class _Notice extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _Heading(title, message),
+            _Heading(title, message, announceTitle: announceTitle),
             if (actions.isNotEmpty)
               Wrap(
                 spacing: 8,

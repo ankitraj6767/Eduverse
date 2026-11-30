@@ -194,6 +194,7 @@ class _ReleasedReportCardView extends StatelessWidget {
           'Released report card not available',
           'This version may have changed or been withdrawn. Go back to refresh the list.',
           actions: [('Back to report cards', backToList)],
+          announceTitle: child == null,
         );
       }
       return _ReleasedReportContents(

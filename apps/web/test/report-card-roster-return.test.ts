@@ -358,3 +358,55 @@ test('an exact/manual release link cannot silently reopen controls for a later o
     assert.deepEqual(invalid.paths(),['/api/v1/me/schools']);
   }
 });
+
+test('a publish-only reviewer keeps the original paged roster on schedule Back and manual review without extra reads',async()=>{
+  const f=fixture({permissions:['reports.cards.publish'],scheduleContext:{version:2,reviewRevision:4}});
+  const opened=link(await f.list(),'Review report card');
+  const reviewRoster=opened.query.reviewRoster;
+  assert.ok(reviewRoster);
+  const review=await f.review(opened.query);
+  const scheduled=link(review,'Manage release schedule');
+  assert.deepEqual(scheduled,{path:draft+'/review/schedule',query:{reviewRoster}});
+  const before=f.received.length;
+  const schedule=await f.schedule(scheduled.query);
+  assert.deepEqual(f.paths().slice(before),['/api/v1/me/schools',draftApi+'/schedule/availability',draftApi+'/review',draftApi+'/schedule']);
+  const back=link(schedule,'Back to report card review');
+  assert.deepEqual(back,opened);
+  assert.deepEqual(link(await f.review(back.query),'Back to class report roster'),{path:base,query:discovered});
+  const manual=link(schedule,'Open manual release review for version 2');
+  assert.deepEqual(manual,{path:draft+'/review',query:{scheduleVersion:'2',scheduleReviewRevision:'4',reviewRoster}});
+  assert.match(schedule,/#report-review-action-title/);
+  const exact=await f.review(manual.query);
+  assert.match(exact,/Synthetic review form/);
+  assert.deepEqual(link(exact,'Back to class report roster'),{path:base,query:discovered});
+  const reloaded=fixture({permissions:['reports.cards.publish'],scheduleContext:{version:2,reviewRevision:5}});
+  const stale=await reloaded.review(manual.query);
+  assert.doesNotMatch(stale,/Synthetic review form/);
+  const latest=link(stale,'Open latest report review');
+  assert.deepEqual(latest,opened);
+  assert.deepEqual(link(await reloaded.review(latest.query),'Back to class report roster'),{path:base,query:discovered});
+});
+
+test('schedule does not relay navigation from a direct visit, different session or draft-capable caller',async()=>{
+  const options={permissions:['reports.cards.publish'],scheduleContext:{version:2,reviewRevision:4}};
+  const original=fixture(options);
+  const {reviewRoster}=link(await original.list(),'Review report card').query;
+  assert.ok(reviewRoster);
+  for(const [f,query] of [
+    [original,{}],
+    [original,fromDiscovery],
+    [original,{reviewRoster:[reviewRoster,reviewRoster]}],
+    [fixture({...options,session:'different-signed-session'}),{reviewRoster}],
+    [fixture({...options,permissions:[...options.permissions,'reports.cards.draft']}),{reviewRoster}],
+  ] as const) {
+    const schedule=await f.schedule(query as Query);
+    assert.doesNotMatch(schedule,/reviewRoster=|rosterCohortAfter=/);
+    assert.deepEqual(link(schedule,'Back to report card review'),{path:draft+'/review',query:{}});
+    assert.deepEqual(link(schedule,'Open manual release review for version 2'),{
+      path:draft+'/review',query:{scheduleVersion:'2',scheduleReviewRevision:'4'},
+    });
+  }
+  const prohibited=fixture({...options,permissions:['reports.cards.approve']});
+  await assert.rejects(prohibited.schedule({reviewRoster}),denied);
+  assert.deepEqual(prohibited.paths(),['/api/v1/me/schools']);
+});

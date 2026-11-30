@@ -267,11 +267,16 @@ async function renderSchedulePage(exact: review.ReviewedReport, record: schedule
       reportSchedule:async(token:string,requested:unknown)=>{verify('schedule',token,requested);return record;},
     },
     [actionLib+'report-card-schedule-contracts']:schedule,
+    [actionLib+'auth']:{key:()=>assert.fail('A direct visit must not need the ticket key')},
+    [actionLib+'report-card-review-return-ticket']:{
+      openReportReviewReturn:()=>assert.fail('A direct visit must not open a ticket'),
+      withReportReviewReturn:(path:string,ticket?:string)=>{assert.equal(ticket,undefined);return path;},
+    },
     '../../../../../../homework/frame':{HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)},
     '../../draft.module.css':{},
     './forms':{ReleaseScheduleForms:()=>null},
   });
-  const render=async()=>renderToStaticMarkup(await page.default({params:Promise.resolve(scope)}));
+  const render=async()=>renderToStaticMarkup(await page.default({params:Promise.resolve(scope),searchParams:Promise.resolve({})}));
   return {render,reads,denied};
 }
 

@@ -8,7 +8,7 @@ import { sealReportSourceReview } from '../../../../../../../../lib/report-card-
 import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftUrl, reportCardScopeSchema } from '../../../../../../../../lib/report-card-draft-contracts';
 import { draftRosterSourceForTerm, reportCardDiscoveryUrl, withDraftRosterSource } from '../../../../../../../../lib/report-card-discovery-contracts';
 import { reviewedReport } from '../../../../../../../../lib/report-card-review-api';
-import { openReportReviewReturn } from '../../../../../../../../lib/report-card-review-return-ticket';
+import { openReportReviewReturn, withReportReviewReturn } from '../../../../../../../../lib/report-card-review-return-ticket';
 import { availableReviewActions, REPORT_CARD_PUBLISH, REPORT_CARD_REVIEW_READ, reportCardReviewUrl } from '../../../../../../../../lib/report-card-review-contracts';
 import { reportScheduleAvailable } from '../../../../../../../../lib/report-card-schedule-api';
 import { manualScheduleReleaseQuery, reportScheduleUrl } from '../../../../../../../../lib/report-card-schedule-contracts';
@@ -38,8 +38,9 @@ export default async function ReportCardReview({ params, searchParams }: {
   // Review does not carry an authoritative class ID. Relay same-term navigation
   // only; the destination draft still verifies the current class before using it.
   const rosterSource = canDraft ? draftRosterSourceForTerm(query, scope.data.termId) : undefined;
-  const reviewRoster = !canDraft && typeof query.reviewRoster === 'string'
-    ? await openReportReviewReturn(key(), token, scope.data, query.reviewRoster) : null;
+  const reviewRosterTicket = !canDraft && typeof query.reviewRoster === 'string' ? query.reviewRoster : undefined;
+  const reviewRoster = reviewRosterTicket ? await openReportReviewReturn(key(), token, scope.data, reviewRosterTicket) : null;
+  const verifiedReturn = reviewRoster ? reviewRosterTicket : undefined;
   const back = canDraft ? withDraftRosterSource(reportCardDraftUrl(scope.data), rosterSource) :
     reportCardDiscoveryUrl(school.id, reviewRoster ?? {});
   const canPublish = school.permissions.includes(REPORT_CARD_PUBLISH);
@@ -58,7 +59,7 @@ export default async function ReportCardReview({ params, searchParams }: {
     <p className="lead">Review the latest immutable draft and its approval and release status.</p>
     <p><Link className="text-link" href={back}
       prefetch={false}>{canDraft ? 'Back to report card draft' : reviewRoster ? 'Back to class report roster' : 'Back to report card review list'}</Link></p>
-    {schedulingEnabled && <p><Link className="button secondary" href={reportScheduleUrl(scope.data)} prefetch={false}>Manage release schedule</Link></p>}
+    {schedulingEnabled && <p><Link className="button secondary" href={withReportReviewReturn(reportScheduleUrl(scope.data), verifiedReturn)} prefetch={false}>Manage release schedule</Link></p>}
     <div className={styles.layout}>
       <section className={'panel ' + styles.panel} aria-labelledby="report-review-status">
         <h2 id="report-review-status">Review status</h2>
@@ -74,7 +75,7 @@ export default async function ReportCardReview({ params, searchParams }: {
       {oldHandoff ? <section className={'panel ' + styles.panel} aria-labelledby="report-review-action-title">
         <h2 id="report-review-action-title">This release handoff needs a fresh review</h2>
         <p role="status">This link no longer identifies the same releasable version. No action was taken.</p>
-        <Link className="button secondary" href={withDraftRosterSource(reportCardReviewUrl(scope.data), rosterSource)}
+        <Link className="button secondary" href={withReportReviewReturn(withDraftRosterSource(reportCardReviewUrl(scope.data), rosterSource), verifiedReturn)}
           prefetch={false}>Open latest report review</Link>
       </section> : <ReportReviewForm scope={scope.data} report={report} canApprove={school.permissions.includes(REPORT_CARD_APPROVE)}
         canPublish={canPublish} />}

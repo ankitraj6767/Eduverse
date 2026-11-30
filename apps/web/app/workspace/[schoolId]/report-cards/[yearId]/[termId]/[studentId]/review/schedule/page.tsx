@@ -2,22 +2,25 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../../../../../lib/academic-view';
-import { reportCardScopeSchema } from '../../../../../../../../../lib/report-card-draft-contracts';
+import { key } from '../../../../../../../../../lib/auth';
+import { REPORT_CARD_DRAFT, reportCardScopeSchema } from '../../../../../../../../../lib/report-card-draft-contracts';
 import { reviewedReport } from '../../../../../../../../../lib/report-card-review-api';
 import { availableReviewActions, REPORT_CARD_PUBLISH, reportCardReviewUrl } from '../../../../../../../../../lib/report-card-review-contracts';
+import { openReportReviewReturn, withReportReviewReturn } from '../../../../../../../../../lib/report-card-review-return-ticket';
 import { manualScheduleReleaseUrl } from '../../../../../../../../../lib/report-card-schedule-contracts';
 import { reportSchedule, reportScheduleAvailable } from '../../../../../../../../../lib/report-card-schedule-api';
 import { HomeworkFrame } from '../../../../../../homework/frame';
 import styles from '../../draft.module.css';
 import { ReleaseScheduleForms } from './forms';
 
-export const metadata: Metadata = { title: 'Report release schedule', robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: 'Report release schedule', robots: { index: false, follow: false }, referrer: 'no-referrer' };
 export const dynamic = 'force-dynamic';
 
 const statusText = { PENDING: 'Pending', CANCELLED: 'Cancelled', RELEASED: 'Released by schedule', BLOCKED: 'Blocked' };
 
-export default async function ReportReleaseSchedule({ params }: {
+export default async function ReportReleaseSchedule({ params, searchParams }: {
   params: Promise<{ schoolId: string; yearId: string; termId: string; studentId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const scope = reportCardScopeSchema.safeParse(await params);
   if (!scope.success) notFound();
@@ -27,7 +30,10 @@ export default async function ReportReleaseSchedule({ params }: {
     academicView(reviewedReport(token, scope.data)), academicView(reportSchedule(token, scope.data)),
   ]);
 
-  const reviewUrl = reportCardReviewUrl(scope.data);
+  const query = await searchParams;
+  const ticket = !school.permissions.includes(REPORT_CARD_DRAFT) && typeof query.reviewRoster === 'string' ? query.reviewRoster : undefined;
+  const verifiedReturn = ticket && await openReportReviewReturn(key(), token, scope.data, ticket) ? ticket : undefined;
+  const reviewUrl = withReportReviewReturn(reportCardReviewUrl(scope.data), verifiedReturn);
   const pendingVersion = schedule?.state === 'PENDING' ? schedule.cardVersion : null;
   const alreadyReleased = pendingVersion !== null && reviewed.review.releasedVersion === pendingVersion;
   const canReleaseNow = pendingVersion !== null && availableReviewActions(reviewed.review, reviewed.current.version, school.permissions)
@@ -53,7 +59,7 @@ export default async function ReportReleaseSchedule({ params }: {
           {alreadyReleased && <p className="hint">Version {schedule.cardVersion} is already released in review. The pending schedule is a separate record.</p>}
           {canReleaseNow && <>
             <p className="hint">If this version needs to be shared sooner, use the review actions. Manual release does not wait for or cancel the pending schedule.</p>
-            <p><Link className="button secondary" href={manualScheduleReleaseUrl(scope.data, schedule.cardVersion, reviewed.review.reviewRevision)} prefetch={false}>
+            <p><Link className="button secondary" href={withReportReviewReturn(manualScheduleReleaseUrl(scope.data, schedule.cardVersion, reviewed.review.reviewRevision), verifiedReturn)} prefetch={false}>
               Open manual release review for version {schedule.cardVersion}
             </Link></p>
           </>}

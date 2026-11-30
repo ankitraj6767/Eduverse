@@ -5,6 +5,7 @@ import { applyForSchool, type ApplicationState } from './actions';
 import type { FormQuestion } from '../../../../../lib/applicant-contracts';
 
 const subscribe = () => () => {};
+const spokenLabel = (label:string) => label.normalize('NFC').trim().replace(/\s+/gu,' ').toLowerCase();
 const needsStatusCheck = (state: ApplicationState) => state.kind === 'success' || state.kind === 'unconfirmed';
 export function ApplicantForm({slug, formKey, questions}: {slug:string;formKey:string;questions:readonly FormQuestion[]}) {
   const ready=useSyncExternalStore(subscribe,()=>true,()=>false);
@@ -23,6 +24,12 @@ export function ApplicantForm({slug, formKey, questions}: {slug:string;formKey:s
   );
   const statusCheck = needsStatusCheck(state);
   const disabled = !ready || saving || statusCheck;
+  // Distinct keys may carry the same visible wording. Number the whole set
+  // only when needed so the native control labels remain unique in form order.
+  const authoredLabels = questions.map(({label})=>spokenLabel(label));
+  const visibleLabels = questions.map(({label,required})=>label+(required?' (required)':''));
+  const numberQuestions = new Set(authoredLabels).size < questions.length ||
+    new Set(visibleLabels.map(spokenLabel)).size < questions.length;
   useEffect(() => {
     if (saving) return;
     const form = submitFocus.current;
@@ -50,8 +57,8 @@ export function ApplicantForm({slug, formKey, questions}: {slug:string;formKey:s
     <fieldset key={statusCheck?'status':'draft'} disabled={disabled} className="academic-fields" aria-label="Applicant information">
       <div><label htmlFor="applicant">Applicant name</label>
         <input id="applicant" name="applicantName" required maxLength={160} autoComplete="off" /></div>
-      {questions.map(({key,label,required,options})=><div key={key}>
-        <label htmlFor={'q-'+key}>{label}{required?' (required)':''}</label>
+      {questions.map(({key,required,options},index)=><div key={key}>
+        <label htmlFor={'q-'+key}>{numberQuestions?'Question '+(index+1)+': ':''}{visibleLabels[index]}</label>
         <select id={'q-'+key} name={'q:'+key} required={required} defaultValue="">
           <option value="">Select an option</option>{options.map((value)=><option key={value} value={value}>{value}</option>)}
         </select></div>)}
