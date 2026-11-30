@@ -20,6 +20,29 @@ Use [the requirements](PRODUCT_REQUIREMENTS.md) and
 [implementation tracker](IMPLEMENTATION_TRACKER.md) for module-level scope and
 current verification.
 
+## Post-build local image metadata check
+
+On an approved runner, inspect only a trusted, already-built disposable
+API or Web image. Use its independently recorded local image ID (for example,
+the build's `--iidfile` value), not a tag or registry manifest digest. Set
+`component` to `api` or `web`, and `platform` to the reviewed
+`linux/amd64` or `linux/arm64`. Project only the fields below, not the full
+inspection output or its environment.
+
+```sh
+(
+  set -o pipefail
+  docker image inspect --format '{"format":"eduverse.image-runtime-metadata/v1","imageId":{{json .Id}},"os":{{json .Os}},"architecture":{{json .Architecture}},"user":{{json .Config.User}},"workingDir":{{json .Config.WorkingDir}},"volumes":{{json .Config.Volumes}}}' "${reviewed_iid:?}" |
+    python3 -I scripts/verify_image_runtime_metadata.py "${component:?}" "${platform:?}" "$reviewed_iid"
+)
+```
+
+This confirms image-config defaults only: the pinned ID and platform, intended
+non-root UID/GID and working directory, and no declared anonymous volumes.
+It does not build, scan or start an image, or prove the effective UID, read-only
+root or permitted writable directories at runtime. Those separate checks
+remain required.
+
 ## No-start live acceptance checklist
 
 Use an already-approved disposable non-root runner with private loopback,

@@ -2,8 +2,8 @@
 
 This preflight covers the debug-only callback policy reviewed at
 `14ee4f6bc59dd4e3e0d2098fa6dea598fd3af08d`. Its tests use synthetic metadata.
-The hosted Android result below is packaged metadata evidence only. No iOS
-packaged artifact or physical device has been checked in this lane. Do not use
+The hosted Android and iOS results below are packaged metadata evidence only.
+No simulator app was launched and no physical device was checked. Do not use
 this preflight as evidence that release sign-in works.
 
 ## Offline packaging preflight
@@ -49,6 +49,17 @@ register it. This was a disposable hosted packaging check: build files were
 removed and nothing was uploaded. It did not verify production signing,
 installed-device behavior, iOS packaging, HTTPS callback ownership or
 task-switcher privacy.
+
+## Hosted iOS packaging evidence
+
+[Hosted run 46396407795](https://github.com/ankitraj6767/Eduverse/actions/runs/46396407795)
+passed at commit `5b7fd3e3b760b304bfe586600a5254f7d213105e`. The macOS ARM64
+runner built a debug app for the simulator SDK and an unsigned release app
+for the iPhone SDK. Their actual bundled `Runner.app/Info.plist` files
+passed the SDK and callback metadata checks: the development URL scheme was
+present in debug and absent in release. Build files were removed and nothing
+was uploaded. This run did not cover iOS profile, app launch, physical-device
+behavior, native signing, verified HTTPS callbacks, or release sign-in.
 
 ## Distinct physical privacy acceptance
 
