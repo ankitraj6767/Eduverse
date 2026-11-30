@@ -429,6 +429,8 @@ final class OfflineAttendanceDraftState {
   }
 
   /// Obtain the exact payload at the journal boundary, before any await.
+  /// Only the first eligible handoff yields the payload. Repeated reads still
+  /// observe scope and proof expiry without yielding another snapshot.
   /// A retired or foreign token is ignored without touching live state.
   OfflineAttendancePayload? payloadForJournal(
     OfflineAttendanceContext context,
@@ -436,7 +438,8 @@ final class OfflineAttendanceDraftState {
   ) {
     if (!identical(work, _journal)) return null;
     final payload = _currentPayload(context, work._proofStartedAt);
-    if (payload != null) work._payloadIssued = true;
+    if (payload == null || work._payloadIssued) return null;
+    work._payloadIssued = true;
     return payload;
   }
 

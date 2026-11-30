@@ -393,6 +393,44 @@ void main() {
     expect(sending.payloadForCommand(f.at(64), send), isNull);
   });
 
+  test('the current journal token hands off its payload once', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    final work = draft.beginJournal(f.at(5), f.ready(draft))!;
+    final payload = draft.payloadForJournal(f.at(5), work)!;
+    expect(payload.operationId, _operation);
+    expect(payload.marks, [
+      (learner: f.learner, status: _present, expectedRevision: 0),
+    ]);
+    expect(draft.payloadForJournal(f.at(5), work), isNull);
+    expect(draft.payloadForJournal(f.at(6), work), isNull);
+    expect(draft.phase, OfflineAttendancePhase.journalPending);
+
+    final send = draft.dispatchRecorded(
+      f.at(7),
+      work,
+      authorityStillCurrent: true,
+    )!;
+    expect(draft.payloadForCommand(f.at(7), send), payload);
+    expect(draft.resolveReceipt(f.at(8), send, receipt), isTrue);
+  });
+
+  test('a repeated journal read still observes loss of current scope', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    final work = draft.beginJournal(f.at(5), f.ready(draft))!;
+    expect(draft.payloadForJournal(f.at(5), work), isNotNull);
+    expect(
+      draft.payloadForJournal(f.at(6, scopeSchool: f.other), work),
+      isNull,
+    );
+    expect(draft.phase, OfflineAttendancePhase.closed);
+    expect(
+      draft.dispatchRecorded(f.at(7), work, authorityStillCurrent: true),
+      isNull,
+    );
+  });
+
   test('the exact send command can disclose its payload only once', () {
     final f = _Fixture();
     final draft = f.reviewed();
@@ -576,71 +614,63 @@ void main() {
     },
   );
 
-  test(
-    'uncertain write verifies repeatedly only by fresh exact proof; null never resends',
-    () {
-      final f = _Fixture();
-      final draft = f.reviewed();
-      final send = f.dispatch(draft);
-      final submitted = draft.payloadForCommand(f.at(6), send)!;
-      draft.resolveWriteFailure(
-        f.at(7),
-        send,
-        OfflineAttendanceWriteResult.uncertain,
-      );
-      expect(draft.phase, OfflineAttendancePhase.verifyOnly);
-      expect(draft.resolveReceipt(f.at(8), send, receipt), isFalse);
-      final first = f.verify(draft, 9);
-      expect(draft.payloadForCommand(f.at(10), first), isNotNull);
-      expect(draft.resolveReceipt(f.at(11), first, null), isFalse);
-      expect(draft.readHistoricalReceipt(f.at(11)), isNull);
-      expect(draft.reopen(f.at(11)), isFalse);
-      expect(draft.review(f.at(11)), isFalse);
-      final second = f.verify(draft, 12);
-      expect(draft.payloadForCommand(f.at(6), send), isNull);
-      expect(draft.payloadForCommand(f.at(13), second), submitted);
-      expect(draft.resolveReceipt(f.at(14), first, receipt), isFalse);
-      expect(draft.resolveReceipt(f.at(14), second, receipt), isTrue);
-      expect(draft.readHistoricalReceipt(f.at(14)), receipt);
-      expect(draft.phase, OfflineAttendancePhase.confirmedHistorically);
-      expect(draft.selectedCount, 0);
-      expect(draft.requestFreshProof(f.at(15)), isNull);
-      draft.revoke();
-      expect(draft.readHistoricalReceipt(f.at(15)), isNull);
-    },
-  );
+  test('uncertain write verifies repeatedly only by fresh exact proof; null never resends', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    final send = f.dispatch(draft);
+    final submitted = draft.payloadForCommand(f.at(6), send)!;
+    draft.resolveWriteFailure(
+      f.at(7),
+      send,
+      OfflineAttendanceWriteResult.uncertain,
+    );
+    expect(draft.phase, OfflineAttendancePhase.verifyOnly);
+    expect(draft.resolveReceipt(f.at(8), send, receipt), isFalse);
+    final first = f.verify(draft, 9);
+    expect(draft.payloadForCommand(f.at(10), first), isNotNull);
+    expect(draft.resolveReceipt(f.at(11), first, null), isFalse);
+    expect(draft.readHistoricalReceipt(f.at(11)), isNull);
+    expect(draft.reopen(f.at(11)), isFalse);
+    expect(draft.review(f.at(11)), isFalse);
+    final second = f.verify(draft, 12);
+    expect(draft.payloadForCommand(f.at(6), send), isNull);
+    expect(draft.payloadForCommand(f.at(13), second), submitted);
+    expect(draft.resolveReceipt(f.at(14), first, receipt), isFalse);
+    expect(draft.resolveReceipt(f.at(14), second, receipt), isTrue);
+    expect(draft.readHistoricalReceipt(f.at(14)), receipt);
+    expect(draft.phase, OfflineAttendancePhase.confirmedHistorically);
+    expect(draft.selectedCount, 0);
+    expect(draft.requestFreshProof(f.at(15)), isNull);
+    draft.revoke();
+    expect(draft.readHistoricalReceipt(f.at(15)), isNull);
+  });
 
-  test(
-    'changed foreground after dispatch ignores old callback and reproves exact identity',
-    () {
-      final f = _Fixture();
-      final draft = f.reviewed();
-      final send = f.dispatch(draft);
-      draft.interrupt();
-      final foreground = OfflineAttendanceHandle();
-      final verify = f.verify(draft, 8, foreground: foreground);
-      expect(
-        draft.payloadForCommand(f.at(9, foreground: foreground), verify),
-        isNotNull,
-      );
-      expect(draft.resolveReceipt(f.at(10), send, receipt), isFalse);
-      expect(
-        draft.resolveReceipt(f.at(10, foreground: foreground), verify, receipt),
-        isTrue,
-      );
+  test('changed foreground after dispatch ignores old callback and reproves exact identity', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    final send = f.dispatch(draft);
+    draft.interrupt();
+    final foreground = OfflineAttendanceHandle();
+    final verify = f.verify(draft, 8, foreground: foreground);
+    expect(
+      draft.payloadForCommand(f.at(9, foreground: foreground), verify),
+      isNotNull,
+    );
+    expect(draft.resolveReceipt(f.at(10), send, receipt), isFalse);
+    expect(
+      draft.resolveReceipt(f.at(10, foreground: foreground), verify, receipt),
+      isTrue,
+    );
 
-      final foreign = f.reviewed();
-      f.dispatch(foreign);
-      foreign.interrupt();
-      expect(
-        foreign.requestFreshProof(
-          f.at(8, scopeActor: OfflineAttendanceHandle()),
-        ),
-        isNull,
-      );
-      expect(foreign.phase, OfflineAttendancePhase.closed);
-    },
-  );
+    final foreign = f.reviewed();
+    f.dispatch(foreign);
+    foreign.interrupt();
+    expect(
+      foreign.requestFreshProof(f.at(8, scopeActor: OfflineAttendanceHandle())),
+      isNull,
+    );
+    expect(foreign.phase, OfflineAttendancePhase.closed);
+  });
 
   test(
     'interrupted original foreground cannot reenter or emit any command',
@@ -781,23 +811,20 @@ void main() {
     },
   );
 
-  test(
-    'historical receipt is visible in the same live context, then purged at expiry',
-    () {
-      final f = _Fixture();
-      final draft = f.prepare(expiresAt: const Duration(seconds: 10))!;
-      expect(draft.edit(f.at(1), f.learner, _present), isTrue);
-      expect(draft.review(f.at(2)), isTrue);
-      final send = f.dispatch(draft);
-      expect(draft.readHistoricalReceipt(f.at(6)), isNull);
-      expect(draft.payloadForCommand(f.at(6), send), isNotNull);
-      expect(draft.resolveReceipt(f.at(7), send, receipt), isTrue);
-      expect(draft.readHistoricalReceipt(f.at(9)), receipt);
-      expect(draft.readHistoricalReceipt(f.at(10)), isNull);
-      expect(draft.phase, OfflineAttendancePhase.closed);
-      expect(draft.readHistoricalReceipt(f.at(9)), isNull);
-    },
-  );
+  test('historical receipt is visible in the same live context, then purged at expiry', () {
+    final f = _Fixture();
+    final draft = f.prepare(expiresAt: const Duration(seconds: 10))!;
+    expect(draft.edit(f.at(1), f.learner, _present), isTrue);
+    expect(draft.review(f.at(2)), isTrue);
+    final send = f.dispatch(draft);
+    expect(draft.readHistoricalReceipt(f.at(6)), isNull);
+    expect(draft.payloadForCommand(f.at(6), send), isNotNull);
+    expect(draft.resolveReceipt(f.at(7), send, receipt), isTrue);
+    expect(draft.readHistoricalReceipt(f.at(9)), receipt);
+    expect(draft.readHistoricalReceipt(f.at(10)), isNull);
+    expect(draft.phase, OfflineAttendancePhase.closed);
+    expect(draft.readHistoricalReceipt(f.at(9)), isNull);
+  });
 
   test('historical receipt cannot be read in stale or foreign scope', () {
     final f = _Fixture();
