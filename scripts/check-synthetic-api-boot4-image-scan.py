@@ -161,6 +161,34 @@ def inventory(cdx, run_key):
             "mavenPackageCoordinates": len(java), "requiredRuntimeFrameworkObserved": True}
 
 
+BLOCKING_LEVELS = ("high", "critical")
+LAYERS = ("os-packages", "java-archives", "unclassified")
+
+
+def match_bucket(match, vulnerability):
+    # Additive observation only. Nothing here admits an ignored or nonblocking
+    # finding. Unsupported inputs stay counted in the unknown bucket.
+    artifact = match.get("artifact")
+    layer = "unclassified"
+    if isinstance(artifact, dict):
+        purl = artifact.get("purl")
+        if isinstance(purl, str) and len(purl) <= 512:
+            coordinate = purl.split("?", 1)[0].split("#", 1)[0]
+            if artifact.get("type") == "deb" and re.fullmatch(r"pkg:deb/ubuntu/[^/@\s]+@[^/@\s]+", coordinate):
+                layer = "os-packages"
+            elif artifact.get("type") == "java-archive" and re.fullmatch(r"pkg:maven/[^/@\s]+/[^/@\s]+@[^/@\s]+", coordinate):
+                layer = "java-archives"
+    fix = vulnerability.get("fix")
+    has_feed_fix = False
+    if isinstance(fix, dict) and fix.get("state") == "fixed":
+        versions = fix.get("versions")
+        if isinstance(versions, list) and 0 < len(versions) <= 1000:
+            has_feed_fix = all(isinstance(version, str) and
+                               re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+~:_-]{0,511}", version)
+                               for version in versions)
+    return layer, "feedListsFix" if has_feed_fix else "noConfirmedFix"
+
+
 def inspect(root, iid, run_key, scanner_exit, now):
     need(DIGEST.fullmatch(iid) and RUN_KEY.fullmatch(run_key) and scanner_exit in (0, 2), "fixed-scope")
     root = Path(root)
@@ -179,19 +207,25 @@ def inspect(root, iid, run_key, scanner_exit, now):
     matches = native.get("matches")
     need(isinstance(matches, list) and len(matches) <= 100_000, "report-json")
     counts = dict.fromkeys(SEVERITIES, 0)
+    attribution = {level: {layer: {"feedListsFix": 0, "noConfirmedFix": 0} for layer in LAYERS}
+                   for level in BLOCKING_LEVELS}
     for m in matches:
         entry = record(record(m, "report-json").get("vulnerability"), "report-json")
         level = entry.get("severity")
         need(isinstance(level, str) and level.lower() in counts, "report-json")
-        counts[level.lower()] += 1
+        level = level.lower()
+        counts[level] += 1
+        if level in attribution:
+            layer, fix = match_bucket(m, entry)
+            attribution[level][layer][fix] += 1
     blocked = bool(counts["high"] or counts["critical"])
     need(blocked == (scanner_exit == 2), "severity-exit-mismatch")
     return {"scope": "api-report-consistency-only", "scannerVersion": GRYPE, "databaseBuild": DB_BUILT,
-            "packageCoverage": packages, "matchCounts": counts, "blocked": blocked,
+            "packageCoverage": packages, "matchCounts": counts, "blockingAttribution": attribution, "blocked": blocked,
             "scanPerformedByThisTool": False, "inputsAuthenticatedByThisTool": False}
 
 
-PARENT = "33d6db8061c1c40363725f7e809420527b6ec670"
+PARENT = "c8b7165f1d4e6308446a3b7d96ab508f21c0c4bb"
 REPO = "ankitraj6767/Eduverse"
 WORKFLOW = ".github/workflows/synthetic-api-boot4-image-scan.yml"
 RUNNER = "scripts/check-synthetic-api-boot4-image-scan.py"
@@ -500,7 +534,8 @@ def scan_one(boot, work, iid, run_key, helper):
         if temporary is not None:
             need(not os.path.lexists(temporary), "scanner-private-cleanup")
     out = {"scope": "frozen-synthetic-boot4-api-image", "packageCoverage": proof["packageCoverage"],
-           "matchCounts": proof["matchCounts"], "highCriticalBlocking": proof["blocked"],
+           "matchCounts": proof["matchCounts"], "blockingAttribution": proof["blockingAttribution"],
+           "highCriticalBlocking": proof["blocked"],
            "scannerNetworkAndSocketSyscallsDenied": True, "privateScannerReportsRemoved": True}
     return out
 

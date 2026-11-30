@@ -11,7 +11,7 @@ permissions:
 jobs:
   boot4-api-image-scan:
     if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
-            github.event_name == 'push' && github.event.before == '33d6db8061c1c40363725f7e809420527b6ec670' &&
+            github.event_name == 'push' && github.event.before == 'c8b7165f1d4e6308446a3b7d96ab508f21c0c4bb' &&
             github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
     runs-on: ubuntu-22.04
     timeout-minutes: 35
@@ -29,7 +29,7 @@ jobs:
           umask 077
           export GIT_NO_REPLACE_OBJECTS=1
           refuse() { printf '%s\n' "Synthetic Boot 4 API image scan refused: $1." >&2; exit 1; }
-          trigger_parent=33d6db8061c1c40363725f7e809420527b6ec670
+          trigger_parent=c8b7165f1d4e6308446a3b7d96ab508f21c0c4bb
           source=48c1c41ea71eb543618490229523416d5cd0d8b8
           workflow=.github/workflows/synthetic-api-boot4-image-scan.yml
           scanner=scripts/check-synthetic-api-boot4-image-scan.py
@@ -496,7 +496,7 @@ jobs:
               assert len(out) == len(pairs)
               return out
           row = json.loads(raw, object_pairs_hook=unique)
-          assert set(row) == {"scope", "packageCoverage", "matchCounts", "highCriticalBlocking",
+          assert set(row) == {"scope", "packageCoverage", "matchCounts", "blockingAttribution", "highCriticalBlocking",
                               "scannerNetworkAndSocketSyscallsDenied", "privateScannerReportsRemoved"}
           assert row["scope"] == "frozen-synthetic-boot4-api-image"
           assert row["privateScannerReportsRemoved"] is True and row["scannerNetworkAndSocketSyscallsDenied"] is True
@@ -504,6 +504,18 @@ jobs:
           assert set(counts) == {"unknown", "negligible", "low", "medium", "high", "critical"}
           assert all(type(n) is int and 0 <= n <= 100000 for n in counts.values()) and sum(counts.values()) <= 100000
           assert row["highCriticalBlocking"] is bool(counts["high"] or counts["critical"]) is (sys.argv[1] == "2")
+          attribution = row["blockingAttribution"]
+          assert set(attribution) == {"high", "critical"}
+          for severity in ("high", "critical"):
+              layers = attribution[severity]
+              assert set(layers) == {"os-packages", "java-archives", "unclassified"}
+              subtotal = 0
+              for layer in ("os-packages", "java-archives", "unclassified"):
+                  bucket = layers[layer]
+                  assert set(bucket) == {"feedListsFix", "noConfirmedFix"}
+                  assert all(type(n) is int and 0 <= n <= 100000 for n in bucket.values())
+                  subtotal += sum(bucket.values())
+              assert subtotal == counts[severity]
           inventory = row["packageCoverage"]
           assert set(inventory) == {"operatingSystem", "osPackageCoordinates", "mavenPackageCoordinates",
                                     "requiredRuntimeFrameworkObserved"}
