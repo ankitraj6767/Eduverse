@@ -1,0 +1,91 @@
+name: One-time signed Flutter applicant status
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/signed-flutter-applicant-status.yml'
+permissions:
+  contents: read
+jobs:
+  exact-synthetic-applicant-status:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' && github.event.before == 'b816f41d981757c279315c15ceddfca452981b1b' && github.event.forced == false && github.event.created == false && github.event.deleted == false && github.run_attempt == 1 }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Require the exact one-file descendant on its first hosted run
+        shell: bash
+        run: |
+          parent=b816f41d981757c279315c15ceddfca452981b1b
+          workflow=.github/workflows/signed-flutter-applicant-status.yml
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+             ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse &&
+             ${GITHUB_REF:-} == refs/heads/main && ${GITHUB_RUN_ATTEMPT:-} == 1 &&
+             ${GITHUB_WORKFLOW_REF:-} == "ankitraj6767/Eduverse/$workflow@refs/heads/main" ]]
+          head=$(/usr/bin/git rev-parse --verify HEAD)
+          [[ $head == "${GITHUB_SHA:-}" && $head == "${GITHUB_WORKFLOW_SHA:-}" ]]
+          [[ $(/usr/bin/git cat-file commit "$head" | sed -n -e '/^$/q' -e 's/^parent //p') == "$parent" ]]
+          [[ $(/usr/bin/git diff --no-renames --name-status "$parent" "$head") == $'A\t'"$workflow" ]]
+          [[ $(/usr/bin/git rev-parse "$head:apps/api") == 1cb2ba60135db6d0b99e729c1c755277ee29be6b &&
+             $(/usr/bin/git rev-parse "$head:apps/mobile") == 822f94fe2a5bc74d53c682871f387a1cb6325615 &&
+             $(/usr/bin/git rev-parse "$head:scripts/test-live.sh") == 741a27b05d4ec32a80c520c95887fbcc5ef6e084 ]]
+          [[ -z $(/usr/bin/git status --porcelain=v1 --untracked-files=all) ]]
+          python3 -I - "$parent" "$head" "${GITHUB_EVENT_PATH:?}" <<'PY'
+          import json, sys
+          from pathlib import Path
+          before, after, event_path = sys.argv[1:]
+          event = json.loads(Path(event_path).read_text())
+          if not (event.get("before") == before and event.get("after") == after
+                  and event.get("ref") == "refs/heads/main"
+                  and event.get("forced") is False and event.get("created") is False
+                  and event.get("deleted") is False):
+              sys.exit("Expected the exact non-forced main push event.")
+          PY
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install the same verified Flutter SDK as Clients
+        shell: bash
+        run: |
+          umask 077
+          archive=$(mktemp "$RUNNER_TEMP/eduverse-flutter-sdk.XXXXXX")
+          trap 'rm -f -- "$archive"' EXIT
+          curl --fail --silent --show-error --location --retry 3 \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.1-stable.tar.xz \
+            --output "$archive"
+          printf '%s  %s\n' 4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678 "$archive" | sha256sum --check --status
+          tar -xJf "$archive" -C "$RUNNER_TEMP"
+          printf '%s\n' "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          mkdir -m 700 -- "$RUNNER_TEMP/eduverse-signed-pub-cache"
+          printf 'PUB_CACHE=%s\n' "$RUNNER_TEMP/eduverse-signed-pub-cache" >> "$GITHUB_ENV"
+      - name: Check existing runner guards before setup or services
+        shell: bash
+        run: |
+          [[ -z $(/usr/bin/git status --porcelain=v1 --untracked-files=all) ]]
+          bash scripts/test-live.sh --verified-applicant-status --preflight-only
+      - name: Prime the locked host dependencies before creating any fixture
+        shell: bash
+        working-directory: apps/mobile
+        run: |
+          flutter config --no-analytics
+          flutter precache --linux
+          flutter pub get --enforce-lockfile
+      - name: Qualify the signed read-only fixture and report only terminal evidence
+        shell: bash
+        run: |
+          [[ -z $(/usr/bin/git status --porcelain=v1 --untracked-files=all) ]]
+          umask 077
+          log=$(mktemp "$RUNNER_TEMP/eduverse-signed-status.XXXXXX")
+          trap 'rm -f -- "$log"' EXIT
+          if ! bash scripts/test-live.sh --verified-applicant-status >"$log" 2>&1; then
+            printf '%s\n' 'Signed Flutter status did not qualify; raw disposable runtime logs were not exported.' >&2
+            exit 1
+          fi
+          receipt='Signed Flutter applicant status: 1 passed, no skips; protected data unchanged.'
+          [[ $(grep -Fxc -- "$receipt" "$log") == 1 ]]
+          printf '%s\n' "$receipt" 'Disposable Compose teardown and private fixture cleanup completed.'
