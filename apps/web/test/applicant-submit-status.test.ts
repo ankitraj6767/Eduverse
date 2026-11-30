@@ -38,7 +38,7 @@ type Reducer=(previous:ApplicationState,fields:FormData)=>ApplicationState|Promi
 type FocusOwner='inside'|'body'|'outside';
 type Options={ready?:boolean; pending?:boolean; state?:ApplicationState; focusOwner?:FocusOwner; simulateSubmit?:boolean};
 type ResetFixture={preventDefault:()=>void;currentTarget:{querySelector:(selector:string)=>{checked:boolean}}};
-function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false,writeCode=200,readback=404,publicDefinition=formView,publicList=[],grants=['admissions.configure']}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean;writeCode?:number;readback?:number|object|Error;publicDefinition?:object|number;publicList?:object|number|Error;grants?:string[]}={}){
+function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false,writeCode=200,readback=404,publicDefinition=formView,publicList=[],managedTitles,grants=['admissions.configure']}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean;writeCode?:number;readback?:number|object|Error;publicDefinition?:object|number;publicList?:object|number|Error;managedTitles?:readonly [string,string];grants?:string[]}={}){
   const writes:unknown[][]=[], invalidations:string[]=[], reads:Array<[string,string|null]>=[];
   let options:Options={}, reducer:Reducer|undefined, clientCalls=0, hookIndex=0, focusCalls=0;
   const refs:{current:unknown}[]=[], effects:(()=>void)[]=[];
@@ -70,8 +70,8 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
       if (url.pathname===memberApi) return Response.json([{id:schoolId,slug,displayName:'Fictional school',permissions:grants}]);
       if (url.pathname===pipelinesApi) return Response.json([pipeline]);
       if (url.pathname===managedApi) return Response.json([
-        {...formView,id:'37c941f3-cc20-4cf1-8031-000000000103',pipelineId:pipeline.id,revision:8,enabled:false},
-        {...formView,id:'37c941f3-cc20-4cf1-8031-000000000104',pipelineId:pipeline.id,revision:4,enabled:true,formKey:'grade-six',title:'Grade Six Admission'},
+        {...formView,id:'37c941f3-cc20-4cf1-8031-000000000103',pipelineId:pipeline.id,revision:8,enabled:false,title:managedTitles?.[0]??formView.title},
+        {...formView,id:'37c941f3-cc20-4cf1-8031-000000000104',pipelineId:pipeline.id,revision:4,enabled:true,formKey:'grade-six',title:managedTitles?.[1]??'Grade Six Admission'},
       ]);
       if (url.pathname===mine+'/cancellation') return new Response(null,{status:404});
       assert.equal(url.pathname,mine);
@@ -105,6 +105,7 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
         createElement('a',{href,className},children);
       if(name==='next/cache')return {revalidatePath:(path:string)=>invalidations.push(path)};
       if(name==='next/headers')return {headers:async()=>new Headers({origin:requestOrigin})};
+      if(name==='react'&&file===resolve(web,managedPage,'editor.tsx'))return external(name);
       if(name==='react')return {
         useEffect:(effect:()=>void)=>effects.push(effect),
         useRef:(seed:unknown)=>refs[hookIndex++]??(refs[hookIndex-1]={current:seed}),
@@ -119,7 +120,7 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
       if(loseBrowserReply&&path===resolve(web,source,'actions'))return {
         applyForSchool:async()=>{clientCalls++;throw new Error('Synthetic browser reply lost');},
       };
-      if(path===resolve(web,managedPage,'editor'))return {FormEditor:()=>null,PublicationControl:()=>null};
+      if(!managedTitles&&path===resolve(web,managedPage,'editor'))return {FormEditor:()=>null,PublicationControl:()=>null};
       if(path===resolve(web,'lib/auth'))return {appOrigin:()=>origin,sessionToken:async()=>signed?token:null};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
@@ -484,6 +485,30 @@ test('configured forms give staff a stable exact applicant link and a closed for
   assert.doesNotMatch(signedView,/Submit application/);
   assert.deepEqual(owner.reads,[[formApi,null],[mine,'Bearer '+token]]);
   assert.deepEqual(owner.writes,[]);
+});
+
+test('configured same-title forms have distinct exact applicant, definition and publication control names',async()=>{
+  const titles=['Intake form','INTAKE  FORM'] as const;
+  const staff=fixture(exactReceipt,{managedTitles:titles});
+  const html=await staff.renderManaged();
+  const keys=[formKey,'grade-six'];
+  const names=titles.map((title,index)=>title+' (form key '+keys[index]+')');
+  const links=Array.from(html.matchAll(/<a[^>]*href="([^"]+)"[^>]*referrerPolicy="no-referrer"[^>]*aria-label="Open applicant page for ([^"]+)"[^>]*>Open applicant page<[/]a>/g),
+    ([,href,name])=>({href,name}));
+  assert.deepEqual(links,keys.map((key,index)=>({href:'/schools/'+slug+'/apply/'+key,name:names[index]})));
+  for(const [index,name] of names.entries()){
+    assert.ok(html.includes('<summary aria-label="Review form definition for '+name+'">Review form definition<[/]summary>'.replace('[/]','/')));
+    assert.ok(html.includes('aria-label="Publication for '+name+'"'));
+    const action=index===0?'Open intake':'Close intake';
+    assert.ok(html.includes('aria-label="'+action+' for '+name+'">'+action+'</button>'));
+    assert.ok(html.includes('<h3>'+titles[index]+'</h3>'));
+  }
+  assert.deepEqual(staff.reads,[[memberApi,'Bearer '+token],[pipelinesApi,'Bearer '+token],[managedApi,'Bearer '+token]]);
+  assert.deepEqual(staff.writes,[]);
+  assert.deepEqual(staff.invalidations,[]);
+  const unique=await fixture(exactReceipt,{managedTitles:['Unique grade A','Unique grade B']}).renderManaged();
+  assert.match(unique,/aria-label="Publication for Unique grade A"/);
+  assert.doesNotMatch(unique,/aria-label="[^"]* \(form key /);
 });
 
 test('staff cannot get configured form links without existing admissions configuration permission',async()=>{

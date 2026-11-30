@@ -123,7 +123,7 @@ function currentPublication(item: ManagedForm, saved?: ManagedForm) {
 }
 const publicationSnapshot = (record: ManagedForm) => record.id + ':' + record.revision + ':' + record.enabled;
 
-export function PublicationControl({ schoolId, item }: { schoolId: string; item: ManagedForm }) {
+export function PublicationControl({ schoolId, item, qualifiedTitle }: { schoolId: string; item: ManagedForm; qualifiedTitle?: string }) {
   const ready = useSyncExternalStore(subscribe, hydratedSnapshot, serverSnapshot);
   const [confirmedSnapshot, setConfirmedSnapshot] = useState<string | null>(null);
   const [lastReceipt, setLastReceipt] = useState<ManagedForm>();
@@ -144,12 +144,13 @@ export function PublicationControl({ schoolId, item }: { schoolId: string; item:
   const message = state.kind === 'success' && state.saved && publicationSnapshot(state.saved) !== snapshot ? idle : state;
   const reloadRequired = needsPublicationReload(state);
   const blocked = !ready || pending || reloadRequired;
+  const publicationAction = record.enabled ? 'Close intake' : 'Open intake';
 
   return <div className={styles.fields}>
     <p><strong>{reloadRequired && 'Last confirmed: '}{record.enabled ? 'Intake open' : 'Intake closed'}</strong>
       {!reloadRequired && record.enabled && ' · Visible only if the school website is public.'}</p>
     <form action={action} className={styles.fields} onReset={(event) => event.preventDefault()}
-      onSubmit={(event) => { if (blocked) event.preventDefault(); }} aria-label={'Publication for ' + item.title}>
+      onSubmit={(event) => { if (blocked) event.preventDefault(); }} aria-label={'Publication for ' + (qualifiedTitle ?? item.title)}>
       <input type="hidden" name="expectedRevision" value={record.revision} />
       <input type="hidden" name="expectedEnabled" value={String(record.enabled)} />
       <label className="role-checkbox">
@@ -158,7 +159,8 @@ export function PublicationControl({ schoolId, item }: { schoolId: string; item:
         {record.enabled ? 'I confirm new applications should stop for this form.' : 'I confirm this form can accept new applications when the school website is public.'}
       </label>
       <div className={styles.buttons}>
-        <button className="button" type="submit" disabled={blocked}>{pending ? 'Saving…' : record.enabled ? 'Close intake' : 'Open intake'}</button>
+        <button className="button" type="submit" disabled={blocked}
+          aria-label={qualifiedTitle && !pending ? publicationAction + ' for ' + qualifiedTitle : undefined}>{pending ? 'Saving…' : publicationAction}</button>
         {reloadRequired && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload publication state</button>}
       </div>
       <Messages state={message} />
