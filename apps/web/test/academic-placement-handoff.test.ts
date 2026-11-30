@@ -109,7 +109,8 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       return Response.json((path===roster ? pagedRoster : pagedCandidates).filter(row=>row.studentNumber>after).slice(0,limit));
     }
     if(path===roster||path===classes+'/'+assignedElsewhere.id+'/students')return Response.json(provenanceRoster?[student,other]:[other]);
-    if(provenanceRoster&&(path===provenanceApi(student.id)||path===provenanceApi(other.id)))return Response.json({
+    if(provenanceRoster&&(path===provenanceApi(student.id)||path===provenanceApi(other.id)||
+      (academicPaging&&path===provenanceApi(pagedRoster[24].id))))return Response.json({
       schoolToday:'2026-11-27',timezone:'Asia/Kolkata',academicYearStartsOn:year.startsOn,academicYearEndsOn:year.endsOn,
       placementRecordedAt:'2026-09-27T13:05:02+05:30',outgoingPromotionRecordedAt:null,
     });
@@ -904,4 +905,29 @@ test('short or out-of-range history and a race never offer a premature recent sh
   assert.match(racedTail,/Case status could not be verified/);
   assert.doesNotMatch(racedTail,/Jump to recent stage changes|Stage history|Continue to class placement/);
   assert.deepEqual(extract(racedTail,'Reload this case').query,{caseListAfter,revisionAfter:'36'});
+});
+
+test('exact placement evidence returns to the same year, class and roster page without candidate or decision state',async()=>{
+  const f=fixture({permissions:provenanceGrants,academicPaging:true,provenanceRoster:true});
+  const scope={year:year.id,class:classroom.id};
+  const initial=await f.academics({...scope,studentAfter:'OPTION-024'});
+  const paged=extract(initial,'Next roster page');
+  const learner=pagedRoster[24];
+  assert.doesNotMatch(initial,new RegExp(learner.displayName+'<'));
+  assert.deepEqual(paged,{path:academics,query:{...scope,after:'ROSTER-024',studentAfter:'OPTION-024'}});
+  const via=selectPlacementEvidence(await f.academics(paged.query),learner.displayName);
+  assert.deepEqual(Object.keys(via.query),['selection']);
+  assert.ok(!via.query.selection.includes('ROSTER-024'));
+  const before=f.calls.length;
+  const evidence=await f.provenance(via.query);
+  assert.match(evidence,/Recorded evidence/);
+  assert.deepEqual(f.calls.slice(before).map(({path,query,method})=>({path,query,method})),[
+    {path:member,query:{},method:'GET'},{path:provenanceApi(learner.id),query:{},method:'GET'},
+  ]);
+  const back=extract(evidence,'Back to selected class');
+  assert.deepEqual(back,{path:academics,query:{...scope,after:'ROSTER-024'}});
+  const restored=await f.academics(back.query);
+  assert.ok(selectPlacementEvidence(restored,learner.displayName));
+  assert.deepEqual(f.calls.filter(({path})=>path===roster).map(({query})=>query.after),['','ROSTER-024','ROSTER-024']);
+  assert.ok(f.calls.every(({method})=>method==='GET'));
 });

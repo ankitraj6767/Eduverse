@@ -501,4 +501,163 @@ void main() {
       expect(find.text('Linked child 2'), findsNothing);
     },
   );
+
+  testWidgets(
+    'one guardian reads both school lists and returning does not restore cancelled children',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(420, 850);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      const oakInitial = 'Oak original synthetic child';
+      const oakFresh = 'Oak fresh synthetic child';
+      const oakRetired = 'Oak cancelled synthetic result';
+      const cedarChild = 'Cedar synthetic child';
+      const cedarPeer = 'Cedar second synthetic child';
+      const cedarRetired = 'Cedar cancelled synthetic result';
+      final lateOak = Completer<(int, Object?)>();
+      final lateCedar = Completer<(int, Object?)>();
+      final reopenedOak = Completer<(int, Object?)>();
+      // An ID is only school-local. This intentionally recurs in both schools,
+      // while the fresh responses carry different authorized display names.
+      final repeatedId = child(1)['studentId']!;
+      Map<String, String> named(String name) => {
+        'studentId': repeatedId,
+        'displayName': name,
+      };
+      var oakReads = 0;
+      var cedarReads = 0;
+      final wire = DirectoryAdapter((r) {
+        if (r.path == membershipPath) {
+          return (200, [activeMember, otherMember]);
+        }
+        if (r.path == childrenPath) {
+          return switch (++oakReads) {
+            1 => (200, [named(oakInitial)]),
+            2 => lateOak.future,
+            3 => reopenedOak.future,
+            _ => (500, null),
+          };
+        }
+        if (r.path == otherChildrenPath) {
+          return switch (++cedarReads) {
+            1 => (
+              200,
+              [
+                named(cedarChild),
+                {...child(2), 'displayName': cedarPeer},
+              ],
+            ),
+            2 => lateCedar.future,
+            _ => (500, null),
+          };
+        }
+        return (404, null);
+      });
+      await mount(tester, wire);
+      final generation = session.generation;
+      final epoch = session.protectedReadEpoch;
+
+      Future<RequestOptions> nextRead(int before, String path) async {
+        for (var i = 0; i < 25 && wire.requests.length == before; i++) {
+          await tester.pump(const Duration(milliseconds: 25));
+        }
+        expect(wire.requests, hasLength(before + 1));
+        expect(wire.requests.last.path, path);
+        return wire.requests.last;
+      }
+
+      Future<RequestOptions> refresh(String path) async {
+        final before = wire.requests.length;
+        await tester.tap(find.text('Refresh children').hitTestable());
+        await tester.pump();
+        return nextRead(before, path);
+      }
+
+      Future<void> chooseAnother(RequestOptions pending) async {
+        final before = wire.requests.length;
+        final choose = find.text('Choose another school').hitTestable();
+        expect(choose, findsOneWidget);
+        await tester.tap(choose);
+        await tester.pumpAndSettle();
+        expect(pending.cancelToken?.isCancelled, isTrue);
+        expect(find.text('Your schools'), findsOneWidget);
+        expect(wire.requests.skip(before).map((r) => r.path), [membershipPath]);
+      }
+
+      await open(tester, 'Oak Grove');
+      await tester.pumpAndSettle();
+      expect(find.text(oakInitial), findsOneWidget);
+      expect(find.text(cedarChild), findsNothing);
+      final retiredOak = await refresh(childrenPath);
+      expect(find.text(oakInitial), findsNothing);
+      await chooseAnother(retiredOak);
+
+      await open(tester, 'Cedar Creek');
+      await tester.pumpAndSettle();
+      expect(find.text(cedarChild), findsOneWidget);
+      expect(find.text(cedarPeer), findsOneWidget);
+      expect(find.text(oakInitial), findsNothing);
+      final retiredCedar = await refresh(otherChildrenPath);
+      expect(find.text(cedarChild), findsNothing);
+      expect(find.text(cedarPeer), findsNothing);
+      await chooseAnother(retiredCedar);
+
+      final beforeReopen = wire.requests.length;
+      await open(tester, 'Oak Grove');
+      final currentOak = await nextRead(beforeReopen, childrenPath);
+      // Deliver an older result for the same school while the reopened page is
+      // still waiting, then deliver the old other-school response after it loads.
+      lateOak.complete((200, [named(oakRetired)]));
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+        expect(find.text(oakRetired), findsNothing);
+        expect(find.text(oakInitial), findsNothing);
+        expect(find.text(oakFresh), findsNothing);
+      }
+      expect(currentOak.cancelToken?.isCancelled, isFalse);
+
+      reopenedOak.complete((200, [named(oakFresh)]));
+      await tester.pumpAndSettle();
+      expect(find.text(oakFresh), findsOneWidget);
+      lateCedar.complete((200, [named(cedarRetired)]));
+      await tester.pumpAndSettle();
+      expect(find.text(oakFresh), findsOneWidget);
+      for (final retired in [
+        oakInitial,
+        oakRetired,
+        cedarChild,
+        cedarPeer,
+        cedarRetired,
+      ]) {
+        expect(find.text(retired), findsNothing);
+      }
+      expect(find.text(repeatedId), findsNothing);
+      expect(session.phase, SessionPhase.signedIn);
+      expect(session.generation, generation);
+      expect(session.protectedReadEpoch, epoch);
+      expect(wire.requests.map((r) => r.path), [
+        membershipPath,
+        childrenPath,
+        childrenPath,
+        membershipPath,
+        otherChildrenPath,
+        otherChildrenPath,
+        membershipPath,
+        childrenPath,
+      ]);
+      for (final request in wire.requests) {
+        expect(request.method, 'GET');
+        expect(request.data, isNull);
+        expect(request.headers['Authorization'], 'Bearer access-initial');
+        expect(request.headers['Cache-Control'], 'no-store');
+        expect(request.followRedirects, isFalse);
+        if (request.path != membershipPath) {
+          expect(request.queryParameters, {'limit': 50});
+        }
+      }
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

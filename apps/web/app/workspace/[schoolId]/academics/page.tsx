@@ -96,7 +96,7 @@ export default async function AcademicSetup({ params, searchParams }: {
     ? new Map(await Promise.all(displayedRoster.map(async(row)=>[row.id,placementProvenancePath(school.id,
       await sealPlacementProvenance(key(),token,{school:school.id,year:year.id,cls:selectedClass.id,student:row.id},
         admissionReturn && currentClass?.classId === selectedClass.id && placementEntry?.student === row.id
-          ? placementEntry.admissionReturn : undefined))] as const)))
+          ? placementEntry.admissionReturn : undefined, after.data || undefined))] as const)))
     : new Map<string,string>();
 
   const exactAgendaLink = async (yearId: string, classId: string) => classAgendaPath(school.id,

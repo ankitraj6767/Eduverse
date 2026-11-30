@@ -25,9 +25,10 @@ export default async function ExactPlacementProvenancePage({params,searchParams}
   if(!canReadPlacementProvenance(school.permissions))notFound();
   const selection=await openPlacementProvenance(key(),token,school.id,query.data.selection);
   if(!selection)notFound();
-  const {admissionReturn,...scope}=selection;
+  const {admissionReturn,rosterAfter,...scope}=selection;
   const evidence=await academicView(getPlacementProvenance(token,scope));
-  const previous='/workspace/'+school.id+'/academics?'+new URLSearchParams({year:scope.year,class:scope.cls});
+  const previous='/workspace/'+school.id+'/academics?'+new URLSearchParams({year:scope.year,class:scope.cls,
+    ...(rosterAfter?{after:rosterAfter}:{})});
   const caseBack=admissionReturn&&school.permissions.includes('admissions.read')
     ? admissionPlacementReturnPath(school.id,admissionReturn) : null;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private academic staff view" title="Placement provenance">

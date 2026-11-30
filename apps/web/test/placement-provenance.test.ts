@@ -58,3 +58,16 @@ test('case navigation stays opaque and bound to the same provenance school, acto
     .setIssuedAt(now-600).setExpirationTime(now+60).encrypt(key);
   assert.equal(await openPlacementProvenance(key,token,scope.school,old),null);
 });
+
+test('roster continuation is optional, bounded and opaque alongside an existing case Back',async()=>{
+  const key=randomBytes(32),rosterAfter='S-STUDENT.040',admissionReturn={caseId:id(12),caseListAfter:id(13)};
+  const ticket=await sealPlacementProvenance(key,'synthetic-a',scope,admissionReturn,rosterAfter);
+  assert.ok(ticket.length<=1800);
+  assert.ok(!placementProvenancePath(scope.school,ticket).includes(rosterAfter));
+  assert.deepEqual(await openPlacementProvenance(key,'synthetic-a',scope.school,ticket),{...scope,admissionReturn,rosterAfter});
+  assert.deepEqual(await openPlacementProvenance(key,'synthetic-a',scope.school,
+    await sealPlacementProvenance(key,'synthetic-a',scope)),scope);
+  for(const cursor of ['','a'.repeat(41),'a&studentAfter=b']){
+    await assert.rejects(sealPlacementProvenance(key,'synthetic-a',scope,undefined,cursor));
+  }
+});
