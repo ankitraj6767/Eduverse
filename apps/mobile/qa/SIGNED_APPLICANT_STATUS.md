@@ -21,8 +21,12 @@ This mode only provisions the signed Flutter fixture; it does not run the
 browser or library suites. It checks the resolved Compose port mappings before
 starting, runs the protected owner audit, then tears down the isolated stack
 and temporary credentials/logs. Do not collect raw runtime files as artifacts.
-The Compose launcher has not yet been verified end to end on this workspace;
-the passing evidence below came from the separate disposable native harness.
+The [hosted Compose qualification](https://github.com/ankitraj6767/Eduverse/actions/runs/46368730576)
+at [`bff6f0e`](https://github.com/ankitraj6767/Eduverse/commit/bff6f0e2b15670c29d3aab204814749a35d2b32e)
+passed one signed test without skips, reported unchanged protected data, and
+confirmed teardown and private fixture cleanup. The test uses bounded Docker
+JSON-file logging for these disposable services. It does not qualify a native
+device build, active production access, or deployment.
 
 #### Supplying an equivalent disposable fixture
 

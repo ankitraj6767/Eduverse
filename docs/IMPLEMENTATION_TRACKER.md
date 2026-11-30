@@ -103,6 +103,13 @@ The isolated signed V95 rerun passed all four canonical Chromium scenarios witho
 
 ### Recent exact checks
 
+- The [hosted signed Flutter applicant-status check](https://github.com/ankitraj6767/Eduverse/actions/runs/46368730576)
+  passed against disposable Keycloak, Spring and PostgreSQL after correcting
+  the test services’ Docker logging setup. The owner audit found protected
+  data unchanged, and the launcher confirmed service and fixture cleanup.
+  This verifies the read-only signed host scenario, not native app links,
+  device signing, or deployment.
+
 - The hosted [PostgreSQL 17.12 restore preview](https://github.com/ankitraj6767/Eduverse/actions/runs/46360235365)
   and [reviewed repair](https://github.com/ankitraj6767/Eduverse/actions/runs/46361838317)
   both passed and removed their disposable databases. The repair reinserted exactly
