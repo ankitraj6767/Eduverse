@@ -358,8 +358,26 @@ test('receipt retry never treats refusal, throttling, malformed data or a failed
     assert.deepEqual(f.reads,[[formApi,null],[mine,'Bearer '+token]]);
   }
   const failedBoth=fixture(exactReceipt,{readback:503,publicDefinition:500});
-  await assert.rejects(failedBoth.renderFreshStatus(),(error:unknown)=>
-    typeof error==='object'&&error!==null&&'status' in error&&error.status===500);
+  const uncertain=await failedBoth.renderFreshStatus();
+  assert.match(uncertain,/<h2 id="receipt-unavailable">Application status temporarily unavailable<[/]h2>/);
+  assert.match(uncertain,/Check again before trying to submit an application/);
+  assert.doesNotMatch(uncertain,/Application reference|APP-[A-Z0-9]+|>Approved<|Under review|Submit application|Review application cancellation|not currently accepting/);
+  const retry=uncertain.match(/href="([^"]+)">Try checking application status again<[/]a>/)?.[1];
+  assert.equal(retry,formPage);
+  assert.deepEqual(failedBoth.reads,[[formApi,null],[mine,'Bearer '+token]]);
+  assert.deepEqual(failedBoth.writes,[]);
+  assert.deepEqual(failedBoth.invalidations,[]);
+
+  assert.ok(retry);
+  const [, , retrySlug, , retryKey]=new URL(retry,origin).pathname.split('/');
+  const recovered=fixture(exactReceipt,{publicDefinition:404,readback:{...exactReceipt,outcome:'ADMITTED'}});
+  const restored=await recovered.renderFreshStatus(retrySlug,retryKey);
+  assert.match(restored,/>Approved</);
+  assert.ok(restored.includes(exactReceipt.reference));
+  assert.doesNotMatch(restored,/Submit application|Try checking application status again/);
+  assert.deepEqual(recovered.reads,[[formApi,null],[mine,'Bearer '+token]]);
+  assert.deepEqual(recovered.writes,[]);
+  assert.deepEqual(recovered.invalidations,[]);
   const unauthorized=fixture(exactReceipt,{readback:401});
   const expired=await unauthorized.renderFreshStatus();
   assert.match(expired,/Sign in again to check application status/);

@@ -35,7 +35,11 @@ function fixture(reply:()=>Response|Promise<Response> = () => Response.json(exac
   const confirm = {checked:true};
   const calls: RequestInit[] = [], state: unknown[] = [];
   const refs:Array<{current:unknown}>=[];
+  const layouts:Array<()=>void|(()=>void)>=[];
+  const teardown:Array<()=>void>=[];
   const effects:Array<()=>void>=[];
+  let layoutCommitted=false;
+  let mountedType:Element['type']|undefined;
   const focusEvents:Array<{target:string;rendered:string}>=[];
   const touchedSubmit={},unrelatedControl={},body={};
   const ownerDocument:{body:object;activeElement:object}={body,activeElement:body};
@@ -78,6 +82,7 @@ function fixture(reply:()=>Response|Promise<Response> = () => Response.json(exac
         useSyncExternalStore: () => true,
         useRef(value:unknown) {return refs[refHook++]??(refs[refHook-1]={current:value});},
         useEffect(effect:()=>void) {effects.push(effect);},
+        useLayoutEffect(effect:()=>void|(()=>void)) {if(!layoutCommitted)layouts.push(effect);},
         useState(value: unknown) {
           const slot = hook++;
           if (slot >= state.length) state[slot] = value;
@@ -98,13 +103,23 @@ function fixture(reply:()=>Response|Promise<Response> = () => Response.json(exac
   return {calls, resets: () => resetCount, attested: () => confirm.checked, selected: () => selected,
     attest:() => {confirm.checked = true;},
     focusEvents,
+    unmount:()=>{ assert.ok(layoutCommitted); for(const cleanup of teardown.splice(0))cleanup(); },
     focusSubmit:()=>{ownerDocument.activeElement=touchedSubmit;},
     focusBody:()=>{ownerDocument.activeElement=body;},
     focusElsewhere:()=>{ownerDocument.activeElement=unrelatedControl;},
     render() {
       hook = 0;
       refHook = 0;
-      const tree = SyntheticUploadForm({url,docId,statusUrl}) as Element;
+      // Scope wrapper is not the form. Execute the matched keyed child with
+      // one mounted hook frame, as React does for this fixture's fixed slot.
+      const slot={url,docId,statusUrl};
+      const keyed = SyntheticUploadForm(slot) as Element;
+      assert.equal(keyed.key,JSON.stringify([url,docId,statusUrl]));
+      assert.equal(typeof keyed.type,'function');
+      if(mountedType)assert.equal(keyed.type,mountedType);
+      mountedType=keyed.type;
+      const tree=(keyed.type as (props:Record<string,unknown>)=>Element)(keyed.props);
+      assert.equal(tree.type,'form');
       const file = find(tree, (node) => node.type === 'input' && node.props.name === 'file');
       const submit = tree.props.onSubmit as (event: {preventDefault:()=>void;currentTarget:typeof host})=>Promise<void>;
       const change = file?.props.onChange as ((e: {currentTarget:{form:typeof host}})=>void)|undefined;
@@ -114,6 +129,11 @@ function fixture(reply:()=>Response|Promise<Response> = () => Response.json(exac
       };
       setHost(file,fileControl);setHost(refresh,refreshControl);
       rendered=renderToStaticMarkup(tree);
+      for(const layout of layouts.splice(0)){
+        const cleanup=layout();
+        if(cleanup)teardown.push(cleanup);
+      }
+      layoutCommitted=true;
       for(const effect of effects.splice(0))effect();
       return {
         html:rendered,
@@ -286,4 +306,27 @@ test('definite rejection returns focus to file selection and pending transfers n
   await upload;
   assert.match(f.render().html,/Upload could not be confirmed/);
   assert.equal(f.focusEvents.length,0);
+});
+
+test('this exact mounted fixture runs real layout cleanup and ignores a late PUT receipt after leaving',async()=>{
+  let posted!:()=>void,settle!:()=>void;
+  const entered=new Promise<void>((resolve)=>{posted=resolve;});
+  const waiting=new Promise<void>((resolve)=>{settle=resolve;});
+  const f=fixture(async()=>{posted();await waiting;return Response.json(exact,{status:201});});
+  f.focusSubmit();
+  const mounted=f.render();
+  const work=mounted.upload();
+  await entered;
+  assert.equal(f.calls.length,1);
+  const signal=f.calls[0]?.signal;
+  assert.ok(signal);
+  assert.equal(signal.aborted,false);
+  f.unmount();
+  assert.equal(signal.aborted,true);
+  settle();
+  await work;
+  await mounted.upload();
+  assert.equal(f.calls.length,1);
+  assert.equal(f.resets(),0);
+  assert.deepEqual(f.focusEvents,[]);
 });
