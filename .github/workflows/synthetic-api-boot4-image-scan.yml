@@ -11,7 +11,7 @@ permissions:
 jobs:
   boot4-api-image-scan:
     if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
-            github.event_name == 'push' && github.event.before == '630d1d6806d2f8caee6c923441f1a07860f3f72a' &&
+            github.event_name == 'push' && github.event.before == '33d6db8061c1c40363725f7e809420527b6ec670' &&
             github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
     runs-on: ubuntu-22.04
     timeout-minutes: 35
@@ -29,12 +29,12 @@ jobs:
           umask 077
           export GIT_NO_REPLACE_OBJECTS=1
           refuse() { printf '%s\n' "Synthetic Boot 4 API image scan refused: $1." >&2; exit 1; }
-          trigger_parent=630d1d6806d2f8caee6c923441f1a07860f3f72a
+          trigger_parent=33d6db8061c1c40363725f7e809420527b6ec670
           source=48c1c41ea71eb543618490229523416d5cd0d8b8
           workflow=.github/workflows/synthetic-api-boot4-image-scan.yml
           scanner=scripts/check-synthetic-api-boot4-image-scan.py
           helper=scripts/check-synthetic-api-archive.py
-          expected=$(printf 'A\t%s\nA\t%s' "$workflow" "$scanner")
+          expected=$(printf 'M\t%s\nM\t%s' "$workflow" "$scanner")
           platform=linux/amd64
           [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 &&
              ${ImageOS:-} == ubuntu22 && $(uname -m) == x86_64 && $(id -u) != 0 &&
@@ -257,9 +257,160 @@ jobs:
           base_check maven "$maven" || refuse 'official Maven base platform identity'
           base_check jre "$jre" || refuse 'official JRE base platform identity'
           building=1
-          timeout -k 8s 10m "${cli[@]}" buildx build --builder default --load --platform "$platform" --no-cache --pull=false \
-            --label "$label" --iidfile "$work/iid" -f "$work/source/apps/api/Dockerfile" -t "$tag" "$work/source/apps/api" >"$work/build.log" 2>&1 ||
+          if timeout -k 8s 10m "${cli[@]}" buildx build --progress=plain --builder default --load --platform "$platform" --no-cache --pull=false \
+            --label "$label" --iidfile "$work/iid" -f "$work/source/apps/api/Dockerfile" -t "$tag" "$work/source/apps/api" >"$work/build.log" 2>&1; then
+            :
+          else
+            build_rc=$?
+            evidence=$(/usr/bin/python3 -I - "$work/build.log" "$build_rc" 2>/dev/null <<'PY_BUILD_OBSERVATION'
+          """A fixed first terminal BuildKit event. Do not print input."""
+          from pathlib import Path
+          import re
+          import sys
+
+          STEP = re.compile(r"^#(?P<id>[1-9][0-9]{0,3}) (?P<rest>.+)$")
+          PACKAGE = re.compile(r"^\[build [1-9][0-9]?/[1-9][0-9]?\] RUN mvn --batch-mode --strict-checksums --no-transfer-progress -DskipTests package(?: (?:&&|\\|\().*)?$")
+          CONTAINER = re.compile(r"^\[(build|runtime) \d{1,2}/\d{1,2}\] (FROM|WORKDIR|COPY|RUN|LABEL|USER|ENV|EXPOSE|HEALTHCHECK|STOPSIGNAL|ENTRYPOINT)(?: |$)")
+          PREPARE = re.compile(r"^\[internal\] (load (?:build definition|metadata|\.dockerignore|build context)|resolve image config)(?: |$)")
+          EXPORT = re.compile(r"^(?:exporting (?:to image|layers|manifest|config)|importing to docker)(?: |$)")
+          MAVEN_LINE = re.compile(r"^[0-9]{1,8}(?:\.[0-9]{1,8})? \[(ERROR|FATAL|INFO)\] ?(.*)$")
+          BUILD_OK = "BUILD SUCCESS"
+          MAVEN_MODEL = re.compile(r"^(?:\[FATAL\] )?(?:Non-resolvable (?:parent|import) POM|Non-readable POM)(?: |:|$)")
+          MAVEN_DEP = re.compile(
+              r"^(?:(?:Failed to execute goal on project [A-Za-z0-9_.-]+: )?"
+              r"Could not resolve dependencies for project |"
+              r"(?:Failed to (?:read artifact descriptor for|collect dependencies at)|"
+              r"Could not (?:find|transfer) (?:artifact|metadata)|The following artifacts could not be resolved:) |"
+              r"Plugin [A-Za-z0-9_.:+-]+ (?:or one of its dependencies )?could not be resolved)"
+          )
+          MAVEN_COMPILE = re.compile(
+              r"^(?:COMPILATION ERROR\s*:?\s*$|"
+              r"Failed to execute goal org\.apache\.maven\.plugins:maven-compiler-plugin:"
+              r"[A-Za-z0-9_.+-]{1,80}:(?:compile|testCompile)(?: |:))"
+          )
+          MAVEN_REPACKAGE = re.compile(
+              r"^Failed to execute goal org\.springframework\.boot:spring-boot-maven-plugin:"
+              r"[A-Za-z0-9_.+-]{1,80}:repackage(?: |:)"
+          )
+          FINAL = re.compile(r"^ERROR: (?:failed to build: )?(?:failed to solve: )?(.+)$")
+          CLIENT_GATEWAY = re.compile(r"^(?:rpc error: code = (?:Unavailable|DeadlineExceeded|Canceled) desc =|gateway (?:error|timeout)|failed to receive status:)(?: |$)")
+          CLIENT_CONTEXT = re.compile(r"^(?:failed to read dockerfile:|failed to calculate checksum of ref |failed to compute cache key:|failed to walk )")
+          CLIENT_EXPORT = re.compile(r"^(?:failed to export(?: image)?:|failed to load (?:image|cache key):|failed to unpack image:|error importing (?:layer|image))")
+          CLIENT_REGISTRY = re.compile(r"^(?:failed to authorize:|failed to fetch (?:anonymous|oauth) token:|failed to resolve source metadata for |failed to do request:)")
+
+
+          def dependency_kind(text):
+              kinds = (
+                  (r"checksum (?:validation|verification|failure)|checksum.*mismatch", "checksum"),
+                  (r"status code: (?:401|403)\b|401 Unauthorized|403 Forbidden", "access"),
+                  (r"PKIX path|SSLHandshakeException|certificate_unknown", "tls"),
+                  (r"unknown host|UnknownHostException|timed out|Connection refused|Network is unreachable", "network"),
+                  (r"Could not find (?:artifact|metadata)|status code: 404\b", "not-found"),
+                  (r"status code: (?:429|50[0234])\b|Too Many Requests", "service-unavailable"),
+              )
+              # Reject an ambiguous aggregate suffix from determining specific kind.
+              text = re.split(r"[,;]\s+(?=[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+)", text, maxsplit=1)[0]
+              for pattern, kind in kinds:
+                  if re.search(pattern, text, re.IGNORECASE):
+                      return kind
+              return "unspecified"
+
+
+          def maven_failure(text):
+              if MAVEN_COMPILE.match(text):
+                  return ("maven-compile", "compiler")
+              if MAVEN_REPACKAGE.match(text):
+                  return ("maven-package", "repackage")
+              if MAVEN_MODEL.match(text):
+                  return ("maven-resolution", dependency_kind(text))
+              if MAVEN_DEP.match(text):
+                  return ("maven-resolution", dependency_kind(text))
+              return ("maven-package", "unclassified-maven-error")
+
+
+          def from_buildkit(stream):
+              stages = {}
+              fallback = ("buildkit", "unclassified")
+              for _ in range(30000):
+                  raw = stream.readline(16385)
+                  if not raw:
+                      return fallback
+                  if len(raw) > 16384:
+                      return ("buildkit", "observation-over-limit")
+                  line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                  step = STEP.fullmatch(line)
+                  if step:
+                      sid, rest = step.group("id", "rest")
+                      if sid not in stages:
+                          if len(stages) >= 96:
+                              return ("buildkit", "observation-over-limit")
+                          stages[sid] = ("generic", None, False)
+                      current, primary, maven_ok = stages[sid]
+                      if rest.startswith("ERROR:"):
+                          if current == "maven":
+                              if primary:
+                                  return primary
+                              return ("maven-package", "post-maven-shell") if maven_ok else ("maven-package", "unclassified-package-step")
+                          if current == "prepare":
+                              return ("build-context", "prepare")
+                          if current == "export":
+                              return ("image-export", "export-or-load")
+                          if current == "container":
+                              return ("container-stage", "dockerfile")
+                          return ("buildkit", "unclassified-terminal-step")
+                      if PACKAGE.fullmatch(rest):
+                          stages[sid] = ("maven", None, False)
+                      elif PREPARE.match(rest):
+                          stages[sid] = ("prepare", None, False)
+                      elif CONTAINER.match(rest):
+                          stages[sid] = ("container", None, False)
+                      elif EXPORT.match(rest):
+                          stages[sid] = ("export", None, False)
+                      elif current == "maven":
+                          item = MAVEN_LINE.fullmatch(rest)
+                          if item:
+                              level, detail = item.groups()
+                              if level == "INFO" and detail == BUILD_OK:
+                                  maven_ok = True
+                              if level in {"ERROR", "FATAL"} and primary is None and detail not in {
+                                      "", "Some problems were encountered while processing the POMs:",
+                                      "[ERROR] Some problems were encountered while processing the POMs:"}:
+                                  primary = maven_failure(detail)
+                              stages[sid] = ("maven", primary, maven_ok)
+                      continue
+                  terminal = FINAL.fullmatch(line)
+                  if terminal:
+                      details = terminal.group(1)
+                      if CLIENT_GATEWAY.match(details):
+                          return ("builder-transport", "gateway-or-rpc")
+                      if CLIENT_CONTEXT.match(details):
+                          return ("build-context", "prepare")
+                      if CLIENT_EXPORT.match(details):
+                          return ("image-export", "export-or-load")
+                      if CLIENT_REGISTRY.match(details):
+                          return ("builder-transport", "registry")
+                      return ("buildkit", "unclassified-terminal-summary")
+              return ("buildkit", "observation-over-limit")
+
+
+          try:
+              rc = sys.argv[2]
+              if rc == "124":
+                  result = ("buildkit", "phase-time-limit")
+              elif rc == "137":
+                  result = ("buildkit", "phase-killed")
+              else:
+                  with Path(sys.argv[1]).open("rb") as log:
+                      result = from_buildkit(log)
+          except (OSError, IndexError, ValueError):
+              result = ("buildkit", "observation-unavailable")
+          print(*result)
+          PY_BUILD_OBSERVATION
+            ) || evidence='buildkit observation-unavailable'
+            read -r build_stage build_kind <<< "$evidence"
+            printf 'Synthetic Boot 4 API image build diagnostic: stage=%s kind=%s.\n' "$build_stage" "$build_kind"
             refuse 'actual API source image build'
+          fi
           [[ -f $work/iid && ! -L $work/iid && $(wc -c <"$work/iid") -le 72 ]] || refuse 'local build IID'
           iid=$(<"$work/iid")
           strict_digest "$iid" || refuse 'local build IID'

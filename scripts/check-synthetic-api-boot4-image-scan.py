@@ -191,7 +191,7 @@ def inspect(root, iid, run_key, scanner_exit, now):
             "scanPerformedByThisTool": False, "inputsAuthenticatedByThisTool": False}
 
 
-PARENT = "630d1d6806d2f8caee6c923441f1a07860f3f72a"
+PARENT = "33d6db8061c1c40363725f7e809420527b6ec670"
 REPO = "ankitraj6767/Eduverse"
 WORKFLOW = ".github/workflows/synthetic-api-boot4-image-scan.yml"
 RUNNER = "scripts/check-synthetic-api-boot4-image-scan.py"
@@ -346,7 +346,7 @@ def require_context(env, here):
     need(here == ws / RUNNER and one_line(["rev-list", "--parents", "-n", "1", "HEAD"], ws) == sha + " " + PARENT
          and not one_line(["status", "--porcelain", "--untracked-files=normal"], ws)
          and one_line(["diff-tree", "--no-commit-id", "--name-status", "-r", "HEAD"], ws).splitlines()
-         == ["A\t" + WORKFLOW, "A\t" + RUNNER], "scan-source-custody")
+         == ["M\t" + WORKFLOW, "M\t" + RUNNER], "scan-source-custody")
     with Path(env["GITHUB_EVENT_PATH"]).open("rb") as f:
         raw = f.read(262145)
     need(0 < len(raw) <= 262144, "exact-scan-event")
