@@ -13,7 +13,7 @@ permissions:
 jobs:
   compile-compatibility:
     if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
-      github.event_name == 'push' && github.event.before == 'a5fe7d870590bfedd3eef0c985bcd8b96cc362a6' &&
+      github.event_name == 'push' && github.event.before == 'ce93e9d33f7005fe7a3f73fa36bca13e5f2e9b4a' &&
       github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 18
@@ -31,7 +31,7 @@ jobs:
           umask 077
           export GIT_NO_REPLACE_OBJECTS=1
           refuse() { printf 'Boot 4 compile qualification refused: %s.\n' "$1" >&2; exit 1; }
-          parent=a5fe7d870590bfedd3eef0c985bcd8b96cc362a6
+          parent=ce93e9d33f7005fe7a3f73fa36bca13e5f2e9b4a
           base_api=1cb2ba60135db6d0b99e729c1c755277ee29be6b
           candidate_api=e70a48c66fe8f27bfdcbf52f61dbe21767b7f04d
           workflow=.github/workflows/synthetic-api-boot4-compile.yml
@@ -90,34 +90,151 @@ jobs:
             "$jdk/bin/javac" -version >"$work/jdk.log" 2>&1 || refuse hosted-toolchain
           grep -Eq '^javac 21([.+-]|$)' "$work/jdk.log" || refuse hosted-toolchain
           printf '%s\n' '<settings/>' >"$work/settings.xml"
-          # Maven output is inspected in this private directory only. Public labels are fixed below.
+          # Resolver output stays in the scratch directory. On error read only
+          # the first concrete Maven event; print fixed categories, never data.
           outcome() {
-            local f=$1
-            if grep -Eiq 'checksum (validation|verification|failure)|checksum.*(mismatch|could not)' "$f"; then
-              printf '%s' dependency-checksum
-            elif grep -Eiq 'status code: (401|403)|return code is: (401|403)|(401 Unauthorized|403 Forbidden)' "$f"; then
-              printf '%s' dependency-access
-            elif grep -Eiq 'status code: 429|Too Many Requests|status code: 50[0234]' "$f"; then
-              printf '%s' dependency-availability
-            elif grep -Eiq 'PKIX path|certificate_unknown|SSLHandshakeException|unable to find valid certification' "$f"; then
-              printf '%s' dependency-tls
-            elif grep -Eiq 'UnknownHostException|unknown host|Name or service not known|Temporary failure in name resolution|connect timed out|Read timed out|Connection refused|Network is unreachable' "$f"; then
-              printf '%s' dependency-network
-            elif grep -Eiq 'Could not find artifact|status code: 404' "$f"; then
-              if grep -Fq 'Non-resolvable parent POM' "$f"; then
-                printf '%s' dependency-parent-not-found
-              else
-                printf '%s' dependency-artifact-not-found
-              fi
-            elif grep -Eiq 'Non-resolvable parent POM' "$f"; then
-              printf '%s' dependency-parent
-            elif grep -Eiq 'Could not (transfer|resolve)|Failed to collect dependencies' "$f"; then
-              printf '%s' dependency-transfer
-            elif grep -Fq 'COMPILATION ERROR' "$f"; then
-              printf '%s' java-compile
-            else
-              printf '%s' maven-execution
+            local labels
+            if ! labels=$(/usr/bin/python3 -I - "$1" 2>/dev/null <<'PY_MAVEN_FIRST_EVENT'
+          """Private first-event resolver parser. Prints only fixed tokens."""
+          import re
+          import sys
+
+          TOKEN = r"[A-Za-z0-9_.+-]{1,128}"
+          GA = rf"(?P<group>{TOKEN}):(?P<name>{TOKEN})(?::[A-Za-z0-9_.+\[\](),-]{{1,128}}){{1,3}}"
+          PROJECT = rf"{TOKEN}(?::{TOKEN}){{1,4}}"
+          WRAPPER = re.compile(rf"(?:Failed to execute goal (?:{TOKEN}:){{3}}{TOKEN} (?:\({TOKEN}\) )?on project {TOKEN}: |"
+                               rf"Failed to execute goal on project {TOKEN}: )?"
+                               rf"Could not resolve dependencies for project {PROJECT}(?:: (.*))?")
+          SCHEMA_BANNER = "[ERROR] Some problems were encountered while processing the POMs:"
+          OTHER_BANNER = "Some problems were encountered while processing the POMs:"
+          ERROR_LINE = re.compile(r"^\[(?:ERROR|FATAL)\]\s*(.*?)\s*$")
+          NEXT_ITEM = re.compile(rf"[,;]\s+(?=(?:(?:Could not (?:transfer|find) (?:artifact|metadata) )?"
+                                 rf"{TOKEN}:{TOKEN}:{TOKEN})(?=[\s,:]|$))")
+          REGULAR_HEADS = (
+              (r"Failed to read artifact descriptor for ", "dependency-descriptor"),
+              (r"Failed to collect dependencies at ", "dependency-collection"),
+              (r"dependency:\s+", "dependency-resolution"),
+              (r"Could not (?:find|transfer) (?:artifact|metadata) ", "dependency-resolution"),
+          )
+          SPECIFIC_HEAD = re.compile(rf"^(?:Could not (?:find|transfer) (?:artifact|metadata) |"
+                                     rf"The following artifacts could not be resolved: |"
+                                     rf"Failed to read artifact descriptor for |"
+                                     rf"Failed to collect dependencies at ){GA}(?=[\s,:]|$)")
+          KINDS = (
+              (r"checksum (?:validation|verification|failure)|checksum.*(?:mismatch|could not)", "checksum", "dependency-checksum"),
+              (r"(?:status code: |return code is: )(?:401|403)\b|401 Unauthorized|403 Forbidden", "access", "dependency-access"),
+              (r"status code: (?:429|50[0234])\b|Too Many Requests", "availability", "dependency-availability"),
+              (r"PKIX path|certificate_unknown|SSLHandshakeException|unable to find valid certification", "tls", "dependency-tls"),
+              (r"UnknownHostException|unknown host|Name or service not known|Temporary failure in name resolution|"
+               r"connect timed out|Read timed out|Connection refused|Network is unreachable", "network", "dependency-network"),
+              (r"Could not find (?:artifact|metadata)|(?:status code: |return code is: )404\b", "not-found", "dependency-artifact-not-found"),
+          )
+          GROUPS = {
+              "org.springframework.boot": "spring-boot",
+              "org.springframework": "spring-framework",
+              "org.springframework.security": "spring-security",
+              "org.flywaydb": "flyway",
+              "org.postgresql": "postgresql",
+              "org.apache.xmlgraphics": "pdf-rendering",
+              "org.apache.maven.plugins": "maven-plugin",
+              "org.junit": "test-libraries",
+              "org.mockito": "test-libraries",
+              "org.assertj": "test-libraries",
+          }
+
+
+          def group_family(match):
+              if match is None:
+                  return "unknown"
+              group = match.group("group")
+              if group.startswith("com.fasterxml.jackson."):
+                  return "jackson2"
+              if group.startswith("tools.jackson."):
+                  return "jackson3"
+              if group.startswith("org.junit."):
+                  return "test-libraries"
+              return GROUPS.get(group, "other")
+
+
+          def event(stage, message, component=None):
+              if stage == "java-compilation":
+                  return "java-compile", stage, "unknown", "not-applicable"
+              if stage == "maven-other":
+                  return "maven-execution", stage, "unknown", "unknown"
+              # Maven can put a later failed artifact in the same aggregate message.
+              # Different direct entries cannot contribute a kind to the first entry.
+              message = NEXT_ITEM.split(message, maxsplit=1)[0]
+              for pattern, kind, outcome in KINDS:
+                  if re.search(pattern, message, re.IGNORECASE):
+                      if stage == "project-parent" and kind == "not-found":
+                          outcome = "dependency-parent-not-found"
+                      return outcome, stage, group_family(component), kind
+              status = "dependency-parent" if stage == "project-parent" else "dependency-transfer"
+              return status, stage, group_family(component), "unspecified"
+
+
+          def classify(message):
+              if re.fullmatch(r"COMPILATION ERROR\s*:?\s*", message):
+                  return event("java-compilation", "")
+              for prefix, stage in (("Non-resolvable parent POM", "project-parent"),
+                                    ("Non-resolvable import POM:", "project-bom")):
+                  if message.startswith(prefix):
+                      tail = re.split(r": (?=The following artifacts could not be resolved: |Could not (?:find|transfer) )", message, maxsplit=1)
+                      target = SPECIFIC_HEAD.match(tail[-1]) if len(tail) == 2 else None
+                      return event(stage, message, target)
+              plugin = re.match(rf"^Plugin {GA} (?:or one of its dependencies )?could not be resolved(?:[: ]|$)", message)
+              if plugin is not None:
+                  return event("plugin-resolution", message, plugin)
+              for prefix, stage in REGULAR_HEADS:
+                  target = re.match(rf"^{prefix}{GA}(?=[\s,:]|$)", message)
+                  if target is not None:
+                      return event(stage, message, target)
+              direct = SPECIFIC_HEAD.match(message)
+              if direct is not None:
+                  return event("dependency-resolution", message, direct)
+              return event("maven-other", "")
+
+
+          def first_event(stream):
+              fallback = event("maven-other", "")
+              pending_envelope = False
+              # Fixed scan cap and fixed per-line bound; unknown if incomplete. Never
+              # follow an overlong line, unrecognized primary, or second concrete error.
+              for _ in range(60000):
+                  raw = stream.readline(32769)
+                  if not raw:
+                      break
+                  if len(raw) > 32768:
+                      return fallback
+                  matched = ERROR_LINE.fullmatch(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+                  if matched is None:
+                      continue
+                  line = matched.group(1)
+                  if line in {"", SCHEMA_BANNER, OTHER_BANNER}:
+                      continue
+                  wrapped = WRAPPER.fullmatch(line)
+                  if wrapped is not None:
+                      if pending_envelope:
+                          return fallback
+                      if wrapped.group(1):
+                          identified = classify(wrapped.group(1))
+                          return identified if identified[1] != "maven-other" else event("dependency-resolution", "")
+                      # A naked exact project envelope contains no failed artifact. The
+                      # next actual marked entry, if one exists, is the first primary.
+                      fallback = event("dependency-resolution", "")
+                      pending_envelope = True
+                      continue
+                  return classify(line)
+              return fallback
+
+
+          with open(sys.argv[1], "rb") as file:
+              print(*first_event(file))
+          PY_MAVEN_FIRST_EVENT
+            ); then
+              labels='maven-execution maven-other unknown unknown'
             fi
+            printf '%s' "$labels"
           }
           compile_outcome() {
             local side=$1 rc
@@ -129,16 +246,16 @@ jobs:
                   -Dstyle.color=never test-compile) >"$work/$side-compile.log" 2>&1; then
               if [[ -f "$work/$side/apps/api/target/classes/com/eduverse/EduverseApplication.class" &&
                     -f "$work/$side/apps/api/target/test-classes/com/eduverse/PlacementProvenanceTest.class" ]]; then
-                printf '%s' compiled
+                printf '%s' 'compiled not-applicable not-applicable not-applicable'
               else
-                printf '%s' class-output
+                printf '%s' 'class-output not-applicable not-applicable not-applicable'
               fi
             else
               rc=$?
               if [[ $rc == 124 ]]; then
-                printf '%s' phase-time-limit
+                printf '%s' 'phase-time-limit not-applicable not-applicable not-applicable'
               elif [[ $rc == 137 ]]; then
-                printf '%s' phase-killed
+                printf '%s' 'phase-killed not-applicable not-applicable not-applicable'
               else
                 outcome "$work/$side-compile.log"
               fi
@@ -168,10 +285,18 @@ jobs:
               printf '%s' both-failed-other-or-mixed
             fi
           }
-          baseline_result=$(compile_outcome baseline)
-          candidate_result=$(compile_outcome candidate)
+          read -r baseline_result baseline_stage baseline_family baseline_kind <<< "$(compile_outcome baseline)"
+          read -r candidate_result candidate_stage candidate_family candidate_kind <<< "$(compile_outcome candidate)"
           comparison=$(compare_outcomes "$baseline_result" "$candidate_result")
           printf 'Boot 4 strict compile baseline: %s.\n' "$baseline_result"
           printf 'Boot 4 strict compile candidate: %s.\n' "$candidate_result"
+          if [[ $baseline_stage != not-applicable ]]; then
+            printf 'Boot 4 baseline first Maven event: stage=%s component=%s transfer=%s.\n' \
+              "$baseline_stage" "$baseline_family" "$baseline_kind"
+          fi
+          if [[ $candidate_stage != not-applicable ]]; then
+            printf 'Boot 4 candidate first Maven event: stage=%s component=%s transfer=%s.\n' \
+              "$candidate_stage" "$candidate_family" "$candidate_kind"
+          fi
           printf 'Boot 4 strict compile comparison: %s.\n' "$comparison"
           [[ $comparison == both-compiled ]] || refuse comparison-incomplete
