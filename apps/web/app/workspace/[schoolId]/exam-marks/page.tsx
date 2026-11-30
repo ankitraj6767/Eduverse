@@ -35,6 +35,12 @@ export default async function ExamMarksPage({ params, searchParams }: {
   const student = currentRoster.find(({ studentId }) => studentId === query.student);
   if ((query.after && !rosterAvailable) || (query.student && !student)) notFound();
   const mark = session && student ? await academicView(currentExamMark(token, school.id, session.id, student.studentId)) : null;
+  // The exact mark endpoint uses 404 for both no mark and a disappeared session/assignment.
+  // Confirm this learner is still on the same authorized page before showing a first-mark state.
+  if (session && student && mark === null) {
+    const current = await academicView(markRoster(token, school.id, session.id, query.after));
+    if (!current.slice(0, MARK_PAGE).some(({ studentId }) => studentId === student.studentId)) notFound();
+  }
   const lastSession = currentSessions.at(-1);
   const lastStudent = currentRoster.at(-1);
   const base = examMarksUrl(school.id);

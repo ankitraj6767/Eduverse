@@ -25,11 +25,12 @@ const query={exam:session.id,sessionAfter:id(21),student:learner.studentId,after
 const unavailable=new Error('Synthetic not found');
 const alert=/This mark could not be verified against the exam’s permanent maximum/;
 
-function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approve','exams.marks.publish'],onRoster=true}:{
-  mark?:typeof validMark;markStatus?:number;permissions?:string[];onRoster?:boolean;
+function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approve','exams.marks.publish'],onRoster=true,confirmedRoster=200}:{
+  mark?:typeof validMark;markStatus?:number;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
+  let readRoster=0;
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -41,7 +42,10 @@ function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approv
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===member)return Response.json([{...school,permissions}]);
     if(path===sessions)return Response.json([session]);
-    if(path===roster)return Response.json(onRoster?[learner]:[]);
+    if(path===roster){
+      if(++readRoster>1 && confirmedRoster!==200)return confirmedRoster==='empty'?Response.json([]):new Response(null,{status:confirmedRoster});
+      return Response.json(onRoster?[learner]:[]);
+    }
     assert.equal(path,exact);
     return markStatus===200?Response.json(mark):new Response(null,{status:markStatus});
   };
@@ -116,7 +120,7 @@ test('a not-yet-recorded mark remains distinct from a contradictory result',asyn
   assert.match(html,/No mark recorded for this student/);
   assert.match(html,/data-mark-maximum="none" data-editor-grants="exams.marks.enter"/);
   assert.doesNotMatch(html,alert);
-  assert.deepEqual(f.calls,normalCalls);
+  assert.deepEqual(f.calls,[...normalCalls,{path:roster,query:{limit:'26',after:query.after}}]);
 });
 
 test('missing grants or roster never read an exact mark; existing server denial still fails closed',async()=>{
@@ -129,4 +133,12 @@ test('missing grants or roster never read an exact mark; existing server denial 
   const denied=fixture({markStatus:403});
   await assert.rejects(denied.render(),unavailable);
   assert.deepEqual(denied.calls,normalCalls);
+});
+
+test('an ambiguous empty first-mark response needs a current exact roster before the empty state is presented',async()=>{
+  for(const confirmedRoster of ['empty',404,403] as const){
+    const f=fixture({markStatus:404,permissions:['exams.marks.enter'],confirmedRoster});
+    await assert.rejects(f.render(),unavailable);
+    assert.deepEqual(f.calls,[...normalCalls,{path:roster,query:{limit:'26',after:query.after}}]);
+  }
 });
