@@ -1,0 +1,573 @@
+name: Synthetic Boot 4.2.0 maintenance-trial API and PostgreSQL liveness
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/synthetic-api-boot42-maintenance-runtime.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-boot4-api-db:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
+            github.event_name == 'push' && github.event.before == 'a663a1bd0b50c684265628b2b29c43a8384f0c76' &&
+            github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 20
+      - name: Prove isolated maintenance-trial image startup, PostgreSQL and denial
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          export GIT_NO_REPLACE_OBJECTS=1
+          refuse() { printf '%s\n' "Synthetic Boot 4 liveness refused: $1." >&2; exit 1; }
+          trigger_parent=a663a1bd0b50c684265628b2b29c43a8384f0c76
+          source=48c1c41ea71eb543618490229523416d5cd0d8b8
+          workflow=.github/workflows/synthetic-api-boot42-maintenance-runtime.yml
+          platform=linux/amd64
+          guard=scripts/check-synthetic-api-db-liveness.py
+          expected=$(printf 'A\t%s\n' "$workflow")
+          [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 && $(uname -m) == x86_64 && $(id -u) != 0 &&
+             ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse && ${GITHUB_EVENT_NAME:-} == push &&
+             ${GITHUB_REF:-} == refs/heads/main  &&
+             ${GITHUB_WORKFLOW_REF:-} == "ankitraj6767/Eduverse/$workflow@refs/heads/main" &&
+             ${GITHUB_SHA:-} =~ ^[a-f0-9]{40}$ && ${GITHUB_WORKFLOW_SHA:-} == "$GITHUB_SHA" &&
+             $(git rev-parse HEAD) == "$GITHUB_SHA" && -z $(git status --porcelain --untracked-files=normal) &&
+             $(git rev-list --parents -n 1 HEAD) == "$GITHUB_SHA $trigger_parent" &&
+             $(git diff-tree --no-commit-id --name-status -r HEAD) == "$expected" &&
+             ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ && ${GITHUB_RUN_ATTEMPT:-} == 1 &&
+              -S /var/run/docker.sock && -x /usr/bin/docker ]] || refuse 'exact hosted push or source'
+          /usr/bin/python3 -I - "$trigger_parent" "$GITHUB_SHA" "${GITHUB_EVENT_PATH:?}" <<'PY_EVENT' >/dev/null 2>&1 || refuse 'exact push event'
+          import json, sys
+          from pathlib import Path
+          before, after, filename = sys.argv[1:]
+          def unique(pairs):
+              out = dict(pairs)
+              if len(out) != len(pairs):
+                  raise ValueError("duplicate event key")
+              return out
+          with Path(filename).open("rb") as f:
+              raw = f.read(262145)
+          assert 0 < len(raw) <= 262144
+          event = json.loads(raw, object_pairs_hook=unique)
+          assert (event["before"], event["after"], event["ref"]) == (before, after, "refs/heads/main")
+          assert all(event[key] is False for key in ("created", "deleted", "forced"))
+          PY_EVENT
+          prior_trial=991fb286a9bf0af92f7ceb30e87b6270a5b1f44d
+          git merge-base --is-ancestor "$source" "$prior_trial" &&
+            git merge-base --is-ancestor "$prior_trial" "$trigger_parent" ||
+            refuse 'exact frozen qualification ancestry'
+          [[ $(git rev-parse "$source:.github/workflows/synthetic-api-boot4-runtime.yml") == 492f53e365cea871fb1d9bfad9c3019e9f6bfcc7 &&
+             $(git hash-object .github/workflows/synthetic-api-boot4-runtime.yml) == 492f53e365cea871fb1d9bfad9c3019e9f6bfcc7 &&
+             $(git rev-parse "$prior_trial:.github/workflows/synthetic-api-boot4-image-scan.yml") == 24cca68d3a089854a0928248f90cb0dff6d94bc3 &&
+             $(git hash-object .github/workflows/synthetic-api-boot4-image-scan.yml) == 24cca68d3a089854a0928248f90cb0dff6d94bc3 ]] ||
+            refuse 'unchanged frozen qualification lanes'
+          maven=docker.io/library/maven:3.9-eclipse-temurin-21-noble@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+          jre=docker.io/library/eclipse-temurin:21-jre-noble@sha256:54999a956a8bf8be9af0052790a6a832bf91a62fad3199fd194c3cc28057fc62
+          work=$(mktemp -d /tmp/eduverse-ci-boot4-runtime.XXXXXXXX)
+          run_key="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          label="org.eduverse.synthetic-boot4-build=$run_key"
+          tag="eduverse-api:synthetic-boot4-$run_key"
+          name="eduverse-boot4-qualification-$run_key"
+          cli=(env -i PATH=/usr/bin:/bin "HOME=$work/home" "DOCKER_CONFIG=$work/home" LC_ALL=C /usr/bin/docker --host unix:///var/run/docker.sock)
+          iid=
+          probing=0
+          db_name="$name-db"
+          api_name="$name-app"
+          db_started=0
+          api_started=0
+          db_id=
+          api_id=
+          building=0
+          qualified=0
+          container_find() {
+            local unit=$1
+            shift
+            timeout -k 2s 12s "${cli[@]}" container ls -a --no-trunc --filter "name=^/$unit$" "$@" --format '{{.ID}}' 2>/dev/null
+          }
+          image_find() {
+            timeout -k 2s 12s "${cli[@]}" image ls --no-trunc --filter "reference=$tag" "$@" --format '{{.ID}}' 2>/dev/null
+          }
+          strict_digest() { [[ $1 =~ ^sha256:[a-f0-9]{64}$ ]]; }
+          delete_owned() {
+            local unit=$1 recorded=$2 owned found
+            found=$(container_find "$unit") || return 1
+            [[ -n $found ]] || return 0
+            owned=$(container_find "$unit" --filter "label=$label") || return 1
+            [[ $found =~ ^[0-9a-f]{64}$ && $owned == "$found" && ( -z $recorded || $recorded == "$found" ) ]] || return 1
+            timeout -k 3s 18s "${cli[@]}" container rm -f "$found" >/dev/null 2>&1 || return 1
+            found=$(container_find "$unit") && [[ -z $found ]]
+          }
+          clean() {
+            local code=$? found owned
+            trap - EXIT
+            trap '' INT TERM
+            if ((api_started)); then delete_owned "$api_name" "$api_id" || code=1; fi
+            if ((db_started)); then delete_owned "$db_name" "$db_id" || code=1; fi
+            if ((probing)); then delete_owned "$name" "" || code=1; fi
+            if ((building)); then
+              if found=$(image_find) && strict_digest "$found"; then
+                owned=$(image_find --filter "label=$label") || owned=
+                if [[ $owned == "$found" && ( -z $iid || $found == "$iid" ) ]]; then
+                  timeout -k 2s 12s "${cli[@]}" image rm "$tag" >/dev/null 2>&1 || code=1
+                else
+                  code=1
+                fi
+              fi
+              if ! found=$(image_find) || [[ -n $found ]]; then code=1; fi
+            fi
+            if ! rm -rf -- "$work" || [[ -e $work || -L $work ]]; then code=1; fi
+            if ((code==0 && qualified==1)); then
+              printf '%s\n' 'Synthetic Boot 4.2.0 maintenance trial (runtime only): non-root Java, isolated loopback PostgreSQL 17.12, 101 exact Flyway migrations, restricted JDBC, health and anonymous denial verified; owned workloads, local image and private inputs removed.'
+            else
+              ((code!=0)) || code=1
+              echo 'Synthetic Boot 4 liveness did not qualify.' >&2
+            fi
+            exit "$code"
+          }
+          trap clean EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          mkdir -m 0700 "$work/home"
+          base_api=caec4124ef2fc2a7f3086bc89b7133d9aae67c54
+          candidate_api=37a31eebb8eb73449ca8a076a1d7f533b4bb6c66
+          overlay=scripts/qa/synthetic-api-boot4.patch
+          overlay_sha=86a4183e85386a5c06cd5d2a017a077df2723bb89f2cba1c1b5a4409f6aba0d3
+          [[ $(git rev-parse "$source:apps/api") == "$base_api" &&
+             $(git rev-parse "HEAD:apps/api") == ea593967258fef97c4677d247b3f07282003c5bb &&
+             $(git hash-object "$overlay") == 7078d96f3071230ae53180c5a1ff51bf6f66e582 &&
+             $(sha256sum -- "$overlay") == "$overlay_sha  $overlay" &&
+             $(git hash-object "$guard") == 0327b5309f52859983337e5919ae35f5a1735059 &&
+             $(git hash-object scripts/verify_image_runtime_metadata.py) == 2b08024d1b1c025507f4ee170a31bf1a1e5bebf5 ]] ||
+            refuse 'exact API, overlay and verifier pins'
+          mkdir -m 0700 "$work/source"
+          git cat-file blob "$source:$overlay" >"$work/overlay.patch" 2>"$work/overlay-copy.log" ||
+            refuse 'literal reviewed overlay'
+          [[ $(sha256sum -- "$work/overlay.patch") == "$overlay_sha  $work/overlay.patch" ]] || refuse 'overlay bytes'
+          (git archive "$source" apps/api | tar -x -C "$work/source") >"$work/archive.log" 2>&1 ||
+            refuse 'literal reviewed API source archive'
+          verify_tree() (
+            export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+            cd "$work/source/apps/api" && git init --quiet &&
+              git -c core.autocrlf=false add --force -A &&
+              [[ $(git write-tree) == "$1" ]] &&
+              rm -rf -- .git
+          )
+          verify_tree "$base_api" >"$work/baseline-tree.log" 2>&1 || refuse 'exact unmodified canonical tree'
+          (
+            cd "$work/source"
+            git apply --check --whitespace=nowarn "$work/overlay.patch" &&
+              git apply --whitespace=nowarn "$work/overlay.patch"
+          ) >"$work/overlay.log" 2>&1 || refuse 'reviewed overlay apply'
+          verify_tree "$candidate_api" >"$work/candidate-tree.log" 2>&1 || refuse 'exact Boot 4 candidate tree'
+          # Keep the prior frozen Boot 4.2.0 differential exact. Change only the
+          # documented Tomcat version property in the verified temporary API POM.
+          pom="$work/source/apps/api/pom.xml"
+          [[ $(git hash-object "$pom") == d59d9db8cc7004de3b35ba2fdc81c77e0bbbb7de ]] || refuse 'frozen Boot 4.0.10 pom'
+          /usr/bin/python3 -I - "$pom" <<'PY_ONLY_BOOT_PARENT' >"$work/boot-parent.log" 2>&1 || refuse 'exact Boot 4.2.0 parent candidate'
+          from pathlib import Path
+          import sys
+
+          pom = Path(sys.argv[1])
+          data = pom.read_bytes()
+          old = b"<artifactId>spring-boot-starter-parent</artifactId><version>4.0.10</version>"
+          new = b"<artifactId>spring-boot-starter-parent</artifactId><version>4.2.0</version>"
+          assert data.count(old) == 1 and new not in data
+          pom.write_bytes(data.replace(old, new))
+          PY_ONLY_BOOT_PARENT
+          [[ $(git hash-object "$pom") == aa7e7b57120dc67d1cdf21c0e30c6844b2ffbf63 ]] || refuse 'exact synthetic Boot 4.2.0 pom'
+          verify_tree 1827224bf8b0ce715d1891d46eeb6b542add4455 >"$work/boot42-tree.log" 2>&1 || refuse 'exact synthetic Boot 4.2.0 dependency trial tree'
+          /usr/bin/python3 -I - "$pom" <<'PY_ONLY_TOMCAT_PATCH' >"$work/tomcat-patch.log" 2>&1 || refuse 'reviewed maintenance property trial'
+          from pathlib import Path
+          import sys
+
+          pom = Path(sys.argv[1])
+          data = pom.read_bytes()
+          old = b"<properties><java.version>21</java.version></properties>"
+          new = b"<properties><java.version>21</java.version><tomcat.version>11.0.29</tomcat.version></properties>"
+          assert data.count(old) == 1 and b"tomcat.version" not in data
+          pom.write_bytes(data.replace(old, new))
+          PY_ONLY_TOMCAT_PATCH
+          [[ $(git hash-object "$pom") == 1a5e0d2afd3cae09e179a77634fc146a955009a1 ]] || refuse 'exact maintenance trial pom'
+          verify_tree 1828e94f800dd20f1b3990db432c9b12d0224686 >"$work/maintenance-tree.log" 2>&1 || refuse 'exact maintenance API trial tree'
+          [[ $(git hash-object "$work/source/apps/api/Dockerfile") == fb6a29ab1df3789859579decbac27899a6d853ef &&
+             $(git hash-object "$work/source/apps/api/.dockerignore") == 67205fe3d2878702121efa0751b153c3e1c98167 ]] ||
+            refuse 'reviewed unchanged container recipe'
+          # Strengthen package resolution in this temp copy only. Check actual executable
+          # jar includes the exact Boot release and approved runtime patch with no
+          # mixed embedded release, before the existing restrictive stage.
+          # Use the pristine extracted API tree for provenance; never mutate repo source.
+          /usr/bin/python3 -I - "$work/source/apps/api/Dockerfile" <<'PY_STRICT_RECIPE' >"$work/recipe.log" 2>&1 || refuse 'strict temporary packaging recipe'
+          from pathlib import Path
+          import sys
+          recipe = Path(sys.argv[1])
+          data = recipe.read_bytes()
+          old = b"RUN mvn --batch-mode --no-transfer-progress -DskipTests package"
+          strict = b"RUN mvn --batch-mode --strict-checksums --no-transfer-progress -DskipTests package"
+          copy = b'    && install -D -m 0444 "$1" /out/school-api.jar'
+          check = b'    && jar tf "$1" > /tmp/boot-package-list ' + bytes((92,10))
+          check += b"    && grep -qx 'BOOT-INF/lib/spring-boot-4.2.0.jar' /tmp/boot-package-list " + bytes((92,10))
+          for module in (b"core", b"el", b"websocket"):
+              check += (b"    && grep -qx 'BOOT-INF/lib/tomcat-embed-" + module +
+                        b"-11.0.29.jar' /tmp/boot-package-list " + bytes((92,10)))
+          check += b"    && test \"$(grep -cE '^BOOT-INF/lib/tomcat-embed-[^/]+[.]jar$' /tmp/boot-package-list)\" = 3 " + bytes((92,10))
+          assert data.count(old) == data.count(copy) == 1
+          recipe.write_bytes(data.replace(old, strict).replace(copy, check+copy))
+          PY_STRICT_RECIPE
+          timeout -k 2s 20s "${cli[@]}" buildx inspect default >"$work/builder" 2>&1 ||
+            refuse 'local builder identity'
+          [[ $(grep -Ec '^Driver:[[:space:]]+docker$' "$work/builder") == 1 ]] || refuse 'default local Docker builder'
+          before=$(image_find) && [[ -z $before ]] || refuse 'unique local image'
+          before=$(container_find "$name") && [[ -z $before ]] || refuse 'unique local probe'
+          # Registry metadata is read only. Require digest-authenticated OCI index, exact linux/amd64
+          # child and matching locally selected base configuration, without logging registry bodies.
+          manifest_digest() {
+            /usr/bin/python3 -I - "$@" <<'PY'
+          import hashlib, json, pathlib, re, sys
+          valid = re.compile(r"sha256:[a-f0-9]{64}").fullmatch
+          index_types = {"application/vnd.oci.image.index.v1+json",
+                         "application/vnd.docker.distribution.manifest.list.v2+json"}
+          image_types = {"application/vnd.oci.image.manifest.v1+json",
+                         "application/vnd.docker.distribution.manifest.v2+json"}
+          def unique(pairs):
+              out = dict(pairs)
+              if len(out) != len(pairs):
+                  raise ValueError()
+              return out
+          try:
+              mode, path, expected = sys.argv[1:]
+              assert valid(expected)
+              with pathlib.Path(path).open("rb") as f:
+                  raw = f.read(1_048_577)
+              assert raw and len(raw) <= 1_048_576
+              # Some client versions print one LF. Only digest-identical bytes pass.
+              suffix = lambda b: 'sha256:' + hashlib.sha256(b).hexdigest()
+              if suffix(raw) != expected and raw.endswith(b'\n'):
+                  raw = raw[:-1]
+              assert suffix(raw) == expected
+              body = json.loads(raw, object_pairs_hook=unique)
+              assert body['schemaVersion'] == 2
+              if mode == 'index':
+                  assert body['mediaType'] in index_types
+                  eligible = [item for item in body['manifests']
+                              if item.get('mediaType') in image_types
+                              and item.get('platform', {}).get('os') == 'linux'
+                              and item.get('platform', {}).get('architecture') == 'amd64'
+                              and item.get('platform', {}).get('variant', '') == '']
+                  assert len(eligible) == 1
+                  digest = eligible[0]['digest']
+              elif mode == 'image':
+                  assert body['mediaType'] in image_types
+                  digest = body['config']['digest']
+              else:
+                  raise ValueError()
+              assert valid(digest)
+              print(digest)
+          except (TypeError, ValueError, KeyError, OSError, AttributeError, AssertionError, RecursionError):
+              raise SystemExit(1)
+          PY
+          }
+          base_check() {
+            local slot=$1 ref=$2 idx child config actual
+            idx=${ref##*@}
+            timeout -k 3s 45s "${cli[@]}" buildx imagetools inspect --raw "$ref" >"$work/$slot-index" 2>"$work/$slot.err" ||
+              return 1
+            child=$(manifest_digest index "$work/$slot-index" "$idx") || return 1
+            timeout -k 3s 45s "${cli[@]}" buildx imagetools inspect --raw "${ref%@*}@$child" >"$work/$slot-child" 2>"$work/$slot.err" ||
+              return 1
+            config=$(manifest_digest image "$work/$slot-child" "$child") || return 1
+            timeout -k 5s 150s "${cli[@]}" pull --platform "$platform" "$ref" >"$work/$slot-pull" 2>&1 || return 1
+            actual=$(timeout -k 3s 20s "${cli[@]}" image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$ref" 2>/dev/null) ||
+              return 1
+            [[ $actual == "$config $platform" ]]
+          }
+          base_check maven "$maven" || refuse 'official Maven base platform identity'
+          base_check jre "$jre" || refuse 'official JRE base platform identity'
+          # Isolated read-only source input; Docker outputs never published. The
+          # archived reviewed Dockerfile has only the temp package flags/version gate
+          # above; no alternate mirrors, credentials, custom settings or cache export.
+          building=1
+          timeout -k 8s 10m "${cli[@]}" buildx build --builder default --load --platform "$platform" --no-cache --pull=false \
+            --label "$label" --iidfile "$work/iid" -f "$work/source/apps/api/Dockerfile" -t "$tag" "$work/source/apps/api" >"$work/build.log" 2>&1 ||
+            refuse 'actual API source image build'
+          [[ -f $work/iid && ! -L $work/iid && $(wc -c <"$work/iid") -le 72 ]] || refuse 'local build IID'
+          iid=$(<"$work/iid")
+          strict_digest "$iid" || refuse 'local build IID'
+          found=$(image_find --filter "label=$label") && [[ $found == "$iid" ]] || refuse 'loaded exact local image'
+
+          inspect='{"format":"eduverse.image-runtime-metadata/v1","imageId":{{json .Id}},"os":{{json .Os}},"architecture":{{json .Architecture}},"user":{{json .Config.User}},"workingDir":{{json .Config.WorkingDir}},"volumes":{{json .Config.Volumes}}}'
+          timeout -k 3s 20s "${cli[@]}" image inspect --format "$inspect" "$iid" 2>"$work/inspect.err" |
+            /usr/bin/python3 -I scripts/verify_image_runtime_metadata.py api "$platform" "$iid" >"$work/metadata.log" 2>&1 ||
+            refuse 'exact nonroot image configuration'
+          layers='{{json .RootFS.Layers}}'
+          timeout -k 3s 20s "${cli[@]}" image inspect --format "$layers" "$jre" >"$work/jre-layers" 2>"$work/layers.err" &&
+          timeout -k 3s 20s "${cli[@]}" image inspect --format "$layers" "$iid" >"$work/image-layers" 2>"$work/layers.err" ||
+            refuse 'runtime base layer inventory'
+          /usr/bin/python3 -I - "$work/jre-layers" "$work/image-layers" <<'PY' || refuse 'exact runtime base layers'
+          import json, re, sys
+          try:
+              def layers(name):
+                  with open(name, "rb") as source:
+                      raw = source.read(16385)
+                  assert 1 <= len(raw) <= 16384
+                  items = json.loads(raw)
+                  assert isinstance(items, list) and items
+                  assert all(isinstance(i, str) and re.fullmatch(r'sha256:[a-f0-9]{64}', i) for i in items)
+                  return items
+              base, built = map(layers, sys.argv[1:])
+              assert len(built) > len(base) and built[:len(base)] == base
+          except (ValueError, OSError, TypeError, AssertionError, RecursionError):
+              raise SystemExit(1)
+          PY
+          probing=1
+          # No PROD app/DB, secret, host bind, service or network. Check the actual image UID with no --user override.
+          timeout -k 5s 45s "${cli[@]}" run --rm --pull=never --name "$name" --label "$label" \
+            --network none --read-only --no-healthcheck --log-driver none --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777 --entrypoint /bin/sh "$iid" -eu -c '
+              test "$(id -u)" = 10001 && test "$(id -g)" = 10001
+              awk '"'"'$5 == "/" && $6 ~ /(^|,)ro(,|$)/ {ok=1} END {exit !ok}'"'"' /proc/self/mountinfo
+              test -r /opt/eduverse/school-api.jar && test ! -w /opt/eduverse && test ! -w /opt/eduverse/school-api.jar
+              item=$(mktemp /tmp/eduverse-image-probe.XXXXXXXX); rm -- "$item"; test ! -e "$item"
+            ' >"$work/probe.log" 2>&1 || refuse 'isolated effective UID and filesystem probe'
+          found=$(container_find "$name") && [[ -z $found ]] || refuse 'isolated probe cleanup'
+          probing=0
+          # Qualify actual API JVM plus the real isolated PostgreSQL TCP dependency.
+          postgres=docker.io/library/postgres@sha256:c7a16500f728a9c09731e772f228ee7a29615585e8019772f05b620522f62d03
+          runtime() { timeout -k 3s "$1" "${cli[@]}" "${@:2}"; }
+          pg_bootstrap=infra/postgres/01-role.sh
+          guard=scripts/check-synthetic-api-db-liveness.py
+          [[ $(git hash-object -- "$pg_bootstrap") == 7057d4cd9ae045bd2fc90935f2c947faa53406ff &&
+             $(git hash-object -- "$guard") == 0327b5309f52859983337e5919ae35f5a1735059 ]] || refuse 'bootstrap and parser pins'
+          pg_digest=${postgres##*@}
+          runtime 45s buildx imagetools inspect --raw "$postgres" >"$work/pg-registry" 2>"$work/pg-registry.err" ||
+            refuse 'exact PostgreSQL registry digest'
+          if pg_config=$(manifest_digest image "$work/pg-registry" "$pg_digest"); then
+            :
+          else
+            pg_child=$(manifest_digest index "$work/pg-registry" "$pg_digest") ||
+              refuse 'exact PostgreSQL amd64 manifest selection'
+            runtime 45s buildx imagetools inspect --raw "${postgres%@*}@$pg_child" >"$work/pg-child" 2>"$work/pg-registry.err" ||
+              refuse 'exact PostgreSQL amd64 manifest bytes'
+            pg_config=$(manifest_digest image "$work/pg-child" "$pg_child") ||
+              refuse 'exact PostgreSQL amd64 configuration digest'
+          fi
+          runtime 120s pull --platform "$platform" "$postgres" >"$work/pg-pull" 2>&1 || refuse 'pinned PostgreSQL pull'
+          pg_info=$(runtime 12s image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$postgres" 2>/dev/null) ||
+            refuse 'pinned PostgreSQL configuration'
+          [[ $pg_info == "$pg_config $platform" ]] && strict_digest "$pg_config" ||
+            refuse 'pinned PostgreSQL platform identity'
+          pg_iid=$pg_config
+          git cat-file blob "$source:$pg_bootstrap" >"$work/01-role.sh"
+          [[ $(git hash-object -- "$work/01-role.sh") == 7057d4cd9ae045bd2fc90935f2c947faa53406ff ]] || refuse 'exact role init'
+          chmod 0444 "$work/01-role.sh"
+          git ls-tree -r --name-only "$source" -- apps/api/src/main/resources/db/migration/ >"$work/expected-migrations"
+          for unit in "$db_name" "$api_name"; do
+            vacant=$(container_find "$unit") && [[ -z $vacant ]] || refuse 'occupied liveness container name'
+          done
+          db_secret=$(/usr/bin/openssl rand -hex 28)
+          app_secret=$(/usr/bin/openssl rand -hex 28)
+          [[ $db_secret =~ ^[a-f0-9]{56}$ && $app_secret =~ ^[a-f0-9]{56}$ && $db_secret != "$app_secret" ]] ||
+            refuse 'disposable role input generation'
+          {
+            printf '%s\n' "POSTGRES_PASSWORD=$db_secret" "EDU_DB_PASSWORD=$app_secret"
+            printf '%s\n' 'POSTGRES_USER=edu_migrate' 'POSTGRES_DB=eduverse_synthetic_liveness'     'POSTGRES_HOST_AUTH_METHOD=scram-sha-256' 'PGDATA=/var/lib/postgresql/data/pgdata'
+          } >"$work/db.env"
+          {
+            printf '%s\n' "EDU_MIGRATION_PASSWORD=$db_secret" "EDU_DB_PASSWORD=$app_secret"
+            printf '%s\n' 'EDU_MIGRATION_USER=edu_migrate' 'EDU_DB_USER=edu_app'     'EDU_DB_URL=jdbc:postgresql://127.0.0.1:5432/eduverse_synthetic_liveness?ApplicationName=eduverse-synthetic-api'     'EDU_HTTP_BIND=127.0.0.1' 'SERVER_PORT=8080' 'EDU_OIDC_ISSUER=http://127.0.0.1:1/unused-synthetic-issuer'     'SPRING_APPLICATION_JSON={"spring":{"security":{"oauth2":{"resourceserver":{"jwt":{"jwk-set-uri":"http://127.0.0.1:1/unused-synthetic-jwks"}}}}}}'     'EDU_SCHEDULED_REPORT_RELEASE=false' 'EDU_ADMISSIONS_TEST_BLOB_STORE=false' 'SPRING_FLYWAY_ENABLED=true'     'JAVA_TOOL_OPTIONS=-XX:ActiveProcessorCount=2 -Xmx512m -XX:-UsePerfData'
+          } >"$work/api.env"
+          unset db_secret app_secret
+          db_started=1
+          db_id=$(runtime 35s run --detach --pull=never --name "$db_name" --label "$label"   --network none --user 999:999 --read-only --no-healthcheck --log-driver none   --cap-drop ALL --security-opt no-new-privileges --memory 512m --cpus 2 --pids-limit 128   --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777   --tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,noexec,size=320m,mode=0700,uid=999,gid=999   --tmpfs /var/run/postgresql:rw,nosuid,nodev,noexec,size=4m,mode=0775,uid=999,gid=999   --mount "type=bind,source=$work/01-role.sh,target=/docker-entrypoint-initdb.d/01-role.sh,readonly"   --env-file "$work/db.env" "$pg_iid" postgres -c listen_addresses=127.0.0.1 -c port=5432 -c shared_buffers=32MB -c max_connections=40 2>"$work/db-start") ||
+            refuse 'disposable PostgreSQL start'
+          [[ $db_id =~ ^[0-9a-f]{64}$ ]] || refuse 'exact created database identity'
+          projection='{"id":{{json .Id}},"image":{{json .Image}},"network":{{json .HostConfig.NetworkMode}},"publishAll":{{json .HostConfig.PublishAllPorts}},"bindings":{{json .HostConfig.PortBindings}},"privileged":{{json .HostConfig.Privileged}},"readonly":{{json .HostConfig.ReadonlyRootfs}},"user":{{json .Config.User}},"entrypoint":{{json .Config.Entrypoint}},"capDrop":{{json .HostConfig.CapDrop}},"securityOpt":{{json .HostConfig.SecurityOpt}},"logDriver":{{json .HostConfig.LogConfig.Type}},"tmpfs":{{json .HostConfig.Tmpfs}},"mounts":{{json .Mounts}}}'
+          topology() {
+            runtime 12s container inspect --format "$projection" "$2" >"$work/topology" 2>/dev/null &&
+              /usr/bin/python3 -I "$guard" topology "$@" "$work/topology" >"$work/topology-check" 2>&1
+          }
+          topology db "$db_id" "$pg_iid" - || refuse 'database-only loopback namespace'
+          # TCP, explicit SCRAM credential and exactly the final server. The temporary
+          # official entrypoint PostgreSQL runs with listen_addresses empty.
+          pg() {
+            runtime 8s exec "$db_id" /bin/sh -ec '
+              export PGPASSWORD="$POSTGRES_PASSWORD" PGCONNECT_TIMEOUT=2 PGOPTIONS="-c statement_timeout=3000"
+              exec psql -X -qAt -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 "$@"
+            ' pg "$@" 2>"$work/pg-query"
+          }
+          ready=0
+          deadline=$((SECONDS+45))
+          while ((SECONDS<deadline)); do
+            if [[ $(pg -c "select current_setting('server_version_num')||':'||current_setting('listen_addresses')||':'||current_user||':'||current_database()") == \
+              '170012:127.0.0.1:edu_migrate:eduverse_synthetic_liveness' ]]; then ready=1; break; fi
+            sleep 1
+          done
+          ((ready)) || refuse 'final TCP PostgreSQL readiness'
+          [[ $(pg -c "select count(*) from pg_roles where rolname='edu_app' and rolcanlogin and not (rolsuper or rolbypassrls or rolreplication or rolcreatedb or rolcreaterole) and not has_schema_privilege(rolname,'public','CREATE')") == 1 ]] ||
+            refuse 'exact restricted runtime database role'
+          api_started=1
+          api_id=$(runtime 35s run --detach --pull=never --name "$api_name" --label "$label"   --network "container:$db_id" --read-only --no-healthcheck --log-driver none --cap-drop ALL   --security-opt no-new-privileges --memory 960m --cpus 2 --pids-limit 160   --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 --env-file "$work/api.env" "$iid" 2>"$work/api-start") ||
+            refuse 'normal API container entrypoint'
+          [[ $api_id =~ ^[0-9a-f]{64}$ && $api_id != "$db_id" ]] || refuse 'exact created API identity'
+          topology api "$api_id" "$iid" "$db_id" || refuse 'exact ordinary API configuration and shared loopback only'
+          runtime 8s exec "$api_id" /bin/sh -ec 'set -- /sys/class/net/*; [ "$#" = 1 ] && [ "$1" = /sys/class/net/lo ]'   >"$work/interfaces" 2>&1 || refuse 'actual loopback-only interfaces'
+          # Observe exactly one existing health path; capture non-200 bodies privately so
+          # an actual management response is not mistaken for a missing socket.
+          health_observation() {
+            /usr/bin/python3 -I - "$1" "$2" 2>/dev/null <<'PY_HEALTH_OBSERVATION'
+          """Classify only this fixed loopback health probe; never print observations."""
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          HTTP = {
+              b"200": "ok", b"401": "auth-denied", b"403": "auth-denied",
+              b"404": "not-found", b"503": "service-unavailable",
+          }
+          HEALTH = {
+              "UP": "up", "DOWN": "down", "OUT_OF_SERVICE": "out-of-service",
+              "UNKNOWN": "unknown",
+          }
+          TRANSPORT = {
+              "7": "connection-failed", "28": "curl-timeout", "63": "body-over-limit",
+              "124": "observer-timeout",
+          }
+          UNOBSERVED = ("none", "not-observed", "not-observed")
+
+
+          def unique(pairs):
+              item = {}
+              for key, value in pairs:
+                  if key in item:
+                      raise ValueError("duplicate observation key")
+                  item[key] = value
+              return item
+
+
+          def reject_constant(_):
+              raise ValueError("unrecognized observation value")
+
+
+          def classify(path, rc):
+              if rc != "0":
+                  # A partial/oversized reply can have a write-out code. It may be a useful
+                  # transport observation but is never a qualified response.
+                  return (TRANSPORT.get(rc, "observer-error"), *UNOBSERVED)
+              with path.open("rb") as handle:
+                  raw = handle.read(4097)
+              if len(raw) > 4096:
+                  return ("body-over-limit", *UNOBSERVED)
+              body, separator, code = raw.rpartition(b"\n")
+              if not separator or not re.fullmatch(rb"[1-5][0-9]{2}", code):
+                  return ("no-http-status", *UNOBSERVED)
+              status = HTTP.get(code, {"2": "other-success", "3": "redirect", "4": "client-error", "5": "server-error"}.get(chr(code[0]), "other"))
+              try:
+                  if not body or len(body) > 1024:
+                      raise ValueError()
+                  payload = json.loads(body, object_pairs_hook=unique, parse_constant=reject_constant)
+                  if not isinstance(payload, dict) or not isinstance(payload.get("status"), str):
+                      raise ValueError()
+              except (ValueError, RecursionError):
+                  return ("http-reached", status, "unrecognized", "unrecognized-shape")
+              health = HEALTH.get(payload["status"], "unrecognized")
+              shape = "unrecognized-shape"
+              if set(payload) == {"status"}:
+                  shape = "status-only"
+              elif set(payload) == {"status", "groups"}:
+                  groups = payload["groups"]
+                  if (isinstance(groups, list) and len(groups) == 2
+                          and all(isinstance(group, str) for group in groups)
+                          and set(groups) == {"liveness", "readiness"}):
+                      shape = "default-probe-groups"
+              return ("http-reached", status, health, shape)
+
+
+          try:
+              result = classify(Path(sys.argv[1]), sys.argv[2])
+          except (IndexError, OSError, ValueError):
+              result = ("observer-error", *UNOBSERVED)
+          print(*result)
+          PY_HEALTH_OBSERVATION
+          }
+          history_sql="select version||chr(9)||script||chr(9)||success::text from public.flyway_schema_history order by installed_rank"
+          jdbc_sql="select case when exists(select from pg_stat_activity where datname=current_database() and usename='edu_app' and application_name='eduverse-synthetic-api' and client_addr=inet '127.0.0.1') then 'yes' else 'no' end"
+          health_labels='not-observed none not-observed not-observed'
+          socket_observed=no
+          app_state=not-observed
+          health_failure() {
+            local history=not-observed jdbc=not-observed found
+            # Distinguish independent DB evidence without changing settings or assuming
+            # that a non-UP Actuator aggregate means a failed database indicator.
+            found=$(pg -c "select to_regclass('public.flyway_schema_history') is not null" 2>/dev/null) || found=
+            case "$found" in
+              f) history=absent ;;
+              t)
+                if pg -c "$history_sql" >"$work/diagnostic-history" 2>/dev/null; then
+                  if /usr/bin/python3 -I "$guard" migrations "$work/expected-migrations" "$work/diagnostic-history" >/dev/null 2>&1; then
+                    history=exact
+                  else
+                    history=not-exact
+                  fi
+                fi ;;
+            esac
+            found=$(pg -c "$jdbc_sql" 2>/dev/null) || found=
+            case "$found" in yes) jdbc=present ;; no) jdbc=absent ;; esac
+            local transport http health shape
+            read -r transport http health shape <<< "$health_labels"
+            printf 'Boot 4 health observation: app=%s socket-observed=%s transport=%s http=%s aggregate=%s shape=%s flyway=%s app-jdbc=%s.\n' \
+              "$app_state" "$socket_observed" "$transport" "$http" "$health" "$shape" "$history" "$jdbc"
+          }
+          ready=0
+          deadline=$((SECONDS+120))
+          while ((SECONDS<deadline)); do
+            observed_rc=0
+            runtime 8s exec "$api_id" curl --max-time 3 --max-filesize 2048 --silent --noproxy '*' \
+              --write-out '\n%{http_code}' http://127.0.0.1:8080/actuator/health >"$work/response" 2>"$work/curl-error" ||
+                observed_rc=$?
+            health_labels=$(health_observation "$work/response" "$observed_rc") ||
+              health_labels='observer-error none not-observed not-observed'
+            case "$health_labels" in
+              'http-reached '*)
+                socket_observed=yes ;;
+            esac
+            case "$health_labels" in
+              'http-reached ok up status-only') ready=1; break ;;
+              'http-reached ok up default-probe-groups') ready=1; break ;;
+            esac
+            running=$(runtime 8s container inspect --format '{{.State.Running}}' "$api_id" 2>/dev/null) || running=
+            case "$running" in
+              true) app_state=running ;;
+              false) app_state=exited; health_failure; refuse 'API process terminated before healthy' ;;
+              *) app_state=state-unobserved; health_failure; refuse 'API process state could not be confirmed' ;;
+            esac
+            sleep 1
+          done
+          if ((!ready)); then
+            health_failure
+            refuse 'normal API aggregate health'
+          fi
+          case "$health_labels" in
+            'http-reached ok up status-only') printf '%s\n' 'Boot 4 health shape: status-only.' ;;
+            'http-reached ok up default-probe-groups') printf '%s\n' 'Boot 4 health shape: default-probe-groups.' ;;
+            *) refuse 'normal API aggregate health' ;;
+          esac
+          pg -c "$history_sql" >"$work/history" &&
+            /usr/bin/python3 -I "$guard" migrations "$work/expected-migrations" "$work/history" >"$work/history-check" 2>&1 ||
+            refuse 'exact successful source migrations'
+          [[ $(pg -c "$jdbc_sql") == yes ]] ||
+            refuse 'real exact API JDBC application-role session'
+          runtime 8s exec "$api_id" /bin/sh -ec '
+            test "$(id -u):$(id -g)" = 10001:10001
+            test "$(cat /proc/1/comm)" = java
+            test "$(curl --max-time 3 --silent --noproxy "*" --output /dev/null --write-out "%{http_code}" http://127.0.0.1:8080/api/v1/me)" = 401
+          ' >"$work/api-runtime" 2>&1 || refuse 'normal non-root Java process and anonymous protected-route denial'
+          qualified=1
