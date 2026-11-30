@@ -1,5 +1,11 @@
 import { z } from 'zod';
 const id = z.uuid();
+// Navigation context only. Return paths still perform the normal case authorization.
+export const admissionReturnScope = z.strictObject({
+  caseId: id,
+  caseListAfter: id.optional(),
+  revisionAfter: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+});
 const label = z.string().min(1).max(100);
 const dateTime = z.iso.datetime({offset: true});
 const stageKey = z.string().regex(/^[a-z][a-z0-9-]{0,23}$/);

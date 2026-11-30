@@ -353,7 +353,7 @@ test('a transient answers outage cannot hide the already verified exact enrolled
     assert.equal(placement.path,'/workspace/'+school.id+'/academics');
     assert.equal(placement.query.placement,learner.query.placement);
     assert.deepEqual(await f.openPlacement(placement.query.placement),{
-      student:studentId,target:undefined,admissionReturn:{caseId:second.id,caseListAfter:priorCursor},
+      student:studentId,target:undefined,admissionReturn:{caseId:second.id,caseListAfter:priorCursor,revisionAfter:23},
     });
     assert.equal(await f.openPlacement(placement.query.placement,'wrong synthetic session'),null);
     const retry=renderedLink(page,'Reload application form answers');

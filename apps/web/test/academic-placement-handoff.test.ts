@@ -647,9 +647,14 @@ test('wrong-year, unavailable and unauthorized placement contexts never suggest 
 });
 
 
-test('enrollment-to-student-record preserves the exact admission placement origin and explicit academic year choice',async()=>{
-  const caseListAfter=id(84),f=fixture({permissions:admissionGrants,existingPlacements:[placed()]});
-  const casePage=await f.admission({caseListAfter});
+test('enrollment-to-student-record preserves the exact admission history page and explicit academic year choice',async()=>{
+  const caseListAfter=id(84),revisionAfter='23',f=fixture({
+    permissions:admissionGrants,existingPlacements:[placed()],caseRevision:60,stageEventCount:61,
+  });
+  const original={caseListAfter,revisionAfter};
+  const casePage=await f.admission(original);
+  assert.ok(casePage.includes(stageTime(24)));
+  assert.ok(!casePage.includes(stageTime(23)));
   const direct=extract(casePage,'Continue to class placement');
   const viaRecord=extract(casePage,'S-ENROLLED');
   assert.deepEqual(viaRecord,{path:profile,query:direct.query});
@@ -662,7 +667,7 @@ test('enrollment-to-student-record preserves the exact admission placement origi
   assert.match(studentPage,/Synthetic enrolled learner/);
   const restored=extract(studentPage,'Place this student');
   assert.deepEqual(restored,direct);
-  const back={path:directory+'/admissions/'+admission.id,query:{caseListAfter}};
+  const back={path:directory+'/admissions/'+admission.id,query:original};
   assert.deepEqual(extract(studentPage,'Back to this admission case'),back);
   assert.equal(f.paths().filter(path=>path===caseApi).length,1);
   assert.equal(f.paths().filter(path=>path===detail).length,1);
@@ -671,6 +676,12 @@ test('enrollment-to-student-record preserves the exact admission placement origi
   const schoolYear=await f.academics(chooseYear.query);
   assert.match(schoolYear,/Recorded class for this year/);
   assert.deepEqual(extract(schoolYear,'Back to this admission case'),back);
+  const reopened=await f.admission(back.query);
+  assert.ok(reopened.includes(stageTime(24)));
+  assert.ok(!reopened.includes(stageTime(23)));
+  assert.deepEqual(f.calls.filter(({path})=>path===caseApi+'/history').map(({query})=>query),[
+    {limit:'25',after:revisionAfter},{limit:'25',after:revisionAfter},
+  ]);
   assert.ok(f.calls.every(({method})=>method==='GET'));
 });
 
@@ -812,8 +823,8 @@ function selectPlacementEvidence(html:string,name:string){
 
 test('only the admitted learner’s exact recorded placement evidence returns to the originating case and cursor',async()=>{
   const f=fixture({permissions:provenanceGrants,existingPlacements:[placed()],provenanceRoster:true});
-  const caseListAfter=id(91),casePath=directory+'/admissions/'+admission.id;
-  const origin=extract(await f.admission({caseListAfter}),'Continue to class placement');
+  const caseListAfter=id(91),revisionAfter='0',casePath=directory+'/admissions/'+admission.id;
+  const origin=extract(await f.admission({caseListAfter,revisionAfter}),'Continue to class placement');
   const scope={year:year.id,class:classroom.id};
   const classView=await f.academics({...origin.query,...scope});
   for(const learner of [other,student]){
@@ -830,7 +841,7 @@ test('only the admitted learner’s exact recorded placement evidence returns to
     if(learner===other)assert.doesNotMatch(evidence,/Back to this admission case/);
     else{
       const back=extract(evidence,'Back to this admission case');
-      assert.deepEqual(back,{path:casePath,query:{caseListAfter}});
+      assert.deepEqual(back,{path:casePath,query:{caseListAfter,revisionAfter}});
       assert.match(await f.admission(back.query),/Synthetic admitted applicant/);
       const revoked=fixture({permissions:provenanceGrants.filter(key=>key!=='admissions.read'),provenanceRoster:true});
       assert.doesNotMatch(await revoked.provenance(selected.query),/Back to this admission case/);
@@ -930,4 +941,13 @@ test('exact placement evidence returns to the same year, class and roster page w
   assert.ok(selectPlacementEvidence(restored,learner.displayName));
   assert.deepEqual(f.calls.filter(({path})=>path===roster).map(({query})=>query.after),['','ROSTER-024','ROSTER-024']);
   assert.ok(f.calls.every(({method})=>method==='GET'));
+});
+
+
+test('admission history return cursor accepts only one canonical safe integer',async()=>{
+  for(const revisionAfter of [['23'],['23','23'],'-1','023','9007199254740992']){
+    const f=fixture({permissions:admissionGrants,stageEventCount:61,caseRevision:60});
+    await assert.rejects(f.admission({revisionAfter}),denied);
+    assert.deepEqual(f.paths(),[]);
+  }
 });

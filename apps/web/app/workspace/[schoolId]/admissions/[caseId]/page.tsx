@@ -23,13 +23,13 @@ const temporarilyUnavailable = (error: unknown) =>
   (error instanceof DOMException && error.name === 'TimeoutError');
 
 export default async function AdmissionCasePage({params, searchParams}: {
-  params: Promise<{schoolId: string; caseId: string}>; searchParams: Promise<{revisionAfter?: string; caseListAfter?: string | string[]}>;
+  params: Promise<{schoolId: string; caseId: string}>; searchParams: Promise<{revisionAfter?: string | string[]; caseListAfter?: string | string[]}>;
 }) {
   const routing = await params;
   const id = schoolIdSchema.safeParse(routing.caseId);
   const {revisionAfter: raw, caseListAfter} = await searchParams;
   const returnCursor = schoolIdSchema.safeParse(caseListAfter);
-  const after = raw === undefined ? -1 : (/^(0|[1-9]\d{0,15})$/.test(raw) ? Number(raw) : NaN);
+  const after = raw === undefined ? -1 : (typeof raw === 'string' && /^(0|[1-9]\d{0,15})$/.test(raw) ? Number(raw) : NaN);
   if (!id.success || !Number.isSafeInteger(after)) notFound();
   const {token, school, url} = await schoolForAdmissions(routing.schoolId);
   const record = await loadCase(token, school.id, id.data).catch(onAdmissionError);
@@ -63,6 +63,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
   const placementSelection = !newerHistory && enrolled && canOpenAcademicPlacement(school.permissions)
     ? await sealAdmissionPlacement(key(), token, school.id, enrolled.studentId, {
       caseId:record.id, caseListAfter:returnCursor.success ? returnCursor.data : undefined,
+      ...(after >= 0 ? {revisionAfter:after} : {}),
     }) : null;
   const placementLink = placementSelection ? academicPlacementPath(school.id, placementSelection) : null;
   const {stages, moveStatus, enrollmentStatus: verifiedEnrollmentStatus} = admissionNextSteps(record, workflow, user, enrolled !== null);

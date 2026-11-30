@@ -3,15 +3,15 @@ import {createHash} from 'node:crypto';
 import {EncryptJWT,jwtDecrypt} from 'jose';
 import {z} from 'zod';
 import {ACADEMICS_MANAGE,ACADEMICS_READ,schoolIdSchema} from './contracts.ts';
+import {admissionReturnScope} from './admission-contracts.ts';
 import {STUDENT_READ} from './student-record-contracts.ts';
 
 const audience='eduverse-academic-placement-entry',issuer='eduverse-web';
 const targetScope=z.strictObject({year:schoolIdSchema,classId:schoolIdSchema});
 type PlacementTarget=z.output<typeof targetScope>;
-const admissionScope=z.strictObject({caseId:schoolIdSchema,caseListAfter:schoolIdSchema.optional()});
-type AdmissionReturn=z.output<typeof admissionScope>;
+type AdmissionReturn=z.output<typeof admissionReturnScope>;
 const scope=z.strictObject({school:schoolIdSchema,student:schoolIdSchema,binding:z.string().regex(/^[a-f0-9]{64}$/),
-  target:targetScope.optional(),admissionReturn:admissionScope.optional()})
+  target:targetScope.optional(),admissionReturn:admissionReturnScope.optional()})
   .refine((entry)=>!(entry.target&&entry.admissionReturn));
 const binding=(token:string)=>createHash('sha256').update(token).digest('hex');
 export const academicPlacementToken=z.string().min(80).max(1500).regex(/^[A-Za-z0-9_-]+\.\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
@@ -49,7 +49,9 @@ export function academicPlacementPath(school:string,selection:string){
 
 /** An origin link only; the case route still reauthorizes the session and reads the exact case. */
 export function admissionPlacementReturnPath(school:string,value:AdmissionReturn){
-  const {caseId,caseListAfter}=admissionScope.parse(value);
-  return '/workspace/'+schoolIdSchema.parse(school)+'/admissions/'+caseId+
-    (caseListAfter?'?'+new URLSearchParams({caseListAfter}):'');
+  const {caseId,caseListAfter,revisionAfter}=admissionReturnScope.parse(value);
+  const query=new URLSearchParams();
+  if(caseListAfter)query.set('caseListAfter',caseListAfter);
+  if(revisionAfter!==undefined)query.set('revisionAfter',String(revisionAfter));
+  return '/workspace/'+schoolIdSchema.parse(school)+'/admissions/'+caseId+(query.size?'?'+query:'');
 }
