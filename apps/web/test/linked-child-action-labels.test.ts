@@ -25,8 +25,12 @@ const child = (seq: number, displayName: string) => ({
   studentId: '30e8a900-59aa-4b19-a291-b0892a' + String(seq).padStart(6, '0'), displayName,
 });
 type Child = ReturnType<typeof child>;
+class ApiError extends Error {
+  readonly status:number;
+  constructor(status:number) {super("Synthetic private upstream problem"); this.status=status;}
+}
 
-function fixture(linked: Child[], config: {recognition?: boolean; reservations?: boolean; signedOut?: boolean; wrongSchool?: boolean} = {}) {
+function fixture(linked: Child[], config: {recognition?: boolean; reservations?: boolean; signedOut?: boolean; wrongSchool?: boolean; linkedFailure?:Error; membershipFailure?:Error} = {}) {
   const calls: unknown[][] = [];
   const libraryTickets: unknown[][] = [];
   const recognitionTickets: unknown[][] = [];
@@ -38,9 +42,10 @@ function fixture(linked: Child[], config: {recognition?: boolean; reservations?:
     'next/link': ({children, ...attributes}: {children?: ReactNode;href: string}) => createElement('a', attributes, children),
     '../../../mark': {EduverseMark: () => null},
     '../../../../lib/api': {
-      ApiError: Error,
+      ApiError,
       async memberships(token: string) {
         calls.push(['memberships', token]);
+        if(config.membershipFailure)throw config.membershipFailure;
         return config.wrongSchool ? [] : [{id: school, displayName: 'Synthetic School'}];
       },
     },
@@ -50,6 +55,7 @@ function fixture(linked: Child[], config: {recognition?: boolean; reservations?:
     '../../../../lib/guardian-api': {
       async linkedChildren(token: string, id: string, cursor?: string) {
         calls.push(['linked', token, id, cursor]);
+        if(config.linkedFailure)throw config.linkedFailure;
         return linked;
       },
     },
@@ -147,4 +153,40 @@ test('label scope is limited to visible children, and the same page-size caps ar
   assert(!html.includes(hidden.studentId));
   assert.equal(recognitionTickets.length, CHILD_PAGE_SIZE);
   assert.equal(libraryTickets.length, CHILD_PAGE_SIZE);
+});
+
+
+test('a temporary linked-child outage offers only an exact school and page retry, never an empty list or child actions', async () => {
+  for (const problem of [new ApiError(503),new DOMException('Synthetic private timeout','TimeoutError')]){
+    for (const cursor of [undefined,after]){
+      const f=fixture([child(1,'Private learner canary')],{linkedFailure:problem});
+      const html=await f.render(cursor);
+      assert.match(html,/role="alert">We couldn’t check your linked students/);
+      assert.doesNotMatch(html,/No students|No additional students|Synthetic private|Private learner canary|View positive recognition|View library reservations|Next page|First page/);
+      const href=html.match(/aria-describedby="linked-children-unavailable" href="([^"]+)">Reload linked students/)?.[1];
+      assert.equal(href,'/workspace/'+school+'/my-children'+(cursor?'?after='+cursor:''));
+      assert.deepEqual(f.calls,[['memberships',syntheticToken],['linked',syntheticToken,school,cursor]]);
+      assert.deepEqual(f.recognitionTickets,[]);
+      assert.deepEqual(f.libraryTickets,[]);
+    }
+  }
+  const ready=fixture([child(1,'Previously linked learner')]);
+  assert.match(await ready.render(after),/Previously linked learner/);
+  assert.deepEqual(ready.calls[1],['linked',syntheticToken,school,after]);
+});
+
+test('linked-child retry does not catch lost authority, unexpected code failures or membership outages', async () => {
+  for(const status of [401,403,404,429]){
+    const failure=new ApiError(status);
+    const f=fixture([],{linkedFailure:failure});
+    await assert.rejects(f.render(after), status===401 ? /fixture-redirect-\/workspace/ :
+      status===403||status===404 ? /fixture-not-found/ : failure);
+    assert.deepEqual(f.calls,[['memberships',syntheticToken],['linked',syntheticToken,school,after]]);
+  }
+  const problem=new ApiError(503);
+  const membership=fixture([],{membershipFailure:problem});
+  await assert.rejects(membership.render(after),problem);
+  assert.deepEqual(membership.calls,[['memberships',syntheticToken]]);
+  const invalid=fixture([],{linkedFailure:new TypeError('Synthetic programming error')});
+  await assert.rejects(invalid.render(after),TypeError);
 });

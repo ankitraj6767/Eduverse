@@ -31,22 +31,29 @@ export default async function ChildrenPage({ params, searchParams }: {
     try {
       const school = (await memberships(token)).find((item) => item.id === id.data);
       if (!school) notFound();
-      return { school, children: await linkedChildren(token, id.data, after) };
+      try {
+        return { school, children: await linkedChildren(token, id.data, after) };
+      } catch (error) {
+        if ((error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
+            (error instanceof DOMException && error.name === 'TimeoutError')) return { school, children: null };
+        throw error;
+      }
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) redirect('/workspace');
       if (error instanceof ApiError && (error.status === 403 || error.status === 404)) notFound();
       throw error;
     }
   })();
-  const reservationCapability = children.length ? await getMemberLibraryReservationCapability(token, school.id).catch(() => null) : null;
-  const childReservations = reservationCapability?.canReadLinkedChildren ? await Promise.all(children.slice(0, CHILD_PAGE_SIZE).map(async ({ studentId }) =>
+  const rows = children ?? [];
+  const reservationCapability = rows.length ? await getMemberLibraryReservationCapability(token, school.id).catch(() => null) : null;
+  const childReservations = reservationCapability?.canReadLinkedChildren ? await Promise.all(rows.slice(0, CHILD_PAGE_SIZE).map(async ({ studentId }) =>
     libraryReservationUrl(school.id, await sealLibraryReservation(key(), token, school.id,
       { kind: 'child', child: studentId, childAfter: after })))) : [];
-  const recognitionCaps = children.length ? await getMemberRecognitionCaps(token, school.id).catch(() => null) : null;
-  const childRecognition = recognitionCaps?.canReadLinkedChildren ? await Promise.all(children.slice(0, CHILD_PAGE_SIZE).map(async ({studentId}) =>
+  const recognitionCaps = rows.length ? await getMemberRecognitionCaps(token, school.id).catch(() => null) : null;
+  const childRecognition = recognitionCaps?.canReadLinkedChildren ? await Promise.all(rows.slice(0, CHILD_PAGE_SIZE).map(async ({studentId}) =>
     memberRecognitionUrl(school.id, await sealMemberRecognition(key(), token, school.id,
       {kind:'list', owner:{kind:'child',child:studentId,childAfter:after}})))) : [];
-  const visibleChildren = children.slice(0, CHILD_PAGE_SIZE);
+  const visibleChildren = rows.slice(0, CHILD_PAGE_SIZE);
   const spokenNames = visibleChildren.map(({displayName}) => displayName.normalize('NFC').trim().replace(/\s+/gu, ' '));
   const nameCounts = new Map<string, number>();
   for (const name of spokenNames) {
@@ -63,7 +70,11 @@ export default async function ChildrenPage({ params, searchParams }: {
       <p className="eyebrow">{school.displayName}</p><h1>My children</h1>
       <section className="panel" aria-labelledby="children-heading">
         <h2 id="children-heading">Linked students</h2>
-        {visibleChildren.length ? <ul className="academic-list" role="list">{visibleChildren.map((child,index) => {
+        {children === null ? <>
+          <p id="linked-children-unavailable" role="alert">We couldn’t check your linked students. Reload this page to check again.</p>
+          <a className="button secondary" aria-describedby="linked-children-unavailable"
+            href={base + (after ? '?' + new URLSearchParams({ after }) : '')}>Reload linked students</a>
+        </> : visibleChildren.length ? <ul className="academic-list" role="list">{visibleChildren.map((child,index) => {
           const name = spokenNames[index]!;
           const ordinal = 'linked student ' + (index + 1) + ' on this page';
           const label = !name ? ordinal : nameCounts.get(name.toLowerCase()) === 1 ? name : name + ', ' + ordinal;
@@ -75,7 +86,7 @@ export default async function ChildrenPage({ params, searchParams }: {
           </li>;
         })}</ul> :
           <p className="hint">{after ? 'No additional students are linked on this page.' : 'No students are linked to your account in this school.'}</p>}
-        {(after || children.length > CHILD_PAGE_SIZE) && <nav className="workspace-tools academic-pages" aria-label="Linked student pages">
+        {children !== null && (after || children.length > CHILD_PAGE_SIZE) && <nav className="workspace-tools academic-pages" aria-label="Linked student pages">
           {after && <Link className="button secondary" href={base}>First page</Link>}
           {children.length > CHILD_PAGE_SIZE && <Link className="button secondary" href={base + '?' + new URLSearchParams({ after: children[CHILD_PAGE_SIZE - 1].studentId })}>Next page</Link>}
         </nav>}
