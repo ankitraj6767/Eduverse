@@ -13,7 +13,7 @@ permissions:
 jobs:
   compile-compatibility:
     if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
-      github.event_name == 'push' && github.event.before == '4d8421f40ae885a74bd46ba94b609e7149d5542b' &&
+      github.event_name == 'push' && github.event.before == 'a5fe7d870590bfedd3eef0c985bcd8b96cc362a6' &&
       github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 18
@@ -23,7 +23,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 2
-      - name: Compile the isolated Boot 4 API and its tests
+      - name: Compare isolated strict Maven baseline and Boot 4 compilation
         shell: bash
         run: |
           set +x
@@ -31,7 +31,7 @@ jobs:
           umask 077
           export GIT_NO_REPLACE_OBJECTS=1
           refuse() { printf 'Boot 4 compile qualification refused: %s.\n' "$1" >&2; exit 1; }
-          parent=4d8421f40ae885a74bd46ba94b609e7149d5542b
+          parent=a5fe7d870590bfedd3eef0c985bcd8b96cc362a6
           base_api=1cb2ba60135db6d0b99e729c1c755277ee29be6b
           candidate_api=e70a48c66fe8f27bfdcbf52f61dbe21767b7f04d
           workflow=.github/workflows/synthetic-api-boot4-compile.yml
@@ -57,67 +57,121 @@ jobs:
             rm -rf -- "$work" || exit 1
             [[ ! -e "$work" ]] || exit 1
             if [[ $rc == 0 ]]; then
-              printf '%s\n' 'Synthetic Boot 4.0.10 application and test sources compiled; no tests run or runtime started. Temporary inputs and logs removed.'
+              printf '%s\n' 'Exact baseline and Boot 4.0.10 application and test sources compiled. No tests run or runtime started; temporary inputs and logs removed.'
             fi
             exit "$rc"
           }
           trap cleanup EXIT
-          mkdir -m 700 "$work/source" "$work/home" "$work/maven"
-          git archive "$parent" apps/api | tar -x -C "$work/source"
-          git -C "$work/source" apply --check --whitespace=nowarn "$PWD/$patch" ||
-             refuse overlay-apply
-          git -C "$work/source" apply --whitespace=nowarn "$PWD/$patch" ||
-             refuse overlay-apply
-          GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$work/source/apps/api" init --quiet
+          mkdir -m 700 "$work/baseline" "$work/candidate" \
+            "$work/baseline-home" "$work/candidate-home" "$work/baseline-maven" "$work/candidate-maven" ||
+            refuse isolated-workspace
+          for side in baseline candidate; do
+            (git archive "$parent" apps/api | tar -x -C "$work/$side") \
+              >"$work/$side-archive.log" 2>&1 || refuse source-archive
+          done
           (
+            git -C "$work/candidate" apply --check --whitespace=nowarn "$PWD/$patch" &&
+              git -C "$work/candidate" apply --whitespace=nowarn "$PWD/$patch"
+          ) >"$work/overlay.log" 2>&1 || refuse overlay-apply
+          verify_tree() (
             export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-            cd "$work/source/apps/api"
-            git -c core.autocrlf=false add --force -A
-            [[ $(git write-tree) == "$candidate_api" ]]
-          ) >"$work/tree.log" 2>&1 || refuse candidate-content
-          rm -rf -- "$work/source/apps/api/.git"
+            cd "$1/apps/api" && git init --quiet &&
+              git -c core.autocrlf=false add --force -A &&
+              [[ $(git write-tree) == "$2" ]] &&
+              rm -rf -- .git
+          )
+          verify_tree "$work/baseline" "$base_api" >"$work/baseline-tree.log" 2>&1 || refuse baseline-content
+          verify_tree "$work/candidate" "$candidate_api" >"$work/candidate-tree.log" 2>&1 || refuse candidate-content
           jdk=${JAVA_HOME_21_X64:?}
           maven=$(command -v mvn)
           [[ "$jdk" = /* && -x "$jdk/bin/javac" && "$maven" = /* && -x "$maven" ]] ||
              refuse hosted-toolchain
-          env -i PATH="$jdk/bin:/usr/bin:/bin" JAVA_HOME="$jdk" HOME="$work/home" LC_ALL=C              "$jdk/bin/javac" -version >"$work/jdk.log" 2>&1 || refuse hosted-toolchain
+          env -i PATH="$jdk/bin:/usr/bin:/bin" JAVA_HOME="$jdk" HOME="$work/baseline-home" LC_ALL=C \
+            "$jdk/bin/javac" -version >"$work/jdk.log" 2>&1 || refuse hosted-toolchain
           grep -Eq '^javac 21([.+-]|$)' "$work/jdk.log" || refuse hosted-toolchain
           printf '%s\n' '<settings/>' >"$work/settings.xml"
-          if ! (cd "$work/source/apps/api" &&
-            env -i PATH="$jdk/bin:/usr/bin:/bin" JAVA_HOME="$jdk" HOME="$work/home" LC_ALL=C MAVEN_SKIP_RC=true \
-              timeout -k 10s 940s "$maven" -B -C -ntp -s "$work/settings.xml" -gs "$work/settings.xml" \
-                -f "$work/source/apps/api/pom.xml" "-Dmaven.repo.local=$work/maven" \
-                -Dstyle.color=never test-compile) >"$work/compile.log" 2>&1; then
-            # Public logs get only a reviewed category; never print Maven output or locations.
-            outcome() {
-              local f=$1
-              if grep -Eiq 'checksum (validation|verification|failure)|checksum.*(mismatch|could not)' "$f"; then
-                printf '%s' dependency-checksum
-              elif grep -Eiq 'status code: (401|403)|return code is: (401|403)|(401 Unauthorized|403 Forbidden)' "$f"; then
-                printf '%s' dependency-access
-              elif grep -Eiq 'status code: 429|Too Many Requests|status code: 50[0234]' "$f"; then
-                printf '%s' dependency-availability
-              elif grep -Eiq 'PKIX path|certificate_unknown|SSLHandshakeException|unable to find valid certification' "$f"; then
-                printf '%s' dependency-tls
-              elif grep -Eiq 'UnknownHostException|unknown host|Name or service not known|Temporary failure in name resolution|connect timed out|Read timed out|Connection refused|Network is unreachable' "$f"; then
-                printf '%s' dependency-network
-              elif grep -Eiq 'Could not find artifact|status code: 404' "$f"; then
-                if grep -Fq 'Non-resolvable parent POM' "$f"; then
-                  printf '%s' dependency-parent-not-found
-                else
-                  printf '%s' dependency-artifact-not-found
-                fi
-              elif grep -Eiq 'Non-resolvable parent POM' "$f"; then
-                printf '%s' dependency-parent
-              elif grep -Eiq 'Could not (transfer|resolve)|Failed to collect dependencies' "$f"; then
-                printf '%s' dependency-transfer
-              elif grep -Fq 'COMPILATION ERROR' "$f"; then
-                printf '%s' java-compile
+          # Maven output is inspected in this private directory only. Public labels are fixed below.
+          outcome() {
+            local f=$1
+            if grep -Eiq 'checksum (validation|verification|failure)|checksum.*(mismatch|could not)' "$f"; then
+              printf '%s' dependency-checksum
+            elif grep -Eiq 'status code: (401|403)|return code is: (401|403)|(401 Unauthorized|403 Forbidden)' "$f"; then
+              printf '%s' dependency-access
+            elif grep -Eiq 'status code: 429|Too Many Requests|status code: 50[0234]' "$f"; then
+              printf '%s' dependency-availability
+            elif grep -Eiq 'PKIX path|certificate_unknown|SSLHandshakeException|unable to find valid certification' "$f"; then
+              printf '%s' dependency-tls
+            elif grep -Eiq 'UnknownHostException|unknown host|Name or service not known|Temporary failure in name resolution|connect timed out|Read timed out|Connection refused|Network is unreachable' "$f"; then
+              printf '%s' dependency-network
+            elif grep -Eiq 'Could not find artifact|status code: 404' "$f"; then
+              if grep -Fq 'Non-resolvable parent POM' "$f"; then
+                printf '%s' dependency-parent-not-found
               else
-                printf '%s' maven-execution
+                printf '%s' dependency-artifact-not-found
               fi
-            }
-            refuse "$(outcome "$work/compile.log")"
-          fi
-          [[ -f "$work/source/apps/api/target/classes/com/eduverse/EduverseApplication.class" &&
-             -d "$work/source/apps/api/target/test-classes" ]] || refuse class-output
+            elif grep -Eiq 'Non-resolvable parent POM' "$f"; then
+              printf '%s' dependency-parent
+            elif grep -Eiq 'Could not (transfer|resolve)|Failed to collect dependencies' "$f"; then
+              printf '%s' dependency-transfer
+            elif grep -Fq 'COMPILATION ERROR' "$f"; then
+              printf '%s' java-compile
+            else
+              printf '%s' maven-execution
+            fi
+          }
+          compile_outcome() {
+            local side=$1 rc
+            case "$side" in baseline|candidate) ;; *) return 64 ;; esac
+            if (cd "$work/$side/apps/api" &&
+              env -i PATH="$jdk/bin:/usr/bin:/bin" JAVA_HOME="$jdk" HOME="$work/$side-home" LC_ALL=C MAVEN_SKIP_RC=true \
+                timeout -k 10s 430s "$maven" -B -C -ntp -s "$work/settings.xml" -gs "$work/settings.xml" \
+                  -f "$work/$side/apps/api/pom.xml" "-Dmaven.repo.local=$work/$side-maven" \
+                  -Dstyle.color=never test-compile) >"$work/$side-compile.log" 2>&1; then
+              if [[ -f "$work/$side/apps/api/target/classes/com/eduverse/EduverseApplication.class" &&
+                    -f "$work/$side/apps/api/target/test-classes/com/eduverse/PlacementProvenanceTest.class" ]]; then
+                printf '%s' compiled
+              else
+                printf '%s' class-output
+              fi
+            else
+              rc=$?
+              if [[ $rc == 124 ]]; then
+                printf '%s' phase-time-limit
+              elif [[ $rc == 137 ]]; then
+                printf '%s' phase-killed
+              else
+                outcome "$work/$side-compile.log"
+              fi
+            fi
+          }
+          compare_outcomes() {
+            local baseline=$1 candidate=$2
+            if [[ $baseline == compiled && $candidate == compiled ]]; then
+              printf '%s' both-compiled
+            elif [[ $baseline == compiled ]]; then
+              case "$candidate" in
+                dependency-*) printf '%s' candidate-only-dependency-failure ;;
+                *) printf '%s' candidate-only-other-failure ;;
+              esac
+            elif [[ $candidate == compiled ]]; then
+              case "$baseline" in
+                dependency-*) printf '%s' baseline-only-dependency-failure ;;
+                *) printf '%s' baseline-only-other-failure ;;
+              esac
+            elif [[ $baseline == dependency-* && $candidate == dependency-* ]]; then
+              if [[ $baseline == "$candidate" ]]; then
+                printf '%s' both-dependency-failed-same-category
+              else
+                printf '%s' both-dependency-failed-different-categories
+              fi
+            else
+              printf '%s' both-failed-other-or-mixed
+            fi
+          }
+          baseline_result=$(compile_outcome baseline)
+          candidate_result=$(compile_outcome candidate)
+          comparison=$(compare_outcomes "$baseline_result" "$candidate_result")
+          printf 'Boot 4 strict compile baseline: %s.\n' "$baseline_result"
+          printf 'Boot 4 strict compile candidate: %s.\n' "$candidate_result"
+          printf 'Boot 4 strict compile comparison: %s.\n' "$comparison"
+          [[ $comparison == both-compiled ]] || refuse comparison-incomplete
