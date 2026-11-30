@@ -1,0 +1,100 @@
+name: Synthetic API Boot 4 compatibility compile
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/synthetic-api-boot4-compile.yml
+      - scripts/qa/synthetic-api-boot4.patch
+
+permissions:
+  contents: read
+
+jobs:
+  compile-compatibility:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'push' && github.event.before == 'fff4663075deb1169009080a5244dc1a74f7c97d' &&
+      github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Compile the isolated Boot 4 API and its tests
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          export GIT_NO_REPLACE_OBJECTS=1
+          refuse() { printf 'Boot 4 compile qualification refused: %s.\n' "$1" >&2; exit 1; }
+          parent=fff4663075deb1169009080a5244dc1a74f7c97d
+          base_api=1cb2ba60135db6d0b99e729c1c755277ee29be6b
+          candidate_api=e70a48c66fe8f27bfdcbf52f61dbe21767b7f04d
+          workflow=.github/workflows/synthetic-api-boot4-compile.yml
+          patch=scripts/qa/synthetic-api-boot4.patch
+          [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux &&
+             ${RUNNER_ARCH:-} == X64 && ${ImageOS:-} == ubuntu24 && $(id -u) != 0 &&
+             ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse &&
+             ${GITHUB_REF:-} == refs/heads/main && ${GITHUB_EVENT_NAME:-} == push &&
+             ${GITHUB_WORKFLOW_REF:-} == "ankitraj6767/Eduverse/$workflow@refs/heads/main" &&
+             ${GITHUB_SHA:-} =~ ^[a-f0-9]{40}$ && ${GITHUB_WORKFLOW_SHA:-} == "$GITHUB_SHA" &&
+             ${GITHUB_RUN_ATTEMPT:-} == 1 && $(git rev-parse HEAD) == "$GITHUB_SHA" &&
+             $(git rev-list --parents -n 1 HEAD) == "$GITHUB_SHA $parent" &&
+             $(git diff-tree --no-commit-id --name-status -r HEAD) == "$(printf 'A\t%s\nA\t%s' "$workflow" "$patch")" &&
+             -z $(git status --porcelain --untracked-files=normal) ]] || refuse hosted-source
+          [[ $(git rev-parse "$parent:apps/api") == "$base_api" &&
+             $(git rev-parse "HEAD:apps/api") == "$base_api" &&
+             $(sha256sum -- "$patch") == "28786cc0f265fc679d5073ce4377bf7b9ddb1f79203fddec20ea8e6ac1aa7203  $patch" ]] ||
+             refuse reviewed-overlay
+          work=$(mktemp -d /tmp/eduverse-boot4-ci.XXXXXXXX)
+          cleanup() {
+            local rc=$?
+            trap - EXIT
+            rm -rf -- "$work" || exit 1
+            [[ ! -e "$work" ]] || exit 1
+            if [[ $rc == 0 ]]; then
+              printf '%s\n' 'Synthetic Boot 4.0.10 application and test sources compiled; no tests run or runtime started. Temporary inputs and logs removed.'
+            fi
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          mkdir -m 700 "$work/source" "$work/home" "$work/maven"
+          git archive "$parent" apps/api | tar -x -C "$work/source"
+          git -C "$work/source" apply --check --whitespace=nowarn "$PWD/$patch" ||
+             refuse overlay-apply
+          git -C "$work/source" apply --whitespace=nowarn "$PWD/$patch" ||
+             refuse overlay-apply
+          GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$work/source/apps/api" init --quiet
+          (
+            export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+            cd "$work/source/apps/api"
+            git -c core.autocrlf=false add --force -A
+            [[ $(git write-tree) == "$candidate_api" ]]
+          ) >"$work/tree.log" 2>&1 || refuse candidate-content
+          rm -rf -- "$work/source/apps/api/.git"
+          jdk=${JAVA_HOME_21_X64:?}
+          maven=$(command -v mvn)
+          [[ "$jdk" = /* && -x "$jdk/bin/javac" && "$maven" = /* && -x "$maven" ]] ||
+             refuse hosted-toolchain
+          env -i PATH="$jdk/bin:/usr/bin:/bin" JAVA_HOME="$jdk" HOME="$work/home" LC_ALL=C              "$jdk/bin/javac" -version >"$work/jdk.log" 2>&1 || refuse hosted-toolchain
+          grep -Eq '^javac 21([.+-]|$)' "$work/jdk.log" || refuse hosted-toolchain
+          printf '%s\n' '<settings/>' >"$work/settings.xml"
+          if ! (cd "$work/source/apps/api" &&
+            env -i PATH="$jdk/bin:/usr/bin:/bin" JAVA_HOME="$jdk" HOME="$work/home" LC_ALL=C MAVEN_SKIP_RC=true \
+              timeout -k 10s 940s "$maven" -B -C -ntp -s "$work/settings.xml" -gs "$work/settings.xml" \
+                -f "$work/source/apps/api/pom.xml" "-Dmaven.repo.local=$work/maven" \
+                -Dstyle.color=never test-compile) >"$work/compile.log" 2>&1; then
+            if grep -Eq 'Could not (find|transfer|resolve)|Non-resolvable|Checksum validation failed' "$work/compile.log"; then
+              refuse dependency-resolution
+            elif grep -Fq 'COMPILATION ERROR' "$work/compile.log"; then
+              refuse java-compile
+            else
+              refuse maven-execution
+            fi
+          fi
+          [[ -f "$work/source/apps/api/target/classes/com/eduverse/EduverseApplication.class" &&
+             -d "$work/source/apps/api/target/test-classes" ]] || refuse class-output
