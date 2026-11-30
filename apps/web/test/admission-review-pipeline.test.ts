@@ -124,7 +124,7 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
       const placement=load(resolve(web,'lib/academic-placement-entry.ts')) as typeof import('../lib/academic-placement-entry.ts');
       return placement.openAcademicPlacement(placementKey,selection,actor,school.id);
     },paths:()=>calls.map(({path})=>path),queue:(query?:Query)=>page(queuePage,{},query),
-    detail:(query?:Query)=>page(casePage,{caseId:second.id},query),pipeline:(pipelineId:string)=>page(pipelinePage,{pipelineId})};
+    detail:(query?:Query)=>page(casePage,{caseId:second.id},query),pipeline:(pipelineId:string,query?:Query)=>page(pipelinePage,{pipelineId},query)};
 }
 
 test('admissions queue disambiguates identical stages with exact authorized pipeline links on the same page',async()=>{
@@ -133,7 +133,7 @@ test('admissions queue disambiguates identical stages with exact authorized pipe
   for(const [item,workflow] of [[first,pipelineA],[second,pipelineB]] as const){
     const rowHtml=html.match(new RegExp('<tr>(?:(?!<\\/tr>).)*>'+item.reference+'<(?:(?!<\\/tr>).)*<\\/tr>'))?.[0];
     assert.ok(rowHtml,html);
-    assert.ok(rowHtml.includes('href="'+stagePath(workflow.id,item.stageKey)+'"'),rowHtml);
+    assert.ok(rowHtml.includes('href="'+stagePath(workflow.id,item.stageKey).replace('#','?caseListAfter='+after+'#')+'"'),rowHtml);
     assert.ok(rowHtml.includes('aria-label="'+workflow.label+' pipeline, stage: Review"'),rowHtml);
     assert.ok(rowHtml.includes('data-prefetch="off"'),rowHtml);
   }
@@ -206,6 +206,46 @@ function renderedLink(html:string,label:string){
   const url=new URL(href.replaceAll('&amp;','&'),origin);
   return {path:url.pathname,query:Object.fromEntries(url.searchParams)};
 }
+
+test('staff can return from either pipeline link to the exact case queue page without reading cases in the definition',async()=>{
+  const f=fixture({paged:true});
+  const next=renderedLink(await f.queue(),'Next case page');
+  const queue=await f.queue(next.query);
+  const destinations=Array.from(queue.matchAll(new RegExp('href="([^"]*/pipelines/'+pipelineB.id+'[^"]*)"', 'g')),
+    match=>new URL(match[1],origin));
+  assert.equal(destinations.length,2);
+  assert.deepEqual(destinations.map(url=>url.hash),['#admission-stage-'+second.stageKey,'']);
+  for(const destination of destinations){
+    const query=Object.fromEntries(destination.searchParams);
+    assert.deepEqual(query,{caseListAfter:priorCursor});
+    const before=f.calls.length;
+    const definition=await f.pipeline(pipelineB.id,query);
+    assert.deepEqual(f.calls.slice(before),[{path:member,query:{}},{path:summaryApi+'/'+pipelineB.id,query:{}}]);
+    const back=renderedLink(definition,'Admissions');
+    assert.deepEqual(back,next);
+    assert.ok(definition.includes('href="'+root+'?after='+priorCursor+'" data-prefetch="off"'));
+    const returned=await f.queue(back.query);
+    assert.doesNotMatch(returned,/REF-100/);
+    assert.deepEqual(renderedLink(returned,second.reference),{path:root+'/'+second.id,query:{caseListAfter:priorCursor}});
+  }
+});
+
+test('pipeline return hints are ignored for malformed inputs and configuration-only staff',async()=>{
+  for(const query of [{},{caseListAfter:[priorCursor,priorCursor]},{caseListAfter:'https://foreign.invalid/a'},
+    {caseListAfter:''},{after:priorCursor}] as Query[]){
+    const f=fixture({paged:true});
+    const html=await f.pipeline(pipelineB.id,query);
+    assert.deepEqual(renderedLink(html,'Admissions'),{path:root,query:{}});
+    assert.deepEqual(f.paths(),[member,summaryApi+'/'+pipelineB.id]);
+  }
+  const configure=fixture({permissions:['admissions.configure']});
+  const fromConfigQueue=renderedLink(await configure.queue({after:priorCursor}),pipelineB.label);
+  assert.deepEqual(fromConfigQueue,{path:root+'/pipelines/'+pipelineB.id,query:{}});
+  const config=await configure.pipeline(pipelineB.id,{caseListAfter:priorCursor});
+  assert.deepEqual(renderedLink(config,'Admissions'),{path:root,query:{}});
+  assert.deepEqual(configure.paths(),[member,summaryApi,member,summaryApi+'/'+pipelineB.id]);
+  await assert.rejects(fixture({permissions:['students.read']}).pipeline(pipelineB.id,{caseListAfter:priorCursor}),missing);
+});
 
 test('a genuine second queue page survives exact case review and both history directions',async()=>{
   const f=fixture({paged:true});

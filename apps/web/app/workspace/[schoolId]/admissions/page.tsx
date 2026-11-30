@@ -23,7 +23,7 @@ export default async function AdmissionsPage({params, searchParams}: {
     pipelines(token, school.id), canRead ? cases(token, school.id, cursor?.data ?? null) : [],
   ]).catch(onAdmissionError);
   const page = rows.slice(0, CASE_PAGE);
-  const caseListReturn = cursor ? '?' + new URLSearchParams({caseListAfter: cursor.data}) : '';
+  const caseListReturn = canRead && cursor ? '?' + new URLSearchParams({caseListAfter: cursor.data}) : '';
   const pipelineNames = new Map(workflows.map(({id, label}) => [id, label]));
 
   return <div className="page-shell">
@@ -47,7 +47,7 @@ export default async function AdmissionsPage({params, searchParams}: {
                 const pipelineLabel = pipelineNames.get(item.pipelineId);
                 return <tr key={item.id}>
                   <td><Link href={url + '/' + item.id + caseListReturn}>{item.reference}</Link></td><td>{item.applicantName}</td>
-                  <td>{pipelineLabel ? <Link prefetch={false} href={url + '/pipelines/' + item.pipelineId + '#' + admissionStageAnchor(item.stageKey)}
+                  <td>{pipelineLabel ? <Link prefetch={false} href={url + '/pipelines/' + item.pipelineId + caseListReturn + '#' + admissionStageAnchor(item.stageKey)}
                     aria-label={pipelineLabel + ' pipeline, stage: ' + item.stageLabel}>{pipelineLabel}</Link> : 'Pipeline not listed'}</td>
                   <td>{item.stageLabel}</td><td>{outcomeLabels[item.outcome]}</td>
                 </tr>;
@@ -68,7 +68,7 @@ export default async function AdmissionsPage({params, searchParams}: {
           <Link className="button secondary" href={url + '/forms'}>Admissions forms</Link>
         </nav>}
         {workflows.length ? <ul className="academic-list">{workflows.map((workflow) => <li key={workflow.id}>
-          <Link href={url + '/pipelines/' + workflow.id}>{workflow.label}</Link>
+          <Link href={url + '/pipelines/' + workflow.id + caseListReturn}>{workflow.label}</Link>
         </li>)}</ul> : <p>No admission pipelines have been configured for this school.</p>}
       </section>
     </main>

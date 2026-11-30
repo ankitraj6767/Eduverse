@@ -9,19 +9,24 @@ import { onAdmissionError, schoolForAdmissions } from '../../access';
 
 export const metadata: Metadata = {title: 'Admission pipeline', robots: {index: false, follow: false}};
 
-export default async function AdmissionPipelinePage({params}: {params: Promise<{schoolId: string; pipelineId: string}>}) {
+export default async function AdmissionPipelinePage({params, searchParams}: {
+  params: Promise<{schoolId: string; pipelineId: string}>; searchParams: Promise<{caseListAfter?: string | string[]}>;
+}) {
   const routing = await params;
   const id = schoolIdSchema.safeParse(routing.pipelineId);
   if (!id.success) notFound();
   const {token, school, url} = await schoolForAdmissions(routing.schoolId, true);
   const workflow = await pipeline(token, school.id, id.data).catch(onAdmissionError);
   const names = new Map(workflow.stages.map((stage) => [stage.key, stage.label]));
+  const cursor = school.permissions.includes('admissions.read')
+    ? schoolIdSchema.safeParse((await searchParams).caseListAfter) : null;
+  const returnQueue = cursor?.success ? url + '?' + new URLSearchParams({after: cursor.data}) : url;
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
       <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form>
     </header>
     <main id="content" tabIndex={-1} className="workspace-main">
-      <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={url}>Admissions</Link></nav>
+      <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={returnQueue} prefetch={cursor?.success ? false : undefined}>Admissions</Link></nav>
       <p className="eyebrow">Admission pipeline</p><h1>{workflow.label}</h1>
       <div className="academic-layout">
         <section className="panel"><h2>Stages</h2><ol className="academic-list">{workflow.stages.map((item) => <li key={item.key} id={admissionStageAnchor(item.key)} tabIndex={-1}>
