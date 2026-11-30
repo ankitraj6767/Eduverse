@@ -14,8 +14,8 @@ environment, including attempted or failed checks.
 | Billing | Run sandbox payment, reconciliation, duplicates, idempotent webhook retries, failed payment, refunds and invoice history. Do not send live payments, notifications, or receipts from synthetic staging. |
 | Production operations | User-approved hosting and access; actual TLS/OIDC settings; restricted ingress, separate migration/runtime permissions and managed secrets; alerting and audit retention; load and accessibility testing; verified backup restore and rollback/forward recovery. Never seed real learners while rehearsing. |
 
-The private API and web container recipes and isolated CI runner are prepared,
-not deployed. Start rollout with synthetic staging after a target is approved.
+The API and Web container recipes and isolated CI checks are in the repository;
+the services are not deployed. Start rollout with synthetic staging after a target is approved.
 Use [the requirements](PRODUCT_REQUIREMENTS.md) and
 [implementation tracker](IMPLEMENTATION_TRACKER.md) for module-level scope and
 current verification.
@@ -42,6 +42,22 @@ non-root UID/GID and working directory, and no declared anonymous volumes.
 It does not build, scan or start an image, or prove the effective UID, read-only
 root or permitted writable directories at runtime. Those separate checks
 remain required.
+
+### Hosted isolated startup evidence
+
+The packaged `linux/amd64` API and Web passed disposable, loopback-only
+startup checks. Both ran as non-root with a read-only root and bounded
+writable temporary mounts; neither published a host port. Both jobs removed
+their owned containers, local build tags and temporary inputs.
+
+| Component | Exact hosted check | Observed |
+| --- | --- | --- |
+| API | [API/DB startup, `bc0b4ebf`](https://github.com/ankitraj6767/Eduverse/actions/runs/46404563388) | Packaged Java, PostgreSQL 17.12 on loopback, all 101 tracked Flyway migrations, restricted runtime JDBC role, application health and anonymous denial. |
+| Web | [Standalone startup, `5d30be88`](https://github.com/ankitraj6767/Eduverse/actions/runs/46405681779) | Packaged Next.js default command and packaged health check, homepage, and a signed-out workspace with private/no-store caching, no indexing and no issued cookie. |
+
+These are local image builds on hosted runners, not published registry images.
+They did not qualify an image scan, production signing, another CPU
+architecture, a shared deployment or the signed-in end-to-end release flows.
 
 ## No-start live acceptance checklist
 
