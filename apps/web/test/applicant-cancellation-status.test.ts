@@ -36,14 +36,14 @@ function statusAnchor(node:ReactNode):StatusAnchor|undefined {
     if(nested)return nested;
   }
 }
-function fixture({token=owner,context=initial,reply=200,mode='uncertain',replaced=false,client=false,browserLost=false,firstReceiptOutcome}:{
-  token?:string|null;context?:Context;reply?:number;mode?:Mode;replaced?:boolean;client?:boolean;browserLost?:boolean;firstReceiptOutcome?:string;
+function fixture({token=owner,context=initial,reply=200,mode='uncertain',replaced=false,client=false,browserLost=false,firstReceiptOutcome,lateReadStatus,writeStatus}:{
+  token?:string|null;context?:Context;reply?:number;mode?:Mode;replaced?:boolean;client?:boolean;browserLost?:boolean;firstReceiptOutcome?:string;lateReadStatus?:number;writeStatus?:number;
 }={}){
   const modules=new Map<string,Record<string,unknown>>();
   const issued:string[]=[];
   const calls:Array<{path:string;method:string;body?:string;bearer:string|null}>=[];
   let active=context;
-  let keyReads=0, browserCalls=0;
+  let keyReads=0, browserCalls=0, contextReads=0;
   let state:CancellationState={kind:'idle'}, reducer:ClientAction|undefined, pending=false;
   let renderedForm:FormTree|undefined, hookIndex=0, focusCount=0;
   const refs:{current:unknown}[]=[],effects:(()=>void)[]=[];
@@ -71,9 +71,14 @@ function fixture({token=owner,context=initial,reply=200,mode='uncertain',replace
       firstReceiptOutcome=undefined;
       return Response.json({reference,outcome,submittedAt:'2026-11-20T12:30:00Z'});
     }
-    if(method==='GET')return reply===200?Response.json(active):new Response('Private upstream denial',{status:reply});
+    if(method==='GET'){
+      contextReads++;
+      const code=contextReads>1&&lateReadStatus!==undefined?lateReadStatus:reply;
+      return code===200?Response.json(active):new Response('Private upstream denial',{status:code});
+    }
     assert.equal(method,'PUT');
     assert.equal(init?.body,JSON.stringify({expectedRevision:2}));
+    if(writeStatus!==undefined)return new Response('Private upstream response',{status:writeStatus});
     if(mode==='conflict'){
       active={outcome:'REJECTED',revision:3,canCancel:false};
       return new Response(null,{status:409});
@@ -342,5 +347,44 @@ test('consistent or unavailable optional cancellation context does not change th
     assert.ok(original.includes(reference));
     assert.doesNotMatch(original,/Review application cancellation|Check application status again|We couldn’t verify/);
     assert.deepEqual(f.calls.map(({path,method})=>[path,method]),[[upstream,'GET'],[status,'GET'],[cancellation,'GET']]);
+  }
+});
+
+
+test('definitive denial at the fresh cancellation recheck is reported as not sent, with exact keyboard recovery',async()=>{
+  for(const lateReadStatus of [401,403,404]){
+    const f=fixture({client:true,lateReadStatus});
+    const render=await f.mount(),initialForm=render();
+    assert.equal(initialForm.submit('inside'),false);
+    const fields=new FormData();fields.set('reviewed','yes');
+    const result=await initialForm.action({kind:'idle'},fields);
+    assert.equal(result.kind,'error');
+    const terminal=render(result);
+    assert.match(terminal.html,/role="alert"[^>]*>This attempt did not send a cancellation request/);
+    assert.doesNotMatch(terminal.html,/Could not confirm cancellation|Application cancelled|Confirm application cancellation|Private upstream denial/);
+    assert.ok(terminal.html.includes('aria-describedby="application-cancellation-result" '+returnLink));
+    assert.equal(terminal.commit('body'),1);
+    assert.equal(terminal.submit('inside'),true);
+    assert.equal(await terminal.action(result,fields),result);
+    assert.deepEqual(f.calls.map(({path,method})=>[path,method]),[[cancellation,'GET'],[cancellation,'GET']]);
+
+    const receipt=await f.status();
+    assert.match(receipt,/>Under review</);
+    assert.ok(receipt.includes(reference));
+    assert.doesNotMatch(receipt,/Review application cancellation|Unexpected intake form/);
+    await assert.rejects(f.review(),notFound);
+    assert.ok(f.calls.every(({method})=>method==='GET'));
+  }
+});
+
+test('a comparable failure after attempting cancellation is not reported as unsent',async()=>{
+  for(const writeStatus of [401,403,404,503]){
+    const f=fixture({client:true,writeStatus});
+    const render=await f.mount(),initialForm=render();
+    const fields=new FormData();fields.set('reviewed','yes');
+    const terminal=render(await initialForm.action({kind:'idle'},fields));
+    assert.match(terminal.html,/Could not confirm cancellation/);
+    assert.doesNotMatch(terminal.html,/did not send a cancellation request|Private upstream response/);
+    assert.deepEqual(f.calls.map(({path,method})=>[path,method]),[[cancellation,'GET'],[cancellation,'GET'],[cancellation,'PUT']]);
   }
 });
