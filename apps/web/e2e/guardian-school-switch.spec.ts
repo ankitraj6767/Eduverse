@@ -1,0 +1,58 @@
+import {expect,test,type Page} from '@playwright/test';
+
+const chooser='/workspace';
+const outsider='2fb157e0-5fcb-4000-8000-000000000003';
+const health='http://127.0.0.1:8024/health/guardian-school-switch';
+const schools=[
+  {id:'2fb157e0-5fcb-4000-8000-000000000001',name:'Fictional Alder Guardian School',child:'Fictional Alder Linked Learner',notices:true},
+  {id:'2fb157e0-5fcb-4000-8000-000000000002',name:'Fictional Birch Guardian School',child:'Fictional Birch Linked Learner',notices:false},
+];
+const schoolPath=(id:string)=>chooser+'/'+id;
+const schoolChoice=(page:Page,name:string)=>page.getByRole('link',{name:new RegExp(name)});
+
+test('one guardian session switches between two schools without carrying child or module state',async({page,context,request})=>{
+  const initial=await request.get(health);
+  expect(initial.ok()).toBeTruthy();
+  const baseline=await initial.json();
+  expect(baseline.fixture).toBe('guardian-school-switch');
+  expect(baseline.unknownChildren).toBe(0);
+  await context.addCookies([{name:'fixture-guardian-switch',value:'enabled',domain:'127.0.0.1',path:'/authorize'}]);
+  await page.goto(chooser);
+  await page.getByRole('button',{name:'Continue to school sign-in'}).click();
+  await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
+
+  for(const [current,other] of [[schools[0],schools[1]],[schools[1],schools[0]],[schools[0],schools[1]]]) {
+    await expect(schoolChoice(page,current.name)).toBeVisible();
+    await expect(schoolChoice(page,other.name)).toBeVisible();
+    await expect(page.getByText(other.child,{exact:true})).toHaveCount(0);
+    await schoolChoice(page,current.name).click();
+    await expect(page).toHaveURL(new RegExp(schoolPath(current.id)+'$'));
+    const main=page.getByRole('main');
+    const tools=main.getByRole('navigation',{name:'Workspace tools'});
+    await expect(main.getByRole('heading',{name:'School workspace',exact:true})).toBeVisible();
+    await expect(main.getByRole('heading',{name:'Student directory'})).toHaveCount(0);
+    await expect(main.getByText(current.name,{exact:true}).first()).toBeVisible();
+    await expect(main.getByText(other.name,{exact:true})).toHaveCount(0);
+    const notice=tools.getByRole('link',{name:'School announcements',exact:true});
+    if(current.notices) await expect(notice).toBeVisible(); else await expect(notice).toHaveCount(0);
+    await tools.getByRole('link',{name:'My children',exact:true}).click();
+    await expect(page).toHaveURL(new RegExp(schoolPath(current.id)+'/my-children$'));
+    const pupils=main.getByRole('region',{name:'Linked students'});
+    await expect(pupils.getByText(current.child,{exact:true})).toBeVisible();
+    await expect(pupils.getByText(other.child,{exact:true})).toHaveCount(0);
+    await expect(main.getByText(other.name,{exact:true})).toHaveCount(0);
+    await main.getByRole('link',{name:'School workspaces',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
+  }
+  const denied=await page.goto(schoolPath(outsider)+'/my-children');
+  expect(denied?.status()).toBe(404);
+  for(const school of schools) await expect(page.getByText(school.child,{exact:true})).toHaveCount(0);
+  const after=await request.get(health);
+  expect(after.ok()).toBeTruthy();
+  const observed=await after.json();
+  for(const i of [0,1]) {
+    expect(observed.scopedChildren[i]).toBeGreaterThan(baseline.scopedChildren[i]);
+    expect(observed.announcementChecks[i]).toBeGreaterThan(baseline.announcementChecks[i]);
+  }
+  expect(observed.unknownChildren).toBe(0);
+});
