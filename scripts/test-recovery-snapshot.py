@@ -63,6 +63,13 @@ elif tool == "cp":
     subprocess.run(["/usr/bin/cp", *args], check=True)
     if config["mode"] == "copy-drift" and relative == changed:
         dest.write_text("different inert synthetic bytes\n")
+elif tool == "rm":
+    require(args == ["-rf", "--", str(work)])
+    trace("workspace removal mocked")
+    if config["mode"] == "remove-refusal":
+        raise SystemExit(85)
+    if config["mode"] != "remove-leftover":
+        subprocess.run(["/usr/bin/rm", *args], check=True)
 elif args == ["--version"]:
     trace("version", tool)
     print(tool+" (PostgreSQL) 17.12 (Mock only)")
@@ -82,7 +89,8 @@ else:
         "empty-preview-row": "\n",
     }
     clock_modes = ("clock-refused", "clock-malformed")
-    require(mode in ("after-freeze", "stop-refusal", "pristine-refusal", *clock_modes)
+    require(mode in ("after-freeze", "stop-refusal", "pristine-refusal",
+                     "remove-refusal", "remove-leftover", *clock_modes)
             or mode in previews or invalid_setting is not None)
     if tool == "initdb":
         require(args[:2] == ["-D", str(work/"pg")])
@@ -186,7 +194,7 @@ class SnapshotBoundary(unittest.TestCase):
             path = self.checkout / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(value)
-        for dirname, executables in (("bin", ("mktemp", "cp")), ("tools", TOOLS)):
+        for dirname, executables in (("bin", ("mktemp", "cp", "rm")), ("tools", TOOLS)):
             folder = self.root / dirname
             folder.mkdir()
             for command in executables:
@@ -360,6 +368,26 @@ class SnapshotBoundary(unittest.TestCase):
         self.assertEqual([row[1] for row in events if row[0] == "cluster operation mocked"],
                          ["start", "stop"])
         self.assertTrue((self.root / "private work").is_dir())
+
+    def test_remaining_private_workspace_prevents_completion_after_verified_restore_steps(self):
+        reviewed = self.reviewed()
+        for mode in ("remove-refusal", "remove-leftover"):
+            for arguments in ((), ("--apply-reviewed-synthetic", reviewed)):
+                with self.subTest(mode=mode, arguments=arguments):
+                    result, events = self.run_fixture(mode, *arguments)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("Verified synthetic preview:", result.stdout)
+                    self.assertEqual("Reviewed repair verified:" in result.stdout, bool(arguments))
+                    self.assertNotIn("Recovery rehearsal completed", result.stdout)
+                    self.assertEqual(result.stderr.strip(), "Recovery drill could not remove its private workspace.")
+                    stop_events = [row for row in events if row[0] in
+                                   ("cluster operation mocked", "workspace removal mocked")]
+                    self.assertEqual(stop_events, [["cluster operation mocked", "start"],
+                                                   ["cluster operation mocked", "stop"],
+                                                   ["workspace removal mocked"]])
+                    work = self.root / "private work"
+                    self.assertTrue(work.is_dir())
+                    shutil.rmtree(work)
 
     def test_preview_reads_only_rehashed_bytes_after_checkout_drift(self):
         self.assert_frozen_reads(False)
