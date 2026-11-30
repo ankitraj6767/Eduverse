@@ -49,6 +49,7 @@ function fixture(options: Fixture = {}, root = web) {
           ? options.cancelReply ?? {outcome:'OPEN',revision:3,canCancel:true}
           : 404;
     if (value instanceof Error) throw value;
+    if (value instanceof Response) return value;
     if (typeof value === 'number') return new Response('Untrusted upstream body', {status:value});
     return Response.json(value);
   };
@@ -265,4 +266,63 @@ test('when both reads are unavailable an active session gets only an exact read-
       assert.deepEqual(recovered.received,ownReads);
     }
   }
+});
+
+
+const intakePath='/schools/'+school+'/apply/'+formKey;
+const incompleteEnvelopeOptions=[
+  {status:202},
+  {status:206},
+  {status:200,headers:{'Content-Range':'bytes 0-120/250'}},
+] satisfies ResponseInit[];
+function unfinishedDefinition(option:ResponseInit){
+  const response=Response.json(form,option);
+  let reads=0;
+  const parse=response.json.bind(response);
+  response.json=async()=>{reads++;return parse();};
+  return {response,parsed:()=>reads};
+}
+
+test('a nonfinal or ranged publication cannot open the signed-in editor but offers an exact read-only recheck',async()=>{
+  for(const option of incompleteEnvelopeOptions){
+    const {response,parsed}=unfinishedDefinition(option);
+    const incomplete=fixture({publicReply:response,ownReply:404});
+    const html=await incomplete.render();
+    assert.match(html,/<h2 id="application-form-unavailable">Application form temporarily unavailable<[/]h2>/);
+    assert.match(html,/role="alert">We couldn.t verify the complete published form/);
+    assert.doesNotMatch(html,/Grade Five Admission|Help with new admissions|TEST: applicant form|Application reference|not currently accepting|Check application status again/);
+    const target=html.match(/href="([^"]+)">Check the form again<[/]a>/)?.[1];
+    assert.equal(target,intakePath);
+    assert.equal(parsed(),0,'never parse an incomplete definition body');
+    assert.deepEqual(incomplete.received,ownReads);
+
+    const current=fixture({ownReply:404});
+    const [, , slug, , key]=target!.split('/');
+    const healthy=await current.render(slug,key);
+    assert.match(healthy,/Grade Five Admission/);
+    assert.match(healthy,/TEST: applicant form/);
+    assert.deepEqual(current.received,ownReads);
+  }
+});
+
+test('incomplete publication preserves verified owner receipts, but never reclassifies anonymous, expired, denied or closed forms',async()=>{
+  const owned=unfinishedDefinition(incompleteEnvelopeOptions[1]!);
+  const f=fixture({publicReply:owned.response});
+  const html=await f.render();
+  assert.match(html,new RegExp(reference));
+  assert.doesNotMatch(html,/Grade Five Admission|Help with new admissions|TEST: applicant form|Check the form again|not currently accepting/);
+  assert.equal(owned.parsed(),0);
+  assert.deepEqual(f.received,ownReads);
+
+  for(const [session,ownReply,boundary] of [[null,404,undefined],[token,401,undefined],[token,403,{status:403}]] as const){
+    const incomplete=unfinishedDefinition(incompleteEnvelopeOptions[2]!);
+    const denied=fixture({session,ownReply,publicReply:incomplete.response});
+    if (boundary) await assert.rejects(denied.render(),boundary);
+    else await assert.rejects(denied.render());
+    assert.equal(incomplete.parsed(),0);
+    assert.deepEqual(denied.received,session?ownReads:[ownReads[0]]);
+  }
+  const closed=await fixture({publicReply:404,ownReply:404}).render();
+  assert.match(closed,/not currently accepting/);
+  assert.doesNotMatch(closed,/Check the form again|TEST: applicant form/);
 });

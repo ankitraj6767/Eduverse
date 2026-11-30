@@ -11,9 +11,20 @@ export async function publishedForms(school: string) {
   catch (error) { if (error instanceof ApiError && error.status === 404) return []; throw error; }
 }
 
+export class IncompletePublishedApplicationForm extends Error {
+  constructor() { super('Incomplete published application form'); }
+}
+
 export async function publishedForm(school: string, form: string) {
   try {
-    const value = publicFormSchema.parse(await (await response(formPath(school,form))).json());
+    const result = await response(formPath(school,form));
+    // The public definition is synchronous. An incomplete envelope cannot
+    // establish the full set of questions the applicant must review.
+    if (result.status !== 200 || result.headers.has('Content-Range')) {
+      await result.body?.cancel().catch(() => {});
+      throw new IncompletePublishedApplicationForm();
+    }
+    const value = publicFormSchema.parse(await result.json());
     if (value.formKey !== form) throw new Error('Unexpected public form');
     return value;
   } catch (error) { if (error instanceof ApiError && error.status === 404) return null; throw error; }

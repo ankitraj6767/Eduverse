@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { ApiError } from '../../../../../lib/api';
-import { privateReceipt, publishedForm } from '../../../../../lib/applicant-api';
+import { IncompletePublishedApplicationForm, privateReceipt, publishedForm } from '../../../../../lib/applicant-api';
 import { getApplicantCancellation } from '../../../../../lib/applicant-cancellation-api';
 import { applicantCancellationPath } from '../../../../../lib/applicant-cancellation-contracts';
 import { RevalidatePrivatePage } from '../../../../workspace/[schoolId]/my-report-cards/print-controls';
@@ -27,7 +27,7 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
   const token=await sessionToken();
   const [published,receiptRead]=await Promise.all([
     publishedForm(slug,formKey).then((form)=>({kind:'loaded' as const,form})).catch((error:unknown)=>{
-      if (isTemporaryReadFailure(error))
+      if (error instanceof IncompletePublishedApplicationForm || isTemporaryReadFailure(error))
         return {kind:'unavailable' as const,error};
       throw error;
     }),
@@ -39,10 +39,12 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
   ]);
   const receipt=receiptRead?.kind==='found'?receiptRead.receipt:null;
   const signInAgain=receiptRead?.kind==='sign-in';
+  const checkFormAgain=published.kind==='unavailable'&&published.error instanceof IncompletePublishedApplicationForm&&
+    receiptRead?.kind==='missing';
   // A signed-in receipt outage can show the same exact read-only retry even
-  // if the public form is also unavailable. Neither read proved a form or an
-  // outcome; keep the existing failure for anonymous, missing and expired access.
-  if (published.kind==='unavailable'&&!receipt&&receiptRead?.kind!=='unavailable') throw published.error;
+  // if the public form is also unavailable. An incomplete form alone is only
+  // recoverable here after checking that the signed-in account has no receipt.
+  if (published.kind==='unavailable'&&!receipt&&receiptRead?.kind!=='unavailable'&&!checkFormAgain) throw published.error;
   const form=published.kind==='loaded'?published.form:null;
   const cancellation=token&&receipt?.outcome==='OPEN'
     ?await getApplicantCancellation(token,{slug,formKey}).catch(()=>null):null;
@@ -81,6 +83,10 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
         <h2 id="receipt-unavailable">Application status temporarily unavailable</h2>
         <p role="alert">We couldn’t check your application status. Check again before trying to submit an application.</p>
         <a className="button secondary" href={statusUrl}>Try checking application status again</a>
+      </section>:checkFormAgain?<section className="panel" aria-labelledby="application-form-unavailable">
+        <h2 id="application-form-unavailable">Application form temporarily unavailable</h2>
+        <p role="alert">We couldn’t verify the complete published form. No application details were opened or submitted.</p>
+        <a className="button secondary" href={'/schools/'+slug+'/apply/'+formKey}>Check the form again</a>
       </section>:<section className="panel">
         {form?<p className="lead">{form.guidance}</p>:<p className="lead">This form is not currently accepting applications.{!signInAgain&&' If you already applied, sign in with the same account to check your status.'}</p>}
         {signInAgain&&<p role="status">We couldn’t check your application status. Sign in again. If you already applied, use the same account.</p>}

@@ -122,6 +122,19 @@ test('a contradictory receipt page cannot display receipts or controls and links
   }
 });
 
+test('a well-formed reference for a different receipt never labels a staff row or exposes ledger actions',async()=>{
+  const wrongReference=row(9,40).receiptReference;
+  for(const reversed of [false,true]){
+    const f=await fixture(reversed?0:40,[{...row(1,40,reversed),receiptReference:wrongReference}]);
+    const html=await f.render();
+    assert.ok(html.includes(unreconciled));
+    assert.match(html,/role="alert"/);
+    assert.doesNotMatch(html,/RCPT-|KWD |Invoice balance|Fixture record|Fixture reverse/);
+    assert.ok(html.includes('href="'+invoicePath+'/integrity"'));
+    assert.deepEqual(f.calls,['school','invoice','ledger']);
+  }
+});
+
 test('complete authorized offline receipts reconcile active amounts only and preserve the existing action grants',async()=>{
   const payments=[row(1,40),row(2,50,true)];
   const editor=await fixture(40,payments);

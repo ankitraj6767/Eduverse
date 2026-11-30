@@ -45,7 +45,9 @@ export function staffReceiptRowsReconcile({ balance, payments }: z.output<typeof
   let pageActive = 0n;
   for (const receipt of payments) {
     const id = receipt.id.toLowerCase();
-    if ((previous && id <= previous) || receipt.amountMinor > balance.invoiceMinor) return false;
+    // The exact displayed reference is derived from the receipt ID by the server.
+    if (receipt.receiptReference !== 'RCPT-' + id.replaceAll('-', '').toUpperCase() ||
+        (previous && id <= previous) || receipt.amountMinor > balance.invoiceMinor) return false;
     if (!receipt.reversed) pageActive += BigInt(receipt.amountMinor);
     previous = id;
   }
