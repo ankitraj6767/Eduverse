@@ -42,6 +42,7 @@ import { createCurriculumObjectiveFixture } from './curriculum-objective-fixture
 import { createInvoiceIntegrityFixture } from './invoice-integrity-fixture.mjs';
 import { createStaffTerminologyFixture } from './staff-terminology-fixture.mjs';
 import { createSubjectGroupFixture } from './subject-group-fixture.mjs';
+import { createTransportSupervisorRevokeFixture } from './transport-supervisor-revoke-fixture.mjs';
 import { createCampusDirectoryFixture } from './campus-directory-fixture.mjs';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { guardianSchoolSwitchFixture, guardianSwitchCookie, guardianSwitchHealth } from './guardian-school-switch-fixture.mjs';
@@ -383,6 +384,7 @@ const transportStaffManager = '9339af71-6934-421c-a8d8-889b5c1db7c8';
 const transportStaffReader = '2714133b-fc5a-4ac3-8e29-223f3c6b52a2';
 const transportStaffDisabled = '99077a59-1ff6-4db4-ae26-4c769dd182dc';
 const seededTransportRoute = 'b48222cb-51d7-4c0e-8493-3e4212a7f692';
+const supervisorRevokeFixture=createTransportSupervisorRevokeFixture(transportStaffReader,seededTransportRoute);
 const transportRecords = new Map([[transportStaffManager,new Map()],[transportStaffReader,new Map([[seededTransportRoute,{
   route:{id:seededTransportRoute,code:'READ-01',label:'Published reader route',state:'PUBLISHED',revision:2},
   stops:[{id:'3b23998a-9961-4966-995e-aa3349185e14',position:1,label:'Synthetic gate',pickup:'07:10',dropOff:null}],
@@ -1011,6 +1013,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
+  if(path.pathname==='/health/transport-supervisor-revoke')return supervisorRevokeFixture.health(request.method,json);
   if(path.pathname==='/health/transport-supervisor'){
     if(request.method==='POST'){
       const {active}=JSON.parse(await read(request));
@@ -2671,7 +2674,7 @@ const requestHandler = async (request, response) => {
     { id: fixtureTripPlanner, slug:'fixture-trip-planner', displayName:'Fixture Trip Planner', permissions:['transport.trips.manage'] },
     { id: fixtureTripOperator, slug:'fixture-trip-operator', displayName:'Fixture Trip Operator', permissions:['transport.trips.assigned'] },
     { id: transportStaffManager, slug:'fixture-transport-manager', displayName:'Fixture Transport Manager', permissions:['transport.routes.manage'] },
-    { id: transportStaffReader, slug:'fixture-transport-reader', displayName:'Fixture Transport Reader', permissions:['transport.routes.read'] },
+    { id: transportStaffReader, slug:'fixture-transport-reader', displayName:'Fixture Transport Reader', permissions:['transport.routes.read',...supervisorRevokeFixture.permission] },
     { id: transportStaffDisabled, slug:'fixture-transport-disabled', displayName:'Fixture Disabled Transport', permissions:['transport.routes.manage'] },
     { id: announcementWideSchool, slug:'fixture-announcements-wide', displayName:'Fixture School-wide Announcements', permissions:['announcements.manage','schools.modules.manage'] },
     { id: announcementDisabledSchool, slug:'fixture-announcements-disabled', displayName:'Fixture Disabled Announcements', permissions:['announcements.manage'] },
@@ -3032,6 +3035,7 @@ const requestHandler = async (request, response) => {
     }
     return json(405,{});
   }
+  if(await supervisorRevokeFixture.api({path,request,response,read,json,accessToken}))return;
   const transportStaff=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/transport\/(route-capabilities|routes)(?:\/([0-9a-f-]+)(?:\/(draft|stops|publication)(?:\/([0-9a-f-]+))?)?)?$/);
   if (transportStaff) {
     const [,tenant,resource,id,operation,stopId]=transportStaff;
