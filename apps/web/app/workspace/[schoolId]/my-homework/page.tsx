@@ -8,6 +8,7 @@ import { linkedChildren } from '../../../../lib/guardian-api';
 import { familyHomework, InvalidFamilyHomeworkPage } from '../../../../lib/homework-api';
 import { HOMEWORK_PAGE } from '../../../../lib/homework-contracts';
 import { HomeworkFrame, HomeworkPager } from '../homework/frame';
+import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
 import styles from '../homework/homework.module.css';
 
 export const metadata: Metadata = { title: 'My homework', robots: { index: false, follow: false } };
@@ -39,6 +40,7 @@ export default async function FamilyHomeworkPage({ params, searchParams }: {
   const last = visible.at(-1);
   const base = '/workspace/' + school.id + '/my-homework';
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Family portal" title="My homework">
+    <RevalidatePrivatePage />
     <p className="lead">Published homework for linked classes. Work cannot be submitted here.</p>
     <section className={'panel ' + styles.panel} aria-labelledby="linked-homework">
       <h2 id="linked-homework">Published assignments</h2>

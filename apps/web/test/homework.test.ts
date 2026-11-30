@@ -115,10 +115,20 @@ const missingFamily=new Error('Not found');
 const signedOutFamily=new Error('Signed out');
 
 function familyPageFixture(makeResponse:()=>Response,membership=true,
-  linkedResponse:()=>Response=()=>Response.json([{studentId:assignmentId(90),displayName:'Synthetic linked learner proof'}])){
+  linkedResponse:()=>Response=()=>Response.json([{studentId:assignmentId(90),displayName:'Synthetic linked learner proof'}]),
+  exerciseRestore=false){
   const external=createRequire(import.meta.url),cache=new Map<string,Record<string,unknown>>();
   const token='synthetic-linked-family',origin='http://127.0.0.1:8080';
   const calls:{path:string;query:Record<string,string>}[]=[];
+  type Handler = (event:{persisted:boolean})=>void;
+  const handlers=new Set<Handler>();
+  const mounts:(()=>void|(()=>void))[]=[];
+  let reloads=0;
+  const restoration={
+    location:{reload:()=>{reloads++;}},
+    addEventListener(name:string,handler:Handler){assert.equal(name,'pageshow'); handlers.add(handler);},
+    removeEventListener(name:string,handler:Handler){assert.equal(name,'pageshow'); handlers.delete(handler);},
+  };
   const fetchRoute:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -144,18 +154,24 @@ function familyPageFixture(makeResponse:()=>Response,membership=true,
       if(name==='server-only'||name.endsWith('.module.css'))return {};
       if(name==='next/navigation')return {notFound:()=>{throw missingFamily;},redirect:()=>{throw signedOutFamily;}};
       if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
+      if(exerciseRestore && name==='react' && file.endsWith('/my-report-cards/print-controls.tsx'))
+        return {useEffect:(mount:()=>void|(()=>void))=>{mounts.push(mount);}};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(familyRoot,'lib/auth'))return {sessionToken:async()=>token};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
-    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
-      read,module,module.exports,fetchRoute,{env:{EDUVERSE_API_ORIGIN:origin}});
+    compileFunction(outputText,['require','module','exports','fetch','process','window'],{filename:file})(
+      read,module,module.exports,fetchRoute,{env:{EDUVERSE_API_ORIGIN:origin}},restoration);
     return module.exports;
   }
   const {default:page}=load(resolve(familyRoot,'app/workspace/[schoolId]/my-homework/page.tsx')) as
     typeof import('../app/workspace/[schoolId]/my-homework/page.tsx');
-  return {calls,async render(after?:string|string[]){
+  return {calls,reloads:()=>reloads,mountRestoration(){
+    assert.equal(mounts.length,1,'the authenticated route mounts the shared restoration control exactly once');
+    const cleanup=mounts[0]!();
+    return {pageShown(persisted:boolean){for(const handler of handlers)handler({persisted});},cleanup};
+  },async render(after?:string|string[]){
     return renderToStaticMarkup(await page({params:Promise.resolve({schoolId:uid}),searchParams:Promise.resolve({after})}));
   }};
 }
@@ -240,4 +256,40 @@ test('a verified empty homework page requires a current linked-child proof witho
     await assert.rejects(refused.render(after),status===401?signedOutFamily:missingFamily);
     assert.deepEqual(refused.calls,expected);
   }
+});
+
+
+test('restoring the exact linked homework page requests a fresh authorized page instead of keeping the former class',async()=>{
+  const after=assignmentId(40);
+  let current: 'formerly-linked-class'|'remaining-linked-class'|'unlinked'='formerly-linked-class';
+  const f=familyPageFixture(()=>Response.json(current==='unlinked'?[]:
+    [sampleRow(current==='formerly-linked-class'?41:42)]),true,
+    ()=>Response.json(current==='unlinked'?[]:[{studentId:assignmentId(90),displayName:'Private synthetic proof'}]),true);
+  const original=await f.render(after);
+  assert.match(original,/Synthetic assignment 41/);
+  assert.doesNotMatch(original,/Synthetic assignment 42|Private synthetic proof/);
+  const check=f.mountRestoration();
+  const page=[{path:memberApi,query:{}},{path:familyApi,query:{limit:'31',after}}];
+  assert.deepEqual(f.calls,page);
+  check.pageShown(false);
+  assert.equal(f.reloads(),0);
+
+  current='remaining-linked-class';
+  check.pageShown(true);
+  assert.equal(f.reloads(),1);
+  // Simulate the requested browser reload through the same authenticated page.
+  // This checks the control and fresh server reads, not native restored pixels.
+  const updated=await f.render(after);
+  assert.match(updated,/Synthetic assignment 42/);
+  assert.doesNotMatch(updated,/Synthetic assignment 41|Private authorized instruction 41|Private synthetic proof/);
+  assert.deepEqual(f.calls,[...page,...page]);
+
+  current='unlinked';
+  await assert.rejects(f.render(after),missingFamily);
+  assert.deepEqual(f.calls,[...page,...page,...page,{path:linkedApi,query:{limit:'1'}}]);
+  assert.equal(f.reloads(),1,'SSR, authorization denial and normal navigation never schedule another load');
+  assert.equal(typeof check.cleanup,'function');
+  check.cleanup?.();
+  check.pageShown(true);
+  assert.equal(f.reloads(),1,'unmounted control is detached');
 });
