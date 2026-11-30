@@ -21,12 +21,18 @@ const actor = 'synthetic-authorized-session';
 const noAccess = new Error('Synthetic not-found'), signIn = new Error('Synthetic sign-in redirect');
 const notice = /Scheduling unavailable: subject options could not be loaded/;
 
-function fixture({ mode='manage', subjectResult, periodStatus=200, termWindow, renderEditor=false }: {
+type TimetableQuery = {year?:string;class?:string;term?:string};
+type ClassChoice = {id:string;yearId:string;label:string;section:string};
+function fixture({ mode='manage', subjectResult, periodStatus=200, termWindow, renderEditor=false,
+  classChoices, classStatus=200, assignmentAvailable=true }: {
   mode?: 'manage' | 'read' | 'assigned',
   subjectResult?: number | object[] | Error,
   periodStatus?: number,
   termWindow?: { startsOn: string; endsOn: string },
   renderEditor?: boolean,
+  classChoices?: ClassChoice[],
+  classStatus?: number,
+  assignmentAvailable?: boolean,
 } = {}) {
   const calls: string[] = [];
   const modules = new Map<string,Record<string,unknown>>();
@@ -40,7 +46,9 @@ function fixture({ mode='manage', subjectResult, periodStatus=200, termWindow, r
     if(url==='/api/v1/me/schools')return responder([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
       permissions:mode==='manage'?['academics.read','academics.manage']:mode==='read'?['academics.read']:[]}]);
     if(url===path)return responder([{id:year,label:'2025–26',startsOn:'2025-07-01',endsOn:'2026-06-30'}]);
-    if(url===path+'/'+year+'/classes')return responder([{id:group,yearId:year,label:'Grade 4',section:'A'}]);
+    if(url===path+'/'+year+'/classes')return classStatus===200
+      ? responder(classChoices??[{id:group,yearId:year,label:'Grade 4',section:'A'}])
+      : new Response(null,{status:classStatus});
     if(url===terms)return responder([{id:term,label:'Autumn term',startsOn:'2025-07-01',endsOn:'2025-10-01',...termWindow}]);
     if(url===periods)return periodStatus!==200 ? new Response(null,{status:periodStatus}) : responder([
       {id:id(6),subjectId:subject,subjectCode:'MATH',subjectLabel:'Mathematics',weekday:2,startsAt:'08:00',endsAt:'09:00',room:'Room 4'},
@@ -68,7 +76,7 @@ function fixture({ mode='manage', subjectResult, periodStatus=200, termWindow, r
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor,key:unexpected};
       if(path===resolve(web,'lib/assigned-class-api'))return {assignedClasses:async(token:string,tenant:string)=>{
-        assert.equal(token,actor);assert.equal(tenant,school);assert.equal(mode,'assigned');return [assignment];
+        assert.equal(token,actor);assert.equal(tenant,school);assert.equal(mode,'assigned');return assignmentAvailable?[assignment]:[];
       }};
       if(path===resolve(web,'lib/teacher-substitution-capability-api'))return {getTeacherSubstitutionCapabilities:unexpected};
       if(path===resolve(web,'lib/staff-substitution-contracts'))return {staffSubstitutionPath:unexpected};
@@ -85,11 +93,11 @@ function fixture({ mode='manage', subjectResult, periodStatus=200, termWindow, r
     return module.exports;
   }
   const page=load(resolve(web,'app/workspace/[schoolId]/timetable/page.tsx')) as {
-    default:(props:{params:Promise<{schoolId:string}>;searchParams:Promise<{year:string;class:string;term:string}>})=>Promise<ReactNode>;
+    default:(props:{params:Promise<{schoolId:string}>;searchParams:Promise<TimetableQuery>})=>Promise<ReactNode>;
   };
-  return { calls, async render(tenant=school) {
+  return { calls, async render(tenant=school, query:TimetableQuery={year,class:group,term}) {
     return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:tenant}),
-      searchParams:Promise.resolve({year,class:group,term})}));
+      searchParams:Promise.resolve(query)}));
   }};
 }
 
@@ -163,4 +171,53 @@ test('the real schedule form offers only weekday occurrences in the exact inclus
 
   const reader=await fixture({mode:'assigned',termWindow:range,renderEditor:true}).render();
   assert.doesNotMatch(reader,/id="period-weekday"|period-weekday-window/);
+});
+
+
+test('a missing selected class in a freshly verified school-wide year only offers its exact class chooser',async()=>{
+  const surviving={id:id(50),yearId:year,label:'Synthetic currently available class',section:'B'};
+  const classRead=path+'/'+year+'/classes',memberRead='/api/v1/me/schools';
+  const base='/workspace/'+school+'/timetable';
+  for(const mode of ['read','manage'] as const){
+    const f=fixture({mode,classChoices:[surviving]});
+    const unavailable=await f.render();
+    assert.match(unavailable,/<h2[^>]*>Selected class unavailable<[/]h2>/);
+    assert.doesNotMatch(unavailable,/Autumn term|Room 4|Grade 4|Synthetic currently available class|No weekly periods|Schedule a period|Synthetic period editor/);
+    assert.ok(!unavailable.includes(group)&&!unavailable.includes(term),'do not carry an unavailable class or term');
+    const found=unavailable.match(/href="([^"]+)">Choose a class for this year<[/]a>/)?.[1];
+    assert.ok(found);
+    const target=new URL(found,'https://eduverse.example');
+    assert.equal(target.pathname,base);
+    assert.deepEqual(Object.fromEntries(target.searchParams),{year});
+    assert.deepEqual(f.calls,[memberRead,path,classRead]);
+
+    const chooser=await f.render(school,Object.fromEntries(target.searchParams));
+    assert.match(chooser,/Select a class/);
+    assert.match(chooser,new RegExp('class='+surviving.id));
+    assert.doesNotMatch(chooser,/Selected class unavailable|Autumn term|Room 4|Synthetic period editor/);
+    assert.deepEqual(f.calls,[memberRead,path,classRead,memberRead,path,classRead]);
+  }
+  const empty=fixture({classChoices:[]});
+  assert.match(await empty.render(),/Selected class unavailable/);
+  assert.match(await empty.render(school,{year}),/No classes are available in this academic year/);
+});
+
+test('unlisted classes outside an independently verified year and class list keep the existing hard refusals',async()=>{
+  const memberRead='/api/v1/me/schools',classRead=path+'/'+year+'/classes';
+  const noYear=fixture();
+  await assert.rejects(noYear.render(school,{year:id(51),class:group,term}),noAccess);
+  assert.deepEqual(noYear.calls,[memberRead,path]);
+  const forged=fixture();
+  await assert.rejects(forged.render(school,{year,class:'invalid',term}),noAccess);
+  assert.deepEqual(forged.calls,[memberRead]);
+  for(const assignmentAvailable of [false,true]){
+    const narrowed=fixture({mode:'assigned',assignmentAvailable});
+    await assert.rejects(narrowed.render(school,{year,class:id(52),term}),noAccess);
+    assert.deepEqual(narrowed.calls,[memberRead]);
+  }
+  for(const [status,reason] of [[401,signIn],[403,noAccess],[404,noAccess],[503,{status:503}]] as const){
+    const refused=fixture({classStatus:status});
+    await assert.rejects(refused.render(),reason);
+    assert.deepEqual(refused.calls,[memberRead,path,classRead]);
+  }
 });

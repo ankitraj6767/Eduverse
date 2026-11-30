@@ -36,11 +36,14 @@ export default async function TimetablePage({ params, searchParams }: {
   const assignments = academicRead ? [] : await academicView(assignedClasses(token, school.id));
   if (!academicRead && !assignments.length) notFound();
   const assigned = assignments.find(({ yearId, classId }) => yearId === query.year && classId === query.class);
-  if ((!academicRead && query.year && !assigned) || (query.class && !classRecord && !assigned)) notFound();
+  // Only a fresh school-wide class list for a verified year can offer a
+  // parent chooser. Assignment-only or denied selections cannot use it.
+  const recoverClassChoice = !!(academicRead && year && query.class && !classRecord);
+  if ((!academicRead && query.year && !assigned) || (query.class && !classRecord && !assigned && !recoverClassChoice)) notFound();
   const group = year && classRecord ? { yearId: year.id, yearLabel: year.label, classId: classRecord.id, label: classRecord.label, section: classRecord.section } : assigned;
   const terms = group ? await academicView(timetableTerms(token, school.id, group.yearId, group.classId)) : [];
   const term = terms.find(({ id }) => id === query.term);
-  if (query.term && !term) notFound();
+  if (query.term && !term && !recoverClassChoice) notFound();
   const [periods, yearSubjects] = group && term ? await academicView(Promise.all([
     timetablePeriods(token, school.id, group.yearId, group.classId, term.id),
     canManage ? subjects(token, school.id, group.yearId).catch((error: unknown) => {
@@ -85,7 +88,12 @@ export default async function TimetablePage({ params, searchParams }: {
             <Link className="button secondary" href={selection(row.yearId, row.classId)} aria-label={'Select class ' + row.label + ' section ' + row.section}>Select class</Link>
           </li>)}</ul>}
       </section>}
-      {year && !group && <section className="panel" aria-label="Classes"><h2>Select a class</h2>
+      {year && recoverClassChoice && <section className="panel" aria-labelledby="timetable-class-unavailable">
+        <h2 id="timetable-class-unavailable">Selected class unavailable</h2>
+        <p>This class is not listed for the selected academic year. No periods were loaded.</p>
+        <a className="button secondary" href={selection(year.id)}>Choose a class for this year</a>
+      </section>}
+      {year && !group && !recoverClassChoice && <section className="panel" aria-label="Classes"><h2>Select a class</h2>
         {schoolClasses.length ? <ul className="academic-list">{schoolClasses.map((row) => <li key={row.id}>
           <strong>{row.label} · {row.section}</strong>
           <Link className="button secondary" href={selection(year.id, row.id)} aria-label={'Select class ' + row.label + ' section ' + row.section}>Select class</Link>
