@@ -50,8 +50,18 @@ export default async function ClassAttendance({ params, searchParams }: {
   const parsed = attendanceDateSchema.safeParse(query.date);
   const inYear = parsed.success && parsed.data >= year.startsOn && parsed.data <= year.endsOn;
   const date = inYear ? parsed.data : null;
+  const rawReturn = attendancePlacementReturnToken.safeParse(query.fromPlacement);
+  const placement = rawReturn.success && canOpenAcademicPlacement(school.permissions)
+    ? await openAttendancePlacementReturn(key(), token, {school:school.id, year:year.id, classId:classRecord.id}, rawReturn.data)
+    : null;
   const roster = date ? await checked(attendanceRoster(token, school.id, year.id, classRecord.id, date, cursor.data)).catch((error: unknown) => {
     if (error instanceof AttendanceRosterResponseError) return null;
+    // Recover the verified admissions handoff without changing the ordinary
+    // roster's failure policy or treating a temporary outage as an empty class.
+    if (placement && (
+      (error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
+      (error instanceof DOMException && error.name === 'TimeoutError')
+    )) return null;
     throw error;
   }) : null;
   const scope = date ? { schoolId: school.id, yearId: year.id, classId: classRecord.id, date } : null;
@@ -74,10 +84,6 @@ export default async function ClassAttendance({ params, searchParams }: {
   const pageRows = (roster ?? []).slice(0, DIRECTORY_LIMIT);
   const classQuery = { year: year.id, class: classRecord.id };
   const workspace = '/workspace/' + school.id;
-  const rawReturn = attendancePlacementReturnToken.safeParse(query.fromPlacement);
-  const placement = rawReturn.success && canOpenAcademicPlacement(school.permissions)
-    ? await openAttendancePlacementReturn(key(), token, {school:school.id, year:year.id, classId:classRecord.id}, rawReturn.data)
-    : null;
   const usingPlacement = placement && rawReturn.success ? rawReturn.data : null;
   const placementRow = placement ? pageRows.find((row) => row.studentId === placement.studentId) : undefined;
   const placementAnchor = 'student-from-placement';
