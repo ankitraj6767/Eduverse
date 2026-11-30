@@ -43,7 +43,7 @@ export default async function ReleasedSourceReviewPage({params,searchParams}:{
     <p><a className="text-link" href={back}>Back to exact report review</a></p>
     <h2>Released version {sources.version}</h2>
     {canDraft&&<p><a className="button secondary"
-      href={reportCardDraftUrl(scope.data,{version:selected.version})}>Open saved draft version {selected.version}</a></p>}
+      href={reportCardDraftUrl(scope.data,{version:selected.version})+'&'+new URLSearchParams({fromReleasedSource:query.data.review})}>Open saved draft version {selected.version}</a></p>}
     <p>This read-only view covers only source information for this exact released version. It does not establish report or full-term currentness,
       change the report, or make a delivery decision.</p>
     <div className={styles.sources}>

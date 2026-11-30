@@ -44,6 +44,28 @@ test('one guardian session switches between two schools without carrying child o
     await main.getByRole('link',{name:'School workspaces',exact:true}).click();
     await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
   }
+  // Full-document entries qualify native history regardless of Next Link router history.
+  // This does not assume whether Chromium restores from BFCache or fetches again.
+  const childPath=(school:typeof schools[number])=>schoolPath(school.id)+'/my-children';
+  const expectChildHistoryScope=async(current:typeof schools[number],previous:typeof schools[number])=>{
+    await expect(page).toHaveURL(new RegExp(childPath(current)+'$'));
+    const main=page.getByRole('main');
+    await expect(main.getByRole('heading',{name:'My children',exact:true})).toBeVisible();
+    const students=main.getByRole('region',{name:'Linked students'});
+    await expect(students.getByText(current.child,{exact:true})).toBeVisible();
+    await expect(main.getByText(previous.child,{exact:true})).toHaveCount(0);
+    await expect(main.getByRole('link',{name:current.name,exact:true})).toBeVisible();
+    await expect(main.getByText(previous.name,{exact:true})).toHaveCount(0);
+  };
+  await page.goto(childPath(schools[0]));
+  await expectChildHistoryScope(schools[0],schools[1]);
+  await page.goto(childPath(schools[1]));
+  await expectChildHistoryScope(schools[1],schools[0]);
+  await page.goBack();
+  await expectChildHistoryScope(schools[0],schools[1]);
+  await page.goForward();
+  await expectChildHistoryScope(schools[1],schools[0]);
+
   const denied=await page.goto(schoolPath(outsider)+'/my-children');
   expect(denied?.status()).toBe(404);
   for(const school of schools) await expect(page.getByText(school.child,{exact:true})).toHaveCount(0);

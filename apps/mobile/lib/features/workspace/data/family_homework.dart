@@ -66,6 +66,19 @@ extension FamilyHomeworkDirectory on SchoolDirectory {
       parse: FamilyHomework._parse,
     );
     if (rows.length > SchoolDirectory.pageSize) throw _invalid;
+    // The server returns an empty list both with no published homework and
+    // after the guardian's last linked child is removed. Only the empty path
+    // needs a fresh proof to distinguish those cases.
+    if (rows.isEmpty) {
+      if (_session.protectedReadsSuspended || scope != _familyScope(school)) {
+        throw _forbidden;
+      }
+      final currentFamily = await myChildren(school, cancel: cancel);
+      if (currentFamily.familyAccess?._scope != scope ||
+          scope != _familyScope(school)) {
+        throw _forbidden;
+      }
+    }
     var previous = after?._lastId;
     for (final row in rows) {
       if (previous != null && row._homeworkId.compareTo(previous) <= 0) {

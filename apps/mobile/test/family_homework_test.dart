@@ -262,6 +262,74 @@ void main() {
     },
   );
 
+  testWidgets(
+    'empty family homework distinguishes no assignments from unavailable or revoked links',
+    (tester) async {
+      const empty = 'No published homework is shared with this account.';
+      var linked = true;
+      var proofStatus = 200;
+      final wire = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _memberships => (200, [activeMember]),
+          childrenPath when proofStatus != 200 => (proofStatus, null),
+          childrenPath => (200, linked ? [child(1)] : []),
+          _homework => (200, []),
+          _ => (403, null),
+        },
+      );
+      await openChildren(tester, wire);
+      var before = wire.requests.length;
+      await openHomework(tester);
+      expect(wire.requests.skip(before).map((r) => r.path), [
+        _homework,
+        childrenPath,
+      ]);
+      expect(find.text(empty), findsOneWidget);
+
+      proofStatus = 503;
+      before = wire.requests.length;
+      await tester.tap(find.text('Refresh homework').hitTestable());
+      await tester.pumpAndSettle();
+      expect(wire.requests.skip(before).map((r) => r.path), [
+        _homework,
+        childrenPath,
+      ]);
+      expect(find.text('Family homework could not be loaded'), findsOneWidget);
+      expect(find.text(empty), findsNothing);
+
+      linked = false;
+      proofStatus = 200;
+      before = wire.requests.length;
+      await tester.tap(find.text('Try again').hitTestable());
+      await tester.pumpAndSettle();
+      expect(wire.requests.skip(before).map((r) => r.path), [
+        _homework,
+        childrenPath,
+      ]);
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text(empty), findsNothing);
+      expect(find.text('Linked child 1'), findsNothing);
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('No children are linked to your account at this school.'),
+        findsOneWidget,
+      );
+      expect(find.text('View family homework'), findsNothing);
+      expect(
+        wire.requests.every(
+          (r) =>
+              r.method == 'GET' &&
+              r.data == null &&
+              r.headers['Cache-Control'] == 'no-store',
+        ),
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('leaving cancels old list and next open can show empty', (
     tester,
   ) async {

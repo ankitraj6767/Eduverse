@@ -299,6 +299,7 @@ void main() {
         childrenPath,
         childrenPath,
         homeworkPath,
+        childrenPath, // Empty homework requires current same-school proof.
       ]);
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },

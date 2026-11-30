@@ -371,6 +371,14 @@ function firstDraftFixture(options:{configure?:boolean;canDraft?:boolean;draft?:
     if(name.endsWith('report-card-discovery-contracts'))return discoveryContracts;
     if(name.endsWith('report-template-contracts'))return templateContracts;
     if(name.endsWith('report-card-review-contracts'))return {reportCardReviewUrl:(target:typeof scope)=>reportCardDraftUrl(target)+'/review'};
+    if(name.endsWith('/auth'))return {key:()=>assert.fail('Ordinary draft entry must not need a source ticket key')};
+    if(name.endsWith('report-card-source-review-contracts'))return {
+      canReviewReleasedReportSources:()=>false,
+      releasedReportReviewPath:()=>assert.fail('Ordinary draft entry must not create a source review path'),
+    };
+    if(name.endsWith('report-card-source-review-ticket'))return {
+      openReportSourceReview:()=>assert.fail('Ordinary draft entry must not read a source ticket'),
+    };
     if(name==='next/navigation')return {notFound:()=>{throw deniedComposer;}};
     if(name==='next/link')return ({href,children,prefetch}:{href:string;children:ReactNode;prefetch:boolean})=>
       createElement('a',{href,'data-prefetch':prefetch===false?'off':'on'},children);

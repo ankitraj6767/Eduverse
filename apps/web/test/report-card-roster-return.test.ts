@@ -289,7 +289,7 @@ test('released source review can open exactly the captured draft version rather 
   assert.match(html,/Released version 2/);
   assert.doesNotMatch(html,/Synthetic original class/);
   const snapshot=link(html,'Open saved draft version 2');
-  assert.deepEqual(snapshot,{path:draft,query:{version:'2'}});
+  assert.deepEqual(snapshot,{path:draft,query:{version:'2',fromReleasedSource:selected.query.review}});
   assert.deepEqual(f.received.slice(before),[{path:'/api/v1/me/schools',query:{}},
     {path:draftApi+'/source-review',query:{version:'2'}}]);
   const comparison=await f.sources({...selected.query,compareAttendance:'true'});
@@ -482,4 +482,61 @@ test('an expired original roster ticket drops only navigation while a fresh exac
   assert.match(compared,/Captured attendance rows match/);
   assert.deepEqual(link(compared,'Back to exact report review'),{path:draft+'/review',query:{}});
   assert.deepEqual(link(compared,'Back to source review without comparing'),fresh);
+});
+
+test('from an explicit comparison the exact immutable snapshot offers a passive return to the same released sources',async()=>{
+  const f=fixture({permissions:[...sourceGrants,'attendance.read','reports.cards.draft'],released:true});
+  const source=link(await f.review({}),'Review sources for released version 2');
+  const compared=await f.sources({...source.query,compareAttendance:'true'});
+  assert.match(compared,/Captured attendance rows match/);
+  const snapshot=link(compared,'Open saved draft version 2');
+  const before=f.received.length;
+  const actual=await f.compose(snapshot.query);
+  assert.match(actual,/Draft version 2/);
+  assert.match(actual,/Synthetic original class/);
+  assert.doesNotMatch(actual,/Synthetic draft form|Draft version 3/);
+  const back=link(actual,'Back to released report source review');
+  assert.deepEqual(back,source);
+  assert.deepEqual(f.received.slice(before),[
+    {path:'/api/v1/me/schools',query:{}},{path:draftApi+'/context',query:{}},{path:draftApi,query:{version:'2'}},
+  ]);
+  const passive=await f.sources(back.query);
+  assert.match(passive,/Attendance records have not been compared on this view/);
+  assert.doesNotMatch(passive,/Captured attendance rows match/);
+  assert.deepEqual(f.received.at(-1),{path:draftApi+'/source-review',query:{version:'2'}});
+});
+
+test('only fresh same-session same-version source context with current grants can affect saved draft navigation',async(t)=>{
+  const grants=[...sourceGrants,'reports.cards.draft'];
+  const ready=fixture({permissions:grants,released:true});
+  const original=link(await ready.review({}),'Review sources for released version 2');
+  const opened=link(await ready.sources(original.query),'Open saved draft version 2');
+  const same=opened.query;
+  assert.deepEqual(Object.keys(same),['version','fromReleasedSource']);
+  const denyGrant=fixture({permissions:['reports.cards.draft'],released:true});
+  const otherSession=fixture({permissions:grants,released:true,session:'different-report-draft-session'});
+  for(const [f,query,version] of [
+    [ready,{version:'2'},'2'],
+    [ready,{...same,fromReleasedSource:[same.fromReleasedSource,same.fromReleasedSource]},'2'],
+    [ready,{...same,version:'1'},'1'],
+    [denyGrant,same,'2'],
+    [otherSession,same,'2'],
+  ] as const){
+    const before=f.received.length;
+    const html=await f.compose(query as Query);
+    assert.match(html,new RegExp('Draft version '+version));
+    assert.doesNotMatch(html,/Back to released report source review/);
+    assert.deepEqual(link(html,'Back to report card drafts'),{path:base,query:{}});
+    assert.deepEqual(f.received.slice(before),[
+      {path:'/api/v1/me/schools',query:{}},{path:draftApi+'/context',query:{}},{path:draftApi,query:{version}},
+    ]);
+  }
+  const unpublished=fixture({permissions:grants,released:true,sourceStatus:404});
+  const old=link(await unpublished.compose(same),'Back to released report source review');
+  await assert.rejects(unpublished.sources(old.query),denied);
+  assert.deepEqual(unpublished.received.at(-1),{path:draftApi+'/source-review',query:{version:'2'}});
+  t.mock.timers.enable({apis:['Date'],now:Date.now()+482_000});
+  const expired=await ready.compose(same);
+  assert.deepEqual(link(expired,'Back to report card drafts'),{path:base,query:{}});
+  assert.doesNotMatch(expired,/Back to released report source review/);
 });

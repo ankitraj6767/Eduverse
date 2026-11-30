@@ -2,10 +2,13 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../../../lib/academic-view';
+import { key } from '../../../../../../../lib/auth';
 import { reportCardContext, reportCardDraft } from '../../../../../../../lib/report-card-draft-api';
 import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftQuery, reportCardDraftUrl, reportCardScopeSchema } from '../../../../../../../lib/report-card-draft-contracts';
 import { draftRosterSource, reportCardDiscoveryUrl, withDraftRosterSource } from '../../../../../../../lib/report-card-discovery-contracts';
 import { reportCardReviewUrl } from '../../../../../../../lib/report-card-review-contracts';
+import { canReviewReleasedReportSources, releasedReportReviewPath } from '../../../../../../../lib/report-card-source-review-contracts';
+import { openReportSourceReview } from '../../../../../../../lib/report-card-source-review-ticket';
 import { reportTemplate, reportTemplates } from '../../../../../../../lib/report-template-api';
 import { REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_PAGE, reportTemplateUrl } from '../../../../../../../lib/report-template-contracts';
 import { HomeworkFrame } from '../../../../homework/frame';
@@ -13,7 +16,7 @@ import { ReportDraftForm } from './form';
 import { ReportDraftSnapshot } from './snapshot';
 import styles from './draft.module.css';
 
-export const metadata: Metadata = { title: 'Report card draft', robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: 'Report card draft', robots: { index: false, follow: false }, referrer: 'no-referrer' };
 export const dynamic = 'force-dynamic';
 
 export default async function ReportCardComposer({ params, searchParams }: {
@@ -36,6 +39,12 @@ export default async function ReportCardComposer({ params, searchParams }: {
   const draftUrl = (query?: Parameters<typeof reportCardDraftUrl>[1]) => withDraftRosterSource(reportCardDraftUrl(scope, query), source);
   const draft = await academicView(reportCardDraft(token, scope, version));
   if (version !== undefined && !draft) notFound();
+  const sourceTicket = version !== undefined && typeof raw.fromReleasedSource === 'string' &&
+    canReviewReleasedReportSources(school.permissions) ? raw.fromReleasedSource : undefined;
+  const sourceSelection = sourceTicket ? await openReportSourceReview(key(), token, scope, sourceTicket) : null;
+  // Navigation only; the destination independently checks its current release pointer.
+  const releasedSourceBack = sourceTicket && sourceSelection && sourceSelection.version === draft?.version
+    ? releasedReportReviewPath(scope, sourceTicket) : null;
   const selectedTemplate = version === undefined ? template ?? draft?.templateId : undefined;
   const [options, chosen] = version === undefined ? await Promise.all([
     academicView(reportTemplates(token, school.id, after)),
@@ -48,7 +57,8 @@ export default async function ReportCardComposer({ params, searchParams }: {
   const canConfigureTemplates = school.permissions.includes(REPORT_TEMPLATE_CONFIGURE);
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Report card draft">
-    <p><Link className="text-link" href={back} prefetch={false}>{source ? 'Back to class report roster' : 'Back to report card drafts'}</Link></p>
+    <p><Link className="text-link" href={releasedSourceBack ?? back} prefetch={false}>
+      {releasedSourceBack ? 'Back to released report source review' : source ? 'Back to class report roster' : 'Back to report card drafts'}</Link></p>
     {version === undefined ? <>
       <p className="lead">{target.studentName} · {target.classLabel} · Section {target.section} · {target.termLabel}</p>
       <p className="hint">Term dates: <time dateTime={target.startsOn}>{target.startsOn}</time> to <time dateTime={target.endsOn}>{target.endsOn}</time></p>
