@@ -24,9 +24,16 @@ class ReportCardChildCursor {
 }
 
 class ReportCardChildrenPage {
-  const ReportCardChildrenPage._(this.children, this.next);
+  const ReportCardChildrenPage._(
+    this.children,
+    this.next,
+    this.sourcePageCursor,
+  );
   final List<ReportCardChild> children;
   final ReportCardChildCursor? next;
+
+  /// Navigation only. The exact linked roster is fetched again on return.
+  final ReportCardChildCursor? sourcePageCursor;
 }
 
 class ReportCardCursor {
@@ -319,6 +326,7 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
         ),
       ),
       page.next == null ? null : ReportCardChildCursor._(scope, page.next!),
+      after,
     );
   }
 

@@ -1435,6 +1435,89 @@ void main() {
   );
 
   testWidgets(
+    'return from one child restores its fresh chooser page for a sibling and never crosses denial or privacy reset',
+    (tester) async {
+      final firstPage = List.generate(50, (i) => child(i + 1));
+      final anchor = firstPage.last['studentId']!;
+      final firstSibling = '$_cards/children/${child(51)['studentId']}';
+      final secondSibling = '$_cards/children/${child(52)['studentId']}';
+      var laterDenied = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == childrenPath) {
+          return r.queryParameters['after'] == anchor
+              ? laterDenied
+                    ? (403, null)
+                    : (200, [child(51), child(52)])
+              : (200, firstPage);
+        }
+        if (r.path == firstSibling) return (200, [_summary(1)]);
+        if (r.path == secondSibling) return (200, [_summary(2)]);
+        return standard(r);
+      });
+      await mount(tester, adapter);
+      await tapInList(tester, 'Linked report cards');
+      await tapInList(tester, 'Next page', 300);
+      await tapInList(tester, 'Linked child 51');
+      expect(find.text('Oak Grove · Linked child 51'), findsOneWidget);
+      expect(find.text('Synthetic term 1'), findsOneWidget);
+
+      final readsBeforeBack = adapter.requests.length;
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(
+        adapter.requests
+            .skip(readsBeforeBack)
+            .map((r) => [r.path, r.queryParameters]),
+        [
+          [
+            childrenPath,
+            {'limit': 50, 'after': anchor},
+          ],
+        ],
+      );
+      expect(find.text('Return to first page'), findsOneWidget);
+      expect(find.text('Synthetic term 1'), findsNothing);
+      await tapInList(tester, 'Linked child 52');
+      expect(find.text('Oak Grove · Linked child 52'), findsOneWidget);
+      expect(find.text('Oak Grove · Linked child 51'), findsNothing);
+      expect(find.text('Synthetic term 2'), findsOneWidget);
+      expect(adapter.requests.last.path, secondSibling);
+      expect(
+        adapter.requests.where((r) => r.path == firstSibling),
+        hasLength(1),
+      );
+
+      laterDenied = true;
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Linked child 52'), findsNothing);
+      expect(find.text('Synthetic term 2'), findsNothing);
+      expect(find.text('Retry'), findsNothing);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      await tapInList(tester, 'Oak Grove');
+      final restored = adapter.requests.length;
+      await tapInList(tester, 'Linked report cards');
+      expect(
+        adapter.requests.skip(restored).map((r) => [r.path, r.queryParameters]),
+        [
+          [
+            childrenPath,
+            {'limit': 50},
+          ],
+        ],
+      );
+      expect(find.text('Linked child 1'), findsOneWidget);
+      expect(find.text('Return to first page'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
     'privacy lock cancels pending details and never restores the report',
     (tester) async {
       final pending = Completer<(int, Object?)>();

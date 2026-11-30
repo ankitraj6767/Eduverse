@@ -1,25 +1,50 @@
 part of 'workspace_screen.dart';
 
+typedef _ReportChildPage = ({ReportCardChildCursor after, int page});
+
+Future<T> _reportRead<T>(
+  Future<T> request,
+  VoidCallback forgetChildPage,
+) async {
+  try {
+    return await request;
+  } on DirectoryFailure catch (error) {
+    if (error.kind == DirectoryFailureKind.forbidden ||
+        error.kind == DirectoryFailureKind.signInRequired) {
+      forgetChildPage();
+    }
+    rethrow;
+  }
+}
+
 class _ReportCardChildrenView extends StatelessWidget {
   const _ReportCardChildrenView({
     required this.school,
     required this.runtime,
+    required this.returnPage,
+    required this.forgetChildPage,
     required this.select,
     super.key,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
-  final ValueChanged<ReportCardChild> select;
+  final _ReportChildPage? returnPage;
+  final VoidCallback forgetChildPage;
+  final void Function(ReportCardChild, _ReportChildPage?) select;
 
   @override
   Widget build(BuildContext context) =>
       _WorkspacePager<ReportCardChildrenPage, ReportCardChildCursor>(
-        load: (after, cancel) => runtime.directory.reportCardChildren(
-          school,
-          after: after,
-          cancel: cancel,
+        load: (after, cancel) => _reportRead(
+          runtime.directory.reportCardChildren(
+            school,
+            after: after,
+            cancel: cancel,
+          ),
+          forgetChildPage,
         ),
+        initialPosition: returnPage,
         signOut: runtime.session.signOut,
         errorTitle: 'Linked children could not be verified',
         content: (data, page, first, next) => _List(
@@ -45,7 +70,10 @@ class _ReportCardChildrenView extends StatelessWidget {
                   title: Text(child.displayName),
                   subtitle: const Text('View released report cards'),
                   trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => select(child),
+                  onTap: () => select(
+                    child,
+                    releasedReportReturnPage(data.sourcePageCursor, page),
+                  ),
                 ),
               );
             }
@@ -71,6 +99,7 @@ class _ReleasedReportCardsView extends StatelessWidget {
     required this.returnPage,
     required this.select,
     required this.checkAvailability,
+    required this.forgetChildPage,
     super.key,
   });
 
@@ -78,6 +107,7 @@ class _ReleasedReportCardsView extends StatelessWidget {
   final WorkspaceRuntime runtime;
   final ReportCardChild? child;
   final ({ReportCardCursor after, int page})? returnPage;
+  final VoidCallback forgetChildPage;
   final void Function(ReportCardSelection, int) select;
   final void Function(
     ReportAvailabilityAccess,
@@ -88,11 +118,14 @@ class _ReleasedReportCardsView extends StatelessWidget {
   @override
   Widget build(BuildContext context) =>
       _WorkspacePager<ReportCardsPage, ReportCardCursor>(
-        load: (after, cancel) => runtime.directory.releasedReportCards(
-          school,
-          child: child,
-          after: after,
-          cancel: cancel,
+        load: (after, cancel) => _reportRead(
+          runtime.directory.releasedReportCards(
+            school,
+            child: child,
+            after: after,
+            cancel: cancel,
+          ),
+          forgetChildPage,
         ),
         initialPosition: returnPage,
         signOut: runtime.session.signOut,
@@ -164,6 +197,7 @@ class _ReleasedReportCardView extends StatefulWidget {
     required this.child,
     required this.selection,
     required this.backToList,
+    required this.forgetChildPage,
     super.key,
   });
 
@@ -172,9 +206,11 @@ class _ReleasedReportCardView extends StatefulWidget {
   final ReportCardChild? child;
   final ReportCardSelection selection;
   final VoidCallback backToList;
+  final VoidCallback forgetChildPage;
 
   @override
-  State<_ReleasedReportCardView> createState() => _ReleasedReportCardViewState();
+  State<_ReleasedReportCardView> createState() =>
+      _ReleasedReportCardViewState();
 }
 
 class _ReleasedReportCardViewState extends State<_ReleasedReportCardView> {
@@ -186,11 +222,14 @@ class _ReleasedReportCardViewState extends State<_ReleasedReportCardView> {
     BuildContext context,
   ) => _WorkspacePager<_ReportDetailState, Never>(
     load: (_, cancel) async => (
-      card: await widget.runtime.directory.releasedReportCard(
-        widget.school,
-        widget.selection,
-        child: widget.child,
-        cancel: cancel,
+      card: await _reportRead(
+        widget.runtime.directory.releasedReportCard(
+          widget.school,
+          widget.selection,
+          child: widget.child,
+          cancel: cancel,
+        ),
+        widget.forgetChildPage,
       ),
     ),
     signOut: widget.runtime.session.signOut,
@@ -271,7 +310,8 @@ class _ReleasedReportContentsState extends State<_ReleasedReportContents> {
 
     final selected = _selected;
     final missing =
-        selected != null && !sections.any((section) => section.kind == selected);
+        selected != null &&
+        !sections.any((section) => section.kind == selected);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Column(

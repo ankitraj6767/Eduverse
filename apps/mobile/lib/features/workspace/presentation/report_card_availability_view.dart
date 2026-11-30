@@ -7,6 +7,7 @@ class _ReportAvailabilityView extends StatelessWidget {
     required this.access,
     required this.runtime,
     required this.back,
+    required this.forgetChildPage,
     super.key,
   });
   final SchoolMembership school;
@@ -14,16 +15,20 @@ class _ReportAvailabilityView extends StatelessWidget {
   final ReportAvailabilityAccess access;
   final WorkspaceRuntime runtime;
   final VoidCallback back;
+  final VoidCallback forgetChildPage;
 
   @override
   Widget build(
     BuildContext context,
   ) => _WorkspacePager<ReportAvailability, Never>(
-    load: (_, cancel) => runtime.directory.checkReportAvailability(
-      school,
-      access,
-      child: child,
-      cancel: cancel,
+    load: (_, cancel) => _reportRead(
+      runtime.directory.checkReportAvailability(
+        school,
+        access,
+        child: child,
+        cancel: cancel,
+      ),
+      forgetChildPage,
     ),
     signOut: runtime.session.signOut,
     errorTitle: 'Report availability could not be checked',
@@ -37,8 +42,10 @@ class _ReportAvailabilityView extends StatelessWidget {
         1 => Semantics(
           liveRegion: true,
           child: Text(switch (data) {
-            ReportAvailability.recent => 'Report availability was found for this selection. Return to report cards to check access to the report.',
-            ReportAvailability.none => 'No availability was found for this selection. This does not mean there are no released report cards.',
+            ReportAvailability.recent =>
+              'Report availability was found for this selection. Return to report cards to check access to the report.',
+            ReportAvailability.none =>
+              'No availability was found for this selection. This does not mean there are no released report cards.',
           }),
         ),
         _ => Align(

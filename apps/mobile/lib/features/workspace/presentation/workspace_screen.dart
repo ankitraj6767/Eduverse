@@ -232,6 +232,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   ExamResultSelection? _examResult;
   _StudentExamReturn? _studentExamReturn;
   ReportCardChild? _reportChild;
+  _ReportChildPage? _reportChildReturnPage;
   ReportCardSelection? _reportCard;
   ({ReportCardCursor after, int page})? _reportReturnPage;
   ReportAvailabilityAccess? _reportAvailability;
@@ -512,10 +513,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         if (_schoolCalendar.currentState?._returnToRange() ?? false) return;
         _area = null;
         _reportReturnPage = null;
+        _reportChildReturnPage = null;
         _studentExamReturn = null;
       } else {
         _school = null;
         _reportReturnPage = null;
+        _reportChildReturnPage = null;
         _studentExamReturn = null;
         _load();
       }
@@ -1135,15 +1138,47 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   Widget _reportCardsPage(SchoolMembership school, {required bool guardian}) {
     final child = _reportChild;
     final current = _reportCard;
+    final availability = _reportAvailability;
+    final position = _reportChildReturnPage;
+    final session = widget.runtime.session;
+    final generation = session.generation;
+    final epoch = session.protectedReadEpoch;
+    bool currentChooserScope() =>
+        mounted &&
+        _area == _WorkspaceArea.linkedReportCards &&
+        identical(_school, school) &&
+        identical(_reportChild, child) &&
+        identical(_reportCard, current) &&
+        identical(_reportAvailability, availability) &&
+        session.phase == SessionPhase.signedIn &&
+        session.generation == generation &&
+        session.protectedReadEpoch == epoch &&
+        !session.protectedReadsSuspended;
+    void forgetChildPage() {
+      if (position == null ||
+          !currentChooserScope() ||
+          position != _reportChildReturnPage) {
+        return;
+      }
+      setState(() => _reportChildReturnPage = null);
+    }
+
     if (guardian && child == null) {
       return _ReportCardChildrenView(
         key: ValueKey(('report-children', school.id)),
         school: school,
         runtime: widget.runtime,
-        select: (child) => setState(() => _reportChild = child),
+        returnPage: position,
+        forgetChildPage: forgetChildPage,
+        select: (selected, page) {
+          if (!currentChooserScope()) return;
+          setState(() {
+            _reportChild = selected;
+            _reportChildReturnPage = page;
+          });
+        },
       );
     }
-    final availability = _reportAvailability;
     if (availability != null) {
       return _ReportAvailabilityView(
         key: ObjectKey(availability),
@@ -1152,6 +1187,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         access: availability,
         runtime: widget.runtime,
         back: () => setState(() => _reportAvailability = null),
+        forgetChildPage: forgetChildPage,
       );
     }
     if (current != null) {
@@ -1162,6 +1198,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         child: child,
         selection: current,
         backToList: () => setState(() => _reportCard = null),
+        forgetChildPage: forgetChildPage,
       );
     }
     return _ReleasedReportCardsView(
@@ -1170,6 +1207,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       runtime: widget.runtime,
       child: child,
       returnPage: _reportReturnPage,
+      forgetChildPage: forgetChildPage,
       select: (card, page) => setState(() {
         _reportReturnPage = releasedReportReturnPage(
           card.sourcePageCursor,
