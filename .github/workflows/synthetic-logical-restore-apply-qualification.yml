@@ -1,0 +1,183 @@
+name: Synthetic logical restore apply qualification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/synthetic-logical-restore-apply-qualification.yml
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-restore-apply-qualification:
+    if: >-
+      ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
+          github.event_name == 'push' && github.event.before == '9be73879d20e0480120d612ea9267e0ad7ec23a5' &&
+          github.event.after == github.sha && github.event.created == false &&
+          github.event.deleted == false && github.event.forced == false && github.run_attempt == '1' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Qualify one digest-bound disposable PostgreSQL repair
+        shell: bash
+        env:
+          QA_PUSH_BEFORE: ${{ github.event.before }}
+          QA_PUSH_AFTER: ${{ github.event.after }}
+          QA_PUSH_CREATED: ${{ toJSON(github.event.created) }}
+          QA_PUSH_DELETED: ${{ toJSON(github.event.deleted) }}
+          QA_PUSH_FORCED: ${{ toJSON(github.event.forced) }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          refuse() { printf '%s\n' "Synthetic restore apply qualification refused: $1." >&2; exit 1; }
+          workflow_path=.github/workflows/synthetic-logical-restore-apply-qualification.yml
+          qualification_parent=9be73879d20e0480120d612ea9267e0ad7ec23a5
+          trigger_allowed() {
+            case ${GITHUB_EVENT_NAME:-} in
+              push)
+                [[ ${GITHUB_RUN_ATTEMPT:-} == 1 &&
+                   ${QA_PUSH_BEFORE:-} == "$qualification_parent" && ${QA_PUSH_AFTER:-} == "$GITHUB_SHA" &&
+                   ${QA_PUSH_CREATED:-} == false && ${QA_PUSH_DELETED:-} == false && ${QA_PUSH_FORCED:-} == false &&
+                   $(git rev-list --parents -n 1 HEAD) == "$GITHUB_SHA $qualification_parent" &&
+                   $(git diff-tree --no-commit-id --name-status -r HEAD) == $'A\t'"$workflow_path" ]]
+                ;;
+              *) return 1 ;;
+            esac
+          }
+          [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && $(uname -m) == x86_64 &&
+             ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse &&
+             ${GITHUB_REF:-} == refs/heads/main &&
+             ${GITHUB_WORKFLOW_REF:-} == "ankitraj6767/Eduverse/$workflow_path@refs/heads/main" &&
+             ${GITHUB_SHA:-} =~ ^[a-f0-9]{40}$ && ${GITHUB_WORKFLOW_SHA:-} == "$GITHUB_SHA" &&
+             $(git rev-parse HEAD) == "$GITHUB_SHA" && -z $(git status --porcelain --untracked-files=normal) &&
+             ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[1-9][0-9]*$ &&
+             -S /var/run/docker.sock && -x /usr/bin/docker ]] || refuse 'runner or checkout pin'
+          trigger_allowed || refuse 'exact apply qualification trigger'
+          # Independent prior review: workflow 435276661, run 46360235365 attempt 1,
+          # job 141653506362 on the exact reviewed parent, with its fixed cleanup receipt.
+          # Link this qualification to those workflow bytes, not caller-supplied run metadata.
+          prior_preview_blob=$(git rev-parse "$qualification_parent:.github/workflows/synthetic-logical-restore-preview.yml") ||
+            refuse 'prior preview source'
+          [[ $prior_preview_blob == f534ec4936493bb08422061c179af7ca3a14e738 ]] || refuse 'prior preview workflow pin'
+          inventory=aa07dee4a577782f969dc1c1206a4039d7008871c449ab2e630933aedf0cec0f
+          script_hash=7e5d566879b2c725e1047f9ed5d81e460aa4fd7cd7652f127e27dac9607b71c6
+          image=docker.io/library/postgres@sha256:c7a16500f728a9c09731e772f228ee7a29615585e8019772f05b620522f62d03
+          work=$(mktemp -d /tmp/eduverse-ci-restore-apply.XXXXXXXX)
+          phase=
+          run_key="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          label="org.eduverse.synthetic-restore=$run_key"
+          docker_local=(env -i PATH=/usr/bin:/bin "HOME=$work/home" "DOCKER_CONFIG=$work/home" /usr/bin/docker --host unix:///var/run/docker.sock)
+          container_name() { printf 'eduverse-restore-%s-%s' "$run_key" "$1"; }
+          docker_find() {
+            timeout -k 2s 10s "${docker_local[@]}" ps -a --filter "name=^/$1$" "${@:2}" --format '{{.Names}}' 2>/dev/null
+          }
+          clean() {
+            local code=$? name present owned
+            trap - EXIT
+            trap '' INT TERM
+            if [[ -n $phase ]]; then
+              name=$(container_name "$phase")
+              if present=$(docker_find "$name") && [[ $present == "$name" ]]; then
+                owned=$(docker_find "$name" --filter "label=$label") || owned=
+                if [[ $owned == "$name" ]]; then
+                  timeout -k 2s 12s "${docker_local[@]}" rm -f "$name" >/dev/null 2>&1 || code=1
+                else
+                  code=1
+                fi
+              fi
+              if ! present=$(docker_find "$name") || [[ -n $present ]]; then code=1; fi
+            fi
+            if ! rm -rf -- "$work" || [[ -e $work || -L $work ]]; then code=1; fi
+            if ((code==0)); then
+              echo 'Synthetic PostgreSQL 17.12 digest-bound single-row repair qualified and removed.'
+            else
+              echo 'Synthetic restore apply did not qualify.' >&2
+            fi
+            exit "$code"
+          }
+          trap clean EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          mkdir -m 0700 "$work/home"
+          mkdir -m 0755 "$work/repo"
+          (git archive HEAD -- scripts/test-recovery.sh apps/api/src/main/resources/db/migration \
+            infra/postgres/demo-school.sql infra/postgres/live-report-card.sql infra/postgres/recovery \
+            | (umask 022; tar -x -C "$work/repo")) >"$work/snapshot.log" 2>&1 || refuse 'synthetic source snapshot'
+          [[ $(sha256sum "$work/repo/scripts/test-recovery.sh" | cut -d ' ' -f1) == "$script_hash" ]] || refuse 'restore script pin'
+          check_hash() {
+            [[ $(sha256sum "$work/repo/infra/postgres/recovery/$1.sql" | cut -d ' ' -f1) == "$2" ]]
+          }
+          check_hash preview b133c106a101841ece1c1c6b08be61668f5ea6b04351ed1c678513591640d4ef || refuse 'reviewed preview SQL pin'
+          check_hash apply 6f7bef349cc3aaedfdf5eb8df9b826532d50b030d6ef668fa9804ad9f82da3f1 || refuse 'reviewed repair SQL pin'
+          for name in "$(container_name preflight)" "$(container_name preview)" "$(container_name apply)"; do
+            present=$(docker_find "$name") || refuse 'local Docker'
+            [[ -z $present ]] || refuse 'unique container name'
+          done
+          # Fetch only the reviewed official digest into this ephemeral hosted VM.
+          timeout -k 3s 120s "${docker_local[@]}" pull --platform linux/amd64 "$image" >"$work/pull.log" 2>&1 ||
+            refuse 'pinned image preload'
+          platform=$(timeout -k 2s 10s "${docker_local[@]}" image inspect --format '{{.Os}}/{{.Architecture}}' "$image" 2>/dev/null) ||
+            refuse 'pinned image inspection'
+          [[ $platform == linux/amd64 ]] || refuse 'pinned image platform'
+
+          # stdout/stderr stay private. No Docker socket, environment, checkout metadata or credentials enter the container.
+          run_phase() {
+            local phase_name=$1 timeout_seconds=$2 name output present
+            shift 2
+            name=$(container_name "$phase_name")
+            output="$work/$phase_name.out"
+            phase=$phase_name
+            timeout -k 5s "$timeout_seconds" "${docker_local[@]}" run --rm --pull=never --name "$name" --label "$label" \
+              --network none --read-only --platform linux/amd64 --user 999:999 --log-driver none \
+              --cap-drop ALL --security-opt no-new-privileges --memory 1536m --pids-limit 128 \
+              --tmpfs /tmp:rw,nosuid,nodev,size=768m,mode=1777 \
+              --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,nodev,size=1m,mode=0700 \
+              --mount "type=bind,src=$work/repo,dst=/repo,readonly" --entrypoint /usr/bin/env "$image" -i PATH=/usr/bin:/bin \
+              PG_BINDIR=/usr/lib/postgresql/17/bin /bin/bash /repo/scripts/test-recovery.sh "$@" \
+              >"$output" 2>"$work/$phase_name.err" || refuse "$phase_name execution"
+            present=$(docker_find "$name") || refuse "$phase_name cleanup"
+            [[ -z $present ]] || refuse "$phase_name cleanup"
+            phase=
+          }
+          validate_receipt() {
+            local mode=$1 source=$2 proof_line
+            local -a lines=()
+            [[ -f $source && ! -L $source && $(wc -c <"$source") -le 2048 ]] || return 1
+            mapfile -t lines <"$source"
+            cmp -s "$source" <(printf '%s\n' "${lines[@]}") || return 1
+            if [[ $mode == preflight ]]; then
+              [[ ${#lines[@]} == 2 &&
+                 ${lines[0]} == "Recovery preflight: PostgreSQL 17.12 (7 tools); 101 migrations and 7 fixture inputs; SQL inventory SHA-256 $inventory." &&
+                 ${lines[1]} == 'Preflight only: no PostgreSQL start, SQL, backup, restore or recovery proof.' ]]
+            elif [[ $mode == preview || $mode == apply ]]; then
+              if [[ $mode == preview ]]; then
+                proof_line='Preview only. After independently reviewing this frozen inventory, use --apply-reviewed-synthetic SHA256 for the isolated single-row repair.'
+              else
+                proof_line='Reviewed repair verified: Cedar history recovered; Willow activity and newer Cedar access denials retained.'
+              fi
+              [[ ${#lines[@]} == 7 &&
+                 ${lines[0]} == "Synthetic SQL inventory SHA-256 $inventory." &&
+                 ${lines[1]} =~ ^Synthetic\ pre-dump\ clock:\ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$ &&
+                 ${lines[2]} =~ ^Synthetic\ archive\ SHA-256\ matched\ before\ and\ after\ both\ restores:\ [a-f0-9]{64}\.$ &&
+                 ${lines[3]} == 'Verified synthetic preview: Cedar report-card history, revision 1 only.' &&
+                 ${lines[4]} == "$proof_line" &&
+                 ${lines[5]} =~ ^Elapsed\ local\ drill:\ [0-9]{1,3}s\.\ This\ does\ not\ validate\ production\ RPO\ or\ RTO\.$ &&
+                 ${lines[6]} == 'Recovery rehearsal completed and private workspace removed.' ]]
+            else
+              return 1
+            fi
+          }
+          run_phase preflight 45s --preflight-only
+          validate_receipt preflight "$work/preflight.out" || refuse 'preflight receipt'
+          run_phase preview 300s
+          validate_receipt preview "$work/preview.out" || refuse 'preview receipt'
+          # Fresh container, fresh backup and reviewed row regenerated locally; no prior archive or data is ingested.
+          run_phase apply 300s --apply-reviewed-synthetic "$inventory"
+          validate_receipt apply "$work/apply.out" || refuse 'synthetic repair receipt'
