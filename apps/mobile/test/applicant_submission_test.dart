@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
     show
         AppLifecycleState,
+        FilledButton,
         OutlinedButton,
         Scrollable,
         Size,
@@ -86,6 +87,36 @@ class _StalledReceiptAdapter extends DirectoryAdapter {
           Headers.contentTypeHeader: ['application/json'],
         },
       );
+    }
+    return super.fetch(options, data, cancel);
+  }
+}
+
+class _PostHandoffStatusAdapter extends DirectoryAdapter {
+  _PostHandoffStatusAdapter(this.pendingStatus) : super(_standard);
+
+  final Stream<Uint8List> pendingStatus;
+  int statusChecks = 0;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    if (options.path == _status &&
+        requests.any((request) => request.path == _post)) {
+      requests.add(options);
+      final headers = {
+        Headers.contentTypeHeader: ['application/json'],
+      };
+      return ++statusChecks == 1
+          ? ResponseBody(pendingStatus, 200, headers: headers)
+          : ResponseBody.fromString(
+              '{"outcome":"OPEN","submittedAt":"$_timestamp"}',
+              200,
+              headers: headers,
+            );
     }
     return super.fetch(options, data, cancel);
   }
@@ -442,6 +473,86 @@ void main() {
       expect(find.textContaining('APP-'), findsNothing);
       expect(find.text(_confirmLabel), findsNothing);
       expect(adapter.requests.where((r) => r.path == _status), hasLength(2));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'after submission a slow verified status expires and can be checked again without a second send',
+    (tester) async {
+      final cleanup = Completer<void>();
+      final cancelled = Completer<void>();
+      final delayed = StreamController<Uint8List>(
+        onCancel: () {
+          cancelled.complete();
+          return cleanup.future;
+        },
+      );
+      addTearDown(() {
+        cleanup.complete();
+        unawaited(delayed.close());
+      });
+      dio.options.receiveTimeout = const Duration(seconds: 12);
+      final adapter = _PostHandoffStatusAdapter(delayed.stream);
+      await mount(tester, adapter);
+      await fillReview(tester);
+      await tap(tester, _confirmLabel);
+      final handoff = adapter.requests.length;
+      await tap(tester, _statusLinkLabel);
+      expect(adapter.requests, hasLength(handoff));
+
+      await tap(tester, 'Check my application', settle: false);
+      for (var i = 0; i < 25 && !delayed.hasListener; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(delayed.hasListener, isTrue);
+      final retired = adapter.requests.last;
+      expect(retired.path, _status);
+      expect(retired.method, 'GET');
+      expect(retired.headers['Cache-Control'], 'no-store');
+      final check = find.widgetWithText(FilledButton, 'Check my application');
+      expect(tester.widget<FilledButton>(check).onPressed, isNull);
+      for (var i = 0; i < 4; i++) {
+        delayed.add(Uint8List.fromList([32]));
+        await tester.pump(const Duration(seconds: 5));
+        expect(retired.cancelToken?.isCancelled, isFalse);
+      }
+      // At 20s bytes are still arriving. At 26s the whole-read deadline
+      // has passed but Dio's inter-chunk timer has not. Do not settle here:
+      // it would advance old implementations into their later idle timeout.
+      delayed.add(Uint8List.fromList([32]));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump();
+      expect(
+        retired.cancelToken?.isCancelled,
+        isTrue,
+        reason:
+            'the whole-read deadline retires the status GET before idle timeout',
+      );
+      expect(cancelled.isCompleted, isTrue);
+      expect(cleanup.isCompleted, isFalse);
+      expect(
+        find.text('The application status could not be checked. Try again.'),
+        findsOneWidget,
+      );
+      expect(find.text('Under review'), findsNothing);
+      expect(find.textContaining(_timestamp), findsNothing);
+      expect(adapter.requests, hasLength(handoff + 1));
+      expect(tester.widget<FilledButton>(check).onPressed, isNotNull);
+
+      await tap(tester, 'Check my application');
+      expect(find.text('Under review'), findsOneWidget);
+      expect(find.textContaining(_timestamp), findsOneWidget);
+      expect(find.textContaining(_name), findsNothing);
+      expect(find.textContaining('APP-'), findsNothing);
+      expect(
+        adapter.requests
+            .skip(handoff)
+            .map((request) => (request.method, request.path)),
+        [('GET', _status), ('GET', _status)],
+      );
+      expect(adapter.requests.where((r) => r.path == _post), hasLength(1));
       expect(tester.takeException(), isNull);
     },
   );

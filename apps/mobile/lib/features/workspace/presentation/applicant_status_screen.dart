@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -132,6 +134,7 @@ class _ApplicantLookup extends StatefulWidget {
 
 class _ApplicantLookupState extends State<_ApplicantLookup> {
   CancelToken? _request;
+  Timer? _statusDeadline;
   ApplicantStatus? _result;
   _StatusProblem? _problem;
   ReviewedApplicantCancellation? _cancellation;
@@ -159,6 +162,16 @@ class _ApplicantLookupState extends State<_ApplicantLookup> {
       _cancellation = null;
       _cancellationNotice = null;
     });
+    // The transport's receive timeout is between chunks, not for the whole
+    // lookup. Retire this read even if transport cleanup has not finished.
+    final deadline = _statusDeadline = Timer(const Duration(seconds: 25), () {
+      if (!current()) return;
+      setState(() {
+        _request = null;
+        _problem = _StatusProblem.requestFailed;
+      });
+      request.cancel();
+    });
     ApplicantStatus? result;
     _StatusProblem? problem;
     try {
@@ -175,6 +188,9 @@ class _ApplicantLookupState extends State<_ApplicantLookup> {
       };
     } catch (_) {
       problem = _StatusProblem.requestFailed;
+    } finally {
+      deadline.cancel();
+      if (identical(_statusDeadline, deadline)) _statusDeadline = null;
     }
     if (!current()) return;
     setState(() {
@@ -272,6 +288,7 @@ class _ApplicantLookupState extends State<_ApplicantLookup> {
 
   @override
   void dispose() {
+    _statusDeadline?.cancel();
     _request?.cancel();
     _result = null;
     _cancellation = null;
