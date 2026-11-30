@@ -356,7 +356,7 @@ test('invalid released pages cannot choose a detail or expose a next-page link',
 });
 
 
-test('a temporary initial report list failure offers one neutral reload of the same authorized view',async()=>{
+test('a temporary initial report list failure permits only retries of the exact signed selection',async()=>{
   for(const scenario of [
     {query:listQuery,target:listQuery,reads:[member,linkedApi,reportsApi+'/children/'+child.studentId]},
     {query:childLink,target:listQuery,reads:[member,linkedApi,reportsApi+'/children/'+child.studentId]},
@@ -366,7 +366,7 @@ test('a temporary initial report list failure offers one neutral reload of the s
       const f=fixture({rawList,availability:true});
       const html=await f.render(scenario.query);
       assert.match(html,/Could not verify this page of released reports/);
-      assert.match(html,/role="alert">Reload the list for the same selection/);
+      assert.match(html,'report' in scenario.query ? /role="alert">Try the same report again/ : /role="alert">Reload the list for the same selection/);
       assert.doesNotMatch(html,/Synthetic private|Synthetic student|Private record pointer|Open report card|Next page|Download PDF|Print report card|Check report availability|No released report cards/);
       assert.deepEqual(f.paths(),scenario.reads);
       const href=html.match(/href="([^"]+)">Reload released reports<\/a>/)?.[1];
@@ -374,6 +374,20 @@ test('a temporary initial report list failure offers one neutral reload of the s
       const target=new URL(href.replaceAll('&amp;','&'),origin);
       assert.equal(target.pathname,app);
       assert.deepEqual(Object.fromEntries(target.searchParams),scenario.target);
+      const exactHref=html.match(/href="([^"]+)">Retry this report<\/a>/)?.[1];
+      if ('report' in scenario.query) {
+        assert.ok(exactHref);
+        const exact=new URL(exactHref.replaceAll('&amp;','&'),origin);
+        assert.equal(exact.pathname,app);
+        assert.deepEqual(Object.fromEntries(exact.searchParams),scenario.query);
+        const ready=fixture();
+        assert.match(await ready.render(Object.fromEntries(exact.searchParams)),/Download PDF/);
+        const deniedRetry=fixture({linked:false,verifiedOwn:false});
+        await assert.rejects(deniedRetry.render(Object.fromEntries(exact.searchParams)),denied);
+        assert.deepEqual(deniedRetry.paths(),scenario.reads.slice(0,-1));
+      } else {
+        assert.equal(exactHref,undefined);
+      }
       const linked=fixture();
       assert.match(await linked.render(Object.fromEntries(target.searchParams)),/Open report card/);
       assert.deepEqual(linked.paths(),scenario.reads);
@@ -401,7 +415,7 @@ test('unreadable list JSON shows the scoped recovery without reading or revealin
   const html=await f.render(childLink);
   assert.match(html,/Could not verify this page of released reports/);
   assert.match(html,/Reload released reports/);
-  assert.doesNotMatch(html,/Private fixture bytes|Open report card|Next page|Check report availability/);
+  assert.doesNotMatch(html,/Private fixture bytes|Open report card|Next page|Check report availability|Retry this report/);
   assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId]);
 });
 

@@ -182,7 +182,29 @@ test('guardian retries a temporarily unavailable linked-child report page withou
     const restored = page.getByRole('region', { name: 'Released reports Linked child: Synthetic Learner', exact: true });
     await expect(restored.getByRole('link', { name: 'Open report card for Report Term 21, Fixture Progress Summary, version 2', exact: true })).toBeVisible();
     await expect(restored.getByRole('link', { name: 'Open report card for Report Term 01, Fixture Progress Summary, version 2', exact: true })).toHaveCount(0);
-    expect(await reportReads(request)).toEqual([...before, { ...childList, unavailableAfter: after }, childList]);
+    const afterListRecovery = [...before, { ...childList, unavailableAfter: after }, childList];
+    expect(await reportReads(request)).toEqual(afterListRecovery);
+    const reportOnPage = restored.getByRole('link', { name: 'Open report card for Report Term 21, Fixture Progress Summary, version 2', exact: true });
+    const entry = exact + '&report=12f96c77-4e5e-4284-9c34-000000000021&version=2';
+    await expect(reportOnPage).toHaveAttribute('href', entry);
+    expect((await request.post(trace, { data: { listOutage: true } })).ok()).toBeTruthy();
+    await reportOnPage.click();
+    await expect(page).toHaveURL(entry);
+    await expect(recovery.getByRole('alert')).toHaveText('Try the same report again or reload its list. No report or download was opened.');
+    const retryEntry = recovery.getByRole('link', { name: 'Retry this report', exact: true });
+    await expect(retryEntry).toHaveAttribute('href', entry);
+    await expect(page.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
+    const afterExactOutage = [...afterListRecovery, { ...childList, unavailableAfter: after }];
+    expect(await reportReads(request)).toEqual(afterExactOutage);
+
+    expect((await request.post(trace, { data: { listOutage: false } })).ok()).toBeTruthy();
+    await retryEntry.click();
+    await expect(page).toHaveURL(entry);
+    await expect(page.getByRole('article', { name: 'Released report card' }).getByText('Report Term 21', { exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Back to released reports', exact: true })).toHaveAttribute('href', exact);
+    expect(await reportReads(request)).toEqual([...afterExactOutage, childList, {
+      detail: true, linkedChild: child, term: '713ee52c-9c91-490c-b306-000000000021',
+    }]);
     expect(await (await request.get(pdfTrace)).json()).toEqual(pdfBefore);
     expect(await (await request.get(availabilityTrace)).json()).toEqual(availabilityBefore);
   } finally {

@@ -95,3 +95,42 @@ test('default off keeps receipt; stale and unknown writes require exact status r
     await expect(page.getByText('Withdrawn',{exact:true})).toBeVisible();
   }finally{await set(request,{mode:'off',reset:true});}
 });
+
+test('conflicting signed receipt outcome stays neutral until an exact manual status retry',async({page,request})=>{
+  await set(request,{mode:'closed',reset:true});
+  try{
+    await signIn(page);
+    await expect(page.getByText('Under review',{exact:true})).toBeVisible();
+    const refresh=page.getByRole('link',{name:'Refresh application status',exact:true});
+    await expect(refresh).toHaveAttribute('href',status);
+    expect((await set(request,{reset:true,changeAfterReceipt:true})).ok()).toBeTruthy();
+    await refresh.click();
+
+    const panel=page.getByRole('region',{name:'Application status',exact:true});
+    const alert=panel.getByRole('alert');
+    const message='We couldn’t verify the current application outcome. The receipt below is still your submission record.';
+    const reference='APP-ABCDEF0123456789ABCDEF0123456789';
+    await expect(alert).toHaveText(message);
+    await expect(panel.getByText(reference,{exact:true})).toBeVisible();
+    await expect(panel.locator('time')).toHaveAttribute('datetime','2026-11-27T08:15:00Z');
+    for(const outcome of ['Under review','Withdrawn','Approved','Not approved']){
+      await expect(panel.getByText(outcome,{exact:true})).toHaveCount(0);
+    }
+    await expect(page.getByRole('link',{name:'Review application cancellation',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Submit application',exact:true})).toHaveCount(0);
+    const retry=panel.getByRole('link',{name:'Check application status again',exact:true});
+    await expect(retry).toHaveAttribute('href',status);
+    await expect(retry).toHaveAccessibleDescription(message);
+    const originalRead={resource:'receipt',method:'GET',original:true};
+    const exactContext={resource:'cancellation',method:'GET',original:true};
+    expect((await get(request)).events).toEqual([originalRead,exactContext]);
+
+    await retry.click();
+    await expect(page).toHaveURL(new RegExp(status+'$'));
+    await expect(panel.getByText('Withdrawn',{exact:true})).toBeVisible();
+    await expect(panel.getByText(reference,{exact:true})).toBeVisible();
+    await expect(alert).toHaveCount(0);
+    await expect(retry).toHaveCount(0);
+    expect((await get(request)).events).toEqual([originalRead,exactContext,originalRead]);
+  }finally{await set(request,{mode:'off',reset:true});}
+});

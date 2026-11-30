@@ -63,10 +63,14 @@ export default async function MyReportCardsPage({ params, searchParams }: {
     if (error instanceof InvalidReleasedReportPage) return null;
     throw error;
   });
+  let temporaryListFailure = false;
   const records = canList ? await loadReportPage().catch((error: unknown) => {
     // An initial temporary failure can recover only to the same guarded list.
     // Revision reconciliation below still requires a fresh matching row.
-    if (isTemporaryReportReadFailure(error)) return null;
+    if (isTemporaryReportReadFailure(error)) {
+      temporaryListFailure = true;
+      return null;
+    }
     throw error;
   }) : [];
   const page = records?.slice(0, FAMILY_REPORT_PAGE) ?? [];
@@ -124,6 +128,8 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   const route = (values: FamilyReportQuery = {}) => familyReportUrl(school.id, values);
   const inMode = { mode, child, childAfter };
   const reportPage = { ...inMode, after };
+  const retryReportAfterListOutage = temporaryListFailure && report && version !== undefined
+    ? route({ ...reportPage, report, version }) : undefined;
   const lastReport = page.at(-1);
   const openReportText = 'Open report card';
   const selectionDescriptionId = 'released-report-selection';
@@ -165,8 +171,13 @@ export default async function MyReportCardsPage({ params, searchParams }: {
       </section>}
       {records === null && <section className={'panel ' + styles.panel} aria-labelledby="released-page-unverified">
         <h2 id="released-page-unverified">Could not verify this page of released reports</h2>
-        <p role="alert">Reload the list for the same selection. No report or download was opened.</p>
-        <a className="button secondary" href={route(reportPage)}>Reload released reports</a>
+        <p role="alert">{retryReportAfterListOutage
+          ? 'Try the same report again or reload its list. No report or download was opened.'
+          : 'Reload the list for the same selection. No report or download was opened.'}</p>
+        <div className={styles.controls}>
+          {retryReportAfterListOutage && <a className="button secondary" href={retryReportAfterListOutage}>Retry this report</a>}
+          <a className="button secondary" href={route(reportPage)}>Reload released reports</a>
+        </div>
       </section>}
       {detailUnverified && <section className={'panel ' + styles.panel} aria-labelledby="released-detail-unverified">
         <h2 id="released-detail-unverified">Could not verify this released report</h2>

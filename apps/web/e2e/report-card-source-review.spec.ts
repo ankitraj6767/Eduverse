@@ -103,3 +103,50 @@ test('attendance checks are deliberate, exact and distinct from passive review',
     expect((await events(request)).at(-1)).toEqual({resource:'sources',version:'2',compareAttendance:true});
   }finally{await set(request,{mode:'off',reset:true});}
 });
+
+test('source inspection and explicit attendance comparison return to the same authorized cohort and roster page',async({page,request})=>{
+  expect((await set(request,{mode:'captured-match-roster',reset:true})).ok()).toBeTruthy();
+  try{
+    await login(page);
+    await page.goto('/workspace/'+id(1));
+    await page.getByRole('link',{name:'Report card review',exact:true}).click();
+    await page.getByRole('navigation',{name:'Report-card class and term pages'}).getByRole('link',{name:'Next page'}).click();
+    await page.getByRole('link',{name:'View roster for Synthetic report class, Synthetic report term, Synthetic report year'}).click();
+    const learner=page.getByRole('link',{name:'Review report card for DO NOT REPEAT SYNTHETIC LEARNER',exact:true});
+    await expect(learner).toHaveCount(0);
+    await page.getByRole('navigation',{name:'Report-card roster pages'}).getByRole('link',{name:'Next page'}).click();
+    await expect(learner).toBeVisible();
+    const selectedRoster=new URL(page.url());
+    for(const key of ['cohort','cohortAfter','after'])expect(selectedRoster.searchParams.has(key)).toBe(true);
+
+    await learner.click();
+    await expect(page.getByRole('heading',{name:'Review report card',exact:true})).toBeVisible();
+    const selectedReview=new URL(page.url());
+    expect(selectedReview.pathname).toBe(root);
+    expect(selectedReview.searchParams.has('reviewRoster')).toBe(true);
+    await page.getByRole('link',{name:'Review sources for released version 2',exact:true}).click();
+    await expect(page.getByText('Not checked',{exact:true})).toBeVisible();
+    const passive=new URL(page.url());
+    expect(passive.searchParams.has('review')).toBe(true);
+    expect(passive.searchParams.get('reviewRoster')===selectedReview.searchParams.get('reviewRoster')).toBe(true);
+    expect(await events(request)).toEqual([{resource:'review'},{resource:'sources',version:'2'}]);
+
+    await page.getByRole('button',{name:'Compare captured attendance',exact:true}).click();
+    await expect(page.getByText('Captured attendance rows match',{exact:true})).toBeVisible();
+    const compared=new URL(page.url());
+    expect(compared.searchParams.get('compareAttendance')).toBe('true');
+    expect(compared.searchParams.get('review')===passive.searchParams.get('review')).toBe(true);
+    expect(compared.searchParams.get('reviewRoster')===passive.searchParams.get('reviewRoster')).toBe(true);
+    await page.getByRole('link',{name:'Back to source review without comparing',exact:true}).click();
+    await expect(page.getByText('Not checked',{exact:true})).toBeVisible();
+    await expect(page).toHaveURL(passive.href);
+    await page.getByRole('link',{name:'Back to exact report review',exact:true}).click();
+    await expect(page).toHaveURL(selectedReview.href);
+    await page.getByRole('link',{name:'Back to class report roster',exact:true}).click();
+    await expect(page).toHaveURL(selectedRoster.href);
+    await expect(learner).toBeVisible();
+    await expect(page.getByRole('link',{name:'Review report card for Synthetic roster learner 1',exact:true})).toHaveCount(0);
+    expect(await events(request)).toEqual([{resource:'review'},{resource:'sources',version:'2'},
+      {resource:'sources',version:'2',compareAttendance:true},{resource:'sources',version:'2'},{resource:'review'}]);
+  }finally{await set(request,{mode:'off',reset:true});}
+});
