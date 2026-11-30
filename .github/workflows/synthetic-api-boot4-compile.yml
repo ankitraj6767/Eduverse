@@ -13,7 +13,7 @@ permissions:
 jobs:
   compile-compatibility:
     if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
-      github.event_name == 'push' && github.event.before == 'fff4663075deb1169009080a5244dc1a74f7c97d' &&
+      github.event_name == 'push' && github.event.before == '4d8421f40ae885a74bd46ba94b609e7149d5542b' &&
       github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 18
@@ -31,7 +31,7 @@ jobs:
           umask 077
           export GIT_NO_REPLACE_OBJECTS=1
           refuse() { printf 'Boot 4 compile qualification refused: %s.\n' "$1" >&2; exit 1; }
-          parent=fff4663075deb1169009080a5244dc1a74f7c97d
+          parent=4d8421f40ae885a74bd46ba94b609e7149d5542b
           base_api=1cb2ba60135db6d0b99e729c1c755277ee29be6b
           candidate_api=e70a48c66fe8f27bfdcbf52f61dbe21767b7f04d
           workflow=.github/workflows/synthetic-api-boot4-compile.yml
@@ -44,7 +44,7 @@ jobs:
              ${GITHUB_SHA:-} =~ ^[a-f0-9]{40}$ && ${GITHUB_WORKFLOW_SHA:-} == "$GITHUB_SHA" &&
              ${GITHUB_RUN_ATTEMPT:-} == 1 && $(git rev-parse HEAD) == "$GITHUB_SHA" &&
              $(git rev-list --parents -n 1 HEAD) == "$GITHUB_SHA $parent" &&
-             $(git diff-tree --no-commit-id --name-status -r HEAD) == "$(printf 'A\t%s\nA\t%s' "$workflow" "$patch")" &&
+             $(git diff-tree --no-commit-id --name-status -r HEAD) == "$(printf 'M\t%s' "$workflow")" &&
              -z $(git status --porcelain --untracked-files=normal) ]] || refuse hosted-source
           [[ $(git rev-parse "$parent:apps/api") == "$base_api" &&
              $(git rev-parse "HEAD:apps/api") == "$base_api" &&
@@ -88,13 +88,36 @@ jobs:
               timeout -k 10s 940s "$maven" -B -C -ntp -s "$work/settings.xml" -gs "$work/settings.xml" \
                 -f "$work/source/apps/api/pom.xml" "-Dmaven.repo.local=$work/maven" \
                 -Dstyle.color=never test-compile) >"$work/compile.log" 2>&1; then
-            if grep -Eq 'Could not (find|transfer|resolve)|Non-resolvable|Checksum validation failed' "$work/compile.log"; then
-              refuse dependency-resolution
-            elif grep -Fq 'COMPILATION ERROR' "$work/compile.log"; then
-              refuse java-compile
-            else
-              refuse maven-execution
-            fi
+            # Public logs get only a reviewed category; never print Maven output or locations.
+            outcome() {
+              local f=$1
+              if grep -Eiq 'checksum (validation|verification|failure)|checksum.*(mismatch|could not)' "$f"; then
+                printf '%s' dependency-checksum
+              elif grep -Eiq 'status code: (401|403)|return code is: (401|403)|(401 Unauthorized|403 Forbidden)' "$f"; then
+                printf '%s' dependency-access
+              elif grep -Eiq 'status code: 429|Too Many Requests|status code: 50[0234]' "$f"; then
+                printf '%s' dependency-availability
+              elif grep -Eiq 'PKIX path|certificate_unknown|SSLHandshakeException|unable to find valid certification' "$f"; then
+                printf '%s' dependency-tls
+              elif grep -Eiq 'UnknownHostException|unknown host|Name or service not known|Temporary failure in name resolution|connect timed out|Read timed out|Connection refused|Network is unreachable' "$f"; then
+                printf '%s' dependency-network
+              elif grep -Eiq 'Could not find artifact|status code: 404' "$f"; then
+                if grep -Fq 'Non-resolvable parent POM' "$f"; then
+                  printf '%s' dependency-parent-not-found
+                else
+                  printf '%s' dependency-artifact-not-found
+                fi
+              elif grep -Eiq 'Non-resolvable parent POM' "$f"; then
+                printf '%s' dependency-parent
+              elif grep -Eiq 'Could not (transfer|resolve)|Failed to collect dependencies' "$f"; then
+                printf '%s' dependency-transfer
+              elif grep -Fq 'COMPILATION ERROR' "$f"; then
+                printf '%s' java-compile
+              else
+                printf '%s' maven-execution
+              fi
+            }
+            refuse "$(outcome "$work/compile.log")"
           fi
           [[ -f "$work/source/apps/api/target/classes/com/eduverse/EduverseApplication.class" &&
              -d "$work/source/apps/api/target/test-classes" ]] || refuse class-output
