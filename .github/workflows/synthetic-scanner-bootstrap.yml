@@ -1,0 +1,29 @@
+name: Synthetic signed scanner bootstrap only
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/synthetic-scanner-bootstrap.yml', 'scripts/check-synthetic-scanner-bootstrap.py']
+permissions:
+  contents: read
+jobs:
+  verify-bootstrap:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
+            github.event_name == 'push' && github.event.before == '26c682dad198866ef09f5bbc2b9f401a7a2863e0' &&
+            github.event.created == false && github.event.deleted == false && github.event.forced == false &&
+            github.run_attempt == 1 }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: |
+            /.github/workflows/synthetic-scanner-bootstrap.yml
+            /scripts/check-synthetic-scanner-bootstrap.py
+          sparse-checkout-cone-mode: false
+          lfs: false
+          submodules: false
+      - name: Qualify the pinned vendor scanner and frozen database only
+        run: /usr/bin/python3 -B -I scripts/check-synthetic-scanner-bootstrap.py
