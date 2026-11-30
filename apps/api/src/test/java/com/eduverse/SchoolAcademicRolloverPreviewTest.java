@@ -138,6 +138,26 @@ class SchoolAcademicRolloverPreviewTest {
         String snapshot=result.get("snapshot").asText();
         assertThat(snapshot).matches("[0-9a-f]{64}");
         assertThat(result.toString()).doesNotContain(A.toString(),B.toString(),C.toString(),D.toString(),E.toString(),"displayName","studentId","Synthetic named learner");
+        String displayedDay=result.get("schoolToday").asText();
+        var exactToday=target(get(base+"/students/"+C).param("expectedSnapshot",snapshot)
+            .param("expectedSchoolDay",displayedDay),NEXT,TARGET);
+        act(exactToday,PLANNER,null).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.reason").value("TARGET_CLASS_CONFLICT")).andExpect(jsonPath("$.length()").value(3));
+        act(target(get(base+"/students/"+C).param("expectedSnapshot",snapshot)
+            .param("expectedSchoolDay",LocalDate.parse(displayedDay).minusDays(1).toString()),NEXT,TARGET),PLANNER,null)
+            .andExpect(status().isConflict())
+            .andExpect(reply->assertThat(reply.getResponse().getContentAsString()).doesNotContain(C.toString(),"TARGET_CLASS_CONFLICT"));
+        act(target(get(base+"/students/"+C).param("expectedSnapshot",snapshot)
+            .param("expectedSchoolDay",displayedDay,displayedDay),NEXT,TARGET),PLANNER,null).andExpect(status().isBadRequest());
+        act(target(get(base+"/students/"+C).param("expectedSnapshot",snapshot,snapshot)
+            .param("expectedSchoolDay",displayedDay),NEXT,TARGET),PLANNER,null).andExpect(status().isBadRequest());
+        act(target(get(base+"/students/"+C).param("expectedSchoolDay",displayedDay),NEXT,TARGET),PLANNER,null)
+            .andExpect(status().isBadRequest());
+        act(target(get(base+"/students/"+OUTSIDE).param("expectedSnapshot",snapshot)
+            .param("expectedSchoolDay",displayedDay),NEXT,TARGET),PLANNER,null).andExpect(status().isNotFound());
+        act(target(get(base+"/students/"+C).param("expectedSnapshot",snapshot)
+            .param("expectedSchoolDay",displayedDay),NEXT,TARGET),MANUAL,null).andExpect(status().isForbidden());
+        assertThat(history()).isEqualTo(before);
         exact(base,A,NEXT,TARGET,snapshot,"READY_NEW_PLACEMENT",true);
         exact(base,B,NEXT,TARGET,snapshot,"READY_EXISTING_TARGET_PLACEMENT",true);
         exact(base,C,NEXT,TARGET,snapshot,"TARGET_CLASS_CONFLICT",false);

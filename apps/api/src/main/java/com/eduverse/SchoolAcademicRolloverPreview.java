@@ -1,5 +1,6 @@
 package com.eduverse;
 
+import jakarta.servlet.http.HttpServletRequest;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -39,9 +40,10 @@ class SchoolAcademicRolloverPreview {
     @GetMapping(EXACT+"/students/{student}")
     ResponseEntity<AcademicRolloverExactReason> exact(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID source,
         @PathVariable UUID sourceClass,@PathVariable UUID student,@RequestParam UUID targetYearId,@RequestParam UUID targetClassId,
-        @RequestParam(required=false) String expectedSnapshot){
+        @RequestParam(required=false) String expectedSnapshot,HttpServletRequest request){
         return privateBody(service.exact(SchoolDirectory.subject(jwt),
-            new AcademicRolloverPath(school,source,sourceClass,targetYearId,targetClassId),student,expectedSnapshot));
+            new AcademicRolloverPath(school,source,sourceClass,targetYearId,targetClassId),student,expectedSnapshot,
+            request.getParameterValues("expectedSchoolDay"),request.getParameterValues("expectedSnapshot")));
     }
     private static <T> ResponseEntity<T> privateBody(T data){return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(data);}
 }
@@ -90,10 +92,14 @@ class SchoolAcademicRolloverPreviewService {
         return new AcademicRolloverPreview(reviewed.source(),reviewed.target(),reviewed.day(),POLICY,reviewed.next(),reviewed.fingerprint(),counts);
     }
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
-    AcademicRolloverExactReason exact(String actor,AcademicRolloverPath path,UUID student,String expected){
+    AcademicRolloverExactReason exact(String actor,AcademicRolloverPath path,UUID student,String expected,String[] schoolDays,String[] snapshots){
         var reviewed=snapshot(actor,path);
         var status=reviewed.learners().stream().filter(row->row.studentId().equals(student)).findFirst()
             .orElseThrow(SchoolAcademicRolloverPreviewService::notFound).reason();
+        var day=AcademicRolloverReviewDay.check(schoolDays,snapshots,reviewed.day());
+        if(day==AcademicRolloverReviewDay.Result.INVALID)throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        if(day==AcademicRolloverReviewDay.Result.STALE)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Preview changed; refresh before review");
         if(expected!=null){
             if(!expected.matches("[0-9a-f]{64}"))throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
             if(!expected.equals(reviewed.fingerprint()))throw new ResponseStatusException(HttpStatus.CONFLICT,"Preview changed; refresh before review");

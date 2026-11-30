@@ -33,6 +33,7 @@ const cap=schoolApi+'/academic-rollover/capabilities',years=schoolApi+'/academic
 const sourceClasses=years+'/'+sourceYearId+'/classes',targetClasses=years+'/'+targetYearId+'/classes';
 const preview=years+'/'+sourceYearId+'/classes/'+sourceClassId+'/rollover-preview';
 const exactRequest={path:preview,query:{targetYearId,targetClassId}};
+const learner=id(500), diagnosticPath=preview+'/students/'+learner;
 const denied=new Error('Synthetic unavailable'),signedOut=new Error('Synthetic sign-in');
 const statusError=(status:number)=>(error:unknown)=>
   error instanceof Error&&'status' in error&&error.status===status;
@@ -60,6 +61,7 @@ function fixture({permissions=[...ACADEMIC_ROLLOVER_GRANTS,'academics.read'],sta
     if(path===years)return Response.json([yearA,yearB]);
     if(path===sourceClasses)return Response.json([classA]);
     if(path===targetClasses)return Response.json([classB]);
+    if(path===diagnosticPath)return Response.json({reason:'TARGET_CLASS_CONFLICT',canUseManualPromotion:false,snapshot:summary.snapshot});
     assert.equal(path,preview);
     assert.deepEqual(Object.fromEntries(url.searchParams),exactRequest.query);
     return Response.json(summary);
@@ -93,9 +95,15 @@ function fixture({permissions=[...ACADEMIC_ROLLOVER_GRANTS,'academics.read'],sta
     default:(args:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
   };
   const actions=load(resolve(web,'app/workspace/[schoolId]/academic-rollover-preview/actions.ts')) as {
+    runRolloverDiagnostic:(scope:unknown,snapshot:unknown,day:unknown,
+      prior:{kind:'idle'},form:FormData)=>Promise<{kind:string;message?:string;reason?:string}>;
     checkRolloverReview:(scope:unknown,snapshot:unknown,day:unknown,prior:string,form:FormData)=>Promise<string>;
   };
-  return {async review({prior='individual-review',scope={school:school.id,...choice},snapshot=summary.snapshot,day=summary.schoolToday,
+  return {async diagnose(day=summary.schoolToday){
+    const form=new FormData();
+    form.append('confirmed','yes'); form.append('learner',learner);
+    return actions.runRolloverDiagnostic({school:school.id,...choice},summary.snapshot,day,{kind:'idle'},form);
+  },async review({prior='individual-review',scope={school:school.id,...choice},snapshot=summary.snapshot,day=summary.schoolToday,
       confirms=['yes']}:{prior?:string;scope?:unknown;snapshot?:string;day?:string;confirms?:string[]}={}) {
     const form=new FormData();
     for(const value of confirms)form.append('confirmCohortReview',value);
@@ -301,4 +309,21 @@ test('blocking target and other-promotion exceptions are distinct from no pendin
   ];
   for(const [override,expect] of overrides)
     assert.equal(await fixture({body:{[preview]:{...summary,...override}}}).review(),expect);
+});
+
+test('the known learner check passes the displayed school day and does not reread the whole cohort separately',async()=>{
+  const f=fixture();
+  assert.deepEqual(await f.diagnose(),{kind:'shown',reason:'TARGET_CLASS_CONFLICT'});
+  assert.deepEqual(f.paths(),[memberApi,cap,diagnosticPath]);
+  assert.deepEqual(f.calls.at(-1),{path:diagnosticPath,query:{targetYearId,targetClassId,
+    expectedSnapshot:summary.snapshot,expectedSchoolDay:summary.schoolToday}});
+  const stale=fixture({statuses:{[diagnosticPath]:409}});
+  const result=await stale.diagnose('2026-11-27');
+  assert.equal(result.kind,'stale');
+  assert.equal(result.reason,undefined);
+  assert.match(result.message??'',/school date changed/);
+  assert.deepEqual(stale.paths(),[memberApi,cap,diagnosticPath]);
+  const malformed=fixture();
+  assert.equal((await malformed.diagnose('not-a-date')).kind,'invalid');
+  assert.deepEqual(malformed.paths(),[]);
 });

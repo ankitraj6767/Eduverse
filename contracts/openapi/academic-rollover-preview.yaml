@@ -53,11 +53,14 @@ paths:
       operationId: explainExactAuthorizedRolloverLearner
       summary: Explain a known exact learner’s guarded manual eligibility
       description: No learner lookup or roster; membership in the exact source cohort is mandatory. The optional expectedSnapshot
-        detects reviewed input changes and does not approve or open a manual promotion.
+        detects reviewed input changes and does not approve or open a manual promotion. To also bind the displayed
+        school-local day, send equally optional expectedSchoolDay together with exactly one expectedSnapshot.
+        A changed valid day yields 409 from the same snapshot without exposing learner data.
       parameters:
       - $ref: '#/components/parameters/targetYearId'
       - $ref: '#/components/parameters/targetClassId'
       - $ref: '#/components/parameters/expectedSnapshot'
+      - $ref: '#/components/parameters/expectedSchoolDay'
       responses:
         '200':
           description: Private no-store preview from one read-only snapshot.
@@ -161,6 +164,15 @@ components:
         pattern: ^[0-9a-f]{64}$
         description: Opaque freshness indicator only. Not an approval, mutation token, authorization, reservation, or
           privilege.
+    expectedSchoolDay:
+      name: expectedSchoolDay
+      in: query
+      description: Optional canonical date displayed by the aggregate. Requires exactly one expectedSnapshot and exactly one
+        expectedSchoolDay; other callers are unchanged.
+      schema:
+        type: string
+        format: date
+        pattern: '^(?!0000)[0-9]{4}-[0-9]{2}-[0-9]{2}$'
   headers:
     NoStore:
       schema:
@@ -168,7 +180,7 @@ components:
         const: no-store
   responses:
     Error400:
-      description: Malformed identifier or expected snapshot.
+      description: Malformed identifier, snapshot or paired expected school day.
     Error401:
       description: Missing or invalid sign-in.
     Error403:
@@ -176,7 +188,7 @@ components:
     Error404:
       description: No exact source year/class, target year/class, or learner in the exact cohort.
     Error409:
-      description: The expected snapshot has changed; refresh and review. No write was attempted.
+      description: The expected snapshot or paired school-local day has changed; refresh and review. No write was attempted.
     Error422:
       description: The exact cohort exceeds 1,000 learners; no partial result or exception rows are returned.
   schemas:

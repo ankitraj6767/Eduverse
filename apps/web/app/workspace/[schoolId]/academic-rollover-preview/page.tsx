@@ -127,7 +127,7 @@ export default async function AcademicRolloverPreviewPage({params,searchParams}:
         refreshPath={academicRolloverPath(school.id,scope)}/>
       {preview.counts.total>0&&<section className="panel" aria-labelledby="exact-rollover-reason">
         <h2 id="exact-rollover-reason">Check one known learner</h2>
-        <ExactRolloverDiagnostic diagnose={runRolloverDiagnostic.bind(null,scope,preview.snapshot)}
+        <ExactRolloverDiagnostic diagnose={runRolloverDiagnostic.bind(null,scope,preview.snapshot,preview.schoolToday)}
           refreshPath={academicRolloverPath(school.id,scope)}/>
       </section>}
     </>}
