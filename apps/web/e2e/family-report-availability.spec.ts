@@ -24,12 +24,13 @@ test('selected exact linked child check is deliberate and only neutral state is 
     await expect(check(page)).toHaveCount(0);
     await page.getByRole('link',{name:'View reports for Synthetic Learner',exact:true}).click();
     await expect(check(page)).toBeVisible();
+    await expect(page.getByText('This check does not send a notification or mark a report as read.',{exact:true})).toBeVisible();
     expect(await calls(request)).toEqual([]);
     await check(page).click();
     const reports=page.getByRole('region',{name:'Released reports Linked child: Synthetic Learner',exact:true});
     await expect(reports.getByText('Synthetic Learner',{exact:true})).toBeVisible();
     await expect(reports.getByRole('status'))
-      .toHaveText('There is a report availability notice for this selection. Use Released reports to open a report.');
+      .toHaveText('Report availability was found for this selection. Open Released reports to check access to the report.');
     expect(await calls(request)).toEqual([{scope:'child',method:'GET'}]);
     await expect(page.getByText('Released version 91',{exact:false})).toHaveCount(0);
     expect(page.url()).not.toContain('fd070001');
@@ -46,12 +47,13 @@ test('own action is isolated from selected child, and denied or invalid response
     expect((await page.goto(selected))?.status()).toBe(404);
     await page.goto(base+'?mode=student');
     await expect(check(page)).toBeVisible();
+    await expect(page.getByText('This check does not send a notification or mark a report as read.',{exact:true})).toBeVisible();
     expect(await calls(request)).toEqual([]);
     await check(page).click();
-    await expect(page.getByText('No report availability notice is available for this selection.',{exact:false})).toBeVisible();
+    await expect(page.getByText('No availability was found for this selection.',{exact:false})).toBeVisible();
     expect(await calls(request)).toEqual([{scope:'self',method:'GET'}]);
     await page.reload();
-    await expect(page.getByText('No report availability notice is available for this selection.',{exact:false})).toHaveCount(0);
+    await expect(page.getByText('No availability was found for this selection.',{exact:false})).toHaveCount(0);
     expect(await calls(request)).toHaveLength(1);
     for(const mode of ['revoked','malformed','duplicate','missing-cache','oversize','offline']){
       await patch(request,mode,true);

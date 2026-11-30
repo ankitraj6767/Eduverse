@@ -6,8 +6,8 @@ import {viewReportAvailability} from './availability-action';
 
 const subscribe=()=>()=>{};
 const messages={
-  available:'There is a report availability notice for this selection. Use Released reports to open a report.',
-  none:'No report availability notice is available for this selection. Existing released reports may still be listed.',
+  available:'Report availability was found for this selection. Open Released reports to check access to the report.',
+  none:'No availability was found for this selection. Released reports may still be listed.',
   unavailable:'Report availability could not be checked. The released reports list is separate.',
 } as const;
 
@@ -21,6 +21,7 @@ export function ReportAvailabilityCheck({ticket,selectionDescriptionId}:{ticket:
     <button type="submit" className="button secondary" aria-describedby={selectionDescriptionId} disabled={!ready||pending}>
       {pending?'Checking report availability…':'Check report availability'}
     </button>
+    <p className="hint">This check does not send a notification or mark a report as read.</p>
     <p className="hint" role="status">{pending?'Checking…':state.kind==='idle'?'':messages[state.kind]}</p>
   </form>;
 }

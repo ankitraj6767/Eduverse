@@ -32,15 +32,13 @@ class _ReportAvailabilityView extends StatelessWidget {
       item: (_, index) => switch (index) {
         0 => _Heading(
           'Report availability',
-          'A private check for this report scope.',
+          'This check does not send a notification or mark a report as read.',
         ),
         1 => Semantics(
           liveRegion: true,
           child: Text(switch (data) {
-            ReportAvailability.recent =>
-              'Recent report availability was found. Open report cards from the list, where access is checked again.',
-            ReportAvailability.none =>
-              'No recent availability was found here. This does not mean there are no released report cards.',
+            ReportAvailability.recent => 'Report availability was found for this selection. Return to report cards to check access to the report.',
+            ReportAvailability.none => 'No availability was found for this selection. This does not mean there are no released report cards.',
           }),
         ),
         _ => Align(

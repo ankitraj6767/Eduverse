@@ -8,7 +8,9 @@ export async function checkExactReportAvailability(token:string,scope:ReportAvai
   const reader=result.body?.getReader();
   if(!reader)throw Error('Invalid report availability response.');
   try{
-    if(!result.headers.get('cache-control')?.split(',').some(item=>item.trim().toLowerCase()==='no-store')||
+    // A valid JSON fragment or an accepted request is not a completed availability check.
+    if(result.status!==200||result.headers.has('content-range')||
+        !result.headers.get('cache-control')?.split(',').some(item=>item.trim().toLowerCase()==='no-store')||
         result.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()!=='application/json')
       throw Error('Invalid report availability response.');
     let length=0,text='';
