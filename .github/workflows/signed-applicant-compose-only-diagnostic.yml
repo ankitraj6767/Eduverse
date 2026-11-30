@@ -1,0 +1,238 @@
+name: One-time applicant signed Compose startup diagnostic
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/signed-applicant-compose-only-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  exact-synthetic-compose-diagnostic:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' && github.event.before == '046f0a101fadd92dc183e393d8bfc96fdc866349' && github.event.forced == false && github.event.created == false && github.event.deleted == false && github.run_attempt == 1 }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Require the exact reviewed one-file descendant
+        shell: bash
+        run: |
+          set -euo pipefail
+          parent=046f0a101fadd92dc183e393d8bfc96fdc866349
+          file=.github/workflows/signed-applicant-compose-only-diagnostic.yml
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+             ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse &&
+             ${GITHUB_REF:-} == refs/heads/main && ${GITHUB_RUN_ATTEMPT:-} == 1 &&
+             ${GITHUB_WORKFLOW_REF:-} == "ankitraj6767/Eduverse/$file@refs/heads/main" ]]
+          head=$(/usr/bin/git rev-parse --verify HEAD)
+          [[ $head == "${GITHUB_SHA:-}" && $head == "${GITHUB_WORKFLOW_SHA:-}" ]]
+          [[ $(/usr/bin/git cat-file commit "$head" | sed -n -e '/^$/q' -e 's/^parent //p') == "$parent" ]]
+          [[ $(/usr/bin/git diff --no-renames --name-status "$parent" "$head") == $'A\t'"$file" ]]
+          [[ $(/usr/bin/git rev-parse "$head:scripts/test-live.sh") == 741a27b05d4ec32a80c520c95887fbcc5ef6e084 &&
+             $(/usr/bin/git rev-parse "$head:compose.yaml") == 312a36ee55e36eca8a906f0f2109faca4f94a126 &&
+             $(/usr/bin/git rev-parse "$head:infra/postgres/01-role.sh") == 7057d4cd9ae045bd2fc90935f2c947faa53406ff &&
+             $(/usr/bin/git rev-parse "$head:infra/keycloak/eduverse-realm.json") == ae9a6e8392c6ffbcb7497e1cd5724ebf74f3de6c ]]
+          [[ -z $(/usr/bin/git status --porcelain=v1 --untracked-files=all) ]]
+          python3 -I - "$parent" "$head" "${GITHUB_EVENT_PATH:?}" <<'PY'
+          import json, sys
+          from pathlib import Path
+          before, after, path = sys.argv[1:]
+          event = json.loads(Path(path).read_text())
+          if not (event.get("before") == before and event.get("after") == after
+                  and event.get("ref") == "refs/heads/main"
+                  and event.get("created") is False and event.get("deleted") is False
+                  and event.get("forced") is False):
+              sys.exit("Expected only the exact non-forced main push.")
+          PY
+      - name: Test only Docker Compose startup with the signed topology
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ -z $(/usr/bin/git status --porcelain=v1 --untracked-files=all) ]]
+          [[ ${RUNNER_TEMP:?} == /* && -d $RUNNER_TEMP && -S /var/run/docker.sock &&
+             $EUID -ne 0 ]] || { printf '%s\n' 'Compose diagnostic refused nonstandard local runner.' >&2; exit 1; }
+          work=$(mktemp -d "$RUNNER_TEMP/eduverse-compose-diagnostic.XXXXXX")
+          started=false
+          result=setup
+          cleanup() {
+            local exit_status=$? teardown=not-started
+            trap - EXIT
+            trap '' INT TERM
+            if [[ $started == true ]]; then
+              if timeout -k 5s 60s "${compose[@]}" down --volumes --remove-orphans >"$work/down.log" 2>&1; then
+                teardown=complete
+              else
+                teardown=failed
+                exit_status=1
+              fi
+            fi
+            if ! rm -rf -- "$work"; then
+              printf '%s\n' 'Compose diagnostic private-file cleanup failed.' >&2
+              exit_status=1
+            fi
+            printf 'Compose diagnostic: %s; scoped teardown: %s.\n' "$result" "$teardown"
+            exit "$exit_status"
+          }
+          trap cleanup EXIT
+          trap 'result=interrupted; exit 130' INT
+          trap 'result=interrupted; exit 143' TERM
+          mkdir -m 700 -- "$work/home" "$work/infra" "$work/infra/postgres" "$work/infra/keycloak"
+          # No ambient contexts, registry credentials, .env files or proxy overrides.
+          docker=(env -i PATH=/usr/bin:/bin "HOME=$work/home" /usr/bin/docker --host unix:///var/run/docker.sock)
+          result=local-docker-version
+          if ! server=$(timeout -k 2s 10s "${docker[@]}" version --format '{{.Server.Version}}' 2>"$work/version.log") ||
+             ! plugin=$(timeout -k 2s 10s "${docker[@]}" compose version --short 2>>"$work/version.log"); then
+            exit 1
+          fi
+          python3 -I - "$server" "$plugin" <<'PY'
+          import re, sys
+          for value, required in zip(sys.argv[1:], ((28, 0, 0), (2, 24, 4))):
+              match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:\+[0-9A-Za-z]+(?:[.\-][0-9A-Za-z]+)*)?", value)
+              if not match or tuple(map(int, match.groups())) < required:
+                  sys.exit(1)
+          PY
+          result=local-loopback-ports
+          python3 -I - <<'PY'
+          import errno, socket, sys
+          for port in (15432, 18081):
+              for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+                  try:
+                      with socket.socket(family, socket.SOCK_STREAM) as probe:
+                          probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                          probe.bind((address, port))
+                  except OSError as error:
+                      if family == socket.AF_INET6 and error.errno in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL, errno.EPROTONOSUPPORT):
+                          continue
+                      sys.exit(1)
+          PY
+          result=exact-fixture-preparation
+          for path in compose.yaml infra/postgres/01-role.sh infra/keycloak/eduverse-realm.json; do
+            /usr/bin/git show "HEAD:$path" >"$work/$path"
+          done
+          chmod 400 -- "$work/compose.yaml"
+          chmod 444 -- "$work/infra/postgres/01-role.sh" "$work/infra/keycloak/eduverse-realm.json"
+          for key in EDU_MIGRATION_PASSWORD EDU_DB_PASSWORD KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD EDUVERSE_OIDC_CLIENT_SECRET; do
+            value=$(openssl rand -hex 32)
+            [[ $value =~ ^[0-9a-f]{64}$ ]]
+            printf '%s=%s\n' "$key" "$value" >>"$work/compose.env"
+          done
+          unset value
+          suffix=$(openssl rand -hex 12)
+          [[ $suffix =~ ^[0-9a-f]{24}$ ]]
+          project=eduverse-live-$suffix
+          cat >"$work/compose.override.yaml" <<'COMPOSE'
+          services:
+            postgres:
+              ports: !override ["127.0.0.1:15432:5432"]
+              logging:
+                driver: local
+                options: {max-size: "10m", max-file: "1"}
+            keycloak:
+              ports: !override ["127.0.0.1:18081:8080"]
+              environment:
+                KC_HOSTNAME: http://localhost:18081
+              logging:
+                driver: local
+                options: {max-size: "10m", max-file: "1"}
+          COMPOSE
+          compose=("${docker[@]}" compose --project-name "$project" --project-directory "$work"
+            --env-file "$work/compose.env" -f "$work/compose.yaml" -f "$work/compose.override.yaml")
+          result=compose-configuration
+          timeout -k 5s 20s "${compose[@]}" config --format json >"$work/resolved.json" 2>"$work/config.log"
+          result=effective-isolation-validation
+          python3 -I - "$work" "$project" <<'PY'
+          import json, sys
+          from pathlib import Path
+          root, project = Path(sys.argv[1]), sys.argv[2]
+          try:
+              config = json.loads((root / "resolved.json").read_text())
+              env = dict(line.split("=", 1) for line in (root / "compose.env").read_text().splitlines())
+              assert config["name"] == project and not (set(config) - {"name","services","networks","volumes"})
+              assert config["networks"] == {"default": {"name": project + "_default"}}
+              assert config["volumes"] == {name: {"name": project + "_" + name} for name in ("database","keycloak")}
+              specs = {
+                  "postgres": ("postgres:17.12", 15432, 5432, "database", "/var/lib/postgresql/data",
+                               "infra/postgres/01-role.sh", "/docker-entrypoint-initdb.d/01-role.sh",
+                               {"POSTGRES_DB":"eduverse","POSTGRES_USER":"edu_migrate",
+                                "POSTGRES_PASSWORD":env["EDU_MIGRATION_PASSWORD"],"EDU_DB_PASSWORD":env["EDU_DB_PASSWORD"]}),
+                  "keycloak": ("quay.io/keycloak/keycloak:26.8.2", 18081, 8080, "keycloak", "/opt/keycloak/data",
+                               "infra/keycloak/eduverse-realm.json", "/opt/keycloak/data/import/eduverse-realm.json",
+                               {"KC_BOOTSTRAP_ADMIN_USERNAME":"local-bootstrap",
+                                "KC_BOOTSTRAP_ADMIN_PASSWORD":env["KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD"],
+                                "EDUVERSE_OIDC_CLIENT_SECRET":env["EDUVERSE_OIDC_CLIENT_SECRET"],
+                                "KC_HOSTNAME":"http://localhost:18081"}),
+              }
+              assert set(config["services"]) == set(specs)
+              for name, (image, published, target, volume, volume_to, src, bind_to, exact_env) in specs.items():
+                  item = config["services"][name]
+                  assert not (set(item) - {"image","environment","ports","volumes","networks","logging","command","healthcheck"})
+                  assert item["image"] == image and item["environment"] == exact_env
+                  assert item["networks"] in ({"default": None}, {"default": {}})
+                  assert item["logging"] == {"driver":"local","options":{"max-size":"10m","max-file":"1"}}
+                  assert len(item["ports"]) == 1
+                  port = item["ports"][0]
+                  assert not (set(port)-{"mode","host_ip","target","published","protocol"})
+                  assert port.get("mode","ingress") == "ingress" and port.get("protocol","tcp") == "tcp"
+                  assert (port.get("host_ip"),int(port["published"]),int(port["target"])) == ("127.0.0.1",published,target)
+                  assert len(item["volumes"]) == 2
+                  mounts = {entry["type"]:entry for entry in item["volumes"]}
+                  data, bind = mounts["volume"], mounts["bind"]
+                  assert not (set(data)-{"type","source","target","volume","read_only"})
+                  assert data.get("volume",{}) in ({},{"nocopy":False}) and data.get("read_only",False) is False
+                  assert (data["source"],data["target"]) == (volume,volume_to)
+                  assert not (set(bind)-{"type","source","target","read_only","bind"})
+                  assert bind.get("bind",{}) in ({},{"create_host_path":True},{"create_host_path":False})
+                  assert (bind["source"],bind["target"],bind.get("read_only")) == (str(root/src),bind_to,True)
+                  assert (root/src).is_file() and not (root/src).is_symlink()
+              assert config["services"]["keycloak"].get("command") == ["start-dev","--import-realm"]
+              assert config["services"]["postgres"]["healthcheck"]["test"] == ["CMD-SHELL","pg_isready -U edu_migrate -d eduverse"]
+          except (AssertionError, OSError, ValueError, KeyError, TypeError):
+              sys.exit(1)
+          PY
+          rm -- "$work/resolved.json"
+          result=unknown
+          started=true
+          if timeout -k 5s 4m "${compose[@]}" up --detach --wait --wait-timeout 120 >"$work/compose.log" 2>&1; then
+            result=startup-ready
+          else
+            code=$?
+            result=$(python3 -I - "$work/compose.log" "$code" <<'PY'
+          import os, re, stat, sys
+          limit = 65536
+          status = int(sys.argv[2])
+          if status in (124,137,143):
+              print("startup-timeout-or-signal")
+              sys.exit(0)
+          try:
+              fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+              with os.fdopen(fd, "rb") as stream:
+                  meta = os.fstat(stream.fileno())
+                  if not (stat.S_ISREG(meta.st_mode) and meta.st_uid == os.geteuid()
+                          and not (meta.st_mode & 0o077) and 0 < meta.st_size <= limit):
+                      raise ValueError()
+                  data = stream.read(limit + 1)
+                  if len(data) > limit:
+                      raise ValueError()
+              lines = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", data.decode("utf-8")).lower().splitlines()
+          except (ValueError, UnicodeError, OSError):
+              print("unknown")
+              sys.exit(0)
+          allowed = {
+              "host-port-binding":r"\b(?:port is already allocated|address already in use|failed to bind host port|ports are not available)\b",
+              "logging-configuration":r"\b(?:invalid log option|unknown log opt(?:ion)?|failed to initialize (?:[a-z0-9-]+ )?logging driver)\b",
+              "image-fetch":r"\b(?:pull access denied|manifest unknown|error pulling image configuration|failed to (?:pull image|resolve reference))\b",
+              "storage-capacity":r"\b(?:no space left on device|disk quota exceeded)\b",
+              "service-unhealthy-or-exited":r"\b(?:container|service) [a-z0-9_.-]+ (?:is unhealthy|(?:has )?exited(?: |$))",
+          }
+          prefixes = ("error response from daemon:","dependency failed to start:","error: ","failed to pull ",
+                      "failed to resolve ","failed to register layer:","failed to create ","container ","bind for ",
+                      "failed to start ","no space left on device","disk quota exceeded")
+          hits = {label for line in lines if line.strip().startswith(prefixes)
+                  for label, pattern in allowed.items() if re.search(pattern, line)}
+          print(next(iter(hits)) if len(hits) == 1 else "unknown")
+          PY
+            )
+            exit 1
+          fi
