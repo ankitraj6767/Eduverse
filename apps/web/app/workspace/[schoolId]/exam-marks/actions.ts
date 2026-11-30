@@ -12,26 +12,28 @@ import {
   MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, markInputSchema, markPolicyInput, markTransitionInput, unconfirmedMarkRecording, unconfirmedMarkTransition,
 } from '../../../../lib/exam-mark-contracts';
 
-export type MarkActionReply = { kind: 'idle' | 'error' | 'conflict' | 'unconfirmed' | 'success'; message?: string };
+export type MarkActionReply = { kind: 'idle' | 'error' | 'access-unavailable' | 'conflict' | 'unconfirmed' | 'success'; message?: string };
 const fail = (message: string): MarkActionReply => ({ kind: 'error', message });
+const accessUnavailable = (message: string): MarkActionReply => ({ kind: 'access-unavailable', message });
 const markConflict = (): MarkActionReply => ({ kind: 'conflict', message: 'The policy or mark changed, or this action is no longer allowed. Reload and review the current versions.' });
 async function access(schoolId: string, examId: string, required: string) {
   if ((await headers()).get('origin') !== appOrigin()) return { error: fail('Request not permitted.') };
   const school = schoolIdSchema.safeParse(schoolId);
   const exam = schoolIdSchema.safeParse(examId);
   if (!school.success || !exam.success) return { error: fail('Select a valid school and exam.') };
+  const noAccess = required === EXAMS_MANAGE ? fail : accessUnavailable;
   const token = await sessionToken();
-  if (!token) return { error: fail('Sign in again before changing an exam mark.') };
+  if (!token) return { error: noAccess('Sign in again before changing an exam mark.') };
   const membership = (await memberships(token)).find(({ id }) => id === school.data);
-  if (!membership?.permissions.includes(required)) return { error: fail('You do not have permission to make this mark change.') };
+  if (!membership?.permissions.includes(required)) return { error: noAccess('You do not have permission to make this mark change.') };
   return { school: school.data, exam: exam.data, token };
 }
-function errors(cause: unknown, unconfirmed?: () => MarkActionReply): MarkActionReply {
+function errors(cause: unknown, unconfirmed?: () => MarkActionReply, onAccessError = fail): MarkActionReply {
   if (cause instanceof ApiError) {
     if (cause.status === 400) return fail('Check the mark status and score against the exam maximum. Use no more than two decimal places.');
-    if (cause.status === 401) return fail('Sign in again before changing an exam mark.');
-    if (cause.status === 403) return fail('You cannot make this change or the exams module is disabled.');
-    if (cause.status === 404) return fail('This exam, policy or student is not available in your assigned scope.');
+    if (cause.status === 401) return onAccessError('Sign in again before changing an exam mark.');
+    if (cause.status === 403) return onAccessError('You cannot make this change or the exams module is disabled.');
+    if (cause.status === 404) return onAccessError('This exam, policy or student is not available in your assigned scope.');
     if (cause.status === 409) return markConflict();
   }
   return unconfirmed ? unconfirmed() : fail('The change could not be confirmed. Check the latest mark before trying again.');
@@ -70,7 +72,7 @@ export async function recordMark(schoolId: string, examId: string, rawStudent: s
     await saveExamMark(auth.token, auth.school, auth.exam, student.data, body.data);
     refresh(auth.school);
     return { kind: 'success', message: 'A new private mark version was saved. Nothing was published.' };
-  } catch (cause) { return errors(cause, attempted ? unconfirmedMarkRecording : undefined); }
+  } catch (cause) { return errors(cause, attempted ? unconfirmedMarkRecording : undefined, accessUnavailable); }
 }
 
 export async function changeMark(schoolId: string, examId: string, rawStudent: string, form: FormData): Promise<MarkActionReply> {
@@ -82,7 +84,7 @@ export async function changeMark(schoolId: string, examId: string, rawStudent: s
     const auth = await access(schoolId, examId, body.data.action === 'APPROVE' ? MARKS_APPROVE : MARKS_PUBLISH);
     if (auth.error) return auth.error;
     const previous = body.data.action === 'APPROVE' ? await currentExamMark(auth.token, auth.school, auth.exam, student.data) : undefined;
-    if (previous === null) return fail('This exam, policy or student is not available in your assigned scope.');
+    if (previous === null) return accessUnavailable('This exam, policy or student is not available in your assigned scope.');
     if (previous && (previous.revision !== body.data.expectedRevision || previous.version !== body.data.version ||
         previous.approvedVersion !== null)) return markConflict();
     attempted = true;
@@ -91,5 +93,5 @@ export async function changeMark(schoolId: string, examId: string, rawStudent: s
     return { kind: 'success', message: body.data.action === 'APPROVE' ? 'This version was approved. It was not released.' :
       body.data.action === 'RELEASE' ? 'This version was released to authorized linked viewers. No notification was sent.' :
       'The previously released version was withdrawn.' };
-  } catch (cause) { return errors(cause, attempted ? unconfirmedMarkTransition : undefined); }
+  } catch (cause) { return errors(cause, attempted ? unconfirmedMarkTransition : undefined, accessUnavailable); }
 }

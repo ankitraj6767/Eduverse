@@ -11,7 +11,7 @@ import type { GradingScale } from '../../../../lib/grading-scale-contracts';
 const subscribe = () => () => {};
 const client = () => true;
 const server = () => false;
-const needsReload = (kind: MarkActionReply['kind']) => kind === 'conflict' || kind === 'unconfirmed';
+const needsReload = (kind: MarkActionReply['kind']) => kind === 'conflict' || kind === 'unconfirmed' || kind === 'access-unavailable';
 
 function Feedback({ state }: { state: MarkActionReply }) {
   return <>{state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
@@ -81,6 +81,9 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value }: {
     if (reply.kind === 'success') selectTransition(null);
     return reply;
   }, { kind: 'idle' });
+  // The loaded mark is no longer a trustworthy edit basis after an access
+  // refusal. Reopen this exact exam/learner using the current server checks.
+  if (state.kind === 'access-unavailable') return <div className={styles.form}><Feedback state={state} /></div>;
   const maxed = value?.revision === Number.MAX_SAFE_INTEGER || value?.version === Number.MAX_SAFE_INTEGER;
   const blocked = !ready || pending || needsReload(state.kind) || maxed;
   const mayRecord = exam.state !== 'CANCELLED' && permissions.includes(MARKS_ENTER);

@@ -7,24 +7,36 @@ import { appOrigin, sessionToken } from '../../lib/auth';
 import { schoolIdSchema } from '../../lib/contracts';
 import { invitationTokenSchema, redeemInvite } from '../../lib/invitations';
 
-export type JoinState = { message: string };
-export async function joinSchool(_previous: JoinState, form: FormData): Promise<JoinState> {
-  if ((await headers()).get('origin') !== appOrigin()) return { message: 'Request not allowed.' };
-  const school = schoolIdSchema.safeParse(String(form.get('school') ?? '').trim());
+export type JoinState = { kind: 'ready'; message: string } | { kind: 'unconfirmed'; message: string; schoolId: string };
+const ready = (message: string): JoinState => ({ kind: 'ready', message });
+const unconfirmed = (schoolId: string): JoinState => ({
+  kind: 'unconfirmed', schoolId,
+  message: 'We could not confirm whether the invitation was used. Check your access in this school before using the code again.',
+});
+
+export async function joinSchool(previous: JoinState, form: FormData): Promise<JoinState> {
+  if ((await headers()).get('origin') !== appOrigin()) return ready('Request not allowed.');
+  if (previous?.kind === 'unconfirmed') {
+    // This UI lock grants no authority. Do not echo client-submitted text or
+    // pass through a client URL, even for the read-only recovery link.
+    const held = schoolIdSchema.safeParse(previous.schoolId);
+    return held.success ? unconfirmed(held.data.toLowerCase()) : ready('Check the school ID and invitation code.');
+  }
+  const school = schoolIdSchema.safeParse(String(form.get('school') ?? '').trim().toLowerCase());
   const token = invitationTokenSchema.safeParse(String(form.get('token') ?? '').trim());
-  if (!school.success || !token.success) return { message: 'Check the school ID and invitation code.' };
+  if (!school.success || !token.success) return ready('Check the school ID and invitation code.');
   const access = await sessionToken();
-  if (!access) return { message: 'Sign in again before using this invitation.' };
+  if (!access) return ready('Sign in again before using this invitation.');
   try {
     await redeemInvite(access, school.data, token.data);
   } catch (error) {
     if (error instanceof ApiError && error.status === 401)
-      return { message: 'Sign in again before using this invitation.' };
+      return ready('Sign in again before using this invitation.');
     if (error instanceof ApiError && error.status === 403)
-      return { message: 'Use the verified email your school invited, or contact your school administrator.' };
+      return ready('Use the verified email your school invited, or contact your school administrator.');
     if (error instanceof ApiError && error.status === 404)
-      return { message: 'This invitation can’t be used. Verify the school and account or ask for a new invitation.' };
-    return { message: 'The invitation could not be checked right now. Try again later.' };
+      return ready('This invitation can’t be used. Verify the school and account or ask for a new invitation.');
+    return unconfirmed(school.data);
   }
   redirect('/workspace?joined=1');
 }

@@ -73,7 +73,7 @@ class FixtureApiError extends Error {
   readonly status:number;
   constructor(status:number) {super('Synthetic API refusal');this.status=status;}
 }
-function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; readEnvelope?:Response; latest?:Reviewed|Error; permissions?:string[]; renderState?:Reply; lostClient?:boolean}={}){
+function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; readEnvelope?:Response; writeEnvelope?:Response; latest?:Reviewed|Error; permissions?:string[]; renderState?:Reply; lostClient?:boolean}={}){
   const requests:unknown[][]=[], revalidations:string[]=[], clientUpdates:unknown[]=[];
   let dispatch: ((state:Reply,form:FormData)=>Promise<Reply>)|undefined;
   let clientCalls=0, reads=0;
@@ -96,6 +96,7 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
         return Response.json(value);
       }
       assert.equal(method,'PUT');
+      if(opts.writeEnvelope)return opts.writeEnvelope;
       if(output instanceof Error) throw output;
       return Response.json(output);
     },
@@ -328,6 +329,36 @@ test('approval, release and withdrawal never send a write from an incomplete exa
       assert.match(result.message??'',/current report review could not be checked/);
       assert.deepEqual(fresh.requests,[['GET',null]]);
       assert.deepEqual(fresh.revalidations,[]);
+    }
+  }
+});
+
+test('a well-shaped but incomplete PUT receipt cannot confirm approval, release or withdrawal or repeat the write',async()=>{
+  for(const [action,version,previous,successful] of [
+    ['APPROVE',2,report,afterApprove],['RELEASE',2,approved,afterRelease],
+    ['WITHDRAW',1,approved,afterWithdrawal],
+  ] as const){
+    for(const init of [{status:202},{status:206},{status:200,headers:{'Content-Range':'bytes 0-99/1024'}}]){
+      const envelope=Response.json(successful,init);
+      let bodyReads=0;
+      const json=envelope.json.bind(envelope);
+      envelope.json=()=>{bodyReads++;return json();};
+      const f=wire(previous,successful,{writeEnvelope:envelope});
+      const expected=[['GET',null],['PUT',{action,version,expectedReviewRevision:4}]];
+      const form=confirm(action,version);
+      const result=await f.actions.saveReportReview(reportScope,form);
+      assert.deepEqual(result,unconfirmed);
+      assert.equal(bodyReads,0);
+      assert.deepEqual(f.requests,expected);
+      assert.deepEqual(f.revalidations,[]);
+
+      const ui=wire(previous,successful,{renderState:result});
+      const html=ui.html();
+      assert.ok(html.includes('href="'+webPath+'">Reload review status</a>'));
+      assert.match(html,/<fieldset[^>]* disabled=""/);
+      assert.doesNotMatch(html,/Version \d+ (?:approved|released|withdrawn)/);
+      assert.equal(await ui.dispatch(result,form),result);
+      assert.deepEqual(ui.requests,[]);
     }
   }
 });

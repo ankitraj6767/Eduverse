@@ -44,13 +44,14 @@ export function AdmissionUpdateForm({school, caseId, revision, operation, stages
   const ready = useReady();
   const enrolling = operation === 'enroll';
   const [state, action, pending] = useActionState<AdmissionState, FormData>(async (previous, fields) => {
-    if (!enrolling) return changeAdmissionCase(school, caseId, operation, previous, fields);
-    // Ignore a submission already queued before the first enrollment result arrived.
-    if (mustReloadCase(previous, true)) return previous;
+    // A second submission may already be queued before the first result
+    // disables this form. Neither operation can retry against an unsafe revision.
+    if (mustReloadCase(previous, enrolling)) return previous;
     try {
       return await changeAdmissionCase(school, caseId, operation, previous, fields);
     } catch {
-      return {kind: 'unconfirmed', message: 'Could not confirm enrollment. Reload the case and check the current status before trying again.'};
+      const change = enrolling ? 'enrollment' : 'the stage change';
+      return {kind: 'unconfirmed', message: 'Could not confirm ' + change + '. Reload the case and check the current status before trying again.'};
     }
   }, {kind: 'idle'});
   const label = enrolling ? 'Enroll student' : 'Move case';
@@ -58,7 +59,7 @@ export function AdmissionUpdateForm({school, caseId, revision, operation, stages
   const needsReload = mustReloadCase(state, enrolling);
   const locked = !ready || pending || needsReload;
   return <form action={action} className="panel academic-form" aria-labelledby={'heading-' + operation}
-    onSubmit={enrolling ? (event) => { if (locked) event.preventDefault(); } : undefined}>
+    onSubmit={(event) => { if (locked) event.preventDefault(); }}>
     <h2 id={'heading-' + operation}>{label}</h2>
     <input type="hidden" name="revision" value={revision} />
     <fieldset className="academic-fields" disabled={locked} aria-label={label + ' fields'}>

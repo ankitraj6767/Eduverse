@@ -28,7 +28,14 @@ export async function reviewedReport(token: string, scope: ReportCardScope) {
   return reviewedReportSchema.parse(await result.json());
 }
 export async function changeReportReview(token: string, scope: ReportCardScope, input: ReportReviewInput, previous: ReviewedReport) {
-  const result = reviewedReportSchema.parse(await (await response(path(scope), token, input, 'PUT')).json());
+  const receipt = await response(path(scope), token, input, 'PUT');
+  // The server returns the completed review receipt synchronously. An
+  // accepted or partial response leaves the outcome unknown.
+  if (receipt.status !== 200 || receipt.headers.has('Content-Range')) {
+    await receipt.body?.cancel().catch(() => {});
+    throw new Error('Incomplete report review receipt');
+  }
+  const result = reviewedReportSchema.parse(await receipt.json());
   if (!reportReviewReceiptMatches(previous, input, result))
     throw new Error('Unexpected report review status');
   return result;

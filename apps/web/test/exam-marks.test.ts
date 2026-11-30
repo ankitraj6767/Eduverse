@@ -139,7 +139,7 @@ class WorkflowApiError extends Error {
   constructor(status:number) {super('Synthetic response status');this.status=status;}
 }
 function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
-  before?:markContracts.StaffMark; after?:markContracts.StaffMark; recordStatus?:number;
+  before?:markContracts.StaffMark; after?:markContracts.StaffMark; recordStatus?:number; permissions?:readonly string[];
 }={}){
   const requests:unknown[][]=[], invalidations:string[]=[];
   let clientCalls=0;
@@ -149,7 +149,7 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
     memberships:async (token:string)=>{
       assert.equal(token,syntheticToken);
       if(mode==='read-failure')throw new Error('Synthetic membership unavailable');
-      return [{id:receiptSchool,permissions:[markContracts.MARKS_ENTER,markContracts.MARKS_APPROVE,markContracts.MARKS_PUBLISH]}];
+      return [{id:receiptSchool,permissions:fixture.permissions??[markContracts.MARKS_ENTER,markContracts.MARKS_APPROVE,markContracts.MARKS_PUBLISH]}];
     },
     response:async (...args:unknown[])=>{
       requests.push(args);
@@ -245,7 +245,7 @@ test('losing the transition action response locks queued duplicates in the actua
 
 test('exact transition success, definite API denial/conflict and pre-write read failure remain distinct',async()=>{
   for(const [mode,kind,writes] of [
-    ['success','success',1],['conflict','conflict',1],['denial','error',1],['read-failure','error',0],
+    ['success','success',1],['conflict','conflict',1],['denial','access-unavailable',1],['read-failure','error',0],
   ] as const){
     const f=workflow(mode);
     const reply=await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,releaseForm());
@@ -292,7 +292,7 @@ test('a missing or failed approval preflight is a known unsent write, not an unc
   for(const mode of ['approval-read-denied','approval-read-failed'] as const){
     const f=workflow(mode);
     const result=await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,transitionForm('APPROVE',2));
-    assert.equal(result.kind,'error');
+    assert.equal(result.kind,mode==='approval-read-denied'?'access-unavailable':'error');
     assert.deepEqual(f.requests,[[receiptBase,syntheticToken]]);
     assert.deepEqual(f.invalidations,[]);
   }
@@ -452,9 +452,9 @@ test('recording an exact receipt succeeds, while definite denial, conflict and u
   for(const [mode,recordStatus,data,kind,writes] of [
     ['success',undefined,recordingForm(),'success',1],
     ['success',400,recordingForm(),'error',1],
-    ['success',401,recordingForm(),'error',1],
-    ['success',403,recordingForm(),'error',1],
-    ['success',404,recordingForm(),'error',1],
+    ['success',401,recordingForm(),'access-unavailable',1],
+    ['success',403,recordingForm(),'access-unavailable',1],
+    ['success',404,recordingForm(),'access-unavailable',1],
     ['success',409,recordingForm(),'conflict',1],
     ['read-failure',undefined,recordingForm(),'error',0],
     ['success',undefined,badInput,'error',0],
@@ -464,5 +464,33 @@ test('recording an exact receipt succeeds, while definite denial, conflict and u
     assert.equal(reply.kind,kind);
     assert.equal(f.requests.length,writes);
     assert.deepEqual(f.invalidations,kind==='success'?[markContracts.examMarksUrl(receiptSchool),'/workspace/'+receiptSchool+'/my-exams']:[]);
+  }
+});
+
+test('a definitive access refusal hides stale mark editors and allows only a fresh exact reload',async()=>{
+  const enter=recordingForm();
+  for(const [mode,detail,data,requestCount] of [
+    ['success',{recordStatus:401},enter,1],['success',{recordStatus:403},enter,1],['success',{recordStatus:404},enter,1],
+    ['success',{permissions:[markContracts.MARKS_PUBLISH]},enter,0],
+    ['denial',{},releaseForm(),1],
+    ['approval-read-denied',{},transitionForm('APPROVE',2),1],
+  ] as const){
+    const f=workflow(mode,{kind:'idle'},detail);
+    const initial=data.get('intent')==='record'
+      ? await f.actions.recordMark(receiptSchool,receiptExam,receiptLearner,data)
+      : await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,data);
+    assert.equal(f.requests.length,requestCount);
+    if(mode==='approval-read-denied') assert.deepEqual(f.requests,[[receiptBase,syntheticToken]]);
+    assert.deepEqual(f.invalidations,[]);
+    const before=workflow(mode,{kind:'idle'},detail);
+    assert.match(before.html(),/Record private exam mark/);
+    const stale=workflow(mode,initial,detail);
+    const html=stale.html();
+    assert.match(html,/Reload current marks/);
+    assert.doesNotMatch(html,/Record private exam mark|Approve, release or withdraw exam mark|Save private mark|Apply mark action|6\.25|8\.25/);
+    assert.equal(await stale.dispatch(initial,enter),initial);
+    assert.equal(await stale.dispatch(initial,releaseForm()),initial);
+    assert.equal(stale.clientCalls(),0);
+    assert.deepEqual(stale.requests,[]);
   }
 });

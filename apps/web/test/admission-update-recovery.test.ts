@@ -451,3 +451,50 @@ test('browser-to-Next enrollment reply loss restores a manual case check and nev
   assert.equal(denied.kind, 'error');
   assert.equal(renderedForm('enroll', denied).prevented, false);
 });
+
+function decisionFields(targetStage = 'accept') {
+  const fields = new FormData();
+  fields.set('revision', '7');
+  fields.set('targetStage', targetStage);
+  return fields;
+}
+
+test('queued admission decisions do not send another exact stage move after uncertain or conflicting result', async () => {
+  const stages = [{key:'accept',label:'Approve',outcome:'ADMITTED'},{key:'decline',label:'Reject',outcome:'REJECTED'}] as const;
+  for (const [status, kind] of [[503,'unconfirmed'],[409,'conflict']] as const) {
+    const f = fixture(() => {throw new ApiError(status);});
+    const options = {change:f.actions.changeAdmissionCase, stages};
+    const entry = renderedForm('move', {kind:'idle'}, options);
+    assert.equal(entry.prevented,false);
+    const result = await entry.submit({kind:'idle'}, decisionFields());
+    assert.equal(result.kind,kind);
+    const locked = renderedForm('move',result,options);
+    assert.match(locked.html,disabledWrite);
+    assert.equal(locked.button?.props.children,'Reload case');
+    assert.equal(await entry.submit(result,decisionFields('decline')),result);
+    assert.equal(locked.prevented,true);
+    assert.deepEqual(f.writes,[[apiUrl+'/moves','fixture-token',{targetStage:'accept',expectedRevision:7},'POST']]);
+    assert.deepEqual(f.revalidations,[]);
+    locked.button?.props.onClick();
+    assert.equal(locked.reloads(),1);
+    assert.equal(f.writes.length,1);
+  }
+});
+
+test('lost browser-to-Next decision response returns neutral exact reload and blocks already queued choice', async () => {
+  let attempts=0;
+  const change = async () => {attempts++;throw new Error('Private test response detail');};
+  const original = renderedForm('move',{kind:'idle'},{change});
+  const result = await original.submit({kind:'idle'},decisionFields());
+  assert.equal(result.kind,'unconfirmed');
+  assert.match(result.message??'',/Could not confirm the stage change/);
+  const locked=renderedForm('move',result,{change});
+  assert.ok(locked.prevented);
+  assert.match(locked.html,disabledWrite);
+  assert.doesNotMatch(locked.html,/Private test response detail|Admission case updated/);
+  assert.equal(locked.button?.props.children,'Reload case');
+  assert.equal(await original.submit(result,decisionFields('decline')),result);
+  assert.equal(attempts,1);
+  const corrected = await fixture(() => {throw new ApiError(422);}).update('move');
+  assert.equal(renderedForm('move',corrected).prevented,false);
+});
