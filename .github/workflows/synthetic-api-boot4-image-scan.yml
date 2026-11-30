@@ -11,7 +11,7 @@ permissions:
 jobs:
   boot4-api-image-scan:
     if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
-            github.event_name == 'push' && github.event.before == 'bc8e46a1e1315e1eea3e91129b8807f5d68aa030' &&
+            github.event_name == 'push' && github.event.before == 'ca70668351f4d47e7015c7e03f76f121cb03a285' &&
             github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
     runs-on: ubuntu-22.04
     timeout-minutes: 35
@@ -29,7 +29,7 @@ jobs:
           umask 077
           export GIT_NO_REPLACE_OBJECTS=1
           refuse() { printf '%s\n' "Synthetic Boot 4 API image scan refused: $1." >&2; exit 1; }
-          trigger_parent=bc8e46a1e1315e1eea3e91129b8807f5d68aa030
+          trigger_parent=ca70668351f4d47e7015c7e03f76f121cb03a285
           source=48c1c41ea71eb543618490229523416d5cd0d8b8
           workflow=.github/workflows/synthetic-api-boot4-image-scan.yml
           scanner=scripts/check-synthetic-api-boot4-image-scan.py
@@ -513,7 +513,7 @@ jobs:
               assert len(out) == len(pairs)
               return out
           row = json.loads(raw, object_pairs_hook=unique)
-          assert set(row) == {"scope", "packageCoverage", "matchCounts", "blockingAttribution", "highCriticalBlocking",
+          assert set(row) == {"scope", "packageCoverage", "matchCounts", "blockingAttribution", "blockingJavaFamilies", "highCriticalBlocking",
                               "scannerNetworkAndSocketSyscallsDenied", "privateScannerReportsRemoved"}
           assert row["scope"] == "frozen-synthetic-boot42-api-image"
           assert row["privateScannerReportsRemoved"] is True and row["scannerNetworkAndSocketSyscallsDenied"] is True
@@ -533,6 +533,12 @@ jobs:
                   assert all(type(n) is int and 0 <= n <= 100000 for n in bucket.values())
                   subtotal += sum(bucket.values())
               assert subtotal == counts[severity]
+          families = row["blockingJavaFamilies"]
+          assert set(families) == {"framework-runtime", "data-access", "document-exchange", "runtime-support", "other-java"}
+          assert all(type(n) is int and 0 <= n <= 100000 for n in families.values())
+          assert sum(families.values()) == sum(
+              sum(attribution[severity]["java-archives"].values()) for severity in ("high", "critical")
+          )
           inventory = row["packageCoverage"]
           assert set(inventory) == {"operatingSystem", "osPackageCoordinates", "mavenPackageCoordinates",
                                     "requiredRuntimeFrameworkObserved"}

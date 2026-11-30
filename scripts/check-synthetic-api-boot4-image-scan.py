@@ -189,6 +189,50 @@ def match_bucket(match, vulnerability):
     return layer, "feedListsFix" if has_feed_fix else "noConfirmedFix"
 
 
+# Coarse maintenance cohorts, not named remediation targets. Combined
+# high/critical counts only; no version/fix/vendor/component drilldown.
+JAVA_FAMILIES = {
+    "framework-runtime": frozenset({
+        "org.springframework", "org.springframework.boot", "org.springframework.security",
+        "org.apache.tomcat", "org.apache.tomcat.embed", "jakarta.servlet", "org.hibernate.validator",
+        "jakarta.validation", "com.nimbusds", "org.bouncycastle",
+    }),
+    "data-access": frozenset({
+        "org.postgresql", "org.flywaydb", "com.zaxxer", "org.springframework.data", "org.hibernate.orm",
+    }),
+    "document-exchange": frozenset({
+        "com.fasterxml.jackson.core", "com.fasterxml.jackson.datatype", "com.fasterxml.jackson.dataformat",
+        "com.fasterxml.jackson.module", "tools.jackson.core", "tools.jackson.dataformat",
+        "org.apache.xmlgraphics", "org.apache.xml", "xml-apis", "xerces", "xalan", "org.yaml",
+        "com.fasterxml.woodstox", "org.codehaus.woodstox",
+    }),
+    "runtime-support": frozenset({
+        "org.slf4j", "ch.qos.logback", "org.apache.logging.log4j", "io.micrometer",
+        "org.apache.commons", "commons-io", "commons-codec", "commons-logging",
+        "org.apache.httpcomponents.client5", "org.apache.httpcomponents.core5",
+    }),
+}
+JAVA_UNKNOWN = "other-java"
+JAVA_PURL = re.compile(r"pkg:maven/([a-zA-Z0-9][a-zA-Z0-9_.-]{0,127})/[a-zA-Z0-9_.-]{1,128}@[a-zA-Z0-9_.+:~\-]{1,128}")
+
+
+def java_family(artifact):
+    # The existing exact report parser decides that it is a blocking Java
+    # archive first. Only canonical whitelisted Maven groups add attribution;
+    # unsupported data stays counted without printing any input.
+    if not isinstance(artifact, dict) or artifact.get("type") != "java-archive":
+        return JAVA_UNKNOWN
+    purl = artifact.get("purl")
+    if not isinstance(purl, str) or len(purl) > 512:
+        return JAVA_UNKNOWN
+    match = JAVA_PURL.fullmatch(purl.split("?", 1)[0].split("#", 1)[0])
+    if match:
+        for cohort, groups in JAVA_FAMILIES.items():
+            if match.group(1) in groups:
+                return cohort
+    return JAVA_UNKNOWN
+
+
 def inspect(root, iid, run_key, scanner_exit, now):
     need(DIGEST.fullmatch(iid) and RUN_KEY.fullmatch(run_key) and scanner_exit in (0, 2), "fixed-scope")
     root = Path(root)
@@ -209,6 +253,7 @@ def inspect(root, iid, run_key, scanner_exit, now):
     counts = dict.fromkeys(SEVERITIES, 0)
     attribution = {level: {layer: {"feedListsFix": 0, "noConfirmedFix": 0} for layer in LAYERS}
                    for level in BLOCKING_LEVELS}
+    java_families = dict.fromkeys((*JAVA_FAMILIES, JAVA_UNKNOWN), 0)
     for m in matches:
         entry = record(record(m, "report-json").get("vulnerability"), "report-json")
         level = entry.get("severity")
@@ -218,14 +263,17 @@ def inspect(root, iid, run_key, scanner_exit, now):
         if level in attribution:
             layer, fix = match_bucket(m, entry)
             attribution[level][layer][fix] += 1
+            if layer == "java-archives":
+                java_families[java_family(m.get("artifact"))] += 1
     blocked = bool(counts["high"] or counts["critical"])
     need(blocked == (scanner_exit == 2), "severity-exit-mismatch")
     return {"scope": "api-report-consistency-only", "scannerVersion": GRYPE, "databaseBuild": DB_BUILT,
-            "packageCoverage": packages, "matchCounts": counts, "blockingAttribution": attribution, "blocked": blocked,
+            "packageCoverage": packages, "matchCounts": counts, "blockingAttribution": attribution,
+            "blockingJavaFamilies": java_families, "blocked": blocked,
             "scanPerformedByThisTool": False, "inputsAuthenticatedByThisTool": False}
 
 
-PARENT = "bc8e46a1e1315e1eea3e91129b8807f5d68aa030"
+PARENT = "ca70668351f4d47e7015c7e03f76f121cb03a285"
 REPO = "ankitraj6767/Eduverse"
 WORKFLOW = ".github/workflows/synthetic-api-boot4-image-scan.yml"
 RUNNER = "scripts/check-synthetic-api-boot4-image-scan.py"
@@ -535,6 +583,7 @@ def scan_one(boot, work, iid, run_key, helper):
             need(not os.path.lexists(temporary), "scanner-private-cleanup")
     out = {"scope": "frozen-synthetic-boot42-api-image", "packageCoverage": proof["packageCoverage"],
            "matchCounts": proof["matchCounts"], "blockingAttribution": proof["blockingAttribution"],
+           "blockingJavaFamilies": proof["blockingJavaFamilies"],
            "highCriticalBlocking": proof["blocked"],
            "scannerNetworkAndSocketSyscallsDenied": True, "privateScannerReportsRemoved": True}
     return out
