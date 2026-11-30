@@ -25,8 +25,17 @@ export async function schoolStaffAnnouncements(token:string,scope:AnnouncementSc
     throw new Error('Unexpected announcement scope or order');
   return rows;
 }
+export class IncompleteStaffAnnouncement extends Error {
+  constructor() { super('Incomplete exact announcement response'); }
+}
 export async function exactStaffAnnouncement(token:string,scope:AnnouncementScope,id:string){
-  const row=staffAnnouncementSchema.parse(await(await response(item(scope,id)+exactParams(scope),token)).json());
+  const result=await response(item(scope,id)+exactParams(scope),token);
+  // A partial or nonfinal read cannot establish an exact revision for review.
+  if(result.status!==200||result.headers.has('Content-Range')){
+    await result.body?.cancel().catch(()=>{});
+    throw new IncompleteStaffAnnouncement();
+  }
+  const row=staffAnnouncementSchema.parse(await result.json());
   if(row.id!==id||!matchesAnnouncementScope(scope,row))throw new Error('Unexpected announcement');
   return row;
 }

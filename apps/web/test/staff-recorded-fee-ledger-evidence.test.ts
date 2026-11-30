@@ -153,6 +153,24 @@ test('complete authorized offline receipts reconcile active amounts only and pre
   assert.deepEqual(denied.calls,['school']);
 });
 
+test('page two shows the exact recorded reversal instant separately from the original received date',async()=>{
+  const cursor=id(9);
+  const reversed={...row(10,40,true),reversedAt:'2026-11-28T15:45:30.123456+05:30'};
+  const f=await fixture(40,[reversed],cursor,readOnly);
+  const html=await f.render();
+  assert.ok(html.includes(reversed.receiptReference));
+  assert.match(html,/Received <time dateTime="2026-11-27">2026-11-27<\/time>/);
+  assert.match(html,/Reversal recorded <time dateTime="2026-11-28T15:45:30\.123456\+05:30">2026-11-28 10:15:30\.123 UTC<\/time>/);
+  assert.match(html,/Reversed in the ledger\. No refund sent\./);
+  assert.match(html,/First receipt page/);
+  assert.doesNotMatch(html,/Fixture reverse|Fixture record/);
+  assert.deepEqual(f.calls,['school','invoice','ledger']);
+  const active=await fixture(40,[row(10,40)],cursor);
+  const activeHtml=await active.render();
+  assert.doesNotMatch(activeHtml,/Reversal recorded|No refund sent/);
+  assert.match(activeHtml,/Fixture reverse/);
+});
+
 test('partial receipt pages preserve original navigation and count invisible lookahead only when validating',async()=>{
   const full=Array.from({length:21},(_,i)=>row(i+1,1));
   const valid=await fixture(22,full);

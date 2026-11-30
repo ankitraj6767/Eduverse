@@ -2,7 +2,7 @@ import type {Metadata} from 'next';
 import Link from 'next/link';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
-import {exactStaffAnnouncement} from '../../../../../lib/staff-announcement-api';
+import {exactStaffAnnouncement,IncompleteStaffAnnouncement} from '../../../../../lib/staff-announcement-api';
 import {exactAnnouncementQuery,nextAnnouncementState,newsId,scopedAnnouncementPath,type AnnouncementScope}
   from '../../../../../lib/staff-announcement-contracts';
 import {HomeworkFrame} from '../../homework/frame';
@@ -21,7 +21,19 @@ export default async function StaffAnnouncementDetail({params,searchParams}:{
   const scope:AnnouncementScope='year' in view.data?{school:schoolId.data,year:view.data.year,schoolClass:view.data.schoolClass}:
     {school:schoolId.data,year:null,schoolClass:null};
   const {school,token,audience,canManage}=await exactAnnouncementAccess(scope);
-  const item=await academicView(exactStaffAnnouncement(token,scope,id.data));
+  const item=await academicView(exactStaffAnnouncement(token,scope,id.data)).catch((error:unknown)=>{
+    if(!(error instanceof IncompleteStaffAnnouncement))throw error;
+    if(!canManage)notFound();
+    return null;
+  });
+  if(!item)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
+    title="Could not verify this announcement" caption="Staff announcements">
+    <section className="panel">
+      <p role="alert">The complete announcement could not be read. No text or editing and publication controls were shown.</p>
+      <p><a className="button secondary" href={scopedAnnouncementPath(scope,id.data)}>Check this announcement again</a></p>
+      <a className="text-link" href={scopedAnnouncementPath(scope)}>Back to announcements for this audience</a>
+    </section>
+  </HomeworkFrame>;
   if(!canManage&&item.state!=='PUBLISHED')notFound();
   const target=nextAnnouncementState(item.state);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={item.title} caption="Staff announcements">

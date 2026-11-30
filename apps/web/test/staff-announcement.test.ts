@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {readFileSync,existsSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {compileFunction} from 'node:vm';
+import {createElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
 import {announcementDraftInput,announcementEditInput,announcementPublicationInput,announcementScope,exactAnnouncementQuery,
   matchesAnnouncementScope,nextAnnouncementState,scopedAnnouncementPath,staffAnnouncementCapabilitySchema,staffAnnouncementQuery,staffAnnouncementSchema}
   from '../lib/staff-announcement-contracts.ts';
@@ -35,4 +43,158 @@ test('transported announcement drops identity fields and binds published dates t
   assert.deepEqual(staffAnnouncementSchema.parse({...notice,actor:'hidden',recipient:'hidden'}),notice);
   assert.equal(staffAnnouncementSchema.safeParse({...notice,state:'WITHDRAWN'}).success,false);
   assert(staffAnnouncementSchema.safeParse({...notice,state:'WITHDRAWN',publishedAt:'2026-11-26T09:00:00Z'}).success);
+});
+
+
+const web=fileURLToPath(new URL('../',import.meta.url)), external=createRequire(import.meta.url);
+const where='app/workspace/[schoolId]/announcements';
+const origin='https://eduverse.example';
+const api='/api/v1/schools/'+school;
+const yearApi=api+'/academic-years';
+const classApi=yearApi+'/'+year+'/classes';
+const caps=api+'/announcements/capabilities';
+const itemApi=api+'/announcements/'+id;
+const schoolFixture={id:school,slug:'synthetic-school',displayName:'Synthetic school'};
+const item={id,yearId:year,classId:schoolClass,title:'Synthetic existing draft',body:'Synthetic exact private text',
+  revision:3,state:'DRAFT',publishedAt:null};
+const denied=new Error('Synthetic unavailable'), signedOut=new Error('Synthetic sign-in');
+const query={year,schoolClass};
+const member='/api/v1/me/schools';
+const reads=[member,caps,yearApi,classApi,itemApi];
+
+function announcementFixture(options:{reply?:Response;manage?:boolean;changed?:boolean}={}){
+  const calls:{path:string;method:string;query:Record<string,string>;body?:string}[]=[],revalidations:string[]=[];
+  const loaded=new Map<string,Record<string,unknown>>();
+  const manage=options.manage??true;
+  const fetchFixture:typeof fetch=async(url,request)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,'http://127.0.0.1:8080');
+    assert.equal(request?.cache,'no-store');
+    assert.equal(new Headers(request?.headers).get('Authorization'),'Bearer synthetic-staff-announcement');
+    const path=url.pathname,method=request?.method??'GET';
+    calls.push({path,method,query:Object.fromEntries(url.searchParams),body:typeof request?.body==='string'?request.body:undefined});
+    if(path===member)return Response.json([{...schoolFixture,permissions:['academics.read','announcements.read',
+      ...(manage?['academics.manage','announcements.manage']:[])]}]);
+    if(path===caps)return Response.json({canRead:true,canManage:manage,schoolWideManage:manage});
+    if(path===yearApi)return Response.json([{id:year,label:'Synthetic year',startsOn:'2026-01-01',endsOn:'2026-12-31'}]);
+    if(path===classApi)return Response.json([{id:schoolClass,yearId:year,label:'Synthetic class',section:'A'}]);
+    assert.deepEqual(Object.fromEntries(url.searchParams),query);
+    if(path===itemApi){assert.equal(method,'GET');return options.reply??Response.json(options.changed?{...item,revision:4}:item);}
+    assert.equal(method,'PUT');
+    if(path===itemApi+'/draft')return Response.json({...item,revision:4,title:'Edited draft',body:'Edited exact text'});
+    assert.equal(path,itemApi+'/publication');
+    return Response.json({...item,revision:4,state:'PUBLISHED',publishedAt:'2026-11-26T09:00:00Z'});
+  };
+  function load(file:string):Record<string,unknown>{
+    const prior=loaded.get(file);
+    if(prior)return prior;
+    const module={exports:{}};
+    loaded.set(file,module.exports);
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,
+        esModuleInterop:true,ignoreDeprecations:'6.0'}});
+    assert.deepEqual(diagnostics,[]);
+    const importer=(name:string):unknown=>{
+      if(name==='server-only'||name.endsWith('.module.css'))return {};
+      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:(url:string)=>{assert.equal(url,'/workspace');throw signedOut;}};
+      if(name==='next/headers')return {headers:async()=>new Headers({origin})};
+      if(name==='next/cache')return {revalidatePath:(path:string)=>revalidations.push(path)};
+      if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>'synthetic-staff-announcement',appOrigin:()=>origin};
+      if(path===resolve(web,where,'forms'))return {
+        EditAnnouncementDraft:()=>createElement('p',null,'Synthetic editor marker'),
+        AnnouncePublication:()=>createElement('p',null,'Synthetic publication review marker'),
+      };
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      importer,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:'http://127.0.0.1:8080'}});
+    return module.exports;
+  }
+  const actions=load(resolve(web,where,'actions.ts')) as typeof import('../app/workspace/[schoolId]/announcements/actions.ts');
+  const page=load(resolve(web,where,'[noticeId]/page.tsx')) as typeof import('../app/workspace/[schoolId]/announcements/[noticeId]/page.tsx');
+  const submit=(operation:'draft'|'publication')=>{
+    const form=new FormData();
+    form.set('expectedRevision','3');
+    if(operation==='draft'){
+      form.set('title','Edited draft');form.set('body','Edited exact text');
+      return actions.reviseAnnouncementDraft(classScope,id,form);
+    }
+    form.set('confirm','yes');form.set('state','PUBLISHED');
+    return actions.reviewAnnouncementPublication(classScope,id,form);
+  };
+  return {calls,revalidations,submit,async render(selected={id,query}){
+    return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school,noticeId:selected.id}),
+      searchParams:Promise.resolve(selected.query)}));
+  },paths:()=>calls.map(({path})=>path)};
+}
+const incompleteOptions=[{status:202},{status:206},{status:200,headers:{'Content-Range':'bytes 0-99/200'}}] satisfies ResponseInit[];
+function incompleteNotice(options:ResponseInit){
+  const reply=Response.json(item,options);
+  const parse=reply.json.bind(reply);
+  let count=0;
+  reply.json=async()=>{count++;return parse();};
+  return {reply,parsed:()=>count};
+}
+
+test('an incomplete staff draft read hides its unconfirmed text and all mutation controls',async()=>{
+  for(const envelope of incompleteOptions){
+    const {reply,parsed}=incompleteNotice(envelope),f=announcementFixture({reply});
+    const unavailable=await f.render();
+    assert.match(unavailable,/Could not verify this announcement/);
+    assert.doesNotMatch(unavailable,/Synthetic exact private text|Synthetic existing draft|Synthetic editor marker|Synthetic publication review marker|Published in Eduverse/);
+    assert.equal(parsed(),0);
+    const href=unavailable.match(/href="([^"]+)">Check this announcement again<[/]a>/)?.[1];
+    assert.ok(href);
+    const fresh=new URL(href.replaceAll('&amp;','&'),origin);
+    assert.equal(fresh.pathname,scopedAnnouncementPath(classScope,id).split('?')[0]);
+    assert.deepEqual(Object.fromEntries(fresh.searchParams),query);
+    assert.deepEqual(f.paths(),reads);
+    assert.deepEqual(f.calls.at(-1)?.query,query);
+    const loaded=announcementFixture();
+    const normal=await loaded.render({id:fresh.pathname.split('/').at(-1)!,query:Object.fromEntries(fresh.searchParams) as typeof query});
+    assert.match(normal,/Synthetic existing draft/);
+    assert.match(normal,/Synthetic exact private text/);
+    assert.match(normal,/Synthetic editor marker/);
+    assert.match(normal,/Synthetic publication review marker/);
+    assert.deepEqual(loaded.paths(),reads);
+  }
+});
+
+test('an incomplete exact revision is not a draft or publication write preflight',async()=>{
+  for(const operation of ['draft','publication'] as const){
+    for(const envelope of incompleteOptions){
+      const {reply,parsed}=incompleteNotice(envelope),f=announcementFixture({reply});
+      assert.equal((await f.submit(operation)).kind,'stale');
+      assert.equal(parsed(),0);
+      assert.deepEqual(f.paths(),reads);
+      assert.ok(f.calls.every(({method,body})=>method==='GET'&&body===undefined));
+      assert.deepEqual(f.revalidations,[]);
+    }
+    const normal=announcementFixture();
+    assert.equal((await normal.submit(operation)).kind,'success');
+    assert.deepEqual(normal.paths(),[...reads,itemApi+'/'+operation]);
+    assert.equal(normal.calls.at(-1)?.method,'PUT');
+    assert.deepEqual(normal.calls.at(-1)?.query,query);
+    const changed=announcementFixture({changed:true});
+    assert.equal((await changed.submit(operation)).kind,'stale');
+    assert.deepEqual(changed.paths(),reads);
+  }
+});
+
+test('hard exact announcement failures and read-only draft access have no recovery or mutation',async()=>{
+  for(const [status,reason] of [[401,signedOut],[403,denied],[404,denied],[503,{status:503}]] as const){
+    const f=announcementFixture({reply:new Response(null,{status})});
+    await assert.rejects(f.render(),reason);
+    assert.deepEqual(f.paths(),reads);
+  }
+  const reader=announcementFixture({manage:false});
+  await assert.rejects(reader.render(),denied);
+  assert.deepEqual(reader.paths(),reads);
+  const truncated=announcementFixture({manage:false,reply:incompleteNotice(incompleteOptions[0]!).reply});
+  await assert.rejects(truncated.render(),denied);
+  const wrong=announcementFixture({reply:Response.json({...item,id:school})});
+  await assert.rejects(wrong.render(),/Unexpected announcement/);
 });

@@ -5,6 +5,7 @@ import { ApiError } from '../../../../../../../lib/api';
 import { academicView } from '../../../../../../../lib/academic-view';
 import { schoolIdSchema } from '../../../../../../../lib/contracts';
 import { showMinorAmount } from '../../../../../../../lib/fee-plan-contracts';
+import { auditTimeLabel } from '../../../../../../../lib/school-audit-contracts';
 import { invoiceIntegrityPath } from '../../../../../../../lib/invoice-integrity-contracts';
 import { RECORDED_PAYMENT_PAGE, recordedFeeMethodLabels, staffReceiptRowsReconcile } from '../../../../../../../lib/recorded-fee-payment-contracts';
 import { staffRecordedFeeLedger } from '../../../../../../../lib/recorded-fee-payments';
@@ -76,7 +77,10 @@ export default async function OfflinePaymentLedger({params, searchParams}: {
         <div className="min-w-0">
           <h3 className="break-all">{entry.receiptReference}</h3>
           <p>{amount(entry.amountMinor)} · {recordedFeeMethodLabels[entry.method]} · Received <time dateTime={entry.receivedOn}>{entry.receivedOn}</time></p>
-          {entry.reversed ? <p>Reversed in the ledger. No refund sent.</p> : canReverse &&
+          {entry.reversed ? <>
+            <p>Reversed in the ledger. No refund sent.</p>
+            <p>Reversal recorded <time dateTime={entry.reversedAt}>{auditTimeLabel(entry.reversedAt)}</time></p>
+          </> : canReverse &&
             <ReverseFeeForm school={school.id} invoice={invoice.id} payment={entry.id} />}
         </div>
       </li>)}</ul> : <p>No recorded receipts on this page.</p>}
