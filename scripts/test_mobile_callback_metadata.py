@@ -55,10 +55,16 @@ class CallbackMetadataTest(unittest.TestCase):
                 android(f'<activity android:name="{_RECEIVER}" android:enabled="false"/>'),
                 android(f'<activity-alias android:name=".Alias" android:targetActivity="{_RECEIVER}"/>'),
                 android(f'<activity android:name=".Other">{_INTENT}</activity>'),
-                android(debuggable="true"),
             ]:
                 with self.subTest(variant=variant, broken=broken), self.assertRaises(InvalidMetadata):
                     check_android(broken, variant)
+
+    def test_android_profile_may_inherit_debuggable_without_inheriting_callback(self):
+        check_android(android(debuggable="true"), "profile")
+        with self.assertRaises(InvalidMetadata):
+            check_android(android(_CALLBACK, "true"), "profile")
+        with self.assertRaises(InvalidMetadata):
+            check_android(android(debuggable="true"), "release")
 
     def test_android_rejects_source_merge_overlay_and_wrong_package(self):
         for broken in [

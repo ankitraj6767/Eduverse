@@ -28,7 +28,10 @@ Repeat independently for debug, profile and release. Today only debug has
 `com.eduverse.mobile`; debug Android must declare the exported AppAuth receiver
 with its VIEW/DEFAULT/BROWSABLE scheme filter. Profile/release must not include
 the receiver, an alias targeting it, or any activity handling that debug scheme.
-Profile/release iOS must not register the debug scheme. If ownership or
+Flutter's Android profile mode may inherit the debuggable flag from Gradle's
+debug build type. This does not allow the callback in profile. Android release
+must also be nondebuggable. Profile/release iOS must not register the debug
+scheme. If ownership or
 configuration deliberately changes, review the real policy before updating this
 check. It does not prove that the OS resolves the intended universal/app link,
 that the OAuth callback path works, or that HTTPS association files, package

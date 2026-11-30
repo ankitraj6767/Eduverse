@@ -64,8 +64,11 @@ def check_android(raw, variant):
     if variant != "debug":
         _require(not redirects and not scheme_filters,
                  "non-debug Android artifact retains a debug callback")
-        _require(app.get(_ANDROID_NS + "debuggable", "false") == "false",
-                 "non-debug Android artifact marked debuggable")
+        # Flutter creates the Android profile mode from Gradle's debug type.
+        # Callback absence is still mandatory, but only release must be nondebuggable.
+        if variant == "release":
+            _require(app.get(_ANDROID_NS + "debuggable", "false") == "false",
+                     "release Android artifact marked debuggable")
         return
 
     _require(app.get(_ANDROID_NS + "debuggable") == "true",
