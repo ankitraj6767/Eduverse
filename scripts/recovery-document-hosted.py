@@ -19,7 +19,13 @@ WORKFLOW=".github/workflows/synthetic-document-archive.yml"
 SELF="scripts/recovery-document-hosted.py"
 INNER="scripts/recovery-document-private-pg.sh"
 SUPPORT="infra/postgres/recovery-document"
-ADDITIONS=sorted((WORKFLOW,SELF,INNER,SUPPORT+"/envelope.java.in",SUPPORT+"/seed.sql",SUPPORT+"/v41.pins"))
+JAVA_REPAIR_PARENT="d031427e2ad8cb01cd941e22794a774a41d09a99"
+UNCHANGED_SUPPORT={
+    INNER: "f5cfac51fa00cba4e80465bca2cec477ad1dd728",
+    SUPPORT+"/envelope.java.in": "16269c764d7347b4c8f97662f209323c0a5352ef",
+    SUPPORT+"/seed.sql": "5b813129307f2e8cc9ed5d80a4e6d9fba256b7aa",
+    SUPPORT+"/v41.pins": "a614441d7d01b41b1da7a4bddd02e964c0edeb2b",
+}
 SOURCE="apps/api/src/main/java/com/eduverse/AdmissionContent.java"
 MIGRATIONS="apps/api/src/main/resources/db/migration"
 SOURCE_PIN="096085ca8a4575f09f118753cdd8e61619d0a355"
@@ -105,8 +111,11 @@ def context(env, here):
     need(git(ws,"rev-list","--parents","-n","1","HEAD").decode().strip()==f"{sha} {parent}" and
          not git(ws,"status","--porcelain","--untracked-files=normal"),"exact-checkout")
     need(git(ws,"diff-tree","--no-renames","--no-commit-id","--name-status","-r",sha).decode().splitlines()
-         ==["A\t"+p for p in ADDITIONS],"exact-new-file-scope")
+         ==["M\t"+p for p in sorted((WORKFLOW,SELF))],"exact-java-repair-scope")
     git(ws,"merge-base","--is-ancestor",DONOR,parent)
+    git(ws,"merge-base","--is-ancestor",JAVA_REPAIR_PARENT,parent)
+    for path,pin in UNCHANGED_SUPPORT.items():
+        blob(ws,sha,path,pin)
     need(Path("/var/run/docker.sock").is_socket() and Path(DOCKER).is_file(),"stock-local-builder")
     return ws,sha,parent,run+"-1"
 
@@ -155,16 +164,163 @@ def java_source(src, template):
         template=template.replace(marker,content)
     return template
 
+STOCK_JAVA_HOME=Path("/usr/lib/jvm/temurin-21-jdk-amd64")
+STOCK_RUNNER_IMAGE="20261122.372.1"
+DPKG_ROOT=Path("/var/lib/dpkg")
+DPKG_QUERY="/usr/bin/dpkg-query"
+DPKG_PACKAGE="temurin-21-jdk:amd64"
+MAX_JDK_FILE=200<<20
+MAX_JDK_TOTAL=500<<20
+JDK_REQUIRED=frozenset({
+    "bin/java","release","lib/modules","lib/libjli.so","lib/jvm.cfg",
+    "lib/server/libjvm.so","conf/security/java.security",
+})
+
+
+def protected_db(path, directory=False):
+    # Runner platform root-owned package records are the immutable authority;
+    # never consider a writable/user-provided replacement ledger.
+    try:
+        st=path.lstat()
+    except OSError:
+        raise Refuse("stock-java-package-metadata") from None
+    kind=stat.S_ISDIR if directory else stat.S_ISREG
+    need(kind(st.st_mode) and st.st_uid==0 and not st.st_mode & 0o022
+         and (directory or st.st_nlink==1),"stock-java-package-metadata")
+
+
+def stock_package_ledger(work,local):
+    for path in (DPKG_ROOT,DPKG_ROOT/"info"):
+        protected_db(path,directory=True)
+    protected_db(DPKG_ROOT/"status")
+    data=closed([DPKG_QUERY,"-W","-f=${db:Status-Status}\t${binary:Package}\t${Architecture}\t${Version}\n",DPKG_PACKAGE],
+                "stock-java-package-status",work,limit=128,env=local)
+    need(re.fullmatch(rb"installed\ttemurin-21-jdk(?::amd64)?\tamd64\t21\.[0-9][0-9A-Za-z.+:~_-]{0,62}\n",
+                      data),"stock-java-package-status")
+    found=closed([DPKG_QUERY,"--control-path",DPKG_PACKAGE,"md5sums"],"stock-java-package-metadata",
+                 work,limit=256,env=local)
+    expected=[DPKG_ROOT/"info"/name for name in ("temurin-21-jdk.md5sums","temurin-21-jdk:amd64.md5sums")]
+    need(found in [(str(p)+"\n").encode("ascii") for p in expected],"stock-java-package-metadata")
+    path=Path(found.decode("ascii").rstrip("\n"))
+    protected_db(path)
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC),"rb") as source:
+        st=os.fstat(source.fileno())
+        need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and not st.st_mode & 0o022
+             and 0<st.st_size<=2<<20,"stock-java-package-metadata")
+        raw=source.read((2<<20)+1)
+        need(len(raw)==st.st_size and same_file(st,os.fstat(source.fileno())),"stock-java-package-metadata")
+    return raw
+
+
+def package_files(raw, root):
+    rootprefix=str(root).lstrip("/")+"/"
+    wanted={}
+    need(0<len(raw)<=2<<20 and b"\x00" not in raw,"stock-java-package-scope")
+    for line in raw.decode("ascii").splitlines():
+        m=re.fullmatch(r"([0-9a-f]{32})  ([ -~]+)",line)
+        need(m is not None,"stock-java-package-scope")
+        if not m[2].startswith(rootprefix):
+            continue
+        name=m[2][len(rootprefix):]
+        if name not in ("bin/java","release") and not name.startswith(("lib/","conf/")):
+            continue
+        need(name not in wanted and all(re.fullmatch(r"[A-Za-z0-9_.+-]{1,120}",part) and part not in (".","..")
+             for part in name.split("/")),"stock-java-package-scope")
+        wanted[name]=m[1]
+    need(JDK_REQUIRED<=wanted.keys() and len(wanted)<=350,"stock-java-package-scope")
+    return wanted
+
+
+def same_file(a,b):
+    return (a.st_dev,a.st_ino,a.st_size,a.st_ctime_ns,a.st_mtime_ns)==(b.st_dev,b.st_ino,b.st_size,b.st_ctime_ns,b.st_mtime_ns)
+
+
+def copy_verified(root, private, files, owner=0):
+    # The official image intentionally chmods the source hierarchy to 0777.
+    # Never execute from it; copy only exact protected-dpkg ledger entries.
+    # No symlink may redirect a read, including any intermediate directory.
+    dflags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
+    fflags=os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC
+    try:
+        rootfd=os.open(root,dflags)
+    except OSError:
+        raise Refuse("stock-java-source-type") from None
+    total=0
+    try:
+        need(os.fstat(rootfd).st_uid==owner,"stock-java-source-type")
+        private.mkdir(mode=0o700)
+        for name,expected in sorted(files.items()):
+            parts=name.split("/")
+            fd=os.dup(rootfd)
+            try:
+                for part in parts[:-1]:
+                    new=os.open(part,dflags,dir_fd=fd)
+                    os.close(fd)
+                    fd=new
+                    need(os.fstat(fd).st_uid==owner,"stock-java-source-type")
+                dest=private/name
+                dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+                with os.fdopen(os.open(parts[-1],fflags,dir_fd=fd),"rb") as source:
+                    before=os.fstat(source.fileno())
+                    need(stat.S_ISREG(before.st_mode) and before.st_uid==owner and before.st_nlink==1
+                         and 0<before.st_size<=MAX_JDK_FILE and total+before.st_size<=MAX_JDK_TOTAL,
+                         "stock-java-source-type")
+                    # Dpkg's recorded MD5 is used only as stock package file
+                    # consistency against its protected local ledger, not as
+                    # an independent vendor signature or a package download.
+                    digest=hashlib.md5(usedforsecurity=False)
+                    n=0
+                    with dest.open("xb") as out:
+                        while chunk:=source.read(1<<20):
+                            n+=len(chunk)
+                            need(n<=before.st_size,"stock-java-source-drift")
+                            digest.update(chunk)
+                            out.write(chunk)
+                    after=os.fstat(source.fileno())
+                    current=os.stat(parts[-1],dir_fd=fd,follow_symlinks=False)
+                    need(same_file(before,after) and same_file(before,current) and n==before.st_size
+                         and digest.hexdigest()==expected,"stock-java-package-digest")
+                    total+=n
+                dest.chmod(0o500 if name=="bin/java" else 0o400)
+            finally:
+                os.close(fd)
+    except OSError:
+        raise Refuse("stock-java-source-type") from None
+    finally:
+        os.close(rootfd)
+
+
 def stock_java(env, work, local):
-    home=Path(env["JAVA_HOME_21_X64"])
-    roots=("/usr/lib/jvm/","/opt/hostedtoolcache/Java_")
-    need(home.is_absolute() and any(str(home).startswith(prefix) for prefix in roots),"stock-java-21")
-    executable=(home/"bin/java").resolve(strict=True)
-    need(any(str(executable).startswith(prefix) for prefix in roots) and
-         executable.is_file() and not executable.stat().st_mode & 0o022,"stock-java-21")
-    modules=closed([executable,"--list-modules"],"stock-java-21",work,env=local)
+    need(env.get("ImageVersion")==STOCK_RUNNER_IMAGE and env.get("JAVA_HOME_21_X64")==str(STOCK_JAVA_HOME)
+         and STOCK_JAVA_HOME.resolve(strict=True)==STOCK_JAVA_HOME,"stock-java-runner-slot")
+    ledger=package_files(stock_package_ledger(work,local),STOCK_JAVA_HOME)
+    private=work/"verified-stock-java21"
+    copy_verified(STOCK_JAVA_HOME,private,ledger)
+    release=(private/"release").read_bytes()
+    implementors=re.findall(rb"^IMPLEMENTOR=.*$",release,re.M)
+    versions=re.findall(rb"^JAVA_RUNTIME_VERSION=.*$",release,re.M)
+    need(len(release)<=16384 and implementors==[b'IMPLEMENTOR="Eclipse Adoptium"'] and len(versions)==1
+         and re.fullmatch(rb'JAVA_RUNTIME_VERSION="21\.0\.13(?:\.1)?\+2(?:-LTS)?"',versions[0]),
+         "stock-java-private-release")
+    executable=private/"bin/java"
+    st=executable.lstat()
+    need(executable.is_absolute() and executable.resolve(strict=True)==executable and
+         stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode)==0o500 and st.st_uid==os.getuid(),
+         "stock-java-private-launcher")
+    with executable.open("rb") as launcher:
+        elf=launcher.read(20)
+    need(len(elf)==20 and elf[:6]==b"\x7fELF\x02\x01" and elf[18:20]==b"\x3e\x00",
+         "stock-java-private-launcher")
+    modules=closed([executable,"--list-modules"],"stock-java-private-modules",work,env=local)
     need(re.search(rb"^jdk\.compiler@21(?:[.][^\n]+)?$",modules,re.M) and
-         re.search(rb"^java\.base@21(?:[.][^\n]+)?$",modules,re.M),"stock-java-21")
+         re.search(rb"^java\.base@21(?:[.][^\n]+)?$",modules,re.M),"stock-java-private-modules")
+    proof=(work/"JavaHomeProof.java")
+    proof.write_text('import java.nio.file.Path; class JavaHomeProof { public static void main(String[]a) {'
+                     ' if (!Path.of(System.getProperty("java.home")).equals(Path.of(a[0])) ||'
+                     ' Runtime.version().feature()!=21) throw new IllegalStateException(); } }\n')
+    need(closed([executable,proof,str(private)],"stock-java-private-compiler",work,env=local)==b"",
+         "stock-java-private-compiler")
+    proof.unlink()
     return executable
 
 def canon_record(data):
