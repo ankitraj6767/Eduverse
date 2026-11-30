@@ -128,7 +128,7 @@ def acquisition(fd, now):
     verify_hash(fd, DB_NAME, DB_SHA, 1 << 30, "database-archive-pin")
 
 
-PARENT = "26c682dad198866ef09f5bbc2b9f401a7a2863e0"
+PARENT = "dbfab7dc1f598b127513d665cd248ede5101ba99"
 VERSION = "0.122.1"
 WORKFLOW = ".github/workflows/synthetic-scanner-bootstrap.yml"
 RUNNER = "scripts/check-synthetic-scanner-bootstrap.py"
@@ -164,11 +164,28 @@ def command(argv, cwd, env, category, timeout, limit=32768):
         return content
 
 
-def context(env):
+def hosted_context(env):
+    checks = {
+        "hosted-runner-kind": ("GITHUB_ACTIONS", "RUNNER_ENVIRONMENT"),
+        "hosted-runner-platform": ("RUNNER_OS", "RUNNER_ARCH"),
+        "hosted-event-context": ("GITHUB_EVENT_NAME", "GITHUB_REPOSITORY", "GITHUB_REF", "GITHUB_RUN_ATTEMPT"),
+        "hosted-workflow-ref": ("GITHUB_WORKFLOW_REF",),
+        "hosted-image-os": ("ImageOS",),
+    }
+    for category, keys in checks.items():
+        require(all(env.get(key) == CONTEXT[key] for key in keys), category)
     sha = env.get("GITHUB_SHA", "")
-    require(all(env.get(k) == value for k, value in CONTEXT.items()) and re.fullmatch("[0-9a-f]{40}", sha)
-            and env.get("GITHUB_WORKFLOW_SHA") == sha and re.fullmatch("[0-9]{8}[.][0-9]{1,4}", env.get("ImageVersion", ""))
-            and os.getuid() != 0 and platform.machine() == "x86_64", "hosted-context")
+    require(re.fullmatch("[0-9a-f]{40}", sha) and env.get("GITHUB_WORKFLOW_SHA") == sha,
+            "hosted-commit-context")
+    version = env.get("ImageVersion", "")
+    # The Ubuntu release tag can omit the final build segment of ImageVersion.
+    require(re.fullmatch(r"[0-9]{8}\.[0-9]{1,4}(?:\.[0-9]{1,4})?", version), "hosted-image-version")
+    require(os.getuid() != 0 and platform.machine() == "x86_64", "hosted-effective-identity")
+    return sha, version
+
+
+def context(env):
+    sha, version = hosted_context(env)
     require(not any((k.lower() in FORBIDDEN or k.lower().startswith(("sigstore_", "tuf_"))) and val
                     for k, val in env.items()), "custom-network-or-trust")
     ws = Path(env["GITHUB_WORKSPACE"]).resolve(strict=True)
@@ -186,12 +203,12 @@ def context(env):
     require(git("rev-list", "--parents", "-n", "1", "HEAD") == sha + " " + PARENT
             and not git("status", "--porcelain", "--untracked-files=normal"), "exact-checkout")
     require(git("diff-tree", "--no-commit-id", "--name-status", "-r", "HEAD").splitlines()
-            == ["A\t" + WORKFLOW, "A\t" + RUNNER], "exact-added-scope")
+            == ["M\t" + WORKFLOW, "M\t" + RUNNER], "exact-modified-scope")
     parent = Path(env["RUNNER_TEMP"])
     info = parent.stat()
     require(parent.is_absolute() and parent.resolve(strict=True) == parent and stat.S_ISDIR(info.st_mode)
             and info.st_uid == os.getuid() and not info.st_mode & 0o022, "private-runner-scratch")
-    return sha, env["ImageVersion"], parent
+    return sha, version, parent
 
 
 def route(url, hosts):

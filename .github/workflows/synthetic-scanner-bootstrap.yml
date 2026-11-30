@@ -8,7 +8,7 @@ permissions:
 jobs:
   verify-bootstrap:
     if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
-            github.event_name == 'push' && github.event.before == '26c682dad198866ef09f5bbc2b9f401a7a2863e0' &&
+            github.event_name == 'push' && github.event.before == 'dbfab7dc1f598b127513d665cd248ede5101ba99' &&
             github.event.created == false && github.event.deleted == false && github.event.forced == false &&
             github.run_attempt == 1 }}
     runs-on: ubuntu-26.04
