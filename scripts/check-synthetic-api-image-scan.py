@@ -404,7 +404,7 @@ def archive_identity(work):
             end = os.fstat(f.fileno())
             entry = os.stat("api-image.tar", dir_fd=fd, follow_symlinks=False)
             need(n == st.st_size and stamp(st) == stamp(end) == stamp(entry), "scan-archive-custody")
-            return stamp(st), sha.hexdigest(), n
+            return stamp(st), "sha256:" + sha.hexdigest(), n
     finally:
         os.close(fd)
 
