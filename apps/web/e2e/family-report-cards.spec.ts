@@ -12,7 +12,7 @@ const mark = '8.25 / 10 points · Grade A';
 const own = base + '?mode=student';
 const family = base + '?mode=children&child=' + child;
 const report = (root: string, version = 2) => root + '&report=' + reportId + '&version=' + version;
-type ReportRead = { detail: boolean; linkedChild: string | null; term: string | null; exact?: true };
+type ReportRead = { detail: boolean; linkedChild: string | null; term: string | null; exact?: true; replacementRecheckUnavailable?: true };
 async function reportReads(request: APIRequestContext): Promise<ReportRead[]> {
   const reply = await request.get(trace);
   expect(reply.ok()).toBeTruthy();
@@ -257,6 +257,49 @@ test('guardian retries a temporarily unavailable linked-child report page withou
     expect(await (await request.get(availabilityTrace)).json()).toEqual(availabilityBefore);
   } finally {
     expect((await request.post(trace, { data: { listOutage: false, linked: true, released: true } })).ok()).toBeTruthy();
+  }
+});
+
+test('guardian can retry an exact report when the replacement recheck temporarily fails', async ({ page, context, request }) => {
+  await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await signIn(page);
+  const pdfTrace = 'http://127.0.0.1:8024/health/report-pdf';
+  const availabilityTrace = 'http://127.0.0.1:8024/health/family-report-availability';
+  const pdfBefore = await (await request.get(pdfTrace)).json();
+  const availabilityBefore = await (await request.get(availabilityTrace)).json();
+  const before = await reportReads(request);
+  try {
+    expect((await request.post(trace, { data: { advanceAfterList: true, replacementListOutage: true } })).ok()).toBeTruthy();
+    const response = await page.goto(report(family));
+    expect(response?.status()).toBe(200);
+    expect(response?.headers()['cache-control']).toContain('no-store');
+    const retryPanel = page.getByRole('region', { name: 'Could not verify this released report', exact: true });
+    await expect(retryPanel.getByRole('alert')).toContainText('No report or download was opened');
+    const retry = retryPanel.getByRole('link', { name: 'Retry this report', exact: true });
+    await expect(retry).toHaveAttribute('href', report(family));
+    await expect(retryPanel.getByRole('link', { name: 'Back to released reports', exact: true })).toHaveAttribute('href', family);
+    await expect(page.getByRole('heading', { name: 'A newer report version is available' })).toHaveCount(0);
+    await expect(page.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /Open report card/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Download PDF|Print report card|Check report availability/ })).toHaveCount(0);
+    const body = await response?.text();
+    for (const canary of ['Synthetic Learner', 'Fixture Progress Summary', 'Literal comment', mark,
+      'private-fixture-report@example.test', 'Synthetic hidden replacement recheck cause']) expect(body).not.toContain(canary);
+    const afterOutage = [...before, childList, childDetail, { ...childList, replacementRecheckUnavailable: true }];
+    expect(await reportReads(request)).toEqual(afterOutage);
+
+    expect((await request.post(trace, { data: { replacementListOutage: false } })).ok()).toBeTruthy();
+    const retried = page.waitForResponse((item) => item.request().isNavigationRequest() && item.url() === response?.url());
+    await retry.click();
+    expect((await retried).status()).toBe(200);
+    const confirmed = page.getByRole('region', { name: 'A newer report version is available', exact: true });
+    await expect(confirmed.getByRole('status')).toContainText('Return to the list to choose it');
+    await expect(page.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
+    expect(await reportReads(request)).toEqual([...afterOutage, childList]);
+    expect(await (await request.get(pdfTrace)).json()).toEqual(pdfBefore);
+    expect(await (await request.get(availabilityTrace)).json()).toEqual(availabilityBefore);
+  } finally {
+    expect((await request.post(trace, { data: { advanceAfterList: false, replacementListOutage: false } })).ok()).toBeTruthy();
   }
 });
 

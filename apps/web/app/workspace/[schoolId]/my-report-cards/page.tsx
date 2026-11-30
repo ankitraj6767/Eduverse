@@ -106,10 +106,20 @@ export default async function MyReportCardsPage({ params, searchParams }: {
     if (details.version <= selected.version) notFound();
     // A newer detail is not proof a replacement is still selectable, even if the labels match.
     // Confirm the same report on the fresh authorized child list before offering list recovery.
-    const updated = (await loadReportPage())?.slice(0, FAMILY_REPORT_PAGE).find(({ cursor, yearId, termId }) =>
-      cursor === selected.cursor && yearId === selected.yearId && termId === selected.termId);
-    if (!updated || !matchesReleasedSummary(updated, details)) notFound();
-    releaseChanged = true;
+    const fresh = await loadReportPage().catch((error: unknown) => {
+      if (!isTemporaryReportReadFailure(error)) throw error;
+      return undefined;
+    });
+    if (fresh === undefined) {
+      // A temporary failure cannot verify the replacement or expose either report.
+      // Keep only the exact private retry/back controls for the original selection.
+      detailUnverified = true;
+    } else {
+      const updated = fresh?.slice(0, FAMILY_REPORT_PAGE).find(({ cursor, yearId, termId }) =>
+        cursor === selected.cursor && yearId === selected.yearId && termId === selected.termId);
+      if (!updated || !matchesReleasedSummary(updated, details)) notFound();
+      releaseChanged = true;
+    }
     details = null;
   }
 

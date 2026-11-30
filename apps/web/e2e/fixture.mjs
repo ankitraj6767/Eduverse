@@ -845,6 +845,7 @@ let familyReportReleased = true;
 let familyReportLinked = true;
 let familyReportMismatch = false;
 let guardianReportAdvance = 'idle';
+let guardianReplacementListOutage = false;
 let ownReportAdvance = 'idle';
 let familyReportListOutage = false;
 const familyReportRequests = [];
@@ -1824,6 +1825,7 @@ const requestHandler = async (request, response) => {
     if (typeof body.linked === 'boolean') familyReportLinked = body.linked;
     if (typeof body.mismatch === 'boolean') familyReportMismatch = body.mismatch;
     if (typeof body.advanceAfterList === 'boolean') guardianReportAdvance = body.advanceAfterList ? 'armed' : 'idle';
+    if (typeof body.replacementListOutage === 'boolean') guardianReplacementListOutage = body.replacementListOutage;
     if (typeof body.advanceOwnAfterList === 'boolean') ownReportAdvance = body.advanceOwnAfterList ? 'armed' : 'idle';
     if (typeof body.listOutage === 'boolean') familyReportListOutage = body.listOutage;
     return json(200, { updated: true });
@@ -2060,6 +2062,11 @@ const requestHandler = async (request, response) => {
       if (linkedChild && familyReportListOutage && after === fixtureFamilyReports[19].cursor) {
         familyReportRequests.at(-1).unavailableAfter = after;
         return json(503, { error: 'Synthetic hidden report-list cause' });
+      }
+      // Fault only the authorized first-page recheck after the release has advanced.
+      if (linkedChild && guardianReplacementListOutage && guardianReportAdvance === 'advanced' && !after) {
+        familyReportRequests.at(-1).replacementRecheckUnavailable = true;
+        return json(503, { error: 'Synthetic hidden replacement recheck cause' });
       }
       const rows = familyReportReleased ? fixtureFamilyReports.filter(({cursor}) => cursor > after).slice(0, limit) : [];
       const snapshot = rows.map((row) => currentFixtureFamilyReport(row, linkedChild));
