@@ -706,6 +706,51 @@ void main() {
   );
 
   testWidgets(
+    'receipt re-entry refuses a newly closed exact day without reading another roster',
+    (tester) async {
+      var closed = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _baseCap) {
+          return (200, {'closed': closed, 'requiresApprovalForExisting': true});
+        }
+        return _standard(r);
+      });
+      await openOfficial(tester, adapter);
+      await tap(tester, find.text('Check receipt mode availability'));
+      await tap(tester, find.text('Mark attendance with receipt'));
+      expect(
+        find.text(
+          'Existing marks need an approved correction and cannot be changed here.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(ChoiceChip, 'Present').hitTestable(),
+        findsWidgets,
+      );
+      expect(
+        find.text('Direct changes are unavailable for this mark.'),
+        findsOneWidget,
+      );
+      closed = true;
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Mark attendance with receipt'), findsNothing);
+      final beforeCheck = adapter.requests.length;
+      await tap(tester, find.text('Check receipt mode availability'));
+      expect(
+        find.text('Receipt mode is not available for this class and date.'),
+        findsOneWidget,
+      );
+      expect(find.text('Mark attendance with receipt'), findsNothing);
+      final checkpoint = adapter.requests.skip(beforeCheck).toList();
+      expect(checkpoint.map((r) => r.path), [myClassesPath, _cap, _baseCap]);
+      expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+    },
+  );
+
+  testWidgets(
     'uncertain save clears private choices; late matching proof then reloads current official marks',
     (tester) async {
       var statusesChanged = false;

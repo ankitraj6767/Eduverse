@@ -155,7 +155,21 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
       scope,
       cancel,
     );
-    return _reviewedCapability(school, fresh, scope, cancel);
+    final access = await _reviewedCapability(school, fresh, scope, cancel);
+    if (access == null) return null;
+    // Receipt support alone does not mean this particular day is open.
+    // Reuse the exact read-only day policy without fetching another roster.
+    final config = await _assignedAttendanceBatchConfig(
+      _assignedPath(school, fresh),
+      scope.$7,
+      cancel,
+    );
+    if (scope != _batchScope(school, assigned, date) ||
+        _session.protectedReadsSuspended ||
+        cancel.isCancelled) {
+      throw _forbidden;
+    }
+    return config.closed ? null : access;
   }
 
   Future<AttendanceBatchSheet> reviewedAttendanceSheet(

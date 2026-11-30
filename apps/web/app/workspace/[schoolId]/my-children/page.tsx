@@ -32,7 +32,7 @@ export default async function ChildrenPage({ params, searchParams }: {
       const school = (await memberships(token)).find((item) => item.id === id.data);
       if (!school) notFound();
       try {
-        return { school, children: await linkedChildren(token, id.data, after) };
+        return { school, children: await linkedChildren(token, id.data, after, CHILD_PAGE_SIZE + 1, { requireCompleteResponse: true }) };
       } catch (error) {
         if ((error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
             (error instanceof DOMException && error.name === 'TimeoutError')) return { school, children: null };

@@ -461,6 +461,144 @@ void main() {
     expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
   });
 
+  for (final outcome in [
+    'closed before write',
+    'closed at write',
+    'stale write acknowledgement',
+    'accepted before closure',
+  ]) {
+    testWidgets('ordinary confirmation distinguishes $outcome', (tester) async {
+      var closed = false;
+      var committed = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _cap) return (200, {..._open, 'closed': closed});
+        if (r.path == _batch && r.method == 'PUT') {
+          closed = true;
+          if (outcome == 'closed at write') return (423, null);
+          if (outcome == 'stale write acknowledgement') {
+            return (
+              200,
+              {
+                'marks': [
+                  {
+                    'studentId': entry(2)['studentId'],
+                    'status': 'ABSENT',
+                    'revision': 7,
+                  },
+                ],
+              },
+            );
+          }
+          committed = true;
+          return setupResponse(r);
+        }
+        if (r.path == projection28 && committed) {
+          return (
+            200,
+            [entry(1), entry(2, status: 'ABSENT', revision: 8), entry(3)],
+          );
+        }
+        return setupResponse(r);
+      });
+      await mount(tester, adapter);
+      final beforePreview = adapter.requests.length;
+      final learner = find.ancestor(
+        of: find.text('Synthetic student 002'),
+        matching: find.byType(Card),
+      );
+      await tapFinder(
+        tester,
+        find.descendant(
+          of: learner,
+          matching: find.widgetWithText(ChoiceChip, 'Absent'),
+        ),
+      );
+      await tapFinder(tester, find.text('Review selected marks'), step: -110);
+      expect(find.textContaining('Late → Absent'), findsOneWidget);
+      // Editing the retained exact roster is not itself an HTTP mutation.
+      expect(adapter.requests, hasLength(beforePreview));
+      if (outcome == 'closed before write') closed = true;
+      await tap(tester, 'Confirm and save 1 mark');
+
+      List<String> pathsSincePreview() =>
+          adapter.requests.skip(beforePreview).map((r) => r.path).toList();
+      Iterable<RequestOptions> writes() =>
+          adapter.requests.where((r) => r.method != 'GET');
+      if (outcome == 'closed before write') {
+        expect(pathsSincePreview(), [myClassesPath, _cap]);
+        expect(writes(), isEmpty);
+      } else {
+        expect(writes().single.method, 'PUT');
+        expect(writes().single.data, {
+          'marks': [
+            {
+              'studentId': entry(2)['studentId'],
+              'status': 'ABSENT',
+              'expectedRevision': 7,
+            },
+          ],
+        });
+      }
+
+      const saved = 'Saved 1 attendance mark.';
+      if (outcome == 'accepted before closure') {
+        expect(pathsSincePreview(), [
+          myClassesPath,
+          _cap,
+          projection28,
+          _batch,
+          projection28,
+        ]);
+        expect(find.text(saved), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.text('Synthetic student 002'),
+          110,
+        );
+        expect(find.text('Attendance: Absent'), findsOneWidget);
+        expect(find.text('Attendance: Late'), findsNothing);
+        // The official roster remains readable. Re-entering the ordinary
+        // editor doesn't turn that accepted save into fresh write authority.
+        await tapFinder(tester, find.text('Mark attendance'), step: -110);
+        expect(find.text('Attendance marking is closed'), findsOneWidget);
+        expect(find.byType(ChoiceChip), findsNothing);
+        expect(writes(), hasLength(1));
+        return;
+      }
+
+      if (outcome == 'stale write acknowledgement') {
+        expect(
+          find.text('Attendance save could not be confirmed'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Nothing was saved'), findsNothing);
+      } else {
+        expect(find.text('Attendance marking is closed'), findsOneWidget);
+        expect(find.textContaining('Nothing was saved'), findsOneWidget);
+      }
+      expect(find.text(saved), findsNothing);
+      expect(find.text('Confirm and save 1 mark'), findsNothing);
+      expect(find.byType(ChoiceChip), findsNothing);
+      if (outcome != 'closed before write') {
+        expect(pathsSincePreview(), [
+          myClassesPath,
+          _cap,
+          projection28,
+          _batch,
+        ]);
+      }
+      final beforeReadback = adapter.requests.length;
+      await tap(tester, 'Return to official attendance');
+      expect(
+        adapter.requests.skip(beforeReadback).map((r) => (r.method, r.path)),
+        [('GET', projection28)],
+      );
+      await tester.scrollUntilVisible(find.text('Synthetic student 002'), 110);
+      expect(find.text('Attendance: Late'), findsOneWidget);
+      expect(find.text('Attendance: Absent'), findsNothing);
+      expect(find.text(saved), findsNothing);
+    });
+  }
+
   testWidgets(
     'app background during confirmation preflight cancels and makes no write',
     (tester) async {

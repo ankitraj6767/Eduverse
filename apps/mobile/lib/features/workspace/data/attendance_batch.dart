@@ -98,6 +98,22 @@ extension AssignedAttendanceBatchDirectory on SchoolDirectory {
     DateTime.utc(date.year, date.month, date.day),
   );
 
+  Future<({bool approval, bool closed})> _assignedAttendanceBatchConfig(
+    String root,
+    DateTime day,
+    CancelToken cancel,
+  ) => _getObject(
+    '$root/attendance/${_schoolDatePath(day)}/batch/capabilities',
+    cancel: cancel,
+    badRequest: _invalidDate,
+    parse: (data) {
+      final approval = data['requiresApprovalForExisting'];
+      final closed = data['closed'];
+      if (approval is! bool || closed is! bool) throw _invalid;
+      return (approval: approval, closed: closed);
+    },
+  );
+
   Future<AttendanceBatchSheet> assignedAttendanceBatchSheet(
     SchoolMembership school,
     AssignedClass assigned,
@@ -126,17 +142,7 @@ extension AssignedAttendanceBatchDirectory on SchoolDirectory {
     if (day.isBefore(current.startsOn) || day.isAfter(current.endsOn)) {
       throw _invalidDate;
     }
-    final config = await _getObject(
-      '$root/attendance/${_schoolDatePath(day)}/batch/capabilities',
-      cancel: cancel,
-      badRequest: _invalidDate,
-      parse: (data) {
-        final approval = data['requiresApprovalForExisting'];
-        final closed = data['closed'];
-        if (approval is! bool || closed is! bool) throw _invalid;
-        return (approval: approval, closed: closed);
-      },
-    );
+    final config = await _assignedAttendanceBatchConfig(root, day, cancel);
     if (scope != _batchScope(school, assigned, date)) throw _forbidden;
     if (config.closed) {
       return AttendanceBatchSheet._(

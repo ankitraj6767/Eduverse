@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { ApiError } from '../../../../lib/api';
 import { HOMEWORK_PAGE } from '../../../../lib/homework-contracts';
 import { studentAssignmentFingerprint } from '../../../../lib/student-feedback-api';
 import { ownHomework, ownHomeworkAnswer, ownStudent } from '../../../../lib/student-homework-api';
@@ -19,14 +20,29 @@ export default async function StudentWorkspace({ params, searchParams }: {
   if (!query.success) notFound();
   const { after, work } = query.data;
   const { school, token } = await signedSchool((await params).schoolId);
-  const student = await academicView(ownStudent(token, school.id));
+  const base = '/workspace/' + school.id + '/student';
+  const student = await academicView(ownStudent(token, school.id)).catch((error: unknown) => {
+    if ((error instanceof ApiError && error.status >= 500 && error.status < 600) ||
+        (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+    throw error;
+  });
+  if (!student) {
+    const retryQuery = new URLSearchParams({ ...(after ? { after } : {}), ...(work ? { work } : {}) });
+    const retryUrl = base + (retryQuery.size ? '?' + retryQuery : '');
+    return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Student portal" title="Student workspace">
+      <section className={'panel ' + styles.panel} aria-labelledby="student-access-unavailable">
+        <h2 id="student-access-unavailable">Student access temporarily unavailable</h2>
+        <p id="student-access-unavailable-detail" role="status">We couldn’t check your student access in this school. No assignments are shown.</p>
+        <p><a className="button secondary" href={retryUrl} aria-describedby="student-access-unavailable-detail">Check student access again</a></p>
+      </section>
+    </HomeworkFrame>;
+  }
   const records = await academicView(ownHomework(token, school.id, after));
   const visible = records.slice(0, HOMEWORK_PAGE);
   const last = visible.at(-1);
   const selected = work ? visible.find((row) => row.id === work) : undefined;
   if (work && !selected) notFound();
   const saved = selected?.submissionRevision != null ? await academicView(ownHomeworkAnswer(token, school.id, selected.id)) : undefined;
-  const base = '/workspace/' + school.id + '/student';
   const returnUrl = after ? base + '?' + new URLSearchParams({ after }) : base;
   const open = (id: string) => base + '?' + new URLSearchParams({ ...(after ? { after } : {}), work: id }) + '#written-answer';
 
