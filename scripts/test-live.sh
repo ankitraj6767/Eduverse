@@ -8,7 +8,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 repo=$PWD
 web=$repo/apps/web
 die() { printf 'Live acceptance: %s\n' "$*" >&2; exit 1; }
-usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--library | --verified-applicant-status | --family-exam-revision | --custom-transport-campus | --standard-transport-lifecycle | --fresh-admission-custody | --admission-lifecycle [--include-report-release [--include-report-pdf-v1] | --include-active-report [--include-active-report-retention]]]' \
+usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--library | --verified-applicant-status | --family-exam-revision | --custom-transport-campus | --standard-transport-lifecycle | --fresh-admission-custody | --admission-lifecycle [--include-report-release [--include-report-pdf-v1] | --include-active-report [--include-active-report-retention | --include-active-report-replacement]]]' \
   '  No option: run the four default live acceptance scenarios.' \
   '  --preflight-only: check prerequisites without probing test ports or starting services.' \
   '  --library: run the standalone synthetic checkout, history, and return gate.' \
@@ -22,6 +22,7 @@ usage() { printf '%s\n' 'Usage: bash scripts/test-live.sh [--preflight-only] [--
   '  --include-active-report-homework: add an exact same-learner homework before original report and retention.' \
   '  --include-active-report-retained-own-pdf: verify the same learner private PDF in its distinct main CI variant.' \
   '  --include-active-report-attendance: include one independently approved attendance correction in the exact main retention job.' \
+  '  --include-active-report-replacement: separately hosted terminal signed original through replacement report.' \
   '  --include-active-report-retention: test one later promotion and the same historical report in the exact main CI job.' \
   '  --include-active-report: isolated signed report release before any promotion (exact CI branch only).' \
   '  --include-report-pdf-v1: opt in to read-only first report PDF after audited same-stack V104.' \
@@ -32,6 +33,7 @@ include_report_release=false
 include_report_pdf_v1=false
 include_active_report=false
 include_active_report_retention=false
+include_active_report_replacement=false
 include_active_report_attendance=false
 include_active_report_homework=false
 include_active_report_retained_own_pdf=false
@@ -53,6 +55,9 @@ for option in "$@"; do
       [[ $include_active_report_attendance == false ]] || die 'pass --include-active-report-attendance at most once.'
       include_active_report_attendance=true
       ;;
+    --include-active-report-replacement)
+      [[ $include_active_report_replacement == false ]] || die 'pass --include-active-report-replacement at most once.'
+      include_active_report_replacement=true ;;
     --include-active-report-retention)
       [[ $include_active_report_retention == false ]] || die 'pass --include-active-report-retention at most once.'
       include_active_report_retention=true
@@ -93,6 +98,29 @@ fi
 if [[ $include_active_report_retention == true && $include_active_report != true ]]; then
   die 'active report retention requires active report acceptance.'
 fi
+if [[ $include_active_report_replacement == true ]]; then
+  [[ $mode == admission-lifecycle && $include_active_report == true &&
+     $include_active_report_retention == false && $include_active_report_attendance == false &&
+     $include_active_report_homework == false && $include_active_report_retained_own_pdf == false &&
+     $include_report_release == false && $include_report_pdf_v1 == false ]] ||
+    die 'report replacement requires only the reports-only active release terminal profile.'
+  replacement_manifest=scripts/lib/live-admission-report-replacement.sha256
+  replacement_manifest_pin=b6d6be75a907d9a27a28357722e3a7f4b5b3f97f6d882ab97d9931fa7978aed8
+  replacement_files=(scripts/lib/live-admission-report-replacement.sh scripts/lib/report-replacement-markers.py
+    apps/web/qa-admission-report-replacement-live/exact-replacement.test.mjs
+    infra/postgres/live-admission-report-replacement-owner.sql)
+  check_replacement_manifest() {
+    local file
+    for file in "${replacement_files[@]}" "$replacement_manifest"; do
+      [[ -f $file && ! -L $file ]] || return 1
+    done
+    printf '%s  %s\n' "$replacement_manifest_pin" "$replacement_manifest" | sha256sum --check --status - &&
+      sha256sum --check --status "$replacement_manifest"
+  }
+  check_replacement_manifest >/dev/null 2>&1 || die 'exact reviewed report replacement sources changed.'
+  source scripts/lib/live-admission-report-replacement.sh
+  replacement_checkout_guard >/dev/null 2>&1 || die 'report replacement requires its exact isolated hosted main push.'
+fi
 if [[ $include_active_report == true ]]; then
   [[ $mode == admission-lifecycle && $include_report_release == false && $include_report_pdf_v1 == false &&
      ${GITHUB_ACTIONS:-} == true && ${GITHUB_EVENT_NAME:-} == push &&
@@ -102,6 +130,8 @@ if [[ $include_active_report == true ]]; then
     [[ ${GITHUB_REF:-} == refs/heads/main && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
        ${GITHUB_WORKFLOW_REF:-} == ankitraj6767/Eduverse/.github/workflows/active-report-retention.yml@refs/heads/main ]] ||
       die 'report retention requires its exclusive exact main CI workflow.'
+  elif [[ $include_active_report_replacement == true ]]; then
+    : # Exact exclusive replacement workflow independently checked above.
   else
     [[ ${GITHUB_REF:-} == refs/heads/acceptance/active-class-first-report ]] ||
       die 'first report acceptance requires its exclusive exact CI branch.'
@@ -123,7 +153,7 @@ if [[ $with_report_pdf == true ]]; then
   [[ $mode == admission-lifecycle && ( $include_active_report == true || $include_report_release == true ) ]] ||
     die '--include-report-pdf-v1 requires --admission-lifecycle --include-report-release.'
   pdf_v1_api_tree=76ee5861351c03f06e9584cfb25a9315ea557cab
-  if [[ $include_active_report_retention == true ]]; then
+  if [[ $include_active_report_retention == true || $include_active_report_replacement == true ]]; then
     pdf_v1_api_tree=$main_signed_api_tree
   fi
   pdf_v1_font_source=${EDUVERSE_QA_PDF_FONT_SOURCE:-}
@@ -174,6 +204,9 @@ if [[ $with_report_pdf == true ]]; then
       active_own_pdf_manifest_pin=cc500d9734144260ff9dc9017cb792d8d786d8c35d578662e2b7e39b387c1f03
       pdf_v1_resources+=(apps/web/qa-admission-active-report-live/after-first-promotion-own.test.mjs "$active_own_pdf_manifest")
     fi
+  fi
+  if [[ $include_active_report_replacement == true ]]; then
+    pdf_v1_resources+=("${replacement_files[@]}" "$replacement_manifest")
   fi
   check_pdf_v1_manifest() {
     printf '%s  %s\n' "$pdf_v1_manifest_pin" "$pdf_v1_manifest" |
@@ -492,6 +525,7 @@ fi
 started=0
 pids=()
 family_exam_revision_success=false
+report_replacement_success=false
 transport_success=false
 compose_root=$repo
 keycloak_fixture=scripts/lib/live-keycloak-fixtures.py
@@ -519,6 +553,13 @@ cleanup() {
   rm -rf -- "$tmp"
   if [[ $status == 0 && $family_exam_revision_success == true ]]; then
     printf '%s\n' 'Signed family exam revision: 1 passed; owner audit verified; scoped teardown command succeeded.'
+  fi
+  if [[ $status == 0 && $report_replacement_success == true ]]; then
+    if [[ ! -e $tmp && ! -L $tmp ]]; then
+      printf '%s\n' 'Signed same-learner report replacement: 1 passed; owner verified immutable first release; scoped teardown completed.'
+    else
+      status=1
+    fi
   fi
   if [[ $status == 0 && $transport_success == true ]]; then
     printf '%s\n' "$transport_result"
@@ -606,6 +647,10 @@ if [[ $with_report_pdf == true ]]; then
   done
   if ! (cd "$pdf_v1_fixture" && check_pdf_v1_manifest) >/dev/null 2>&1; then
     die 'exact private V104 PDF fixture changed after preflight.'
+  fi
+  if [[ $include_active_report_replacement == true ]] &&
+     ! (cd "$pdf_v1_fixture" && check_replacement_manifest) >/dev/null 2>&1; then
+    die 'exact private report replacement source changed after preflight.'
   fi
   if ! "${pdf_v1_clean[@]}" timeout -k 2s 8s /usr/bin/python3 -I "$pdf_v1_fixture/$pdf_v1_helper" \
       "$pdf_v1_font_source" --copy-into-synthetic-workspace "$tmp" >"$tmp/pdf-v1-fonts.log" 2>&1; then
@@ -892,7 +937,16 @@ if [[ $mode == admission-lifecycle ]]; then
       source "$active_report_fixture/scripts/lib/live-admission-active-report-retention.sh"
     fi
   fi
+  if [[ $include_active_report_replacement == true ]]; then
+    # Established before the original 245s window, never extends it or remints.
+    replacement_deadline=$((SECONDS + 245))
+  fi
   run_admission_lifecycle
+  if [[ $include_active_report_replacement == true ]]; then
+    source "$active_report_fixture/scripts/lib/live-admission-report-replacement.sh"
+    admission_lifecycle_report_replacement "$replacement_deadline" || die 'exact terminal report replacement did not qualify.'
+    report_replacement_success=true
+  fi
   exit 0
 fi
 if [[ $mode == family-exam-revision ]]; then

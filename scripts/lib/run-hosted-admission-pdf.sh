@@ -9,26 +9,37 @@ case ${GITHUB_REF:-} in
   refs/heads/acceptance/signed-admission-lifecycle) (( $# == 0 )) || exit 64; flags=(--include-report-release --include-report-pdf-v1) ;;
   refs/heads/acceptance/active-class-first-report) (( $# == 0 )) || exit 64; flags=(--include-active-report) ;;
   refs/heads/main)
-    (( $# == 0 )) && [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_WORKFLOW_REF:-} == ankitraj6767/Eduverse/.github/workflows/active-report-retention.yml@refs/heads/main ]] || exit 64
-    flags=(--include-active-report --include-active-report-retention)
-    case ${EDUVERSE_QA_ACTIVE_REPORT_ATTENDANCE:-0} in
-      0) ;;
-      1) flags+=(--include-active-report-attendance) ;;
-      *) exit 64 ;;
-    esac
-    case ${EDUVERSE_QA_ACTIVE_REPORT_HOMEWORK:-0} in
-      0) ;;
-      1) [[ ${EDUVERSE_QA_ACTIVE_REPORT_ATTENDANCE:-0} == 1 ]] || exit 64
-         flags+=(--include-active-report-homework) ;;
-      *) exit 64 ;;
-    esac
-    case ${EDUVERSE_QA_ACTIVE_REPORT_RETAINED_OWN_PDF:-0} in
-      0) ;;
-      1) [[ ${EDUVERSE_QA_ACTIVE_REPORT_ATTENDANCE:-0} == 1 &&
-             ${EDUVERSE_QA_ACTIVE_REPORT_HOMEWORK:-0} == 1 ]] || exit 64
-         flags+=(--include-active-report-retained-own-pdf) ;;
-      *) exit 64 ;;
-    esac
+    if [[ ${GITHUB_WORKFLOW_REF:-} == ankitraj6767/Eduverse/.github/workflows/signed-active-report-replacement.yml@refs/heads/main ]]; then
+      (( $# == 0 )) && [[ -z ${EDUVERSE_QA_ACTIVE_REPORT_ATTENDANCE+x}${EDUVERSE_QA_ACTIVE_REPORT_HOMEWORK+x}${EDUVERSE_QA_ACTIVE_REPORT_RETAINED_OWN_PDF+x} ]] || exit 64
+      cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+      manifest=scripts/lib/live-admission-report-replacement.sha256
+      { printf '%s  %s\n' b6d6be75a907d9a27a28357722e3a7f4b5b3f97f6d882ab97d9931fa7978aed8 "$manifest" | sha256sum --check --status -; } &&
+        sha256sum --check --status "$manifest" || exit 64
+      source scripts/lib/live-admission-report-replacement.sh
+      replacement_checkout_guard >/dev/null 2>&1 || exit 64
+      flags=(--include-active-report --include-active-report-replacement)
+    else
+      (( $# == 0 )) && [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_WORKFLOW_REF:-} == ankitraj6767/Eduverse/.github/workflows/active-report-retention.yml@refs/heads/main ]] || exit 64
+      flags=(--include-active-report --include-active-report-retention)
+      case ${EDUVERSE_QA_ACTIVE_REPORT_ATTENDANCE:-0} in
+        0) ;;
+        1) flags+=(--include-active-report-attendance) ;;
+        *) exit 64 ;;
+      esac
+      case ${EDUVERSE_QA_ACTIVE_REPORT_HOMEWORK:-0} in
+        0) ;;
+        1) [[ ${EDUVERSE_QA_ACTIVE_REPORT_ATTENDANCE:-0} == 1 ]] || exit 64
+           flags+=(--include-active-report-homework) ;;
+        *) exit 64 ;;
+      esac
+      case ${EDUVERSE_QA_ACTIVE_REPORT_RETAINED_OWN_PDF:-0} in
+        0) ;;
+        1) [[ ${EDUVERSE_QA_ACTIVE_REPORT_ATTENDANCE:-0} == 1 &&
+               ${EDUVERSE_QA_ACTIVE_REPORT_HOMEWORK:-0} == 1 ]] || exit 64
+           flags+=(--include-active-report-retained-own-pdf) ;;
+        *) exit 64 ;;
+      esac
+    fi
     ;;
   *) exit 64 ;;
 esac
