@@ -11,7 +11,7 @@ permissions:
 jobs:
   api-image-scan:
     if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
-            github.event_name == 'push' && github.event.before == '0c3045860db660e00258f9ec6e4ff8d70a77ceca' &&
+            github.event_name == 'push' && github.event.before == '9914770c47883fe4dab210145d0207d1fe031d79' &&
             github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
     runs-on: ubuntu-22.04
     timeout-minutes: 35
@@ -29,8 +29,9 @@ jobs:
           umask 077
           export GIT_NO_REPLACE_OBJECTS=1
           refuse() { printf '%s\n' "Synthetic API image scan refused: $1." >&2; exit 1; }
-          trigger_parent=0c3045860db660e00258f9ec6e4ff8d70a77ceca
-          archive_witness_parent=a0b95faf38b9f6d331c045b52129803358bb7092
+          trigger_parent=9914770c47883fe4dab210145d0207d1fe031d79
+          first_scan=092193893f37b3ac295355401d6733284cc81958
+          archive_witness_parent=0c3045860db660e00258f9ec6e4ff8d70a77ceca
           diagnostic_parent=24c1e90ec97a66faeffbd300d68b3f5643186ba1
           observed_attempt=07840ddaa906bd80e17307270fee25470b4157af
           source=d27c93390151234ef2c3ffb94d2db6e0a406a4e0
@@ -38,7 +39,7 @@ jobs:
           workflow=.github/workflows/synthetic-api-image-scan.yml
           scanner=scripts/check-synthetic-api-image-scan.py
           helper=scripts/check-synthetic-api-archive.py
-          expected=$(printf 'A\t%s\nA\t%s' "$workflow" "$scanner")
+          expected=$(printf 'M\t%s\nM\t%s' "$workflow" "$scanner")
           platform=linux/amd64
           [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 &&
              ${ImageOS:-} == ubuntu22 && $(uname -m) == x86_64 && $(id -u) != 0 &&
@@ -67,7 +68,8 @@ jobs:
           assert (event["before"], event["after"], event["ref"]) == (before, after, "refs/heads/main")
           assert all(event[key] is False for key in ("created", "deleted", "forced"))
           PY_EVENT
-          git merge-base --is-ancestor "$archive_witness_parent" "$trigger_parent" &&
+          git merge-base --is-ancestor "$first_scan" "$trigger_parent" &&
+            git merge-base --is-ancestor "$archive_witness_parent" "$first_scan" &&
             git merge-base --is-ancestor "$diagnostic_parent" "$archive_witness_parent" &&
             git merge-base --is-ancestor "$observed_attempt" "$diagnostic_parent" &&
             git merge-base --is-ancestor "$source" "$observed_attempt" || refuse 'archive proof ancestry'
@@ -80,7 +82,7 @@ jobs:
             [[ "$proven_object" =~ ^[0-9a-f]{40}$ && "$proven_object" == "$source_object" ]] || refuse 'historical API source changed'
           done
           [[ $(git hash-object -- "$helper") == beac33d0e638bb35ec45429b1bfbf06519297815 &&
-             $(git hash-object -- "$scanner") == 6139f997fc4eca31a659510bd336e6395932bc7b ]] || refuse 'archive and scanner exact Git pins'
+             $(git hash-object -- "$scanner") == 08e04e904bd48a72ae4c07e3a77cfcb7419a108a ]] || refuse 'archive and scanner exact Git pins'
           maven=docker.io/library/maven:3.9-eclipse-temurin-21-noble@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
           jre=docker.io/library/eclipse-temurin:21-jre-noble@sha256:54999a956a8bf8be9af0052790a6a832bf91a62fad3199fd194c3cc28057fc62
           work=$(mktemp -d /tmp/eduverse-ci-api-image.XXXXXXXX)
