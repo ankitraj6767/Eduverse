@@ -1,0 +1,359 @@
+name: Synthetic standalone Web liveness
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/synthetic-web-liveness.yml', 'scripts/check-synthetic-web-liveness.cjs']
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-web-liveness:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
+            github.event_name == 'push' && github.event.before == 'bc0b4ebf40f6f6e7b5c9533f599631ce13efe6ec' &&
+            github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Build exact Web and run the packaged signed-out service
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          refuse() { printf '%s\n' "Synthetic Web image qualification refused: $1." >&2; exit 1; }
+          source=bc0b4ebf40f6f6e7b5c9533f599631ce13efe6ec
+          activation_parent=bc0b4ebf40f6f6e7b5c9533f599631ce13efe6ec
+          workflow=.github/workflows/synthetic-web-liveness.yml
+          platform=linux/amd64
+          probe=scripts/check-synthetic-web-liveness.cjs
+          expected=$(printf 'A\t%s\nA\t%s\n' "$workflow" "$probe")
+          [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && $(uname -m) == x86_64 &&
+             ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse && ${GITHUB_EVENT_NAME:-} == push &&
+             ${GITHUB_REF:-} == refs/heads/main  &&
+             ${GITHUB_WORKFLOW_REF:-} == "ankitraj6767/Eduverse/$workflow@refs/heads/main" &&
+             ${GITHUB_SHA:-} =~ ^[a-f0-9]{40}$ && ${GITHUB_WORKFLOW_SHA:-} == "$GITHUB_SHA" &&
+             $(git rev-parse HEAD) == "$GITHUB_SHA" && -z $(git status --porcelain --untracked-files=normal) &&
+             $(git rev-list --parents -n 1 HEAD) == "$GITHUB_SHA $activation_parent" &&
+             $(git diff-tree --no-commit-id --name-status -r HEAD) == "$expected" &&
+             ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ && ${GITHUB_RUN_ATTEMPT:-} == 1 &&
+              -S /var/run/docker.sock && -x /usr/bin/docker ]] || refuse 'exact hosted push or source'
+          /usr/bin/python3 -I - "$activation_parent" "$GITHUB_SHA" "${GITHUB_EVENT_PATH:?}" <<'PY_EVENT' || refuse 'exact push event'
+          import json, sys
+          from pathlib import Path
+          before, after, filename = sys.argv[1:]
+          def unique(pairs):
+              result = dict(pairs)
+              if len(result) != len(pairs):
+                  raise ValueError("duplicate push key")
+              return result
+          with Path(filename).open('rb') as f:
+              raw = f.read(262145)
+          assert 0 < len(raw) <= 262144
+          event = json.loads(raw, object_pairs_hook=unique)
+          assert (event["before"], event["after"], event["ref"]) == (before, after, "refs/heads/main")
+          assert all(event[key] is False for key in ("created", "deleted", "forced"))
+          PY_EVENT
+          frontend=docker.io/docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+          node_base=docker.io/library/node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+          work=$(mktemp -d /tmp/eduverse-ci-web-image.XXXXXXXX)
+          run_key="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          label="org.eduverse.synthetic-web-build=$run_key"
+          tag="eduverse-web:synthetic-qualification-$run_key"
+          name="eduverse-web-qualification-$run_key"
+          cli=(env -i PATH=/usr/bin:/bin "HOME=$work/home" "DOCKER_CONFIG=$work/home" LC_ALL=C /usr/bin/docker --host unix:///var/run/docker.sock)
+          iid=
+          probing=0
+          live_name="$name-run"
+          live_id=
+          live_started=0
+          building=0
+          qualified=0
+          container_find() {
+            local unit=$1
+            shift
+            timeout -k 2s 12s "${cli[@]}" container ls -a --no-trunc --filter "name=^/$unit$" "$@" --format '{{.ID}}' 2>/dev/null
+          }
+          image_find() {
+            timeout -k 2s 12s "${cli[@]}" image ls --no-trunc --filter "reference=$tag" "$@" --format '{{.ID}}' 2>/dev/null
+          }
+          strict_digest() { [[ $1 =~ ^sha256:[a-f0-9]{64}$ ]]; }
+          delete_owned() {
+            local unit=$1 recorded=$2 owned found
+            found=$(container_find "$unit") || return 1
+            [[ -n $found ]] || return 0
+            owned=$(container_find "$unit" --filter "label=$label") || return 1
+            [[ $found =~ ^[0-9a-f]{64}$ && $owned == "$found" && ( -z $recorded || $recorded == "$found" ) ]] || return 1
+            timeout -k 3s 18s "${cli[@]}" container rm -f "$found" >/dev/null 2>&1 || return 1
+            found=$(container_find "$unit") && [[ -z $found ]]
+          }
+          clean() {
+            local code=$? found owned
+            trap - EXIT
+            trap '' INT TERM
+            if ((live_started)); then delete_owned "$live_name" "$live_id" || code=1; fi
+            if ((probing)); then delete_owned "$name" "" || code=1; fi
+            if ((building)); then
+              if found=$(image_find) && strict_digest "$found"; then
+                owned=$(image_find --filter "label=$label") || owned=
+                if [[ $owned == "$found" && ( -z $iid || $found == "$iid" ) ]]; then
+                  timeout -k 2s 12s "${cli[@]}" image rm "$tag" >/dev/null 2>&1 || code=1
+                else
+                  code=1
+                fi
+              fi
+              if ! found=$(image_find) || [[ -n $found ]]; then code=1; fi
+            fi
+            if ! rm -rf -- "$work" || [[ -e $work || -L $work ]]; then code=1; fi
+            if ((code==0 && qualified==1)); then
+              printf '%s\n' 'Synthetic Web linux/amd64: packaged non-root Next.js, loopback health, homepage and private signed-out workspace verified; owned workloads/image/private inputs removed.'
+              printf 'Local configuration image ID: %s\n' "$iid"
+            else
+              ((code!=0)) || code=1
+              echo 'Synthetic Web image did not qualify.' >&2
+            fi
+            exit "$code"
+          }
+          trap clean EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          mkdir -m 0700 "$work/home"
+          [[ $(git rev-parse "$source:apps/web") == 28670b45af0f191e965ceeebd01a57de3ec12b01 &&
+             $(git rev-parse "$activation_parent:apps/web") == 28670b45af0f191e965ceeebd01a57de3ec12b01 ]] ||
+            refuse 'exact unchanged tracked Web source tree'
+          [[ $(git hash-object apps/web/Dockerfile) == e10f55eac23482ae53449c1a6b0cae10e6798d4e &&
+             $(git hash-object apps/web/.dockerignore) == d50144532b5de2f7b33154d85a8e0c18caf5859e &&
+             $(git hash-object apps/web/package.json) == 9eb017b3b13672246e1de00edd82debee86a65c5 &&
+             $(git hash-object apps/web/package-lock.json) == 51535a3376f4187ed718784512eb5eb2185b8383 &&
+             $(git hash-object scripts/export-image-source.py) == 48fe31940901919d4cf382c3e4fd133cb357e742 &&
+             $(git hash-object scripts/image_build_plan.py) == 10da57d2a6e9b41164ea1a7473916b881657b504 &&
+             $(git hash-object scripts/verify_image_runtime_metadata.py) == 2b08024d1b1c025507f4ee170a31bf1a1e5bebf5 ]] ||
+            refuse 'tracked build and verifier pins'
+          timeout -k 2s 20s "${cli[@]}" buildx inspect default >"$work/builder" 2>&1 ||
+            refuse 'local builder identity'
+          [[ $(grep -Ec '^Driver:[[:space:]]+docker$' "$work/builder") == 1 ]] || refuse 'default local Docker builder'
+          before=$(image_find) && [[ -z $before ]] || refuse 'unique local image'
+          before=$(container_find "$name") && [[ -z $before ]] || refuse 'unique local probe'
+          py=(env -i PATH=/usr/bin:/bin "HOME=$work/home" LC_ALL=C /usr/bin/python3 -B)
+          "${py[@]}" scripts/export-image-source.py --commit "$source" --output "$work/source" >"$work/export.log" 2>&1 ||
+            refuse 'literal reviewed source export'
+
+          # Registry metadata is read only. Require digest-authenticated OCI index, exact linux/amd64
+          # child and matching locally selected base configuration, without logging registry bodies.
+          manifest_digest() {
+            /usr/bin/python3 -I - "$@" <<'PY'
+          import hashlib, json, pathlib, re, sys
+          valid = re.compile(r"sha256:[a-f0-9]{64}").fullmatch
+          index_types = {"application/vnd.oci.image.index.v1+json",
+                         "application/vnd.docker.distribution.manifest.list.v2+json"}
+          image_types = {"application/vnd.oci.image.manifest.v1+json",
+                         "application/vnd.docker.distribution.manifest.v2+json"}
+          def unique(pairs):
+              out = dict(pairs)
+              if len(out) != len(pairs):
+                  raise ValueError()
+              return out
+          try:
+              mode, path, expected = sys.argv[1:]
+              assert valid(expected)
+              with pathlib.Path(path).open("rb") as f:
+                  raw = f.read(1_048_577)
+              assert raw and len(raw) <= 1_048_576
+              # Some client versions print one LF. Only digest-identical bytes pass.
+              suffix = lambda b: 'sha256:' + hashlib.sha256(b).hexdigest()
+              if suffix(raw) != expected and raw.endswith(b'\n'):
+                  raw = raw[:-1]
+              assert suffix(raw) == expected
+              body = json.loads(raw, object_pairs_hook=unique)
+              assert body['schemaVersion'] == 2
+              if mode == 'index':
+                  assert body['mediaType'] in index_types
+                  eligible = [item for item in body['manifests']
+                              if item.get('mediaType') in image_types
+                              and item.get('platform', {}).get('os') == 'linux'
+                              and item.get('platform', {}).get('architecture') == 'amd64'
+                              and item.get('platform', {}).get('variant', '') == '']
+                  assert len(eligible) == 1
+                  digest = eligible[0]['digest']
+              elif mode == 'image':
+                  assert body['mediaType'] in image_types
+                  digest = body['config']['digest']
+              else:
+                  raise ValueError()
+              assert valid(digest)
+              print(digest)
+          except (TypeError, ValueError, KeyError, OSError, AttributeError, AssertionError, RecursionError):
+              raise SystemExit(1)
+          PY
+          }
+          base_check() {
+            local slot=$1 ref=$2 idx child config actual
+            idx=${ref##*@}
+            timeout -k 3s 45s "${cli[@]}" buildx imagetools inspect --raw "$ref" >"$work/$slot-index" 2>"$work/$slot.err" ||
+              return 1
+            child=$(manifest_digest index "$work/$slot-index" "$idx") || return 1
+            timeout -k 3s 45s "${cli[@]}" buildx imagetools inspect --raw "${ref%@*}@$child" >"$work/$slot-child" 2>"$work/$slot.err" ||
+              return 1
+            config=$(manifest_digest image "$work/$slot-child" "$child") || return 1
+            timeout -k 5s 150s "${cli[@]}" pull --platform "$platform" "$ref" >"$work/$slot-pull" 2>&1 || return 1
+            actual=$(timeout -k 3s 20s "${cli[@]}" image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$ref" 2>/dev/null) ||
+              return 1
+            [[ $actual == "$config $platform" ]]
+          }
+          base_check frontend "$frontend" || refuse 'official Dockerfile frontend platform identity'
+          base_check node "$node_base" || refuse 'official Node base platform identity'
+          # Existing public lock-file resolution only; build/typecheck RUN is network none.
+          # No npm settings, build args, credentials, cache export, or image publication.
+          "${py[@]}" scripts/export-image-source.py --verify --commit "$source" --output "$work/source" --plan-for "$platform" >"$work/plan" 2>&1 ||
+            refuse 'reviewed build plan'
+          IFS= read -r syntax < "$work/source/apps/web/Dockerfile"
+          [[ $syntax == "# syntax=${frontend#docker.io/}" ]] || refuse 'frozen external frontend directive'
+          building=1
+          timeout -k 8s 10m "${cli[@]}" buildx build --builder default --load --platform "$platform" --no-cache --pull=false --progress=plain \
+            --label "$label" --iidfile "$work/iid" -f "$work/source/apps/web/Dockerfile" -t "$tag" "$work/source/apps/web" >"$work/build.log" 2>&1 ||
+            refuse 'actual standalone Web image build'
+          # Accept only a BuildKit progress heading, never dependency/build-script text.
+          awk -v address="$frontend" '/^#[0-9]+ / &&
+            substr($0,length($1)+2) == "resolve image config for docker-image://" address {seen=1}
+            END {exit !seen}' "$work/build.log" || refuse 'exact external frontend selection'
+          [[ -f $work/iid && ! -L $work/iid && $(wc -c <"$work/iid") -le 72 ]] || refuse 'local build IID'
+          iid=$(<"$work/iid")
+          strict_digest "$iid" || refuse 'local build IID'
+          found=$(image_find --filter "label=$label") && [[ $found == "$iid" ]] || refuse 'loaded exact local image'
+
+          inspect='{"format":"eduverse.image-runtime-metadata/v1","imageId":{{json .Id}},"os":{{json .Os}},"architecture":{{json .Architecture}},"user":{{json .Config.User}},"workingDir":{{json .Config.WorkingDir}},"volumes":{{json .Config.Volumes}}}'
+          timeout -k 3s 20s "${cli[@]}" image inspect --format "$inspect" "$iid" 2>"$work/inspect.err" |
+            /usr/bin/python3 -I scripts/verify_image_runtime_metadata.py web "$platform" "$iid" >"$work/metadata.log" 2>&1 ||
+            refuse 'exact nonroot image configuration'
+          layers='{{json .RootFS.Layers}}'
+          timeout -k 3s 20s "${cli[@]}" image inspect --format "$layers" "$node_base" >"$work/node-layers" 2>"$work/layers.err" &&
+          timeout -k 3s 20s "${cli[@]}" image inspect --format "$layers" "$iid" >"$work/image-layers" 2>"$work/layers.err" ||
+            refuse 'runtime base layer inventory'
+          /usr/bin/python3 -I - "$work/node-layers" "$work/image-layers" <<'PY' || refuse 'exact runtime base layers'
+          import json, re, sys
+          try:
+              def layers(name):
+                  with open(name, "rb") as source:
+                      raw = source.read(16385)
+                  assert 1 <= len(raw) <= 16384
+                  items = json.loads(raw)
+                  assert isinstance(items, list) and items
+                  assert all(isinstance(i, str) and re.fullmatch(r'sha256:[a-f0-9]{64}', i) for i in items)
+                  return items
+              base, built = map(layers, sys.argv[1:])
+              assert len(built) > len(base) and built[:len(base)] == base
+          except (ValueError, OSError, TypeError, AssertionError, RecursionError):
+              raise SystemExit(1)
+          PY
+          probing=1
+          # Shell only, no Next server/API/DB/OIDC or health check, no mounts from host.
+          timeout -k 5s 45s "${cli[@]}" run --rm --pull=never --name "$name" --label "$label" \
+            --network none --read-only --no-healthcheck --log-driver none --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777 \
+            --tmpfs /app/.next/cache:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000,mode=0750 \
+            --entrypoint /bin/sh "$iid" -eu -c '
+              test "$(id -u)" = 1000 && test "$(id -g)" = 1000
+              awk '"'"'
+                $5 == "/" && $6 ~ /(^|,)ro(,|$)/ {root=1}
+                ($5 == "/tmp" || $5 == "/app/.next/cache") && $6 ~ /(^|,)rw(,|$)/ {
+                  for(i=7;i<=NF;i++) if($i=="-" && $(i+1)=="tmpfs") allowed[$5]=1
+                }
+                END {exit !(root && allowed["/tmp"] && allowed["/app/.next/cache"])}
+              '"'"' /proc/self/mountinfo
+              test -s /app/server.js && test -d /app/.next/static
+              test ! -d /app/node_modules/@playwright && test ! -d /app/node_modules/playwright
+              test ! -w /app && test ! -w /app/server.js && test ! -w /app/.next/static
+              node --check /app/server.js
+              for dir in /tmp /app/.next/cache; do
+                item=$(mktemp "$dir/eduverse-image-probe.XXXXXXXX"); rm -- "$item"; test ! -e "$item"
+              done
+            ' >"$work/probe.log" 2>&1 || refuse 'isolated effective UID and filesystem probe'
+          found=$(container_find "$name") && [[ -z $found ]] || refuse 'isolated probe cleanup'
+          probing=0
+          # Start the packaged standalone process, with zero auth/API configuration.
+          runtime() { timeout -k 3s "$1" "${cli[@]}" "${@:2}"; }
+          probe=scripts/check-synthetic-web-liveness.cjs
+          [[ $(git hash-object -- "$probe") == 08192a685fac05c772b6510bdb81a80d4d924714 ]] || refuse 'exact signed-out probe source'
+          absent=$(container_find "$live_name") && [[ -z $absent ]] || refuse 'occupied standalone container name'
+          live_started=1
+          live_id=$(runtime 30s run --detach --pull=never --name "$live_name" --label "$label" \
+            --network none --read-only --log-driver none --cap-drop ALL --security-opt no-new-privileges \
+            --memory 640m --cpus 2 --pids-limit 128 --env HOSTNAME=127.0.0.1 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777 \
+            --tmpfs /app/.next/cache:rw,nosuid,nodev,noexec,size=64m,uid=1000,gid=1000,mode=0750 \
+            "$iid" 2>"$work/live-start") || refuse 'normal standalone container start'
+          [[ $live_id =~ ^[0-9a-f]{64}$ ]] || refuse 'exact standalone container identity'
+          owned=$(container_find "$live_name" --filter "label=$label") && [[ $owned == "$live_id" ]] ||
+            refuse 'exact owned standalone container'
+          projection='{"id":{{json .Id}},"image":{{json .Image}},"network":{{json .HostConfig.NetworkMode}},"publishAll":{{json .HostConfig.PublishAllPorts}},"bindings":{{json .HostConfig.PortBindings}},"privileged":{{json .HostConfig.Privileged}},"readonly":{{json .HostConfig.ReadonlyRootfs}},"user":{{json .Config.User}},"entrypoint":{{json .Config.Entrypoint}},"cmd":{{json .Config.Cmd}},"capDrop":{{json .HostConfig.CapDrop}},"securityOpt":{{json .HostConfig.SecurityOpt}},"logDriver":{{json .HostConfig.LogConfig.Type}},"mounts":{{json .Mounts}},"tmpfs":{{json .HostConfig.Tmpfs}},"health":{{json .Config.Healthcheck.Test}}}'
+          runtime 12s container inspect --format "$projection" "$live_id" >"$work/topology" 2>&1 ||
+            refuse 'read bounded topology'
+          /usr/bin/python3 -I - "$live_id" "$iid" "$work/topology" <<'PY_TOPOLOGY' || refuse 'exact standalone topology and packaged healthcheck'
+          import json, re, sys
+          def unique(pairs):
+              out = dict(pairs)
+              if len(out) != len(pairs):
+                  raise ValueError()
+              return out
+          try:
+              cid, iid, name = sys.argv[1:]
+              assert re.fullmatch('[0-9a-f]{64}', cid) and re.fullmatch('sha256:[0-9a-f]{64}', iid)
+              with open(name, 'rb') as source:
+                  raw = source.read(4097)
+              assert 0 < len(raw) <= 4096
+              x = json.loads(raw, object_pairs_hook=unique)
+              assert type(x) is dict and set(x) == {"id", "image", "network", "publishAll", "bindings", "privileged",
+                  "readonly", "user", "entrypoint", "cmd", "capDrop", "securityOpt", "logDriver", "mounts", "tmpfs", "health"}
+              assert x["mounts"] is None or type(x["mounts"]) is list
+              assert type(x["tmpfs"]) is dict
+              health = ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/', {method:'HEAD', signal:AbortSignal.timeout(1800), redirect:'error'}).then(r=>process.exit(r.status===200?0:1),()=>process.exit(1))"]
+              assert x["health"] == health
+              assert (x["id"], x["image"], x["network"], x["user"]) == (cid, iid, "none", "1000:1000")
+              assert x["entrypoint"] == ["docker-entrypoint.sh"] and x["cmd"] == ["node", "server.js"]
+              assert x["publishAll"] is False and x["bindings"] in (None, {}) and x["privileged"] is False and x["readonly"] is True
+              assert x["capDrop"] == ["ALL"] and x["securityOpt"] == ["no-new-privileges"] and x["logDriver"] == "none"
+              paths = {"/tmp", "/app/.next/cache"}
+              assert set(x["tmpfs"]) == paths and all({"nodev","nosuid","noexec"} <= set(spec.split(",")) for spec in x["tmpfs"].values())
+              listed = set()
+              for mount in x["mounts"] or []:
+                  assert mount["Type"] == "tmpfs" and mount["Destination"] in paths - listed
+                  listed.add(mount["Destination"])
+          except (ValueError, TypeError, KeyError, AttributeError, OSError, AssertionError, RecursionError):
+              raise SystemExit(1)
+          PY_TOPOLOGY
+          ready=0
+          deadline=$((SECONDS+125))
+          while ((SECONDS<deadline)); do
+            health=$(runtime 8s container inspect --format '{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$live_id" 2>/dev/null) ||
+              refuse 'standalone runtime state'
+            case "$health" in
+              'true healthy') ready=1; break ;;
+              'true starting') sleep 1 ;;
+              'true unhealthy') refuse 'packaged healthcheck unhealthy' ;;
+              *) refuse 'normal standalone process stopped or health missing' ;;
+            esac
+          done
+          ((ready)) || refuse 'packaged loopback health deadline'
+          if ! runtime 15s exec -i "$live_id" node --input-type=commonjs - <"$probe" >"$work/live-probe" 2>&1; then
+            case $(<"$work/live-probe") in
+              'Standalone web probe refused: LOOPBACK_NAMESPACE.') refuse 'standalone loopback boundary' ;;
+              'Standalone web probe refused: FILE_BOUNDARIES.') refuse 'standalone writable boundaries' ;;
+              'Standalone web probe refused: RUNTIME_USER.') refuse 'standalone non-root runtime' ;;
+              'Standalone web probe refused: HTTP_ORIGIN.') refuse 'standalone HTTP origin' ;;
+              'Standalone web probe refused: HTTP_TIMEOUT.') refuse 'standalone HTTP response deadline' ;;
+              'Standalone web probe refused: HTTP_SHAPE.'|'Standalone web probe refused: BODY_LIMIT.') refuse 'standalone HTTP response bounds' ;;
+              'Standalone web probe refused: HOME_CONTENT.') refuse 'standalone homepage content' ;;
+              'Standalone web probe refused: WORKSPACE_CACHE.') refuse 'standalone workspace cache policy' ;;
+              'Standalone web probe refused: WORKSPACE_CONTENT.') refuse 'standalone workspace content' ;;
+              *) refuse 'bounded signed-out HTTP and writable boundaries' ;;
+            esac
+          fi
+          [[ $(<"$work/live-probe") == 'Signed-out standalone HTTP verified.' ]] ||
+            refuse 'exact signed-out HTTP observation'
+          qualified=1
