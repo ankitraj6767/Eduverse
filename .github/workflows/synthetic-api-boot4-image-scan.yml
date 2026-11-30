@@ -1,0 +1,364 @@
+name: Synthetic Boot 4 API local defensive image scan
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/synthetic-api-boot4-image-scan.yml', 'scripts/check-synthetic-api-boot4-image-scan.py']
+
+permissions:
+  contents: read
+
+jobs:
+  boot4-api-image-scan:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
+            github.event_name == 'push' && github.event.before == '630d1d6806d2f8caee6c923441f1a07860f3f72a' &&
+            github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 20
+      - name: Prove and scan one private synthetic Boot 4 API archive
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          export GIT_NO_REPLACE_OBJECTS=1
+          refuse() { printf '%s\n' "Synthetic Boot 4 API image scan refused: $1." >&2; exit 1; }
+          trigger_parent=630d1d6806d2f8caee6c923441f1a07860f3f72a
+          source=48c1c41ea71eb543618490229523416d5cd0d8b8
+          workflow=.github/workflows/synthetic-api-boot4-image-scan.yml
+          scanner=scripts/check-synthetic-api-boot4-image-scan.py
+          helper=scripts/check-synthetic-api-archive.py
+          expected=$(printf 'A\t%s\nA\t%s' "$workflow" "$scanner")
+          platform=linux/amd64
+          [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 &&
+             ${ImageOS:-} == ubuntu22 && $(uname -m) == x86_64 && $(id -u) != 0 &&
+             ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse && ${GITHUB_EVENT_NAME:-} == push &&
+             ${GITHUB_REF:-} == refs/heads/main  &&
+             ${GITHUB_WORKFLOW_REF:-} == "ankitraj6767/Eduverse/$workflow@refs/heads/main" &&
+             ${GITHUB_SHA:-} =~ ^[a-f0-9]{40}$ && ${GITHUB_WORKFLOW_SHA:-} == "$GITHUB_SHA" &&
+             $(git rev-parse HEAD) == "$GITHUB_SHA" && -z $(git status --porcelain --untracked-files=normal) &&
+             $(git rev-list --parents -n 1 HEAD) == "$GITHUB_SHA $trigger_parent" &&
+             $(git diff-tree --no-commit-id --name-status -r HEAD) == "$expected" &&
+             ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ && ${GITHUB_RUN_ATTEMPT:-} == 1 &&
+              -S /var/run/docker.sock && -x /usr/bin/docker ]] || refuse 'exact hosted push or source'
+          /usr/bin/python3 -I - "$trigger_parent" "$GITHUB_SHA" "${GITHUB_EVENT_PATH:?}" <<'PY_EVENT' >/dev/null 2>&1 || refuse 'exact push event'
+          import json, sys
+          from pathlib import Path
+          before, after, filename = sys.argv[1:]
+          def unique(pairs):
+              result = dict(pairs)
+              if len(result) != len(pairs):
+                  raise ValueError()
+              return result
+          with Path(filename).open("rb") as source:
+              payload = source.read(262145)
+          assert 0 < len(payload) <= 262144
+          event = json.loads(payload, object_pairs_hook=unique)
+          assert (event["before"], event["after"], event["ref"]) == (before, after, "refs/heads/main")
+          assert all(event[key] is False for key in ("created", "deleted", "forced"))
+          PY_EVENT
+          git merge-base --is-ancestor "$source" "$trigger_parent" > /dev/null 2>&1 || refuse 'qualified frozen Boot 4 source ancestry'
+          [[ $(git rev-parse "$source:.github/workflows/synthetic-api-boot4-runtime.yml") == 492f53e365cea871fb1d9bfad9c3019e9f6bfcc7 &&
+             $(git hash-object -- "$helper") == beac33d0e638bb35ec45429b1bfbf06519297815 &&
+             $(git hash-object -- scripts/check-synthetic-scanner-bootstrap.py) == fb3c0f96a7926b108cf781df08992e1154900163 ]] ||
+            refuse 'qualified runtime and scanner dependency pins'
+          maven=docker.io/library/maven:3.9-eclipse-temurin-21-noble@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+          jre=docker.io/library/eclipse-temurin:21-jre-noble@sha256:54999a956a8bf8be9af0052790a6a832bf91a62fad3199fd194c3cc28057fc62
+          work=$(mktemp -d /tmp/eduverse-ci-boot4-scan.XXXXXXXX)
+          run_key="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          label="org.eduverse.synthetic-boot4-build=$run_key"
+          tag="eduverse-api:synthetic-boot4-$run_key"
+          name="eduverse-boot4-scan-$run_key"
+          cli=(env -i PATH=/usr/bin:/bin "HOME=$work/home" "DOCKER_CONFIG=$work/home" LC_ALL=C /usr/bin/docker --host unix:///var/run/docker.sock)
+          iid=
+          scan_summary=
+          threshold_exit=0
+          probing=0
+          building=0
+          qualified=0
+          container_find() {
+            timeout -k 2s 12s "${cli[@]}" container ls -a --filter "name=^/$name$" "$@" --format '{{.Names}}' 2>/dev/null
+          }
+          image_find() {
+            timeout -k 2s 12s "${cli[@]}" image ls --no-trunc --filter "reference=$tag" "$@" --format '{{.ID}}' 2>/dev/null
+          }
+          strict_digest() { [[ $1 =~ ^sha256:[a-f0-9]{64}$ ]]; }
+          reviewed_classic_writer() {
+            local versions storage
+            versions=$(timeout -k 2s 12s "${cli[@]}" version --format '{{.Client.Version}} {{.Server.Version}}' 2>/dev/null) &&
+              [[ $versions == '28.0.4 28.0.4' ]] || return 1
+            storage=$(timeout -k 2s 12s "${cli[@]}" info --format '{{.Driver}}' 2>/dev/null) &&
+              [[ $storage == overlay2 ]]
+          }
+          clean() {
+            local code=$? found owned
+            trap - EXIT
+            trap '' INT TERM
+            if ((probing)); then
+              if found=$(container_find) && [[ $found == "$name" ]]; then
+                owned=$(container_find --filter "label=$label") || owned=
+                if [[ $owned == "$name" ]]; then
+                  timeout -k 2s 12s "${cli[@]}" container rm -f "$name" >/dev/null 2>&1 || code=1
+                else
+                  code=1
+                fi
+              fi
+              if ! found=$(container_find) || [[ -n $found ]]; then code=1; fi
+            fi
+            if ((building)); then
+              if found=$(image_find) && strict_digest "$found"; then
+                owned=$(image_find --filter "label=$label") || owned=
+                if [[ $owned == "$found" && ( -z $iid || $found == "$iid" ) ]]; then
+                  timeout -k 2s 12s "${cli[@]}" image rm "$tag" >/dev/null 2>&1 || code=1
+                else
+                  code=1
+                fi
+              fi
+              if ! found=$(image_find) || [[ -n $found ]]; then code=1; fi
+              if ! found=$(timeout -k 2s 12s "${cli[@]}" image ls -a --no-trunc --filter "label=$label" --format '{{.ID}}' 2>/dev/null) ||
+                 [[ -n $found ]]; then code=1; fi
+            fi
+            if ! rm -rf -- "$work" || [[ -e $work || -L $work ]]; then code=1; fi
+            if ((code==0 && qualified==1)); then
+              printf '%s\n' 'Synthetic API archive, scanner scratch, and owned image removed; no publication or deployment.'
+              printf '%s\n' "$scan_summary"
+              code=$threshold_exit
+            else
+              ((code!=0)) || code=1
+              echo 'Synthetic API scan or private cleanup did not qualify.' >&2
+            fi
+            exit "$code"
+          }
+          trap clean EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          mkdir -m 0700 "$work/home"
+          base_api=caec4124ef2fc2a7f3086bc89b7133d9aae67c54
+          candidate_api=37a31eebb8eb73449ca8a076a1d7f533b4bb6c66
+          overlay=scripts/qa/synthetic-api-boot4.patch
+          overlay_sha=86a4183e85386a5c06cd5d2a017a077df2723bb89f2cba1c1b5a4409f6aba0d3
+          [[ $(git rev-parse "$source:apps/api") == "$base_api" &&
+             $(git rev-parse "$source:$overlay") == 7078d96f3071230ae53180c5a1ff51bf6f66e582 &&
+             $(git hash-object scripts/verify_image_runtime_metadata.py) == 2b08024d1b1c025507f4ee170a31bf1a1e5bebf5 ]] ||
+            refuse 'exact API, overlay and verifier pins'
+          mkdir -m 0700 "$work/source"
+          git cat-file blob "$source:$overlay" >"$work/overlay.patch" 2>"$work/overlay-copy.log" ||
+            refuse 'literal reviewed overlay'
+          [[ $(sha256sum -- "$work/overlay.patch") == "$overlay_sha  $work/overlay.patch" ]] || refuse 'overlay bytes'
+          (git archive "$source" apps/api | tar -x -C "$work/source") >"$work/archive.log" 2>&1 ||
+            refuse 'literal reviewed API source archive'
+          verify_tree() (
+            export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+            cd "$work/source/apps/api" && git init --quiet &&
+              git -c core.autocrlf=false add --force -A &&
+              [[ $(git write-tree) == "$1" ]] &&
+              rm -rf -- .git
+          )
+          verify_tree "$base_api" >"$work/baseline-tree.log" 2>&1 || refuse 'exact unmodified canonical tree'
+          (
+            cd "$work/source"
+            git apply --check --whitespace=nowarn "$work/overlay.patch" &&
+              git apply --whitespace=nowarn "$work/overlay.patch"
+          ) >"$work/overlay.log" 2>&1 || refuse 'reviewed overlay apply'
+          verify_tree "$candidate_api" >"$work/candidate-tree.log" 2>&1 || refuse 'exact Boot 4 candidate tree'
+          [[ $(git hash-object "$work/source/apps/api/Dockerfile") == fb6a29ab1df3789859579decbac27899a6d853ef &&
+             $(git hash-object "$work/source/apps/api/.dockerignore") == 67205fe3d2878702121efa0751b153c3e1c98167 ]] ||
+            refuse 'reviewed unchanged container recipe'
+          # Strengthen package resolution in this temp copy only. Check actual executable
+          # jar includes the specific Boot release, before the existing restrictive stage.
+          # Use the pristine extracted API tree for provenance; never mutate repo source.
+          /usr/bin/python3 -I - "$work/source/apps/api/Dockerfile" <<'PY_STRICT_RECIPE' >"$work/recipe.log" 2>&1 || refuse 'strict temporary packaging recipe'
+          from pathlib import Path
+          import sys
+          recipe = Path(sys.argv[1])
+          data = recipe.read_bytes()
+          old = b"RUN mvn --batch-mode --no-transfer-progress -DskipTests package"
+          strict = b"RUN mvn --batch-mode --strict-checksums --no-transfer-progress -DskipTests package"
+          copy = b'    && install -D -m 0444 "$1" /out/school-api.jar'
+          check = b'    && jar tf "$1" > /tmp/boot-package-list ' + bytes((92,10))
+          check += b"    && grep -qx 'BOOT-INF/lib/spring-boot-4.0.10.jar' /tmp/boot-package-list " + bytes((92,10))
+          assert data.count(old) == data.count(copy) == 1
+          recipe.write_bytes(data.replace(old, strict).replace(copy, check+copy))
+          PY_STRICT_RECIPE
+          reviewed_classic_writer || refuse 'reviewed Docker classic writer'
+          timeout -k 2s 20s "${cli[@]}" buildx inspect default >"$work/builder" 2>&1 ||
+            refuse 'local builder identity'
+          [[ $(grep -Ec '^Driver:[[:space:]]+docker$' "$work/builder") == 1 ]] || refuse 'default local Docker builder'
+          before=$(image_find) && [[ -z $before ]] || refuse 'unique local image'
+          before=$(container_find) && [[ -z $before ]] || refuse 'unique local probe'
+          # Registry metadata is read only. Require digest-authenticated OCI index, exact linux/amd64
+          # child and matching locally selected base configuration, without logging registry bodies.
+          manifest_digest() {
+            /usr/bin/python3 -I - "$@" <<'PY'
+          import hashlib, json, pathlib, re, sys
+          valid = re.compile(r"sha256:[a-f0-9]{64}").fullmatch
+          index_types = {"application/vnd.oci.image.index.v1+json",
+                         "application/vnd.docker.distribution.manifest.list.v2+json"}
+          image_types = {"application/vnd.oci.image.manifest.v1+json",
+                         "application/vnd.docker.distribution.manifest.v2+json"}
+          def unique(pairs):
+              out = dict(pairs)
+              if len(out) != len(pairs):
+                  raise ValueError()
+              return out
+          try:
+              mode, path, expected = sys.argv[1:]
+              assert valid(expected)
+              with pathlib.Path(path).open("rb") as f:
+                  raw = f.read(1_048_577)
+              assert raw and len(raw) <= 1_048_576
+              # Some client versions print one LF. Only digest-identical bytes pass.
+              suffix = lambda b: 'sha256:' + hashlib.sha256(b).hexdigest()
+              if suffix(raw) != expected and raw.endswith(b'\n'):
+                  raw = raw[:-1]
+              assert suffix(raw) == expected
+              body = json.loads(raw, object_pairs_hook=unique)
+              assert body['schemaVersion'] == 2
+              if mode == 'index':
+                  assert body['mediaType'] in index_types
+                  eligible = [item for item in body['manifests']
+                              if item.get('mediaType') in image_types
+                              and item.get('platform', {}).get('os') == 'linux'
+                              and item.get('platform', {}).get('architecture') == 'amd64'
+                              and item.get('platform', {}).get('variant', '') == '']
+                  assert len(eligible) == 1
+                  digest = eligible[0]['digest']
+              elif mode == 'image':
+                  assert body['mediaType'] in image_types
+                  digest = body['config']['digest']
+              else:
+                  raise ValueError()
+              assert valid(digest)
+              print(digest)
+          except (TypeError, ValueError, KeyError, OSError, AttributeError, AssertionError, RecursionError):
+              raise SystemExit(1)
+          PY
+          }
+          base_check() {
+            local slot=$1 ref=$2 idx child config actual
+            idx=${ref##*@}
+            timeout -k 3s 45s "${cli[@]}" buildx imagetools inspect --raw "$ref" >"$work/$slot-index" 2>"$work/$slot.err" ||
+              return 1
+            child=$(manifest_digest index "$work/$slot-index" "$idx") || return 1
+            timeout -k 3s 45s "${cli[@]}" buildx imagetools inspect --raw "${ref%@*}@$child" >"$work/$slot-child" 2>"$work/$slot.err" ||
+              return 1
+            config=$(manifest_digest image "$work/$slot-child" "$child") || return 1
+            timeout -k 5s 150s "${cli[@]}" pull --platform "$platform" "$ref" >"$work/$slot-pull" 2>&1 || return 1
+            actual=$(timeout -k 3s 20s "${cli[@]}" image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$ref" 2>/dev/null) ||
+              return 1
+            [[ $actual == "$config $platform" ]]
+          }
+          base_check maven "$maven" || refuse 'official Maven base platform identity'
+          base_check jre "$jre" || refuse 'official JRE base platform identity'
+          building=1
+          timeout -k 8s 10m "${cli[@]}" buildx build --builder default --load --platform "$platform" --no-cache --pull=false \
+            --label "$label" --iidfile "$work/iid" -f "$work/source/apps/api/Dockerfile" -t "$tag" "$work/source/apps/api" >"$work/build.log" 2>&1 ||
+            refuse 'actual API source image build'
+          [[ -f $work/iid && ! -L $work/iid && $(wc -c <"$work/iid") -le 72 ]] || refuse 'local build IID'
+          iid=$(<"$work/iid")
+          strict_digest "$iid" || refuse 'local build IID'
+          found=$(image_find --filter "label=$label") && [[ $found == "$iid" ]] || refuse 'loaded exact local image'
+
+          inspect='{"format":"eduverse.image-runtime-metadata/v1","imageId":{{json .Id}},"os":{{json .Os}},"architecture":{{json .Architecture}},"user":{{json .Config.User}},"workingDir":{{json .Config.WorkingDir}},"volumes":{{json .Config.Volumes}}}'
+          timeout -k 3s 20s "${cli[@]}" image inspect --format "$inspect" "$iid" 2>"$work/inspect.err" |
+            /usr/bin/python3 -I scripts/verify_image_runtime_metadata.py api "$platform" "$iid" >"$work/metadata.log" 2>&1 ||
+            refuse 'exact nonroot image configuration'
+          layers='{{json .RootFS.Layers}}'
+          timeout -k 3s 20s "${cli[@]}" image inspect --format "$layers" "$jre" >"$work/jre-layers" 2>"$work/layers.err" &&
+          timeout -k 3s 20s "${cli[@]}" image inspect --format "$layers" "$iid" >"$work/image-layers" 2>"$work/layers.err" ||
+            refuse 'runtime base layer inventory'
+          /usr/bin/python3 -I - "$work/jre-layers" "$work/image-layers" <<'PY' || refuse 'exact runtime base layers'
+          import json, re, sys
+          try:
+              def layers(name):
+                  with open(name, "rb") as source:
+                      raw = source.read(16385)
+                  assert 1 <= len(raw) <= 16384
+                  items = json.loads(raw)
+                  assert isinstance(items, list) and items
+                  assert all(isinstance(i, str) and re.fullmatch(r'sha256:[a-f0-9]{64}', i) for i in items)
+                  return items
+              base, built = map(layers, sys.argv[1:])
+              assert len(built) > len(base) and built[:len(base)] == base
+          except (ValueError, OSError, TypeError, AssertionError, RecursionError):
+              raise SystemExit(1)
+          PY
+          probing=1
+          # No PROD app/DB, secret, host bind, service or network. Check the actual image UID with no --user override.
+          timeout -k 5s 45s "${cli[@]}" run --rm --pull=never --name "$name" --label "$label" \
+            --network none --read-only --no-healthcheck --log-driver none --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777 --entrypoint /bin/sh "$iid" -eu -c '
+              test "$(id -u)" = 10001 && test "$(id -g)" = 10001
+              awk '"'"'$5 == "/" && $6 ~ /(^|,)ro(,|$)/ {ok=1} END {exit !ok}'"'"' /proc/self/mountinfo
+              test -r /opt/eduverse/school-api.jar && test ! -w /opt/eduverse && test ! -w /opt/eduverse/school-api.jar
+              item=$(mktemp /tmp/eduverse-image-probe.XXXXXXXX); rm -- "$item"; test ! -e "$item"
+            ' >"$work/probe.log" 2>&1 || refuse 'isolated effective UID and filesystem probe'
+          found=$(container_find) && [[ -z $found ]] || refuse 'isolated probe cleanup'
+          probing=0
+          found=$(image_find --filter "label=$label") && [[ $found == "$iid" ]] || refuse 'exact owned API image before save'
+          reviewed_classic_writer || refuse 'reviewed Docker classic writer before save'
+          timeout -k 5s 100s "${cli[@]}" image save --platform "$platform" --output "$work/api-image.tar" "$iid" \
+            >"$work/archive-save.log" 2>&1 || refuse 'local exact API image save'
+          chmod 0600 -- "$work/api-image.tar" || refuse 'private archive file mode'
+          # The new runner verifies the exact canonical archive closure witness
+          # directly, without transferring historical source claim labels from it.
+          # Only a closed scanner count proof is retained. No raw report escapes.
+          if scan_summary=$(timeout -k 15s 12m /usr/bin/python3 -B -I "$scanner" "$work" "$iid" </dev/null 2>"$work/private-scan.err"); then
+            threshold_exit=0
+          else
+            threshold_exit=$?
+          fi
+          if ((threshold_exit!=0 && threshold_exit!=2)); then
+            category=$(<"$work/private-scan.err")
+            case "$category" in
+              'API image scan refused: hosted-scan-context.'|'API image scan refused: scan-source-custody.'|\
+              'API image scan refused: scanner-custom-environment.'|'API image scan refused: signed-bootstrap.'|\
+              'API image scan refused: scanner-isolation.'|'API image scan refused: scanner-execution.'|\
+              'API image scan refused: scanner-timeout.'|'API image scan refused: scanner-interrupted.'|\
+              'API image scan refused: scan-archive-custody.'|'API image scan refused: reviewed-archive-observation.'|\
+              'API image scan refused: signed-binary-custody.'|'API image scan refused: runtime-distro.'|\
+              'API image scan refused: scan-source.'|'API image scan refused: scan-database.'|\
+              'API image scan refused: scanner-effective-settings.'|'API image scan refused: database-age.'|\
+              'API image scan refused: sbom-subject.'|'API image scan refused: sbom-format.'|\
+              'API image scan refused: runtime-package-inventory.'|'API image scan refused: ignored-matches.'|\
+              'API image scan refused: severity-exit-mismatch.'|'API image scan refused: scanner-private-cleanup.')
+                printf '%s\n' "$category" >&2;;
+            esac
+            refuse 'isolated scanner or report proof'
+          fi
+          [[ -n $scan_summary && ${#scan_summary} -le 1000 && $scan_summary != *$'\n'* ]] ||
+            refuse 'bounded private scan summary'
+          # Require a closed fixed aggregate before cleanup will disclose it. No private
+          # raw identifiers, dependency coordinates, diagnostics or image identity.
+          scan_summary=$(printf '%s' "$scan_summary" | /usr/bin/python3 -I -c '
+          import json, sys
+          raw = sys.stdin.buffer.read(1001)
+          assert 1 <= len(raw) <= 1000
+          def unique(pairs):
+              out = dict(pairs)
+              assert len(out) == len(pairs)
+              return out
+          row = json.loads(raw, object_pairs_hook=unique)
+          assert set(row) == {"scope", "packageCoverage", "matchCounts", "highCriticalBlocking",
+                              "scannerNetworkAndSocketSyscallsDenied", "privateScannerReportsRemoved"}
+          assert row["scope"] == "frozen-synthetic-boot4-api-image"
+          assert row["privateScannerReportsRemoved"] is True and row["scannerNetworkAndSocketSyscallsDenied"] is True
+          counts = row["matchCounts"]
+          assert set(counts) == {"unknown", "negligible", "low", "medium", "high", "critical"}
+          assert all(type(n) is int and 0 <= n <= 100000 for n in counts.values()) and sum(counts.values()) <= 100000
+          assert row["highCriticalBlocking"] is bool(counts["high"] or counts["critical"]) is (sys.argv[1] == "2")
+          inventory = row["packageCoverage"]
+          assert set(inventory) == {"operatingSystem", "osPackageCoordinates", "mavenPackageCoordinates",
+                                    "requiredRuntimeFrameworkObserved"}
+          assert inventory["operatingSystem"] == "ubuntu-24.04" and inventory["requiredRuntimeFrameworkObserved"] is True
+          assert all(type(inventory[key]) is int and 1 <= inventory[key] <= 100000
+                     for key in ("osPackageCoordinates", "mavenPackageCoordinates"))
+          print(json.dumps(row, sort_keys=True, separators=(",", ":")))
+          ' "$threshold_exit" 2>/dev/null) || refuse 'fixed aggregate only'
+          qualified=1
