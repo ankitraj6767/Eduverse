@@ -22,7 +22,7 @@ export function admissionNextSteps(
   const canDecide = permissions.has('admissions.decide');
   const stages = canTransition ? outgoing
     .filter((stage) => stage.outcome === 'OPEN' || canDecide)
-    .map((stage) => ({key: stage.key, label: stage.label, terminal: stage.outcome !== 'OPEN'})) : [];
+    .map(({key, label, outcome}) => ({key, label, outcome})) : [];
   const decisionRestricted = !canDecide && outgoing.some((stage) => stage.outcome !== 'OPEN');
   const moveStatus = outgoing.length === 0 ? 'no-moves'
     : !canTransition ? 'read-only'

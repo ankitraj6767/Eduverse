@@ -1,6 +1,7 @@
 'use client';
 
 import { useActionState, useSyncExternalStore } from 'react';
+import { outcomeLabels, type AdmissionCaseView } from '../../../../lib/admission-contracts';
 import { addAdmissionCase, changeAdmissionCase, type AdmissionState } from './actions';
 
 const subscribe = () => () => {};
@@ -38,7 +39,7 @@ export function AdmissionIntakeForm({school, pipelines}: {school: string; pipeli
 
 export function AdmissionUpdateForm({school, caseId, revision, operation, stages}: {
   school: string; caseId: string; revision: number; operation: 'move' | 'enroll';
-  stages?: readonly {key: string; label: string; terminal: boolean}[];
+  stages?: readonly {key: string; label: string; outcome: AdmissionCaseView['outcome']}[];
 }) {
   const ready = useReady();
   const enrolling = operation === 'enroll';
@@ -64,7 +65,7 @@ export function AdmissionUpdateForm({school, caseId, revision, operation, stages
       {operation === 'move' ? <div><label htmlFor="case-next">Next stage</label>
         <select id="case-next" name="targetStage" required defaultValue="">
           <option disabled value="">Choose a permitted stage</option>
-          {stages?.map((stage) => <option key={stage.key} value={stage.key}>{stage.label}{stage.terminal ? ' (final decision)' : ''}</option>)}
+          {stages?.map((stage) => <option key={stage.key} value={stage.key}>{stage.label}{stage.outcome === 'OPEN' ? '' : ' (final decision: ' + outcomeLabels[stage.outcome] + ')'}</option>)}
         </select></div> : <div><label htmlFor="new-student-number">New student number</label>
         <input id="new-student-number" name="studentNumber" maxLength={40} required />
         <p className="hint">Enrollment creates a student record using the applicant’s name.</p></div>}

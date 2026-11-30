@@ -8,6 +8,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import type { AdmissionState } from '../app/workspace/[schoolId]/admissions/actions.ts';
 import * as contracts from '../lib/admission-contracts.ts';
+import { validatePipeline } from '../lib/admission-builder-contracts.ts';
+import { admissionNextSteps } from '../lib/admission-next-steps.ts';
 import { schoolIdSchema } from '../lib/contracts.ts';
 
 const external = createRequire(import.meta.url);
@@ -82,11 +84,13 @@ function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; m
 type ChangeTransition = (state: AdmissionState, fields: FormData) => Promise<AdmissionState>;
 function renderedForm(lane: Lane, state: AdmissionState, options: {ready?: boolean; pending?: boolean;
   change?: ReturnType<typeof fixture>['actions']['changeAdmissionCase'];
+  stages?: Parameters<typeof import('../app/workspace/[schoolId]/admissions/forms.tsx')['AdmissionUpdateForm']>[0]['stages'];
 } = {}) {
   let reloads = 0;
   let transition: ChangeTransition | undefined;
   const forms = load<typeof import('../app/workspace/[schoolId]/admissions/forms.tsx')>(root + 'forms.tsx', {
     'react/jsx-runtime': external('react/jsx-runtime'),
+    '../../../../lib/admission-contracts': contracts,
     react: {
       useSyncExternalStore: () => options.ready ?? true,
       useActionState: (callback: ChangeTransition) => {
@@ -97,7 +101,7 @@ function renderedForm(lane: Lane, state: AdmissionState, options: {ready?: boole
     './actions': {changeAdmissionCase: options.change ?? (() => { throw new Error('Fixture must not dispatch'); })},
   }, () => reloads++);
   const tree = forms.AdmissionUpdateForm({school, caseId, revision: 7, operation: lane,
-    stages: [{key: 'review', label: 'Review', terminal: false}]});
+    stages: options.stages ?? [{key: 'review', label: 'Review', outcome: 'OPEN'}]});
   const html = renderToStaticMarkup(tree);
   const children = tree.props.children as unknown[];
   const button = children.find((element) => isValidElement(element) && element.type === 'button' &&
@@ -111,6 +115,50 @@ function renderedForm(lane: Lane, state: AdmissionState, options: {ready?: boole
 }
 
 const disabledWrite = /<button(?=[^>]*type="submit")(?=[^>]*disabled="")[^>]*>/;
+
+test('staff can tell apart configured decision stages by their verified consequences before submitting the exact key', async () => {
+  const current = {stageKey:'intake',outcome:'OPEN'} as const;
+  const definition = validatePipeline({
+    label:'Synthetic decision workflow', stages:[
+      {key:'intake',label:'Intake',outcome:'OPEN',entryPoint:true},
+      {key:'review',label:'Review',outcome:'OPEN',entryPoint:false},
+      {key:'accept',label:'Decision',outcome:'ADMITTED',entryPoint:false},
+      {key:'decline',label:'Decision',outcome:'REJECTED',entryPoint:false},
+      {key:'close',label:'Decision',outcome:'WITHDRAWN',entryPoint:false},
+    ],
+    transitions:[
+      {fromStage:'intake',toStage:'review'},
+      {fromStage:'intake',toStage:'accept'},
+      {fromStage:'intake',toStage:'decline'},
+      {fromStage:'review',toStage:'close'},
+    ],
+  });
+  assert.ok('draft' in definition);
+  const stageOptions = (grants: string[], record:{stageKey:string;outcome:'OPEN'} = current) =>
+    admissionNextSteps(record,definition.draft,new Set(grants),false).stages;
+  const allowed = stageOptions(['admissions.transition','admissions.decide']);
+  const field = fixture(lane => ({...success(lane),stageKey:'decline',stageLabel:'Decision',outcome:'REJECTED'}));
+  const form = renderedForm('move',{kind:'idle'},{stages:allowed,change:field.actions.changeAdmissionCase});
+  assert.match(form.html,/<option value="review">Review<[/]option>/);
+  assert.match(form.html,/<option value="accept">Decision \(final decision: Approved\)<[/]option>/);
+  const rejected = form.html.match(/<option value="([^"]+)">Decision \(final decision: Rejected\)<[/]option>/);
+  assert.ok(rejected,form.html);
+  assert.doesNotMatch(form.html,/value="close"|Withdrawn/);
+
+  const nonDecider = renderedForm('move',{kind:'idle'},{stages:stageOptions(['admissions.transition'])});
+  assert.match(nonDecider.html,/<option value="review">Review<[/]option>/);
+  assert.doesNotMatch(nonDecider.html,/Approved|Rejected|Withdrawn|value="accept"|value="decline"/);
+  const later = renderedForm('move',{kind:'idle'},{stages:stageOptions(
+    ['admissions.transition','admissions.decide'],{stageKey:'review',outcome:'OPEN'},
+  )});
+  assert.match(later.html,/<option value="close">Decision \(final decision: Withdrawn\)<[/]option>/);
+
+  const fields = new FormData();
+  fields.set('targetStage',rejected[1]);
+  fields.set('revision','7');
+  assert.equal((await form.submit({kind:'idle'},fields)).kind,'success');
+  assert.deepEqual(field.writes,[[apiUrl+'/moves','fixture-token',{targetStage:'decline',expectedRevision:7},'POST']]);
+});
 
 test('ambiguous move or enroll acknowledgement requires a manual case read and never repeats the write', async () => {
   const failures: Reply[] = [
@@ -252,6 +300,7 @@ function renderIntake(addAdmissionCase: ReturnType<typeof fixture>['actions']['a
   let reducer: IntakeTransition | undefined;
   const forms = load<typeof import('../app/workspace/[schoolId]/admissions/forms.tsx')>(root + 'forms.tsx', {
     'react/jsx-runtime': external('react/jsx-runtime'),
+    '../../../../lib/admission-contracts': contracts,
     react: {
       useSyncExternalStore: () => options.ready ?? true,
       useActionState(callback: IntakeTransition) {

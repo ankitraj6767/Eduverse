@@ -23,6 +23,7 @@ import { createReportCardSourceReviewFixture } from './report-card-source-review
 import { createFamilyReportAvailabilityFixture } from './family-report-availability-fixture.mjs';
 import { createApplicantCancellationFixture } from './applicant-cancellation-fixture.mjs';
 import { createApplicantSubmissionFocusFixture } from './applicant-submission-focus-fixture.mjs';
+import { createStaffAdmissionDecisionFixture } from './staff-admission-decision-fixture.mjs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createHostelAttendanceFixture } from './hostel-attendance-fixture.mjs';
@@ -409,6 +410,7 @@ let guardianLinked = true;
 let guardianInvitePending = false;
 const admissionConfigurator = '7dca3aac-9850-4a0f-a905-623427775c4c';
 const admissionReader = '9ae40675-e6bd-4fb5-a38e-e69230ebd6c2';
+const staffAdmissionDecisionFixture = createStaffAdmissionDecisionFixture(admissionReader);
 const admissionDocumentsManager = 'b5333090-d26c-486e-9da3-9bcb53df42b1';
 const fixtureCleanDoc = '96237f5a-792b-4d4d-84bc-905d01621061';
 const fixtureQuarantinedDoc = 'df3fcbbb-4da8-4b05-8ec0-6b7f68dadb22';
@@ -1892,6 +1894,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/applicant-cancellation') return applicantCancellationFixture.health(request,read,json);
   if (await applicantCancellationFixture.handle({path,request,json,read,accessToken})) return;
   if (path.pathname === '/health/applicant-submission-focus') return applicantSubmissionFocusFixture.health(request,json);
+  if (path.pathname === '/health/staff-admission-decision') return staffAdmissionDecisionFixture.health(request,json);
   if (await applicantSubmissionFocusFixture.handle({path,request,json,read,accessToken})) return;
   if (publicSchoolHomepageFixture.handle({path,request,json,orchard})) return;
   if (path.pathname === '/api/v1/public/schools/orchard') {
@@ -2296,6 +2299,7 @@ const requestHandler = async (request, response) => {
     return json(405,{});
   }
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
+  if (await staffAdmissionDecisionFixture.handle({path,request,read,json})) return;
   const staffBoarding=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/hostel\/(allocation-capabilities|available-beds|students\/([0-9a-f-]+)\/(allocation-options|allocation)(?:\/([0-9a-f-]+)\/release)?)$/);
   if(staffBoarding){
     const [,tenant,operation,student,sub,allocation]=staffBoarding;
@@ -2648,7 +2652,7 @@ const requestHandler = async (request, response) => {
 
     { id: foreign, slug: 'summit', displayName: 'Summit Academy', permissions: operationalChecklistDayFixture.permissions() },
     { id: admissionConfigurator, slug: 'fixture-admission-config', displayName: 'Fixture Admissions Configuration School', permissions: ['admissions.configure'] },
-    { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read'] },
+    { id: admissionReader, slug: 'fixture-admission-read', displayName: 'Fixture Admissions Reader School', permissions: ['admissions.read',...staffAdmissionDecisionFixture.readerGrants()] },
     { id: admissionDocumentsManager, slug: 'fixture-admissions-docs', displayName: 'Fixture Synthetic Admissions', permissions: ['admissions.read','admissions.documents.manage'] },
     { id: feesReader, slug: 'fixture-fees-read', displayName: 'Fixture Fees Reader School', permissions: ['fees.read'] },
     { id: offlineRecorderSchool, slug: 'fixture-fees-recorder', displayName: 'Fixture Fee Recorder School', permissions: ['fees.read','fees.payments.record'] },

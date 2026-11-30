@@ -29,7 +29,7 @@ const model = (record: typeof initial | typeof review | typeof approved | typeof
 
 test('transition-only staff can continue review but must hand a decision to authorized staff', () => {
   assert.deepEqual(model(initial, [transition]), {
-    stages: [{key: 'review', label: 'Review', terminal: false}],
+    stages: [{key: 'review', label: 'Review', outcome: 'OPEN'}],
     moveStatus: 'decision-restricted', enrollmentStatus: 'not-approved',
   });
   assert.deepEqual(model(review, [transition]), {
@@ -48,12 +48,12 @@ test('decision permission never grants a move by itself', () => {
 test('authorized staff get only the targets from the current exact stage', () => {
   assert.deepEqual(model(initial, [transition, decide]), {
     stages: [
-      {key: 'review', label: 'Review', terminal: false},
-      {key: 'reject', label: 'Reject', terminal: true},
+      {key: 'review', label: 'Review', outcome: 'OPEN'},
+      {key: 'reject', label: 'Reject', outcome: 'REJECTED'},
     ],
     moveStatus: 'available', enrollmentStatus: 'not-approved',
   });
-  assert.deepEqual(model(review, [transition, decide]).stages, [{key: 'approve', label: 'Approve', terminal: true}]);
+  assert.deepEqual(model(review, [transition, decide]).stages, [{key: 'approve', label: 'Approve', outcome: 'ADMITTED'}]);
   assert.deepEqual(model(rejected, [transition, decide, enroll, create, read]), {
     stages: [], moveStatus: 'no-moves', enrollmentStatus: 'not-approved',
   });
