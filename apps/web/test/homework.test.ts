@@ -8,7 +8,7 @@ import {compileFunction} from 'node:vm';
 import {createElement,isValidElement,type ReactElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
-import { familyHomeworkSchema, homeworkPublicationSchema, newHomeworkSchema } from '../lib/homework-contracts.ts';
+import { familyHomeworkSchema, homeworkPublicationSchema, homeworkUrl, newHomeworkSchema } from '../lib/homework-contracts.ts';
 
 const uid = '266ec2d9-d684-49d8-8c9b-ab8410aff408';
 const base = { termId: uid, subjectId: uid, title: '  Practice fractions  ', instructions: 'Read page 2.', dueOn: '2028-02-29' };
@@ -46,6 +46,7 @@ function publicationFixture(state:HomeworkState){
   compileFunction(outputText,['require','exports'])((name:string)=>{
     if(name.endsWith('.module.css'))return {};
     if(name==='react')return {useSyncExternalStore:()=>true,useActionState:(action:typeof dispatch)=>{dispatch=action;return [state,()=>{},false];}};
+    if(name==='../../../../lib/homework-contracts')return {homeworkUrl};
     if(name==='./actions')return {setHomeworkPublication:async (...args:unknown[])=>{calls.push(args);return withdrawn;}};
     return external(name);
   },module);

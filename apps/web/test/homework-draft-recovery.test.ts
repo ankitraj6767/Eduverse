@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict';
+import {existsSync,readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {compileFunction} from 'node:vm';
+import {createElement,isValidElement,type ReactElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+import type {HomeworkState} from '../app/workspace/[schoolId]/homework/actions.ts';
+
+const web=fileURLToPath(new URL('../',import.meta.url)), external=createRequire(import.meta.url);
+const where='app/workspace/[schoolId]/homework';
+const id=(n:number)=>'464b32c8-8f56-47a7-9b83-'+String(n).padStart(12,'0');
+const school=id(1),year=id(2),cls=id(3),term=id(4),subject=id(5);
+const scope={schoolId:school,yearId:year,classId:cls};
+const route='/workspace/'+school+'/homework';
+const api='/api/v1/schools/'+school+'/academic-years',classApi=api+'/'+year+'/classes',homeworkApi=classApi+'/'+cls+'/homework';
+const fields={termId:term,subjectId:subject,title:'Synthetic reviewed assignment',instructions:'Synthetic private draft text',dueOn:'2026-11-30'};
+const saved={...fields,id:id(9),subjectLabel:'Synthetic subject',published:false,revision:0};
+const termRow={id:term,label:'Synthetic term',startsOn:'2026-11-01',endsOn:'2026-12-31'};
+const subjectRow={id:subject,code:'MATH',label:'Synthetic subject'};
+const requiredOptions={canManage:true,terms:[termRow],subjects:[subjectRow]};
+const member='/api/v1/me/schools',origin='https://eduverse.example';
+
+function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|'browser-loss';optionsStatus?:number;writeStatus?:number}={}){
+  const calls:{path:string;method:string;body?:string}[]=[],invalidations:string[]=[];
+  const modules=new Map<string,Record<string,unknown>>();
+  let row:typeof saved|undefined, current:HomeworkState={kind:'idle'},pending=false,stateIndex=0,clientCalls=0;
+  type Dispatch = (previous:HomeworkState,data:FormData)=>Promise<HomeworkState>;
+  let dispatch:Dispatch|undefined;
+  const mode=options.mode??'success';
+  const fetchFixture:typeof fetch=async(url,request)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,'http://127.0.0.1:8080');
+    assert.equal(request?.cache,'no-store');
+    assert.equal(new Headers(request?.headers).get('Authorization'),'Bearer synthetic-teacher');
+    const path=url.pathname,method=request?.method??'GET';
+    calls.push({path,method,body:typeof request?.body==='string'?request.body:undefined});
+    if(path===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
+      permissions:['academics.read','academics.assignments.read','academics.assignments.manage']}]);
+    if(path===api)return Response.json([{id:year,label:'Synthetic year',startsOn:'2026-01-01',endsOn:'2026-12-31'}]);
+    if(path===classApi)return Response.json([{id:cls,yearId:year,label:'Synthetic class',section:'A'}]);
+    if(path===classApi+'/'+cls+'/homework-options')return options.optionsStatus?
+      new Response(null,{status:options.optionsStatus}):Response.json(requiredOptions);
+    assert.equal(path,homeworkApi);
+    if(method==='GET'){
+      assert.equal(url.searchParams.get('limit'),'31');
+      return Response.json(row?[row]:[]);
+    }
+    assert.equal(method,'POST');
+    assert.deepEqual(JSON.parse(request!.body as string),fields);
+    if(options.writeStatus)return new Response(null,{status:options.writeStatus});
+    row=saved;
+    if(mode==='committed-timeout')throw new DOMException('Synthetic lost response after commit','TimeoutError');
+    return Response.json(mode==='invalid-receipt'?{...saved,termId:id(99)}:saved,{status:201});
+  };
+  function load(file:string):Record<string,unknown>{
+    const prior=modules.get(file);if(prior)return prior;
+    const module={exports:{}};modules.set(file,module.exports);
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,
+        esModuleInterop:true,ignoreDeprecations:'6.0'}});
+    assert.deepEqual(diagnostics,[]);
+    const importer=(name:string):unknown=>{
+      if(name==='server-only'||name.endsWith('.module.css'))return {};
+      if(name==='next/navigation')return {notFound:()=>assert.fail('unexpected not-found')};
+      if(name==='next/headers')return {headers:async()=>new Headers({origin})};
+      if(name==='next/cache')return {revalidatePath:(path:string)=>invalidations.push(path)};
+      if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
+      if(name==='react')return {
+        useActionState:(callback:typeof dispatch)=>{dispatch=callback;return [current,()=>{},pending];},
+        useState:()=>[stateIndex++%2===0?term:0,()=>{}],useSyncExternalStore:()=>true,
+      };
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>'synthetic-teacher',appOrigin:()=>origin};
+      if(path===resolve(web,where,'actions')&&mode==='browser-loss')return {
+        saveHomeworkDraft:async()=>{clientCalls++;throw new Error('Synthetic unreadable browser response');},
+      };
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      importer,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:'http://127.0.0.1:8080'}});
+    return module.exports;
+  }
+  const form=load(resolve(web,where,'forms.tsx')) as typeof import('../app/workspace/[schoolId]/homework/forms.tsx');
+  const page=load(resolve(web,where,'page.tsx')) as typeof import('../app/workspace/[schoolId]/homework/page.tsx');
+  const view=(state:HomeworkState={kind:'idle'},busy=false)=>{
+    stateIndex=0;current=state;pending=busy;dispatch=undefined;
+    const tree=form.DraftForm({scope,terms:[termRow],subjects:[subjectRow]}) as ReactElement<{children:ReactNode[]}>;
+    const nativeForm=tree.props.children.find(node=>isValidElement(node)&&node.type==='form') as
+      ReactElement<{onSubmit?:(event:{preventDefault:()=>void})=>void}>|undefined;
+    let blocked=false;
+    nativeForm?.props.onSubmit?.({preventDefault:()=>{blocked=true;}});
+    const captured=dispatch as Dispatch|undefined;
+    assert.ok(captured);
+    return {html:renderToStaticMarkup(tree),dispatch:captured,blocked};
+  };
+  const apply=(fn:ReturnType<typeof view>['dispatch'],previous:HomeworkState={kind:'idle'})=>{
+    const data=new FormData();
+    for(const [key,value] of Object.entries(fields))data.set(key,value);
+    return fn(previous,data);
+  };
+  const render=async(query:Record<string,string>)=>{
+    current={kind:'idle'};pending=false;stateIndex=0;
+    return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(query)}));
+  };
+  return {view,apply,render,calls,invalidations,clientCalls:()=>clientCalls,posts:()=>calls.filter(({method})=>method==='POST')};
+}
+
+test('an unconfirmed draft create locks actual submission and queued replay until a fresh exact class read',async()=>{
+  for(const mode of ['committed-timeout','invalid-receipt','browser-loss'] as const){
+    const f=fixture({mode});
+    const first=f.view();
+    assert.equal(first.blocked,false);
+    const result=await f.apply(first.dispatch);
+    const repeated=await f.apply(first.dispatch,result);
+    assert.equal(f.posts().length,mode==='browser-loss'?0:1,'a queued submit cannot create a second draft after uncertain delivery');
+    assert.equal(f.clientCalls(),mode==='browser-loss'?1:0);
+    assert.equal(repeated,result);
+    assert.equal(result.kind,'unconfirmed');
+    const readonly=f.view(result);
+    assert.ok(readonly.blocked);
+    assert.match(readonly.html,/<button[^>]*disabled=""[^>]*>Save draft/);
+    assert.match(readonly.html,/<textarea(?=[^>]*name="instructions")(?=[^>]*readonly="")[^>]*>/i);
+    assert.doesNotMatch(readonly.html,/Synthetic lost response|Synthetic unreadable browser response/);
+    const href=readonly.html.match(/href="([^"]+)">Check class homework list<[/]a>/)?.[1];
+    assert.ok(href);
+    const url=new URL(href.replaceAll('&amp;','&'),origin);
+    assert.equal(url.pathname,route);
+    const query=Object.fromEntries(url.searchParams);
+    assert.deepEqual(query,{year,class:cls});
+    assert.deepEqual(f.invalidations,[]);
+    const beforeRead=f.calls.length;
+    const list=await f.render(query);
+    if(mode!=='browser-loss')assert.match(list,/Synthetic reviewed assignment/);
+    assert.deepEqual(f.calls.slice(beforeRead).map(({method})=>method),['GET','GET','GET','GET','GET']);
+    assert.equal(f.posts().length,mode==='browser-loss'?0:1);
+  }
+});
+
+test('definite unfinished preflight, known write rejection, pending and confirmed draft keep distinct behavior',async()=>{
+  const unsent=fixture({optionsStatus:503});
+  const stopped=await unsent.apply(unsent.view().dispatch);
+  assert.equal(stopped.kind,'error');
+  assert.match(stopped.message??'',/No draft was sent/);
+  assert.equal(unsent.posts().length,0);
+  assert.doesNotMatch(unsent.view(stopped).html,/Check class homework list/);
+  for(const status of [400,401,403,404,409]){
+    const refused=fixture({writeStatus:status});
+    const result=await refused.apply(refused.view().dispatch);
+    assert.equal(result.kind,status===409?'conflict':'error');
+    assert.equal(refused.posts().length,1);
+    assert.doesNotMatch(refused.view(result).html,/Check class homework list/);
+  }
+  const normal=fixture();
+  const active=normal.view({kind:'idle'},true);
+  assert.equal(active.blocked,true);
+  assert.match(active.html,/<button[^>]*disabled=""[^>]*>Saving…/);
+  assert.equal(normal.posts().length,0);
+  const result=await normal.apply(normal.view().dispatch);
+  assert.equal(result.kind,'success');
+  assert.equal(normal.posts().length,1);
+  assert.deepEqual(normal.invalidations,[route]);
+  assert.doesNotMatch(normal.view(result).html,/Check class homework list/);
+});

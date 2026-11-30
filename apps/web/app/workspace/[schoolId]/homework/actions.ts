@@ -7,8 +7,10 @@ import { appOrigin, sessionToken } from '../../../../lib/auth';
 import { createHomework, homeworkOptions, publishHomework } from '../../../../lib/homework-api';
 import { HOMEWORK_MANAGE, homeworkPublicationSchema, homeworkScopeSchema, newHomeworkSchema, type HomeworkScope } from '../../../../lib/homework-contracts';
 
-export type HomeworkState = { kind: 'idle' | 'success' | 'error' | 'conflict'; message?: string; saved?: { published: boolean; revision: number } };
+export type HomeworkState = { kind: 'idle' | 'success' | 'error' | 'conflict' | 'unconfirmed'; message?: string; saved?: { published: boolean; revision: number } };
 const error = (message: string): HomeworkState => ({ kind: 'error', message });
+const draftUnconfirmed: HomeworkState = { kind: 'unconfirmed',
+  message: 'We could not confirm the draft was saved. Check the class homework list before trying again.' };
 
 async function authorize(value: HomeworkScope) {
   if ((await headers()).get('origin') !== appOrigin()) return { error: error('Request not permitted.') };
@@ -23,7 +25,7 @@ async function authorize(value: HomeworkScope) {
   return { scope: scope.data, token, options };
 }
 
-function failure(cause: unknown): HomeworkState {
+function failure(cause: unknown, fallback = error('The update could not be confirmed. Check the class homework list before retrying.')): HomeworkState {
   if (cause instanceof ApiError) {
     if (cause.status === 400) return error('Check the subject, term and due date and try again.');
     if (cause.status === 401) return error('Sign in again before changing class homework.');
@@ -31,7 +33,7 @@ function failure(cause: unknown): HomeworkState {
     if (cause.status === 404) return error('That class, homework, term or subject is no longer available here.');
     if (cause.status === 409) return { kind: 'conflict', message: 'Homework changed. Reload to review the latest publication status before trying again.' };
   }
-  return error('The update could not be confirmed. Check the class homework list before retrying.');
+  return fallback;
 }
 
 export async function saveHomeworkDraft(scope: HomeworkScope, form: FormData): Promise<HomeworkState> {
@@ -43,10 +45,12 @@ export async function saveHomeworkDraft(scope: HomeworkScope, form: FormData): P
     const term = auth.options.terms.find(({ id }) => id === body.data.termId);
     if (!term || !auth.options.subjects.some(({ id }) => id === body.data.subjectId)) return error('Choose a term and subject from this class’s school year.');
     if (body.data.dueOn < term.startsOn || body.data.dueOn > term.endsOn) return error('Choose a due date within the selected term.');
-    await createHomework(auth.token, auth.scope, body.data);
-    revalidatePath('/workspace/' + auth.scope.schoolId + '/homework');
-    return { kind: 'success', message: 'Homework draft saved. It is not visible to linked families.' };
-  } catch (cause) { return failure(cause); }
+    try {
+      await createHomework(auth.token, auth.scope, body.data);
+      revalidatePath('/workspace/' + auth.scope.schoolId + '/homework');
+      return { kind: 'success', message: 'Homework draft saved. It is not visible to linked families.' };
+    } catch (cause) { return failure(cause, draftUnconfirmed); }
+  } catch (cause) { return failure(cause, error('The class or its draft options could not be checked. No draft was sent.')); }
 }
 
 export async function setHomeworkPublication(scope: HomeworkScope, rawId: string, form: FormData): Promise<HomeworkState> {

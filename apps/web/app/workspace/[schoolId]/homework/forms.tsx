@@ -2,7 +2,7 @@
 
 import { useActionState, useState, useSyncExternalStore } from 'react';
 import type { z } from 'zod';
-import type { homeworkOptionsSchema, HomeworkScope } from '../../../../lib/homework-contracts';
+import { homeworkUrl, type homeworkOptionsSchema, type HomeworkScope } from '../../../../lib/homework-contracts';
 import { saveHomeworkDraft, setHomeworkPublication, type HomeworkState } from './actions';
 import styles from './homework.module.css';
 
@@ -19,18 +19,25 @@ export function DraftForm({ scope, terms, subjects }: Pick<z.output<typeof homew
   const ready = useSyncExternalStore(subscribe, client, server);
   const [termId, setTermId] = useState('');
   const [generation, setGeneration] = useState(0);
-  const [state, action, pending] = useActionState<HomeworkState, FormData>(async (_previous, form) => {
-    const result = await saveHomeworkDraft(scope, form);
+  const [state, action, pending] = useActionState<HomeworkState, FormData>(async (previous, form) => {
+    if (previous.kind === 'unconfirmed') return previous;
+    let result: HomeworkState;
+    try { result = await saveHomeworkDraft(scope, form); }
+    catch {
+      return { kind: 'unconfirmed', message: 'We could not confirm the draft was saved. Check the class homework list before trying again.' };
+    }
     if (result.kind === 'success') { setTermId(''); setGeneration((value) => value + 1); }
     return result;
   }, { kind: 'idle' });
   const term = terms.find(({ id }) => id === termId);
-  const blocked = !ready || pending;
+  const checkRequired = state.kind === 'unconfirmed';
+  const blocked = !ready || pending || checkRequired;
   return <section className={'panel ' + styles.panel} aria-labelledby="draft-homework">
     <h2 id="draft-homework">New homework draft</h2>
     <p className="hint">Write class-wide instructions only. Do not include student names, grades, or private information.</p>
     {!terms.length || !subjects.length ? <p className="hint">Add at least one term and subject in the school’s curriculum before drafting homework.</p> :
-      <form key={generation} action={action} className={styles.form} onReset={(event) => event.preventDefault()} aria-labelledby="draft-homework">
+      <form key={generation} action={action} className={styles.form} onReset={(event) => event.preventDefault()}
+        onSubmit={(event) => { if (blocked || !term) event.preventDefault(); }} aria-labelledby="draft-homework">
         <label>Term<select required name="termId" value={termId} onChange={(event) => setTermId(event.target.value)} disabled={blocked}>
           <option value="">Choose term</option>
           {terms.map((row) => <option key={row.id} value={row.id}>{row.label} ({row.startsOn} to {row.endsOn})</option>)}
@@ -39,14 +46,15 @@ export function DraftForm({ scope, terms, subjects }: Pick<z.output<typeof homew
           <option value="">Choose subject</option>
           {subjects.map((row) => <option key={row.id} value={row.id}>{row.code} · {row.label}</option>)}
         </select></label>
-        <label>Title<input required name="title" maxLength={140} disabled={blocked} /></label>
-        <label>Instructions<textarea required name="instructions" maxLength={4000} disabled={blocked} /></label>
+        <label>Title<input required name="title" maxLength={140} disabled={!ready || pending} readOnly={checkRequired} /></label>
+        <label>Instructions<textarea required name="instructions" maxLength={4000} disabled={!ready || pending} readOnly={checkRequired} /></label>
         <label>Due date<input required name="dueOn" type="date" min={term?.startsOn} max={term?.endsOn}
           aria-describedby="homework-date-help" disabled={blocked || !term} /></label>
         <p id="homework-date-help" className="hint">{term ? 'Choose a date from ' + term.startsOn + ' to ' + term.endsOn + '.' : 'Select a term for its available dates.'}</p>
         <div className={styles.buttons}><button className="button" disabled={blocked || !term}>{pending ? 'Saving…' : 'Save draft'}</button></div>
       </form>}
     <Message state={state} />
+    {checkRequired && <p><a className="button secondary" href={homeworkUrl(scope)}>Check class homework list</a></p>}
   </section>;
 }
 
