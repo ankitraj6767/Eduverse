@@ -8,6 +8,18 @@ again before returning bytes. A changed publication is not substituted into an
 old request. Responses are attachments with a stable, non-identifying filename
 and `Cache-Control: no-store`. Already saved copies cannot be remotely revoked.
 
+The guardian child PDF route optionally accepts **both**
+`X-Eduverse-Report-Cursor` (the canonical lowercase report UUID from the
+released list) and `X-Eduverse-Report-Version` (canonical integer). The single
+canonical `version` query value must match the second header. Neither header
+means legacy behavior; partial, duplicate or malformed opt-in is rejected
+with 400. A valid but unavailable card, release or link yields the same 404
+as before, without an attachment. The server compares the requested cursor,
+exact child and version before and after rendering. Exact clients must
+require the fixed response header `X-Eduverse-Report-Selection: exact-v1`
+on 200 and reject responses without it, including from older servers that
+might ignore the paired headers. Do not fall back to a legacy request.
+
 The renderer is disabled unless the operator explicitly configures
 `EDU_REPORT_PDF_FONT_DIR` with a read-only directory containing trusted
 `NotoSans-Regular.ttf`, `NotoSans-Bold.ttf`,

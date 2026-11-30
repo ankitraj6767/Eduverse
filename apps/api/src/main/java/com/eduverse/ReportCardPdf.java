@@ -1,5 +1,6 @@
 package com.eduverse;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import java.io.ByteArrayInputStream;
@@ -43,25 +44,47 @@ class ReportCardPdfDownloads {
     @GetMapping(value="/pdf",produces=MediaType.APPLICATION_PDF_VALUE)
     ResponseEntity<byte[]> own(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,@PathVariable UUID term,
             @RequestParam @Min(1) @Max(9007199254740991L) long version) {
-        return download(SchoolDirectory.subject(jwt),school,year,term,null,version);
+        return download(SchoolDirectory.subject(jwt),school,year,term,null,version,null);
     }
 
     @GetMapping(value="/children/{child}/pdf",produces=MediaType.APPLICATION_PDF_VALUE)
     ResponseEntity<byte[]> child(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,@PathVariable UUID term,
-            @PathVariable UUID child,@RequestParam @Min(1) @Max(9007199254740991L) long version) {
-        return download(SchoolDirectory.subject(jwt),school,year,term,child,version);
+            @PathVariable UUID child,@RequestParam @Min(1) @Max(9007199254740991L) long version,
+            HttpServletRequest request) {
+        return download(SchoolDirectory.subject(jwt),school,year,term,child,version,expectedChildReport(request,version));
     }
 
-    private ResponseEntity<byte[]> download(String actor,UUID school,UUID year,UUID term,UUID child,long requested) {
+    private static ExactOwnReportSelection expectedChildReport(HttpServletRequest request,long version) {
+        if(request.getHeader("X-Eduverse-Report-Cursor")==null && request.getHeader("X-Eduverse-Report-Version")==null) return null;
+        var expected=ExactOwnReportSelection.from(request);
+        var query=request.getParameterValues("version");
+        if(query==null || query.length!=1 || !Long.toString(expected.version()).equals(query[0]) || expected.version()!=version)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return expected;
+    }
+
+    private ResponseEntity<byte[]> download(String actor,UUID school,UUID year,UUID term,UUID child,long requested,
+            ExactOwnReportSelection expected) {
         var selected=reports.releasedForDelivery(actor,school,year,term,child);
-        if(selected.card().version()!=requested) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if(selected.card().version()!=requested || !matchesExactChild(selected,child,expected))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         byte[] data=pdf.render(selected.card());
         // Release numbers and visible values alone do not identify the exact learner/card.
-        if(!selected.equals(reports.releasedForDelivery(actor,school,year,term,child)))
+        var current=reports.releasedForDelivery(actor,school,year,term,child);
+        if(!selected.equals(current) || !matchesExactChild(current,child,expected))
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        return ResponseEntity.ok().contentType(MediaType.APPLICATION_PDF).cacheControl(CacheControl.noStore())
+        var response=ResponseEntity.ok().contentType(MediaType.APPLICATION_PDF).cacheControl(CacheControl.noStore())
             .header("Content-Disposition",ContentDisposition.attachment().filename("Eduverse-Report-Card.pdf").build().toString())
-            .header("X-Content-Type-Options","nosniff").body(data);
+            .header("X-Content-Type-Options","nosniff");
+        // Exact clients require this fixed marker; a legacy server might ignore their opt-in headers.
+        if(expected!=null) response.header("X-Eduverse-Report-Selection","exact-v1");
+        return response.body(data);
+    }
+
+    private static boolean matchesExactChild(ReportCardReleaseService.DeliveryProjection result,UUID child,
+            ExactOwnReportSelection expected) {
+        return expected==null || (result.studentId().equals(child) && result.cardId().equals(expected.cursor())
+            && result.card().version()==expected.version());
     }
 }
 

@@ -5,7 +5,7 @@ import { academicPlacementPath, canOpenAcademicPlacement, sealAdmissionPlacement
 import { ApiError } from '../../../../../lib/api';
 import { key } from '../../../../../lib/auth';
 import { hasSyntheticDocuments } from '../../../../../lib/admission-document-content-api';
-import { CASE_PAGE, enrollment, history, loadCase, pipeline } from '../../../../../lib/admissions';
+import { CASE_PAGE, enrollment, history, IncompleteEnrollmentReceipt, loadCase, pipeline } from '../../../../../lib/admissions';
 import { admissionStageAnchor, outcomeLabels } from '../../../../../lib/admission-contracts';
 import { admissionNextSteps } from '../../../../../lib/admission-next-steps';
 import { schoolIdSchema } from '../../../../../lib/contracts';
@@ -40,7 +40,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
     approved && user.has('students.read') ? enrollment(token, school.id, record.id)
       .then((enrolled) => ({kind:'loaded' as const,enrolled}))
       .catch((error: unknown) => {
-        if (temporarilyUnavailable(error)) return {kind:'unavailable' as const};
+        if (error instanceof IncompleteEnrollmentReceipt || temporarilyUnavailable(error)) return {kind:'unavailable' as const};
         throw error;
       }) : null,
     staffFormAnswers(token, school.id, record.id)

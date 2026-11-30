@@ -64,6 +64,7 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
       Response.json(currentCase);
     if(path===caseApi+'/'+second.id+'/enrollment'){
       if(currentEnrollment instanceof Error) throw currentEnrollment;
+      if(currentEnrollment instanceof Response) return currentEnrollment;
       return typeof currentEnrollment==='number'?new Response(null,{status:currentEnrollment}):Response.json(currentEnrollment);
     }
     if(path===caseApi+'/'+second.id+'/form-answers'){
@@ -311,7 +312,37 @@ test('an approved case stays safely read-only during receipt outages and can rec
   }
 });
 
-test('only temporary enrollment receipt failures qualify for the read-only case recovery',async()=>{
+test('a complete exact 200 is required to verify enrollment or open its learner and placement links',async()=>{
+  const permissions=['admissions.read','students.read','admissions.enroll','students.create','academics.read','academics.manage'];
+  const query={caseListAfter:id(201),revisionAfter:'23'};
+  const record={caseId:second.id,studentId:id(301),studentNumber:'ENR.901',enrolledAt:createdAt};
+  for (const response of [
+    Response.json(record,{status:202}),
+    Response.json(record,{status:206,headers:{'Content-Range':'bytes 0-20/500'}}),
+    Response.json(record,{status:200,headers:{'Content-Range':'bytes 0-20/500'}}),
+  ]) {
+    // A deliberately parseable exact body must still be refused when not a complete receipt.
+    let parsed=false;
+    const parse=response.json.bind(response);
+    response.json=async()=>{parsed=true;return parse();};
+    const f=fixture({permissions,approved:true,enrollmentResult:response,paged:true,showEnrollmentForm:true});
+    const html=await f.detail(query);
+    assert.equal(parsed,false);
+    assert.match(html,/Enrollment status could not be checked/);
+    assert.doesNotMatch(html,/ENR\.901|Enrolled as|Synthetic enrollment form|Synthetic move form|not yet enrolled|Continue to class placement/);
+    const retry=renderedLink(html,'Check enrollment status');
+    assert.deepEqual(retry,{path:root+'/'+second.id,query});
+    assert.equal(f.calls.filter(({path})=>path===caseApi+'/'+second.id+'/enrollment').length,1);
+    f.setEnrollmentResult(record);
+    const verified=await f.detail(retry.query);
+    assert.match(verified,/ENR\.901/);
+    assert.match(verified,/Continue to class placement/);
+    assert.doesNotMatch(verified,/Check enrollment status|Synthetic enrollment form/);
+    assert.equal(f.calls.filter(({path})=>path===caseApi+'/'+second.id+'/enrollment').length,2);
+  }
+});
+
+test('authorization and unrelated malformed results keep their existing fail-closed behavior',async()=>{
   const permissions=['admissions.read','students.read','admissions.enroll','students.create'];
   for(const code of [401,403]){
     const denied=fixture({permissions,approved:true,enrollmentResult:code});

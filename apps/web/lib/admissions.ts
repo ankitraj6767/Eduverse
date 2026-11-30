@@ -29,9 +29,22 @@ export async function history(token: string, school: string, id: string, after: 
   return z.array(caseHistory).max(CASE_PAGE + 1)
     .parse(await (await response(item(school, id) + '/history?limit=' + (CASE_PAGE + 1) + '&after=' + after, token)).json());
 }
+export class IncompleteEnrollmentReceipt extends Error {
+  constructor() { super('Incomplete enrollment receipt'); }
+}
+
+async function completeEnrollmentReceipt(receipt: Response) {
+  // A queued or partial JSON response does not establish a recorded enrollment.
+  if (receipt.status !== 200 || receipt.headers.has('content-range')) {
+    void receipt.body?.cancel().catch(() => {});
+    throw new IncompleteEnrollmentReceipt();
+  }
+  return admissionEnrollment.parse(await receipt.json());
+}
+
 export async function enrollment(token: string, school: string, id: string) {
   try {
-    const data = admissionEnrollment.parse(await (await response(item(school, id) + '/enrollment', token)).json());
+    const data = await completeEnrollmentReceipt(await response(item(school, id) + '/enrollment', token));
     if (data.caseId !== id) throw new Error('Unexpected enrollment');
     return data;
   } catch (error) {
@@ -52,7 +65,7 @@ export async function moveCase(token: string, school: string, id: string, input:
   return result;
 }
 export async function enrollCase(token: string, school: string, id: string, input: z.output<typeof enrollmentInput>) {
-  const result = admissionEnrollment.parse(await (await response(item(school, id) + '/enrollment', token, input, 'PUT')).json());
+  const result = await completeEnrollmentReceipt(await response(item(school, id) + '/enrollment', token, input, 'PUT'));
   if (result.caseId !== id || result.studentNumber !== input.studentNumber) throw new Error('Unexpected enrollment');
   return result;
 }

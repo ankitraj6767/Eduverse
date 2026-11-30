@@ -51,13 +51,15 @@ class ApiError extends Error {
   constructor(status: number) {super('Synthetic API error'); this.status = status;}
 }
 
-function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; moveStatus?: number} = {}) {
+function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; moveStatus?: number; enrollmentStatus?: number; enrollmentRange?: string} = {}) {
   const writes: unknown[][] = [];
   const revalidations: string[] = [], redirects: string[] = [];
   const api = {ApiError, async response(path: string, token: string, input: unknown, method: string) {
     writes.push([path, token, input, method]);
     const lane = path === intakeUrl ? 'intake' : path.endsWith('/moves') ? 'move' : 'enroll';
-    return {status: lane === 'move' ? options.moveStatus ?? 200 : 200, json: async () => reply(lane)};
+    return {status: lane === 'move' ? options.moveStatus ?? 200 : lane === 'enroll' ? options.enrollmentStatus ?? 200 : 200,
+      headers: new Headers(lane === 'enroll' && options.enrollmentRange ? {'Content-Range':options.enrollmentRange} : {}),
+      json: async () => reply(lane)};
   }};
   const admissions = load('../lib/admissions.ts', {
     'server-only': {}, zod: external('zod'), './api': api, './admission-contracts': contracts, './contracts': {schoolIdSchema},
@@ -215,6 +217,29 @@ test('verified enrollment stays locked and only offers a case read to find its e
   out.button?.props.onClick();
   assert.equal(out.reloads(), 1);
   assert.equal(f.writes.length, 1);
+});
+
+test('a queued or partial enrollment acknowledgement locks the form without claiming success or resubmitting', async () => {
+  for (const flags of [{enrollmentStatus:202},{enrollmentStatus:206},{enrollmentRange:'bytes 0-20/500'}]) {
+    let parsed=0;
+    const f=fixture((lane)=>{parsed++;return success(lane);},flags);
+    const state=await f.update('enroll');
+    assert.equal(parsed,0);
+    assert.equal(state.kind,'unconfirmed');
+    assert.doesNotMatch(state.message??'',/Student enrolled|Approve this case|202|206/);
+    assert.deepEqual(f.revalidations,[]);
+    const view=renderedForm('enroll',state,{change:f.actions.changeAdmissionCase});
+    assert.match(view.html,disabledWrite);
+    assert.equal(view.prevented,true);
+    assert.equal(view.button?.props.children,'Reload case');
+    const queued=new FormData();
+    queued.set('revision','7');
+    queued.set('studentNumber','QA.123');
+    assert.deepEqual(await view.submit(state,queued),state);
+    view.button?.props.onClick();
+    assert.equal(view.reloads(),1);
+    assert.equal(f.writes.length,1);
+  }
 });
 
 test('known rejections keep their original status and 409 keeps its manual reload', async () => {
