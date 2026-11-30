@@ -99,3 +99,35 @@ test('current class notices distinguish verified self from an explicitly selecte
     await student.close();
   }
 });
+
+test('a temporary exact child page outage retries only the same sealed page after an explicit click', async ({ page, context, request }) => {
+  await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await login(page);
+  await request.post(trace, { data: { mode: 'on', reset: true } });
+  try {
+    await page.goto(path + '?view=children');
+    await page.getByRole('link', { name: 'View announcements for Synthetic Learner' }).click();
+    const feed = page.getByRole('region', { name: 'Announcements for Synthetic Learner' });
+    await expect(feed.getByRole('heading', { name: 'Exact child class notice' })).toBeVisible();
+    const next = feed.getByRole('link', { name: 'Next page' });
+    const target = await next.getAttribute('href');
+    expect(target).toMatch(/view=children&selection=ey/);
+    await request.post(trace, { data: { mode: 'unavailable', reset: true } });
+
+    await next.click();
+    await expect(page.getByRole('alert')).toHaveText('We couldn’t load this announcement page. Try again to check the same view.');
+    await expect(feed).toHaveCount(0);
+    await expect(page.getByText('There are no published notices for this view.')).toHaveCount(0);
+    expect(await page.content()).not.toContain('must-not-expose-temporary-fixture');
+    const retry = page.getByRole('link', { name: 'Retry announcements' });
+    await expect(retry).toHaveAttribute('href', target!);
+    const failedCalls = await (await request.get(trace)).json();
+    expect(failedCalls).toHaveLength(1);
+    expect(failedCalls[0]).toEqual({ child, after: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    await request.post(trace, { data: { mode: 'on' } });
+    await retry.click();
+    await expect(feed.getByRole('listitem')).toHaveCount(2);
+    await expect(feed.getByText('Exact child class notice')).toHaveCount(0);
+    expect(await (await request.get(trace)).json()).toEqual([failedCalls[0], failedCalls[0]]);
+  } finally { await request.post(trace, { data: { mode: null } }); }
+});

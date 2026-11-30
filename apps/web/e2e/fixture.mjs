@@ -1264,7 +1264,7 @@ const requestHandler = async (request, response) => {
     if (request.method === 'GET') return json(200, memberNoticeCalls);
     if (request.method !== 'POST') return json(405, {});
     const { mode, reset } = JSON.parse(await read(request));
-    if (![null, 'on', 'off', 'withdrawn', 'revoked'].includes(mode)) return json(400, {});
+    if (![null, 'on', 'off', 'withdrawn', 'revoked', 'unavailable'].includes(mode)) return json(400, {});
     memberAnnouncementMode = mode;
     if (reset) memberNoticeCalls.length = 0;
     return json(200, { mode });
@@ -1282,6 +1282,7 @@ const requestHandler = async (request, response) => {
     if (memberAnnouncementMode === 'off') return json(403, {});
     if (child && (bearer !== 'Bearer ' + familyAccessToken || child !== fixtureStudentId || memberAnnouncementMode === 'revoked'))
       return json(404, {});
+    if (memberAnnouncementMode === 'unavailable') return json(503, { detail: 'must-not-expose-temporary-fixture' });
     const classTitle = child ? 'Exact child class notice' : bearer === 'Bearer ' + studentToken ? 'Own class notice' : null;
     const rows = classTitle && memberAnnouncementMode !== 'withdrawn' ? [{ ...fixtureClassNotice, title: classTitle }, ...fixtureSchoolNotices] : fixtureSchoolNotices;
     return json(200, rows.filter(({ cursor }) => cursor > after).slice(0, limit));

@@ -63,8 +63,12 @@ export default async function MemberAnnouncements({ params, searchParams }: {
   // Honest audience boundaries: ordinary members see school-wide notices; class data is only for verified own or exact child.
   const records = showFeed ? await academicView(readMemberAnnouncements(token, school.id, {
     child: selected?.studentId, after, allowClass: Boolean(selected || own),
+  }).catch((cause: unknown) => {
+    if ((cause instanceof ApiError && cause.status >= 500 && cause.status <= 599) ||
+        (cause instanceof DOMException && cause.name === 'TimeoutError')) return null;
+    throw cause;
   })) : [];
-  const visible = records.slice(0, MEMBER_ANNOUNCEMENT_PAGE);
+  const visible = records?.slice(0, MEMBER_ANNOUNCEMENT_PAGE) ?? [];
   const last = visible.at(-1);
   const root = memberAnnouncementsUrl(school.id);
   const picker = memberAnnouncementsUrl(school.id, true);
@@ -76,7 +80,7 @@ export default async function MemberAnnouncements({ params, searchParams }: {
   const nextChild = !showFeed && links && links.length > CHILD_PAGE_SIZE && children.length
     ? await ticket({ kind: 'children', childAfter: children[children.length - 1].studentId }) : undefined;
   const first = after ? selected ? await ticket({ kind: 'child', child: selected.studentId, childAfter }) : root : undefined;
-  const next = last && records.length > visible.length ? await ticket(selected
+  const next = last && records && records.length > visible.length ? await ticket(selected
     ? { kind: 'child', child: selected.studentId, childAfter, after: last.cursor } : { kind: 'feed', after: last.cursor }) : undefined;
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="School announcements">
@@ -91,7 +95,13 @@ export default async function MemberAnnouncements({ params, searchParams }: {
       </ul> : <p>No linked children are available on this page.</p>}
       <Pages label="Linked child pages" first={childAfter ? picker : undefined} next={nextChild} />
     </section>}
-    {showFeed && <section className="panel" aria-labelledby="announcements-feed">
+    {showFeed && records === null && <section className="panel" aria-labelledby="announcements-unavailable">
+      <h2 id="announcements-unavailable">Announcements are temporarily unavailable</h2>
+      <p id="announcements-retry-help" role="alert">We couldn’t load this announcement page. Try again to check the same view.</p>
+      <a className="button secondary" aria-describedby="announcements-retry-help"
+        href={memberAnnouncementsUrl(school.id, showingChildren, selection)}>Retry announcements</a>
+    </section>}
+    {showFeed && records !== null && <section className="panel" aria-labelledby="announcements-feed">
       <h2 id="announcements-feed">{selected ? 'Announcements for ' + selected.displayName : own ? 'School and current class notices' : 'School-wide notices'}</h2>
       {selected ? <nav className={styles.actions} aria-label="Announcement views">
         <a href={picker}>Choose another linked child</a><a href={root}>Back to my announcements</a>
