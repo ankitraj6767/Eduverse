@@ -1,4 +1,4 @@
-name: Synthetic API Boot 4 compatibility compile
+name: Synthetic API Boot 4 isolated contract tests
 
 on:
   push:
@@ -13,7 +13,7 @@ permissions:
 jobs:
   compile-compatibility:
     if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' &&
-      github.event_name == 'push' && github.event.before == '0326cb25b902c9608f42d1074b8d22ab944ab69b' &&
+      github.event_name == 'push' && github.event.before == '8728c42332051718bb91aa4510132d70be9befcf' &&
       github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 18
@@ -23,15 +23,15 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 2
-      - name: Compare isolated strict Maven baseline and Boot 4 compilation
+      - name: Compare isolated strict Maven API contracts on Boot 3 and Boot 4
         shell: bash
         run: |
           set +x
           set -euo pipefail
           umask 077
           export GIT_NO_REPLACE_OBJECTS=1
-          refuse() { printf 'Boot 4 compile qualification refused: %s.\n' "$1" >&2; exit 1; }
-          parent=0326cb25b902c9608f42d1074b8d22ab944ab69b
+          refuse() { printf 'Boot 4 contract qualification refused: %s.\n' "$1" >&2; exit 1; }
+          parent=8728c42332051718bb91aa4510132d70be9befcf
           base_api=1cb2ba60135db6d0b99e729c1c755277ee29be6b
           candidate_api=3699ddae7804acb502a2fb9399669a0f3a8a3dd3
           workflow=.github/workflows/synthetic-api-boot4-compile.yml
@@ -44,7 +44,7 @@ jobs:
              ${GITHUB_SHA:-} =~ ^[a-f0-9]{40}$ && ${GITHUB_WORKFLOW_SHA:-} == "$GITHUB_SHA" &&
              ${GITHUB_RUN_ATTEMPT:-} == 1 && $(git rev-parse HEAD) == "$GITHUB_SHA" &&
              $(git rev-list --parents -n 1 HEAD) == "$GITHUB_SHA $parent" &&
-             $(git diff-tree --no-commit-id --name-status -r HEAD) == "$(printf 'M\t%s\nM\t%s' "$workflow" "$patch")" &&
+             $(git diff-tree --no-commit-id --name-status -r HEAD) == "$(printf 'M\t%s' "$workflow")" &&
              -z $(git status --porcelain --untracked-files=normal) ]] || refuse hosted-source
           [[ $(git rev-parse "$parent:apps/api") == "$base_api" &&
              $(git rev-parse "HEAD:apps/api") == "$base_api" &&
@@ -57,7 +57,7 @@ jobs:
             rm -rf -- "$work" || exit 1
             [[ ! -e "$work" ]] || exit 1
             if [[ $rc == 0 ]]; then
-              printf '%s\n' 'Exact baseline and Boot 4.0.10 application and test sources compiled. No tests run or runtime started; temporary inputs and logs removed.'
+              printf '%s\n' 'Exact Boot 3.5.16 and 4.0.10 isolated contract sets verified; no application process, database or external API was used. Temporary inputs and raw reports removed.'
             fi
             exit "$rc"
           }
@@ -300,20 +300,119 @@ jobs:
             fi
             printf '%s' "$labels"
           }
-          compile_outcome() {
-            local side=$1 rc
+          verify_reports() {
+            /usr/bin/python3 -I - "$1" "$2" 2>/dev/null <<'PY_TARGETED_TEST_REPORTS'
+          """Private Surefire contract reporter: fixed outcomes only."""
+          from pathlib import Path
+          import sys
+          import xml.etree.ElementTree as ET
+          # Test classes/methods are exact reviewed synthetic source. Never echo XML;
+          # Surefire properties can contain absolute paths and process environment.
+
+          EXPECTED = {
+              "com.eduverse.ReportCardPdfDownloadBoundaryContractTest": {
+                  "aDifferentExactIdentityCannotApproveThePdfEvenWithIdenticalVisibleContent",
+                  "differentRequestedVersionIsNotRendered",
+                  "equalRevisionNumberWithDifferentAuthorizedProjectionDoesNotApproveHeldRendering",
+                  "exactRenderedResultIsReturnedAsPrivateAttachmentOnlyAfterSameScopeIsCheckedAgain",
+                  "postrenderLookupThatDoesNotMatchDiscardsTheHeldResult",
+                  "rendererUnavailableForExactRequestReturnsNoAttachmentOrPostrenderLookup",
+              },
+              "com.eduverse.FamilyAttendanceCursorRangeContractTest": {
+                  "absentMalformedUnlinkedAndDisabledRequestsKeepTheirPreviousBehaviors",
+                  "bothInclusiveDateBoundariesRetainTheExactOwnAndLinkedQueries",
+                  "exactCompositeCursorKeepsBothSameDatePlacementsAcrossPages",
+                  "ownAndGuardianRoutesRejectPreviouslyAcceptedOutOfRangeCursor",
+              },
+              "com.eduverse.ExactOwnReportReadContractTest": {
+                  "changedReleasedRevisionOrAbsentAccountGetsTheSameNotFoundBeforeSnapshot",
+                  "exactCurrentSelectionReturnsSameDocumentWithoutIdentifiersOrCaching",
+                  "finalExactAuthorityMustStillMatchBeforeResponse",
+                  "legacyOwnRouteKeepsItsExistingResultAndReadCount",
+                  "requireOnceOnlyCanonicalHeadersBeforeAnyRead",
+                  "sameReleasedVersionOnAnotherLearnerDoesNotSatisfyTheListedCursor",
+              },
+              "com.eduverse.PublicApplicationInputContractTest": {
+                  "JSONNumbersAndBooleansCannotSilentlyBecomeChoiceTextOrName",
+                  "optionalAnswersAndConfiguredUnknownFieldHandlingAreUnchanged",
+                  "preservesReviewedMultilingualNamesAndExactPublishedStringAnswers",
+                  "repeatedNameOrAnswersCannotReplaceReviewedValues",
+                  "sameQuestionCannotBeSelectedTwiceInRawInput",
+              },
+          }
+
+
+          def read_report(path):
+              if not path.is_file() or path.is_symlink():
+                  return None
+              with path.open("rb") as handle:
+                  raw = handle.read(1048577)
+              if (len(raw) > 1048576 or b"\x00" in raw or b"<!DOCTYPE" in raw or b"<!ENTITY" in raw):
+                  return None
+              try:
+                  return ET.fromstring(raw)
+              except ET.ParseError:
+                  return None
+
+
+          def verify(directory, side):
+              if side not in {"baseline", "candidate"} or not directory.is_dir() or directory.is_symlink():
+                  return "reports-unavailable"
+              files = {"TEST-" + name + ".xml": name for name in EXPECTED}
+              # Standard Surefire also writes human-readable .txt locally; only exact
+              # XML test suites are admitted. Bounded even if input is malformed.
+              seen = set()
+              for position, entry in enumerate(directory.iterdir()):
+                  if position == 64:
+                      return "reports-unexpected"
+                  if entry.suffix == ".xml":
+                      if entry.name not in files:
+                          return "reports-unexpected"
+                      seen.add(entry.name)
+              if seen != set(files):
+                  return "reports-unavailable"
+              for filename, name in files.items():
+                  root = read_report(directory / filename)
+                  methods = EXPECTED[name]
+                  if side == "candidate" and name == "com.eduverse.ReportCardPdfDownloadBoundaryContractTest":
+                      methods = methods | {"attachmentHeaderPresenceIncludesEmptyValueListsAndIgnoresHeaderCasing"}
+                  if root is None or root.tag != "testsuite" or root.get("name") != name:
+                      return "reports-malformed"
+                  if any(root.get(which) != "0" for which in ("failures", "errors", "skipped")):
+                      return "reports-nonpassing"
+                  nodes = root.findall("testcase")
+                  if (root.get("tests") != str(len(methods)) or len(nodes) != len(methods) or
+                          {node.get("name") for node in nodes} != methods or
+                          any(node.get("classname") != name for node in nodes)):
+                      return "reports-unexpected"
+                  if any(next(root.iter(tag), None) is not None for tag in ("failure", "error", "skipped", "flakyFailure", "flakyError", "rerunFailure", "rerunError")):
+                      return "reports-nonpassing"
+              return "reports-verified"
+
+
+          try:
+              print(verify(Path(sys.argv[1]), sys.argv[2]))
+          except (IndexError, OSError, ValueError):
+              print("reports-unavailable")
+          PY_TARGETED_TEST_REPORTS
+          }
+          selected_tests=ReportCardPdfDownloadBoundaryContractTest,FamilyAttendanceCursorRangeContractTest,ExactOwnReportReadContractTest,PublicApplicationInputContractTest
+          test_outcome() {
+            local side=$1 rc report_result
             case "$side" in baseline|candidate) ;; *) return 64 ;; esac
             if (cd "$work/$side/apps/api" &&
               env -i PATH="$jdk/bin:/usr/bin:/bin" JAVA_HOME="$jdk" HOME="$work/$side-home" LC_ALL=C MAVEN_SKIP_RC=true \
                 timeout -k 10s 430s "$maven" -B -C -ntp -s "$work/settings.xml" -gs "$work/settings.xml" \
                   -f "$work/$side/apps/api/pom.xml" "-Dmaven.repo.local=$work/$side-maven" \
-                  -Dstyle.color=never test-compile) >"$work/$side-compile.log" 2>&1; then
-              if [[ -f "$work/$side/apps/api/target/classes/com/eduverse/EduverseApplication.class" &&
-                    -f "$work/$side/apps/api/target/test-classes/com/eduverse/PlacementProvenanceTest.class" ]]; then
-                printf '%s' 'compiled not-applicable not-applicable not-applicable'
-              else
-                printf '%s' 'class-output not-applicable not-applicable not-applicable'
-              fi
+                  -Dstyle.color=never "-Dtest=$selected_tests" -Dsurefire.failIfNoSpecifiedTests=true \
+                  -DfailIfNoTests=true test) >"$work/$side-test.log" 2>&1; then
+              report_result=$(verify_reports "$work/$side/apps/api/target/surefire-reports" "$side") || report_result=reports-unavailable
+              case "$report_result" in
+                reports-verified) printf '%s' 'passed not-applicable not-applicable not-applicable' ;;
+                reports-nonpassing|reports-malformed|reports-unexpected|reports-unavailable)
+                  printf '%s' "$report_result not-applicable not-applicable not-applicable" ;;
+                *) printf '%s' 'reports-unavailable not-applicable not-applicable not-applicable' ;;
+              esac
             else
               rc=$?
               if [[ $rc == 124 ]]; then
@@ -321,20 +420,25 @@ jobs:
               elif [[ $rc == 137 ]]; then
                 printf '%s' 'phase-killed not-applicable not-applicable not-applicable'
               else
-                outcome "$work/$side-compile.log" "$work/$side/apps/api"
+                report_result=$(verify_reports "$work/$side/apps/api/target/surefire-reports" "$side") || report_result=reports-unavailable
+                if [[ $report_result == reports-nonpassing ]]; then
+                  printf '%s' 'targeted-test-nonpassing not-applicable not-applicable not-applicable'
+                else
+                  outcome "$work/$side-test.log" "$work/$side/apps/api"
+                fi
               fi
             fi
           }
           compare_outcomes() {
             local baseline=$1 candidate=$2
-            if [[ $baseline == compiled && $candidate == compiled ]]; then
-              printf '%s' both-compiled
-            elif [[ $baseline == compiled ]]; then
+            if [[ $baseline == passed && $candidate == passed ]]; then
+              printf '%s' both-passed
+            elif [[ $baseline == passed ]]; then
               case "$candidate" in
                 dependency-*) printf '%s' candidate-only-dependency-failure ;;
                 *) printf '%s' candidate-only-other-failure ;;
               esac
-            elif [[ $candidate == compiled ]]; then
+            elif [[ $candidate == passed ]]; then
               case "$baseline" in
                 dependency-*) printf '%s' baseline-only-dependency-failure ;;
                 *) printf '%s' baseline-only-other-failure ;;
@@ -349,11 +453,11 @@ jobs:
               printf '%s' both-failed-other-or-mixed
             fi
           }
-          read -r baseline_result baseline_stage baseline_family baseline_kind <<< "$(compile_outcome baseline)"
-          read -r candidate_result candidate_stage candidate_family candidate_kind <<< "$(compile_outcome candidate)"
+          read -r baseline_result baseline_stage baseline_family baseline_kind <<< "$(test_outcome baseline)"
+          read -r candidate_result candidate_stage candidate_family candidate_kind <<< "$(test_outcome candidate)"
           comparison=$(compare_outcomes "$baseline_result" "$candidate_result")
-          printf 'Boot 4 strict compile baseline: %s.\n' "$baseline_result"
-          printf 'Boot 4 strict compile candidate: %s.\n' "$candidate_result"
+          printf 'Boot 4 strict tests baseline: %s.\n' "$baseline_result"
+          printf 'Boot 4 strict tests candidate: %s.\n' "$candidate_result"
           if [[ $baseline_result == java-compile ]]; then
             printf 'Boot 4 baseline first compiler event: stage=%s component=%s diagnostic=%s.\n' \
               "$baseline_stage" "$baseline_family" "$baseline_kind"
@@ -368,5 +472,6 @@ jobs:
             printf 'Boot 4 candidate first Maven event: stage=%s component=%s transfer=%s.\n' \
               "$candidate_stage" "$candidate_family" "$candidate_kind"
           fi
-          printf 'Boot 4 strict compile comparison: %s.\n' "$comparison"
-          [[ $comparison == both-compiled ]] || refuse comparison-incomplete
+          printf 'Boot 4 strict tests comparison: %s.\n' "$comparison"
+          [[ $comparison == both-passed ]] || refuse comparison-incomplete
+          printf '%s\n' 'Verified targeted tests: Boot 3.5.16 21/21 and Boot 4.0.10 22/22; no skips.'
