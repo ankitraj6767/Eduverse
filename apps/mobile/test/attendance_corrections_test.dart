@@ -382,6 +382,52 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a later roster outage keeps last-loaded marks read-only until the same page is verified',
+    (tester) async {
+      var laterReads = 0;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path != projection28) return standard(r);
+        if (r.queryParameters['after'] == null) {
+          return (
+            200,
+            [_recorded, ...List.generate(49, (index) => entry(index + 2))],
+          );
+        }
+        laterReads++;
+        return laterReads == 1 ? (503, null) : (200, [entry(51)]);
+      });
+      await mount(tester, adapter);
+      expect(find.text('Attendance correction requests'), findsOneWidget);
+      await tapInList(tester, 'Load more students');
+
+      expect(find.text('Attendance correction requests'), findsNothing);
+      expect(find.text('More students could not be loaded.'), findsOneWidget);
+      expect(find.textContaining('previously loaded marks'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Attendance: Late').hitTestable(),
+        110,
+      );
+      expect(find.text('Attendance: Late'), findsOneWidget);
+      expect(
+        find.byTooltip('Request correction for Synthetic student 001'),
+        findsNothing,
+      );
+
+      await tapInList(tester, 'Retry next page', -110);
+      expect(find.text('Attendance correction requests'), findsOneWidget);
+      expect(find.textContaining('previously loaded marks'), findsNothing);
+      expect(
+        adapter.requests
+            .where((r) => r.path == projection28)
+            .map((r) => r.queryParameters['after']),
+        [null, 'S-050', 'S-050'],
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('explicit request, pending list and unchanged official mark', (
     tester,
   ) async {

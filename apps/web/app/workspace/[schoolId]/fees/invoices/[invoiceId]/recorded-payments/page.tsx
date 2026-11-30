@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { ApiError } from '../../../../../../../lib/api';
 import { academicView } from '../../../../../../../lib/academic-view';
 import { schoolIdSchema } from '../../../../../../../lib/contracts';
 import { showMinorAmount } from '../../../../../../../lib/fee-plan-contracts';
@@ -22,22 +23,32 @@ export default async function OfflinePaymentLedger({params, searchParams}: {
   if (!cursor.success) notFound();
   const access = await offlineLedgerAccess(schoolId, invoiceId);
   const { token, school, invoice, invoiceUrl, ledgerUrl, canRecord, canReverse } = access;
-  const ledger = await academicView(staffRecordedFeeLedger(token, school.id, invoice.id, cursor.data));
-  const { balance, payments } = ledger;
   const navigation = <nav className="workspace-tools" aria-label="Ledger navigation">
     <Link prefetch={false} className="button secondary" href={invoiceUrl}>Back to {invoice.reference}</Link>
     <a className="button secondary" href={ledgerUrl + (cursor.data ? '?after=' + cursor.data : '')}>Refresh ledger</a>
   </nav>;
+  const unavailable = (message: string) => <FeeFrame schoolName={school.displayName} schoolId={school.id} title="Recorded fee payments" detail>
+    {navigation}
+    <section className="panel" aria-labelledby="unverified-ledger">
+      <h2 id="unverified-ledger">Ledger view unavailable</h2>
+      <p role="alert">{message} Amounts and payment actions are hidden.</p>
+      <p><a className="button secondary" href={invoiceIntegrityPath(school.id, invoice.id)}>Open the read-only integrity check for this invoice</a></p>
+    </section>
+  </FeeFrame>;
+  let ledger;
+  try {
+    ledger = await academicView(staffRecordedFeeLedger(token, school.id, invoice.id, cursor.data));
+  } catch (cause) {
+    // Only an upstream failure after exact issued-invoice access is verified
+    // gets recovery navigation. Authorization or contract failures stay closed.
+    if (cause instanceof ApiError && cause.status >= 500 && cause.status < 600)
+      return unavailable('Recorded receipts could not be loaded right now.');
+    throw cause;
+  }
+  const { balance, payments } = ledger;
   if (balance.currency !== invoice.currency || balance.currencyMinorDigits !== invoice.currencyMinorDigits ||
       balance.invoiceMinor !== access.totalMinor || !staffReceiptRowsReconcile(ledger, cursor.data)) {
-    return <FeeFrame schoolName={school.displayName} schoolId={school.id} title="Recorded fee payments" detail>
-      {navigation}
-      <section className="panel" aria-labelledby="unverified-ledger">
-        <h2 id="unverified-ledger">Ledger view unavailable</h2>
-        <p role="alert">The receipt page and invoice balance could not be reconciled. Amounts and payment actions are hidden.</p>
-        <p><a className="button secondary" href={invoiceIntegrityPath(school.id, invoice.id)}>Open the read-only integrity check for this invoice</a></p>
-      </section>
-    </FeeFrame>;
+    return unavailable('The receipt page and invoice balance could not be reconciled.');
   }
   const rows = payments.slice(0, RECORDED_PAYMENT_PAGE);
   const amount = (value: number) => showMinorAmount(value, balance.currencyMinorDigits, balance.currency);

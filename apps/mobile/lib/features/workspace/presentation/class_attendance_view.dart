@@ -175,6 +175,12 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     return true;
   }
 
+  bool get _correctionActionsReady =>
+      widget.corrections != null &&
+      _correctionDay != null &&
+      _request == null &&
+      _error == null;
+
   void _openCorrectionRequests({bool sent = false}) {
     _correctionForm.currentState?._forget();
     setState(() {
@@ -451,9 +457,11 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
                       widget.reviewedAttendance!.discover(date, cancel),
                   open: (access) => _enterBatch(reviewed: access),
                 ),
-              if (tools != null && correctionDay != null && _request == null)
+              if (_correctionActionsReady)
                 OutlinedButton(
-                  onPressed: _openCorrectionRequests,
+                  onPressed: () {
+                    if (_correctionActionsReady) _openCorrectionRequests();
+                  },
                   child: const Text('Attendance correction requests'),
                 ),
               if (tools != null && correctionDay != null && _request == null)
@@ -499,14 +507,15 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
             subtitle: Text(
               'Attendance: ${entry.status?.label ?? 'Not marked'}',
             ),
-            trailing:
-                tools != null &&
-                    _request == null &&
-                    entry.correctionMark != null
+            trailing: _correctionActionsReady && entry.correctionMark != null
                 ? IconButton(
                     tooltip: 'Request correction for ${entry.displayName}',
                     icon: const Icon(Icons.edit_note_outlined),
-                    onPressed: () => setState(() => _chosenCorrection = entry),
+                    onPressed: () {
+                      if (_correctionActionsReady) {
+                        setState(() => _chosenCorrection = entry);
+                      }
+                    },
                   )
                 : null,
           ),
@@ -564,7 +573,15 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
             children: [
               Semantics(
                 liveRegion: true,
-                child: const Text('More students could not be loaded.'),
+                child: const Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('More students could not be loaded.'),
+                    Text(
+                      'Only previously loaded marks are shown. Retry online before making changes.',
+                    ),
+                  ],
+                ),
               ),
               OutlinedButton(
                 onPressed: _load,

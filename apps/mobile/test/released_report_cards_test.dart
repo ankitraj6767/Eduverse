@@ -272,6 +272,107 @@ void main() {
   );
 
   test(
+    'a renewed own historical report cannot transfer to another school or guardian audience',
+    () async {
+      const originalYear = '225b8523-8548-4c76-90d6-71bc1ac11cea';
+      const repeatedTerm = 'Synthetic same-named term';
+      final initialRows = List.generate(50, (i) => _summary(i + 1));
+      final history = {
+        ..._summary(51),
+        'yearId': originalYear,
+        'termLabel': repeatedTerm,
+      };
+      final after = initialRows.last['cursor'];
+      final historicalRoute =
+          '/academic-years/$originalYear/terms/${history['termId']}/my-report-card';
+      final own = '/api/v1/schools/$schoolId$historicalRoute/exact';
+      final otherOwn = '/api/v1/schools/${other.id}$historicalRoute/exact';
+      final otherProof = '/api/v1/schools/${other.id}/my-student';
+      final otherList = '/api/v1/schools/${other.id}/my-report-cards';
+      final guardianRoute =
+          '/api/v1/schools/$schoolId$historicalRoute/children/${child(1)['studentId']}';
+      var version = 7;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _cards || r.path == otherList) {
+          return r.queryParameters['after'] == after
+              ? (
+                  200,
+                  [
+                    {...history, 'version': version},
+                  ],
+                )
+              : (200, initialRows);
+        }
+        if (r.path == own || r.path == otherOwn || r.path == guardianRoute) {
+          return (
+            200,
+            {..._card, 'version': version, 'termLabel': repeatedTerm},
+          );
+        }
+        if (r.path == otherProof) {
+          return (200, {'displayName': 'Synthetic other learner'});
+        }
+        return standard(r);
+      });
+      dio.httpClientAdapter = adapter;
+      await signIn();
+
+      final page = await directory.releasedReportCards(school);
+      final old = (await directory.releasedReportCards(
+        school,
+        after: page.next,
+      )).cards.single;
+      final linked = (await directory.reportCardChildren(
+        school,
+      )).children.first;
+      version = 8;
+      final beforeOld = adapter.requests.length;
+      expect(await directory.releasedReportCard(school, old), isNull);
+      expect(adapter.requests.skip(beforeOld).map((r) => r.path), [
+        _proof,
+        _cards,
+      ]);
+      expect(adapter.requests.last.queryParameters, {
+        'limit': 50,
+        'after': after,
+      });
+
+      final fresh = (await directory.releasedReportCards(
+        school,
+        after: page.next,
+      )).cards.single;
+      final denied = failure(DirectoryFailureKind.forbidden);
+      final beforeDenied = adapter.requests.length;
+      await expectLater(directory.releasedReportCard(other, fresh), denied);
+      await expectLater(
+        directory.releasedReportCard(school, fresh, child: linked),
+        denied,
+      );
+      expect(adapter.requests, hasLength(beforeDenied));
+
+      final accepted = await directory.releasedReportCard(school, fresh);
+      expect(accepted?.version, 8);
+      expect(adapter.requests.skip(beforeDenied).map((r) => r.path), [
+        _proof,
+        _cards,
+        own,
+      ]);
+      expect(adapter.requests[beforeDenied + 1].queryParameters, {
+        'limit': 50,
+        'after': after,
+      });
+      final detail = adapter.requests.last;
+      expect(detail.headers[_cursorHeader], history['cursor']);
+      expect(detail.headers[_versionHeader], '8');
+      expect(detail.headers['Cache-Control'], 'no-store');
+      expect(detail.followRedirects, isFalse);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(adapter.requests.where((r) => r.path == guardianRoute), isEmpty);
+      expect(adapter.requests.where((r) => r.path == otherOwn), isEmpty);
+    },
+  );
+
+  test(
     'guardian paging uses exact authorized child and source comparison before read',
     () async {
       final adapter = DirectoryAdapter(
@@ -865,14 +966,17 @@ void main() {
         final waiting = pending;
         if (waiting != null) return waiting.future;
         if (!omitRemarks) return standard(r);
-        return (200, {
-          ..._card,
-          'sections': [
-            {'kind': 'EXAM_RESULTS', 'heading': 'Assessment details'},
-          ],
-          'attendance': [],
-          'teacherRemarks': null,
-        });
+        return (
+          200,
+          {
+            ..._card,
+            'sections': [
+              {'kind': 'EXAM_RESULTS', 'heading': 'Assessment details'},
+            ],
+            'attendance': [],
+            'teacherRemarks': null,
+          },
+        );
       });
       await mount(tester, adapter);
       await tapInList(tester, 'My report cards');
@@ -891,7 +995,11 @@ void main() {
         scrollable: find.byType(Scrollable).first,
       );
       await tester.tap(refresh);
-      for (var i = 0; i < 25 && adapter.requests.length < readsBefore + 3; i++) {
+      for (
+        var i = 0;
+        i < 25 && adapter.requests.length < readsBefore + 3;
+        i++
+      ) {
         await tester.pump(const Duration(milliseconds: 25));
       }
       expect(adapter.requests.skip(readsBefore).map((r) => r.path), [
