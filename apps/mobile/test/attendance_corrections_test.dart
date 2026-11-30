@@ -12,7 +12,8 @@ import 'package:material_ui/material_ui.dart'
     show AppLifecycleState, Scrollable, TextField;
 
 import 'assigned_classes_test.dart' show firstAssignment, myClassesPath;
-import 'class_attendance_test.dart' show entry, projection28, projection29;
+import 'class_attendance_test.dart'
+    show entry, projection28, projection29, pickFirstAttendanceDay;
 import 'workspace_directory_test.dart'
     show DirectoryAdapter, allowedSchool, restrictedSchool, failure;
 import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
@@ -103,12 +104,7 @@ void main() {
     await tapInList(tester, 'My classes');
     await tapInList(tester, 'My assigned Grade One');
     await tapInList(tester, 'Class attendance');
-    await tester.tap(find.text('Choose date'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('28'));
-    await tester.pump();
-    await tester.tap(find.text('OK'));
-    await tester.pumpAndSettle();
+    await pickFirstAttendanceDay(tester, '28');
   }
 
   Future<void> fill(WidgetTester tester) async {

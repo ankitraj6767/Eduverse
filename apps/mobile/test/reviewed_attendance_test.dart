@@ -15,7 +15,8 @@ import 'package:material_ui/material_ui.dart'
 import 'assigned_classes_test.dart'
     show firstAssignment, myClassesPath, staffMember;
 import 'attendance_batch_test.dart' show issue, setupResponse;
-import 'class_attendance_test.dart' show entry, projection28;
+import 'class_attendance_test.dart'
+    show entry, projection28, pickFirstAttendanceDay;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure;
 import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 
@@ -183,12 +184,7 @@ void main() {
     await tap(tester, find.text('My classes'));
     await tap(tester, find.text('My assigned Grade One'));
     await tap(tester, find.text('Class attendance'));
-    await tester.tap(find.text('Choose date'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('28'));
-    await tester.pump();
-    await tester.tap(find.text('OK'));
-    await tester.pumpAndSettle();
+    await pickFirstAttendanceDay(tester, '28');
   }
 
   Future<void> markReviewed(WidgetTester tester, {bool confirm = true}) async {

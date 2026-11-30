@@ -7,6 +7,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show EditableText;
 
 import 'academic_browse_test.dart'
     show firstClassesPath, firstYear, firstClass, yearsPath;
@@ -33,6 +34,16 @@ Map<String, Object?> entry(int i, {String? status, int? revision}) {
     'status': status,
     'revision': revision,
   };
+}
+
+/// First selection intentionally requires an explicit, localized date.
+Future<void> pickFirstAttendanceDay(WidgetTester tester, String day) async {
+  await tester.tap(find.text('Choose date'));
+  await tester.pumpAndSettle();
+  await tester.enterText(find.byType(EditableText), '02/$day/2028');
+  await tester.tap(find.text('OK'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 350));
 }
 
 void main() {
@@ -92,9 +103,11 @@ void main() {
     String day, {
     bool changing = false,
   }) async {
-    await tester.tap(
-      changing ? find.textContaining('Change date:') : find.text('Choose date'),
-    );
+    if (!changing) {
+      await pickFirstAttendanceDay(tester, day);
+      return;
+    }
+    await tester.tap(find.textContaining('Change date:'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     await tester.tap(find.text(day));

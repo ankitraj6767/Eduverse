@@ -118,6 +118,8 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
   final _numbers = <String>{};
   AttendanceRosterFilter _rosterFilter = AttendanceRosterFilter.all;
   DateTime? _date;
+  Object? _datePickerInteraction;
+  ModalRoute<DateTime>? _datePickerRoute;
   String? _cursor;
   Object? _error;
   CancelToken? _request;
@@ -221,8 +223,19 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     await _load();
   }
 
+  void _dismissDatePicker(ModalRoute<DateTime> route) {
+    // The owning workspace can be removed while its root dialog still exists.
+    // Remove only that route, after the Navigator is out of this build.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (route.isActive) route.navigator?.removeRoute(route);
+    });
+  }
+
   @override
   void dispose() {
+    _datePickerInteraction = null;
+    if (_datePickerRoute case final route?) _dismissDatePicker(route);
+    _datePickerRoute = null;
     _request?.cancel();
     _clear();
     super.dispose();
@@ -241,22 +254,59 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
       DateTime(value.year, value.month, value.day);
 
   Future<void> _chooseDate() async {
+    final session = widget.session;
+    if (_datePickerInteraction != null ||
+        session.phase != SessionPhase.signedIn ||
+        session.protectedReadsSuspended) {
+      return;
+    }
+    final generation = session.generation;
+    final epoch = session.protectedReadEpoch;
+    final interaction = _datePickerInteraction = Object();
     final first = _localDate(widget.startsOn);
     final last = _localDate(widget.endsOn);
-    final now = _localDate(DateTime.now());
-    final initial = now.isBefore(first)
-        ? first
-        : now.isAfter(last)
-        ? last
-        : now;
-    final selected = await showDatePicker(
-      context: context,
-      initialDate: _date ?? initial,
-      firstDate: first,
-      lastDate: last,
-      helpText: 'Choose attendance date',
-    );
-    if (!mounted || selected == null || selected == _date) return;
+    final previous = _date;
+    // The attendance API takes a school calendar date but does not provide
+    // a current school day here. Never preselect the device's "today".
+    final DateTime? selected;
+    try {
+      selected = await showDatePicker(
+        context: context,
+        initialDate: previous,
+        firstDate: first,
+        lastDate: last,
+        initialEntryMode: previous == null
+            ? DatePickerEntryMode.inputOnly
+            : DatePickerEntryMode.calendar,
+        helpText: 'Choose school attendance date',
+        fieldLabelText: 'School calendar date',
+        builder: (context, dialog) {
+          if (ModalRoute.of<DateTime>(context) case final route?) {
+            if (mounted && identical(_datePickerInteraction, interaction)) {
+              _datePickerRoute = route;
+            } else {
+              _dismissDatePicker(route);
+            }
+          }
+          return dialog!;
+        },
+      );
+    } finally {
+      if (identical(_datePickerInteraction, interaction)) {
+        _datePickerInteraction = null;
+        _datePickerRoute = null;
+      }
+    }
+    if (!mounted ||
+        !identical(widget.session, session) ||
+        session.phase != SessionPhase.signedIn ||
+        generation != session.generation ||
+        epoch != session.protectedReadEpoch ||
+        session.protectedReadsSuspended ||
+        selected == null ||
+        selected == _date) {
+      return;
+    }
     _request?.cancel();
     setState(() {
       _request = null;

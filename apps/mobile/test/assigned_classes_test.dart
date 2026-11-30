@@ -7,9 +7,18 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, DatePickerDialog, EditableText;
 
 import 'academic_browse_test.dart' show firstId, secondId;
-import 'class_attendance_test.dart' show day28, day29, entry, projection28;
+import 'class_attendance_test.dart'
+    show
+        day28,
+        day29,
+        entry,
+        projection28,
+        projection29,
+        pickFirstAttendanceDay;
 import 'class_roster_test.dart'
     show
         firstClassId,
@@ -223,6 +232,57 @@ void main() {
   );
 
   testWidgets(
+    'first attendance requires an explicit school date before any read',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          membershipPath => (200, [staffMember]),
+          myClassesPath => (200, [firstAssignment]),
+          projection28 => (200, [entry(8, status: 'ABSENT', revision: 1)]),
+          projection29 => (200, [entry(9, status: 'LATE', revision: 2)]),
+          _ => (404, null),
+        },
+      );
+      await openMyClasses(tester, adapter);
+      await tester.tap(find.text('My assigned Grade One'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Class attendance'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Choose date'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.map((r) => r.path), [
+        membershipPath,
+        myClassesPath,
+      ]);
+
+      // Even a calendar date valid in the locale must fit this academic year.
+      await tester.enterText(find.byType(EditableText), '02/27/2028');
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.map((r) => r.path), [
+        membershipPath,
+        myClassesPath,
+      ]);
+
+      await tester.enterText(find.byType(EditableText), '02/29/2028');
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.map((r) => r.path), [
+        membershipPath,
+        myClassesPath,
+        projection29,
+      ]);
+      expect(find.text('Synthetic student 009'), findsOneWidget);
+      expect(find.text('Synthetic student 008'), findsNothing);
+      expect(find.textContaining('Feb 29'), findsOneWidget);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
     'read-only class assignments can see marks but cannot open marking',
     (tester) async {
       final adapter = DirectoryAdapter(
@@ -243,12 +303,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Class attendance'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Choose date'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('28'));
-      await tester.pump();
-      await tester.tap(find.text('OK'));
-      await tester.pumpAndSettle();
+      await pickFirstAttendanceDay(tester, '28');
       expect(find.text('Synthetic student 008'), findsOneWidget);
       expect(find.text('Attendance: Late'), findsOneWidget);
       expect(find.textContaining('Mark attendance'), findsNothing);
@@ -305,6 +360,89 @@ void main() {
       pending.complete((200, [studentAt(10)]));
       await tester.pumpAndSettle();
       expect(find.text('Synthetic student 010'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'resume dismisses only the old workspace attendance dialog before choosing a different school',
+    (tester) async {
+      const otherSchoolId = '1cb2f973-f312-4234-b392-cd2a7ff69c6a';
+      final otherAssignmentPath = myClassesPath.replaceFirst(
+        schoolId,
+        otherSchoolId,
+      );
+      final otherProjectionPath = projection29.replaceFirst(
+        schoolId,
+        otherSchoolId,
+      );
+      final otherSchool = {
+        ...staffMember,
+        'id': otherSchoolId,
+        'slug': 'birch-academy',
+        'displayName': 'Birch Academy',
+      };
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          membershipPath => (200, [staffMember, otherSchool]),
+          myClassesPath => (200, [firstAssignment]),
+          _ when r.path == otherAssignmentPath => (
+            200,
+            [
+              {
+                ...firstAssignment,
+                'label': 'Birch assigned class',
+                'canMarkAttendance': false,
+              },
+            ],
+          ),
+          _ when r.path == otherProjectionPath => (
+            200,
+            [entry(9, status: 'LATE', revision: 2)],
+          ),
+          _ => (404, null),
+        },
+      );
+      await openMyClasses(tester, adapter);
+      await tester.tap(find.text('My assigned Grade One'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Class attendance'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Choose date'));
+      await tester.pumpAndSettle();
+      expect(find.byType(DatePickerDialog), findsOneWidget);
+      expect(
+        adapter.requests.where((r) => r.path.contains('/attendance/')),
+        isEmpty,
+      );
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.byType(DatePickerDialog), findsNothing);
+      expect(find.text('Birch Academy'), findsOneWidget);
+      expect(
+        adapter.requests.where((r) => r.path.contains('/attendance/')),
+        isEmpty,
+      );
+      await tester.tap(find.text('Birch Academy'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('My classes'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Birch assigned class'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Class attendance'));
+      await tester.pumpAndSettle();
+      await pickFirstAttendanceDay(tester, '29');
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic student 009'), findsOneWidget);
+      expect(
+        adapter.requests
+            .where((r) => r.path.contains('/attendance/'))
+            .map((r) => r.path),
+        [otherProjectionPath],
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
 
