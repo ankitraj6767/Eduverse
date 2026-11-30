@@ -171,7 +171,7 @@ if [[ $with_report_pdf == true ]]; then
     fi
     if [[ $include_active_report_retained_own_pdf == true ]]; then
       active_own_pdf_manifest=scripts/lib/live-admission-active-report-own.sha256
-      active_own_pdf_manifest_pin=cbd01195e987e88c8cdd0f918cd5453d416331c311966bd0d8575b42512cbea9
+      active_own_pdf_manifest_pin=cc500d9734144260ff9dc9017cb792d8d786d8c35d578662e2b7e39b387c1f03
       pdf_v1_resources+=(apps/web/qa-admission-active-report-live/after-first-promotion-own.test.mjs "$active_own_pdf_manifest")
     fi
   fi

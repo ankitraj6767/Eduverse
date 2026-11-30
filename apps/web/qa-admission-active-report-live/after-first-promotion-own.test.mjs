@@ -322,6 +322,11 @@ test('one original registrar promotes the exact learner; linked historical repor
   same(before,expected,'Only the exact original version one report can be carried forward.');
   same(await get('guardian',listRoute,200,'Earlier exact linked report list',true),expectedList,'Exact prior released card cursor required.');
   const beforePdf=await readPdf('guardian',reportRoute,1,200);
+  // The report snapshot alone cannot prove the separate historical exam read still works.
+  const resultRoute=cedar+'/my-exams/'+b.exam+'/children/'+b.learner+'/result';
+  const expectedMark={version:b.markVersion,status:'SCORED',points:77.5,maximumPoints:100,gradeLabel:null};
+  const priorMark=await get('guardian',resultRoute,200,'Original linked released exam result',true);
+  same(priorMark,expectedMark,'Guardian exam response must contain only the exact first released result.');
   async function originalWork() {
     same(await get('learner',cedar+'/my-student',200,'Exact original enrolled learner'),{displayName:learnerName},
       'The same verified learner must read the original homework.');
@@ -357,6 +362,9 @@ test('one original registrar promotes the exact learner; linked historical repor
     'Original report selection must not follow the successor.');
   same(await readPdf('guardian',reportRoute,1,200),beforePdf,
     'Exact original rendered text and page bytes must survive promotion.');
+  const retainedMark=await get('guardian',resultRoute,200,'Original linked historical exam result',true);
+  same(retainedMark,priorMark,'Promotion must preserve the separately visible exact released exam result.');
+  await get('wrong',resultRoute,404,'Different signed guardian denied historical exam result');
   await get('wrong',reportRoute,404,'Different signed guardian denied');
   await get('guardian',wrongRoute,404,'Different child denied');
   await get(null,reportRoute,401,'Anonymous report denied');
