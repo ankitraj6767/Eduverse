@@ -146,7 +146,14 @@ class SchoolAcademicRolloverPreviewTest {
         act(target(get(base+"/students/"+C).param("expectedSnapshot",snapshot)
             .param("expectedSchoolDay",LocalDate.parse(displayedDay).minusDays(1).toString()),NEXT,TARGET),PLANNER,null)
             .andExpect(status().isConflict())
-            .andExpect(reply->assertThat(reply.getResponse().getContentAsString()).doesNotContain(C.toString(),"TARGET_CLASS_CONFLICT"));
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+            .andExpect(jsonPath("$.length()").value(4))
+            .andExpect(jsonPath("$.type").isString())
+            .andExpect(jsonPath("$.title").isString())
+            .andExpect(jsonPath("$.status").value(409))
+            .andExpect(jsonPath("$.instance").value(base+"/students/"+C))
+            .andExpect(jsonPath("$.reason").doesNotExist())
+            .andExpect(jsonPath("$.studentId").doesNotExist());
         act(target(get(base+"/students/"+C).param("expectedSnapshot",snapshot)
             .param("expectedSchoolDay",displayedDay,displayedDay),NEXT,TARGET),PLANNER,null).andExpect(status().isBadRequest());
         act(target(get(base+"/students/"+C).param("expectedSnapshot",snapshot,snapshot)
