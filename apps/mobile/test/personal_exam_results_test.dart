@@ -407,6 +407,74 @@ void main() {
     },
   );
 
+  testWidgets(
+    'Back to the selected student exam page never switches to a guardian schedule',
+    (tester) async {
+      final first = List.generate(50, (i) {
+        final n = i + 1;
+        return {
+          ..._exam,
+          'id': 'a1234567-4321-4abc-8def-${n.toString().padLeft(12, '0')}',
+          'title': 'Earlier assessment $n',
+        };
+      });
+      final cursor = first.last['id'];
+      var studentLinked = true;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _proof && !studentLinked) return (404, null);
+        if (r.path == childrenPath) return (200, [child(1)]);
+        if (r.path == _exams) {
+          return (200, r.queryParameters['after'] == cursor ? [_exam] : first);
+        }
+        return standard(r);
+      });
+      await openExams(tester, adapter);
+      await tapInList(tester, 'Next page', 550);
+      await tapInList(tester, 'View result');
+      expect(find.textContaining('78.09'), findsOneWidget);
+
+      var before = adapter.requests.length;
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.skip(before).map((r) => r.path), [_proof, _exams]);
+      expect(adapter.requests.last.queryParameters, {
+        'limit': 50,
+        'after': cursor,
+      });
+      expect(find.text('Return to first page'), findsOneWidget);
+      expect(find.text('Algebra assessment'), findsOneWidget);
+      expect(find.textContaining('78.09'), findsNothing);
+
+      await tapInList(tester, 'View result');
+      studentLinked = false;
+      before = adapter.requests.length;
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.skip(before).map((r) => r.path), [_proof]);
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.textContaining('78.09'), findsNothing);
+      expect(find.text('View linked result'), findsNothing);
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      before = adapter.requests.length;
+      await tapInList(tester, 'Examinations');
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _proof,
+        childrenPath,
+        _exams,
+      ]);
+      expect(adapter.requests.last.queryParameters, {'limit': 50});
+      expect(find.text('View linked result'), findsWidgets);
+      expect(find.text('View result'), findsNothing);
+      expect(
+        adapter.requests.every((r) => r.method == 'GET' && r.data == null),
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('locking and resuming discards a previously visible result', (
     tester,
   ) async {

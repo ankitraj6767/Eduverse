@@ -32,7 +32,7 @@ test('anonymous and other authenticated account cannot enter exact cancellation 
   }finally{await set(request,{mode:'off',reset:true});}
 });
 
-test('verified original receipt survives closed application entry and explicit cancellation',async({page,request})=>{
+test('confirmed keyboard cancellation focuses the exact retained-receipt status link',async({page,request})=>{
   await set(request,{mode:'closed',reset:true});
   try{
     await signIn(page);
@@ -43,10 +43,25 @@ test('verified original receipt survives closed application entry and explicit c
     await expect(page.getByText('APP-ABCDEF0123456789ABCDEF0123456789')).toHaveCount(0);
     expect(await mutations(request)).toEqual([]);
     await page.getByRole('checkbox',{name:'I want to cancel only this application.',exact:true}).check();
-    await confirmation(page).click();
-    await expect(page.getByText('Application cancelled. The retained receipt is available from application status.',{exact:true})).toBeVisible();
-    expect(await mutations(request)).toEqual([{resource:'cancellation',method:'PUT',original:true,input:{expectedRevision:2}}]);
-    await page.getByRole('link',{name:'Return to application status'}).click();
+    const confirm=confirmation(page);
+    await expect(confirm).toBeEnabled();
+    await confirm.focus();
+    await expect(confirm).toBeFocused();
+    await page.keyboard.press('Enter');
+    const result='Application cancelled. The retained receipt is available from application status.';
+    await expect(page.getByRole('main').getByRole('status')).toHaveText(result);
+    await expect(confirm).toHaveCount(0);
+    const retained=page.getByRole('link',{name:'Return to application status',exact:true});
+    await expect(retained).toHaveCount(1);
+    await expect(retained).toHaveAttribute('href',status);
+    await expect(retained).toHaveAccessibleDescription(result);
+    await expect(retained).toBeFocused();
+    const onlyWrite=[{resource:'cancellation',method:'PUT',original:true,input:{expectedRevision:2}}];
+    expect(await mutations(request)).toEqual(onlyWrite);
+    // The next keyboard activation must open the exact status, not repeat cancellation.
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(new RegExp(status+'$'));
+    expect(await mutations(request)).toEqual(onlyWrite);
     await expect(page.getByText('Withdrawn',{exact:true})).toBeVisible();
     await expect(page.getByText('APP-ABCDEF0123456789ABCDEF0123456789')).toBeVisible();
     await expect(page.getByRole('link',{name:'Review application cancellation'})).toHaveCount(0);

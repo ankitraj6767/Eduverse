@@ -657,6 +657,9 @@ const extraReportClasses = Array.from({ length: 24 }, (_, i) => ({
 const extraReportStudents = Array.from({ length: 24 }, (_, i) => ({
   studentId: '90000000-0000-4000-a222-' + String(i + 1).padStart(12, '0'), studentName: 'Synthetic roster only learner ' + (i + 1),
 }));
+// Only the approve-only school exercises returning to a second cohort and roster page.
+const approvalReportClasses = extraReportClasses.map((row) => ({ ...row, id: row.id.replace(/^9/, '1') }));
+const approvalReportStudents = extraReportStudents.map((row) => ({ ...row, studentId: row.studentId.replace(/^9/, '1') }));
 const fixtureReportTemplates = new Map([
   [school, [{ id: '3a2bb9ea-cce1-49d2-aa2e-050935ee0b37', key: 'midyear', label: 'Fixture midyear', version: 1,
     sections: [{ kind: 'EXAM_RESULTS', heading: 'Original exam summary' }] }]],
@@ -3746,7 +3749,8 @@ const requestHandler = async (request, response) => {
     if (request.method !== 'GET') return json(405, {});
     const rows = tenant === school ? [{ id: seedGrade, label: 'Grade 1' }, ...extraReportClasses] :
       tenant === instructorSchool ? [{ id: instructorClasses[0].classId, label: instructorClasses[0].label }] :
-        [reportPublisherSchool, reportApproverSchool].includes(tenant) ? [{ id: seedGrade, label: 'Grade 1' }] : [];
+        tenant === reportApproverSchool ? [...approvalReportClasses, { id: seedGrade, label: 'Grade 1' }] :
+          tenant === reportPublisherSchool ? [{ id: seedGrade, label: 'Grade 1' }] : [];
     const limit = Number(path.searchParams.get('limit') || '50');
     const after = path.searchParams.get('after') || '';
     return json(200, rows.map(({ id, label }) => ({ cursor: draftTerms.id + '~' + id,
@@ -3764,7 +3768,10 @@ const requestHandler = async (request, response) => {
     const matchesReviewOnly = [reportPublisherSchool, reportApproverSchool].includes(tenant) && year === seedYear && cls === seedGrade;
     if (term !== draftTerms.id || (!matchesSchool && !matchesInstructor && !matchesReviewOnly)) return json(404, {});
     const rows = matchesInstructor ? [{ studentId: instructorReportStudent, studentName: 'Synthetic assigned learner' }]
-      : matchesReviewOnly ? [{ studentId: reportReviewStudent, studentName: 'Synthetic review learner' }]
+      : matchesReviewOnly ? [
+        ...(tenant === reportApproverSchool ? approvalReportStudents : []),
+        { studentId: reportReviewStudent, studentName: 'Synthetic review learner' },
+      ]
         : [...extraReportStudents, { studentId: fixtureStudentId, studentName: 'Synthetic scoped learner' }];
     const after = path.searchParams.get('after') || '';
     const limit = Number(path.searchParams.get('limit') || '50');

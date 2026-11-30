@@ -1,19 +1,23 @@
 part of 'workspace_screen.dart';
 
+typedef _StudentExamReturn = ({PersonalExamCursor? after, int page});
+
 class _PersonalExamsView extends StatelessWidget {
   const _PersonalExamsView({
     required this.school,
     required this.runtime,
     required this.openResult,
     required this.openGuardianResult,
+    this.returnFromStudentResult,
     this.asGuardian,
     super.key,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
-  final ValueChanged<ExamResultSelection> openResult;
+  final void Function(ExamResultSelection, _StudentExamReturn) openResult;
   final ValueChanged<GuardianExamSelection> openGuardianResult;
+  final _StudentExamReturn? returnFromStudentResult;
   final FamilyAccess? asGuardian;
 
   @override
@@ -24,8 +28,13 @@ class _PersonalExamsView extends StatelessWidget {
       school,
       after: after,
       asGuardian: asGuardian,
+      requireStudent: returnFromStudentResult != null,
       cancel: cancel,
     ),
+    initialPosition: switch (returnFromStudentResult) {
+      (after: final after?, page: final page) => (after: after, page: page),
+      _ => null,
+    },
     signOut: runtime.session.signOut,
     errorTitle: 'Examinations could not be loaded',
     content: (data, page, first, next) => _List(
@@ -89,7 +98,10 @@ class _PersonalExamsView extends StatelessWidget {
                 if (room != null) Text('Room: $room'),
                 if (selection != null)
                   OutlinedButton(
-                    onPressed: () => openResult(selection),
+                    onPressed: () => openResult(
+                      selection,
+                      (after: data.sourcePageCursor, page: page),
+                    ),
                     child: const Text('View result'),
                   ),
                 if (linked != null)

@@ -89,3 +89,48 @@ test('write controls follow separate capabilities and unauthorized scopes never 
   expect((await page.goto(unauthorized))?.status()).toBe(404);
   expect((await (await request.get(health)).json()).putCalls).toEqual(before.putCalls);
 });
+
+test('approve-only staff return to the exact cohort and roster pages after reviewing one learner', async ({ page, request }) => {
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+  await page.goto(approver);
+  await page.getByRole('link', { name: 'Report card review' }).click();
+
+  const grade = page.getByRole('link', { name: 'View roster for Grade 1, Fixture report term, Fixture report year' });
+  await expect(grade).toHaveCount(0);
+  const classPages = page.getByRole('navigation', { name: 'Report-card class and term pages' });
+  await classPages.getByRole('link', { name: 'Next page' }).click();
+  await grade.click();
+  const learner = page.getByRole('link', { name: 'Review report card for Synthetic review learner' });
+  await expect(learner).toHaveCount(0);
+  const rosterPages = page.getByRole('navigation', { name: 'Report-card roster pages' });
+  await rosterPages.getByRole('link', { name: 'Next page' }).click();
+  await expect(learner).toBeVisible();
+  const exactRosterUrl = new URL(page.url());
+  for (const cursor of ['cohortAfter', 'cohort', 'after']) expect(exactRosterUrl.searchParams.get(cursor)).toBeTruthy();
+
+  const before = await (await request.get(health)).json();
+  await learner.click();
+  await expect(page.getByRole('heading', { name: 'Review report card' })).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe(path(approver));
+  await expect(page.getByRole('radio', { name: 'Approve version 2' })).toBeVisible();
+  await expect(page.getByRole('radio', { name: /Release|Withdraw/ })).toHaveCount(0);
+
+  await page.getByRole('link', { name: 'Back to class report roster' }).click();
+  await expect(page.getByRole('heading', { name: 'Grade 1 · Section A' })).toBeVisible();
+  await expect(learner).toBeVisible();
+  await expect(page).toHaveURL(exactRosterUrl.href);
+  await expect(page.getByRole('link', { name: 'Review report card for Synthetic roster only learner 1', exact: true })).toHaveCount(0);
+
+  await page.getByRole('link', { name: 'Back to class and term choices' }).click();
+  await expect(grade).toBeVisible();
+  await expect(classPages.getByRole('link', { name: 'First page' })).toBeVisible();
+
+  await page.goto(path(approver));
+  await expect(page.getByRole('link', { name: 'Back to class report roster' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Back to report card review list' }).click();
+  await expect(page).toHaveURL(new URL(approver + '/report-cards', exactRosterUrl).href);
+  await expect(grade).toHaveCount(0);
+  expect((await (await request.get(health)).json()).putCalls).toEqual(before.putCalls);
+});

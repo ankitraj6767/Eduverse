@@ -230,6 +230,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   AdmissionCaseLink? _admission;
   FeePlanLink? _feePlan;
   ExamResultSelection? _examResult;
+  _StudentExamReturn? _studentExamReturn;
   ReportCardChild? _reportChild;
   ReportCardSelection? _reportCard;
   ({ReportCardCursor after, int page})? _reportReturnPage;
@@ -511,9 +512,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         if (_schoolCalendar.currentState?._returnToRange() ?? false) return;
         _area = null;
         _reportReturnPage = null;
+        _studentExamReturn = null;
       } else {
         _school = null;
         _reportReturnPage = null;
+        _studentExamReturn = null;
         _load();
       }
     });
@@ -1219,7 +1222,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       school: school,
       runtime: widget.runtime,
       asGuardian: asGuardian,
-      openResult: (exam) => setState(() => _examResult = exam),
+      returnFromStudentResult: asGuardian == null ? _studentExamReturn : null,
+      openResult: (exam, position) => setState(() {
+        _studentExamReturn = position;
+        _examResult = exam;
+      }),
       openGuardianResult: (exam) => setState(() => _guardianExam = exam),
     );
   }

@@ -82,10 +82,12 @@ class PersonalExamCursor {
 }
 
 class PersonalExamsPage {
-  const PersonalExamsPage._(this.exams, this.next);
+  const PersonalExamsPage._(this.exams, this.next, this.sourcePageCursor);
 
   final List<PersonalExam> exams;
   final PersonalExamCursor? next;
+  // Navigation only; the role and cursor are reverified on a fresh read.
+  final PersonalExamCursor? sourcePageCursor;
 }
 
 extension PersonalExamsDirectory on SchoolDirectory {
@@ -100,10 +102,14 @@ extension PersonalExamsDirectory on SchoolDirectory {
     SchoolMembership school, {
     PersonalExamCursor? after,
     FamilyAccess? asGuardian,
+    bool requireStudent = false,
     CancelToken? cancel,
   }) async {
     final scope = _personalExamScope(school);
-    if (after != null && after._scope != scope) throw _forbidden;
+    if ((after != null && after._scope != scope) ||
+        (requireStudent && asGuardian != null)) {
+      throw _forbidden;
+    }
     final _ExamAudience audience;
     if (asGuardian != null) {
       if (asGuardian._scope != _familyScope(school)) throw _forbidden;
@@ -120,6 +126,7 @@ extension PersonalExamsDirectory on SchoolDirectory {
         if (student._scope != _studentHomeworkScope(school)) throw _forbidden;
         audience = _ExamAudience.student;
       } else {
+        if (requireStudent) throw _forbidden;
         await _requireExamGuardian(school, cancel: cancel);
         audience = _ExamAudience.guardian;
       }
@@ -181,6 +188,7 @@ extension PersonalExamsDirectory on SchoolDirectory {
       rows.length == SchoolDirectory.pageSize
           ? PersonalExamCursor._(scope, audience, rows.last._examId)
           : null,
+      after,
     );
   }
 }
