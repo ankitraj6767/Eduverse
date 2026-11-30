@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   inspect-packaged-metadata:
-    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' && github.event.before == '302f253c93edf3e1c9d2cb69a39f2b042d057a44' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/main' && github.event.before == '827561873f4f300b03b7ca4378d26e1b453d41cf' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
     runs-on: macos-26
     timeout-minutes: 55
     steps:
@@ -19,7 +19,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          parent=302f253c93edf3e1c9d2cb69a39f2b042d057a44
+          parent=827561873f4f300b03b7ca4378d26e1b453d41cf
           workflow=.github/workflows/qualify-ios-callback-metadata.yml
           [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
              ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REPOSITORY:-} == ankitraj6767/Eduverse &&
@@ -28,7 +28,8 @@ jobs:
           head=$(/usr/bin/git rev-parse HEAD)
           [[ $head == "${GITHUB_SHA:-}" && $head == "${GITHUB_WORKFLOW_SHA:-}" ]]
           [[ $(/usr/bin/git cat-file commit "$head" | sed -n -e '/^$/q' -e 's/^parent //p') == "$parent" ]]
-          [[ $(/usr/bin/git diff --no-renames --name-status "$parent" "$head") == $'A\t'"$workflow" ]]
+          [[ $(/usr/bin/git diff --no-renames --name-status "$parent" "$head") == $'M\t'"$workflow" &&
+             $(/usr/bin/git rev-parse "$parent:$workflow") == f7aef9ed7f3f02f6f69d97aab3385aa5b836181f ]]
           [[ $(/usr/bin/git rev-parse "$head:apps/mobile") == 83d3976c95020fa25ae0407ac14e4fdd3a934267 &&
              $(/usr/bin/git rev-parse "$head:scripts/check_mobile_callback_metadata.py") == b2bbd7c4bcc78572828302c46f383805fb82b1a2 &&
              -z $(/usr/bin/git status --porcelain=v1 --untracked-files=all) ]]
@@ -81,7 +82,7 @@ jobs:
           trap 'phase=interrupted; exit 143' TERM
           mkdir -m 700 -- "$work/source" "$work/home" "$work/cache" "$work/tmp"
           /usr/bin/git archive HEAD apps/mobile scripts/check_mobile_callback_metadata.py | tar -x -C "$work/source"
-          chmod 0400 -- "$work/source/scripts/check_mobile_callback_metadata.py"
+          /bin/chmod 0400 "$work/source/scripts/check_mobile_callback_metadata.py"
           env_args=(/usr/bin/env -i "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"
             "HOME=$work/home" "CFFIXED_USER_HOME=$work/home" "XDG_CACHE_HOME=$work/cache"
             "TMPDIR=$work/tmp" "DEVELOPER_DIR=$developer" "PUB_CACHE=$work/pub"
