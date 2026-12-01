@@ -19,9 +19,18 @@ export async function listStaffCertificates(token:string,scope:CertificateScope,
   if(rows.some((row,index)=>row.id<=(index?rows[index-1].id:after??'')))throw new Error('Unexpected certificate order');
   return rows;
 }
-export async function exactStaffCertificate(token:string,scope:CertificateScope,id:string){
-  const row=staffCertificate.parse(await(await response(item(scope,id),token)).json());
+async function readStaffCertificate(token:string,scope:CertificateScope,id:string){
+  const result=await response(item(scope,id),token);
+  const row=staffCertificate.parse(await result.json());
   if(row.id!==id)throw new Error('Unexpected certificate identity');
+  return {row,complete:result.status===200&&!result.headers.has('content-range')};
+}
+export async function exactStaffCertificate(token:string,scope:CertificateScope,id:string){
+  return (await readStaffCertificate(token,scope,id)).row;
+}
+export async function exactStaffCertificateView(token:string,scope:CertificateScope,id:string){
+  const {row,complete}=await readStaffCertificate(token,scope,id);
+  if(row.state==='WITHDRAWN'&&!complete)throw new Error('Unconfirmed terminal certificate record');
   return row;
 }
 export async function staffCertificateActions(token:string,scope:CertificateScope,id:string){

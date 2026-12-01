@@ -32,7 +32,7 @@ export function exactTransportTripDay(records: MemberTransportTrip[], day: strin
   return records.every((row) => row.serviceOn === day);
 }
 
-export function memberTransportTripUrl(school: string, view?: 'self' | 'children', selection?: string) {
+export function memberTransportTripUrl(school: string, view?: 'self' | 'children', selection?: string, day?: string) {
   const root = '/workspace/' + school + '/my-transport/trips';
-  return view ? root + '?' + new URLSearchParams({ view, ...(selection ? { selection } : {}) }) : root;
+  return view ? root + '?' + new URLSearchParams({ view, ...(selection ? { selection } : {}), ...(day ? { day } : {}) }) : root;
 }

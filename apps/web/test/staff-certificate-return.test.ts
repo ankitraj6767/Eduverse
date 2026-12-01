@@ -25,7 +25,9 @@ const rows = Array.from({ length: 21 }, (_, i) => ({
   section: 'A', capturedOn: '2028-02-29', issuedOn: null, state: 'DRAFT', revision: 0,
 }));
 
-function fixture() {
+function fixture({ withdrawn = false, actionStatus = 200, exactStatus = 200, exactBody, contentRange }: {
+  withdrawn?: boolean; actionStatus?: number; exactStatus?: number; exactBody?: unknown; contentRange?: string;
+} = {}) {
   const cache = new Map<string, Record<string, unknown>>();
   const reads: string[] = [];
   let allowed = true;
@@ -47,9 +49,12 @@ function fixture() {
       return Response.json(rows.filter((row) => !after || row.id > after));
     }
     if (url.pathname === api + '/' + target + '/actions')
-      return Response.json({ canApprove: false, canRelease: false, canWithdraw: false });
+      return actionStatus === 200 ? Response.json({ canApprove: false, canRelease: false, canWithdraw: false })
+        : new Response(null, { status: actionStatus });
     assert.equal(url.pathname + url.search, api + '/' + target);
-    return Response.json(rows[20]);
+    if (exactStatus >= 400) return new Response(null, { status: exactStatus });
+    return Response.json(exactBody ?? (withdrawn ? { ...rows[20], state: 'WITHDRAWN', issuedOn: '2028-02-29', revision: 3 } : rows[20]),
+      { status: exactStatus, headers: contentRange === undefined ? {} : { 'Content-Range': contentRange } });
   };
   function load(file: string): Record<string, unknown> {
     const prior = cache.get(file);
@@ -131,4 +136,53 @@ test('direct or unusable return hints do not affect exact certificate authority 
   deniedStaff.removeAccess();
   await assert.rejects(deniedStaff.render('[certificateId]', { listAfter: anchor }), denied);
   assert.deepEqual(deniedStaff.reads, [membership, api + '/capabilities']);
+});
+
+test('staff can verify a recorded terminal withdrawal without depending on mutating-action eligibility', async () => {
+  const f = fixture({ withdrawn: true, actionStatus: 503 });
+  const detail = await f.render('[certificateId]', { listAfter: anchor });
+  assert.match(detail, /Reference FIXTURE-21/);
+  assert.match(detail, /Status:<\/strong> Withdrawn/);
+  assert.match(detail, /Review revision 3/);
+  assert.match(detail, /<time dateTime="2028-02-29">2028-02-29<\/time>/);
+  assert.match(detail, /This withdrawn record is final/);
+  assert.doesNotMatch(detail, /Review and confirm|Release reviewed metadata|Withdraw reviewed metadata|Approve private draft/);
+  const back = link(detail, 'Back to student certificates');
+  assert.equal(back.pathname, list);
+  assert.deepEqual(query(back), { after: anchor });
+  assert.deepEqual(f.reads, [membership, api + '/capabilities', api + '/' + target]);
+});
+
+test('terminal history still requires authorized exact detail, and actionable records still require eligibility', async () => {
+  const exactPath = api + '/' + target;
+  for (const exactStatus of [403, 404, 503]) {
+    const f = fixture({ withdrawn: true, exactStatus });
+    await assert.rejects(f.render('[certificateId]'), exactStatus === 503 ? { status: 503 } : denied);
+    assert.deepEqual(f.reads, [membership, api + '/capabilities', exactPath]);
+  }
+  for (const [exactBody, expected] of [
+    [{ ...rows[20], state: 'WITHDRAWN', issuedOn: null, revision: 3 }, { name: 'ZodError' }],
+    [{ ...rows[20], id: id(122), state: 'WITHDRAWN', issuedOn: '2028-02-29', revision: 3 }, /Unexpected certificate identity/],
+  ] as const) {
+    const f = fixture({ exactBody });
+    await assert.rejects(f.render('[certificateId]'), expected);
+    assert.deepEqual(f.reads, [membership, api + '/capabilities', exactPath]);
+  }
+  for (const envelope of [{ exactStatus: 202 }, { exactStatus: 206 }, { exactStatus: 206, contentRange: 'bytes 0-10/999' },
+    { contentRange: 'bytes 0-10/999' }]) {
+    const f = fixture({ withdrawn: true, ...envelope });
+    await assert.rejects(f.render('[certificateId]'), /Unconfirmed terminal certificate record/);
+    assert.deepEqual(f.reads, [membership, api + '/capabilities', exactPath]);
+  }
+  for (const actionStatus of [403, 503]) {
+    const f = fixture({ actionStatus });
+    await assert.rejects(f.render('[certificateId]'), actionStatus === 403 ? denied : { status: 503 });
+    assert.deepEqual(f.reads, [membership, api + '/capabilities', exactPath, exactPath + '/actions']);
+  }
+});
+
+test('the terminal-only guard neither suppresses nonterminal eligibility nor changes that read path', async () => {
+  const f = fixture({ exactStatus: 202 });
+  assert.match(await f.render('[certificateId]'), /Private draft/);
+  assert.deepEqual(f.reads, [membership, api + '/capabilities', api + '/' + target, api + '/' + target + '/actions']);
 });

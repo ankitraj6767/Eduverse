@@ -7,7 +7,11 @@ import { exactTransportTripDay, memberTransportTrips, memberTripWindow, type Mem
 
 export async function readMemberTripWindow(token: string, school: string) {
   const path = '/api/v1/schools/' + z.uuid().parse(school) + '/my-transport/trip-window';
-  try { return memberTripWindow.parse(await (await response(path, token)).json()); }
+  try {
+    const result = await response(path, token);
+    const window = memberTripWindow.parse(await result.json());
+    return { ...window, completeEnvelope: result.status === 200 && !result.headers.has('content-range') };
+  }
   catch (cause) {
     if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) throw cause;
     return null;

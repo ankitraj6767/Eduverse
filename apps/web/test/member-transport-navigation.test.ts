@@ -41,6 +41,7 @@ const origin = 'https://eduverse.example';
 const session = 'synthetic-session-one';
 const key = Buffer.alloc(32, 197);
 const day = '2024-02-28';
+const schoolDate='2024-03-02',windowPath='/api/v1/schools/'+schoolId+'/my-transport/trip-window';
 const exact = {kind:'child',studentId:selectedId,after:cursor} as const;
 type Route = 'stop'|'trips';
 type Query = Record<string, string | string[] | undefined>;
@@ -50,7 +51,8 @@ class ApiError extends Error {
 }
 type Options = {session?: string | null; school?: string; enabled?: boolean; linked?: boolean; self?: boolean;
   absentCurrent?: boolean; assignmentFailure?: number|Error; tripStatus?: 403|404;
-  transportCapabilityGate?:Promise<void>; transportCapabilityStatus?:number};
+  transportCapabilityGate?:Promise<void>; transportCapabilityStatus?:number;
+  windowReply?:number; windowDates?:{schoolToday:string;earliestDay:string}};
 function fixture(options: Options={}) {
   const calls: unknown[][]=[];
   const userSession = options.session === undefined ? session : options.session;
@@ -74,8 +76,15 @@ function fixture(options: Options={}) {
         if (options.assignmentFailure instanceof Error) throw options.assignmentFailure;
         if (options.assignmentFailure !== undefined) throw new ApiError(options.assignmentFailure);
         body={routeLabel:'Current route',stopLabel:'Current stop',pickup:'08:00',dropOff:null,timezone:'Asia/Kolkata'};
-      } else if (path.endsWith('/trip-window')) body={schoolToday:'2024-03-02',earliestDay:'2024-01-31',timezone:'Asia/Kolkata'};
-      else if (path.endsWith('/trips?day='+day)) {
+      } else if (path.endsWith('/trip-window')) {
+        if(options.windowReply && options.windowReply>=400)throw new ApiError(options.windowReply);
+        return Response.json({schoolToday:schoolDate,earliestDay:'2024-01-31',...options.windowDates,timezone:'Asia/Kolkata'},
+          {status:options.windowReply??200});
+      } else if(path.endsWith('/trips?day='+schoolDate)) {
+        if(options.tripStatus)throw new ApiError(options.tripStatus);
+        body=[{serviceOn:schoolDate,routeLabel:'Recorded exact day route',stopLabel:'Recorded exact day stop',direction:'DROP_OFF',
+          state:'ENDED',attendance:'DROPPED_OFF',scheduledTime:'16:45',timezone:'Asia/Kolkata'}];
+      } else if (path.endsWith('/trips?day='+day)) {
         if (options.tripStatus) throw new ApiError(options.tripStatus);
         body=[{serviceOn:day,routeLabel:'Past route',stopLabel:'Past stop',direction:'PICKUP',
           state:'ENDED',attendance:'BOARDED',scheduledTime:'07:45',timezone:'Asia/Kolkata'}];
@@ -333,4 +342,45 @@ test('a verified child’s current scheduled stop opens directly from My Childre
     assert.doesNotMatch(await hidden.childrenPage(rosterAfter),/View transport stop/);
     if(options.linked===false)assert.deepEqual(hidden.calls,[['membership',session],['links',session,schoolId,rosterAfter,25]]);
   }
+});
+
+test('a chosen child can request the exact published school-date history without an automatic trip query',async()=>{
+  const selectedTicket=await tripTicket.sealTransportTripSelection(key,session,schoolId,exact);
+  const initial={view:'children',selection:selectedTicket};
+  const f=fixture();
+  const html=await f.page('trips',initial);
+  assert.deepEqual(apiChoice(f,'/trip-window'),[['api',windowPath,session]]);
+  assert.equal(f.calls.length,4);
+  assert.doesNotMatch(html,/Recorded exact day stop|Past stop/);
+  const dateLink=fromHtml(html,'Show records for '+schoolDate);
+  assert.equal(dateLink.pathname,trips.memberTransportTripUrl(schoolId));
+  assert.deepEqual(queryOf(dateLink),{...initial,day:schoolDate});
+  assert.ok(!dateLink.href.includes(selectedId)&&!dateLink.href.includes(cursor));
+  assert.deepEqual(await tripTicket.openTransportTripSelection(key,dateLink.searchParams.get('selection')!,session,schoolId),exact);
+
+  const afterMidnight=fixture({windowDates:{schoolToday:'2024-03-03',earliestDay:'2024-02-01'}});
+  const visited=await afterMidnight.page('trips',queryOf(dateLink));
+  assert.match(visited,/Recorded trips for <time dateTime="2024-03-02">2024-03-02/);
+  assert.match(visited,/Recorded exact day stop/);
+  assert.doesNotMatch(visited,/Past stop|Current stop/);
+  assert.deepEqual(apiChoice(afterMidnight,'/trips?day='+schoolDate),[['api',
+    '/api/v1/schools/'+schoolId+'/my-transport/children/'+selectedId+'/trips?day='+schoolDate,session]]);
+  for(const options of [{linked:false},{enabled:false}]){
+    const stopped=fixture(options);
+    await assert.rejects(stopped.page('trips',queryOf(dateLink)),/fixture-not-found/);
+    assert.equal(apiChoice(stopped,'/trip-window').length,0);
+    assert.equal(apiChoice(stopped,'/trips?day='+schoolDate).length,0);
+  }
+});
+
+test('the exact school-date shortcut appears only for a verified owner and a complete date window',async()=>{
+  const self=await fixture({self:true}).page('trips',{view:'self'});
+  assert.deepEqual(queryOf(fromHtml(self,'Show records for '+schoolDate)),{view:'self',day:schoolDate});
+  for(const windowReply of [206,503]){
+    const incomplete=await fixture({self:true,windowReply}).page('trips',{view:'self'});
+    assert.doesNotMatch(incomplete,/Show records for /);
+  }
+  const chooser=fixture();
+  assert.doesNotMatch(await chooser.page('trips',{view:'children'}),/Show records for /);
+  assert.deepEqual(apiChoice(chooser,'/trip-window'),[]);
 });

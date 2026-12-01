@@ -2,7 +2,7 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../../lib/academic-view';
 import {schoolIdSchema} from '../../../../../../../lib/contracts';
-import {exactStaffCertificate,staffCertificateActions} from '../../../../../../../lib/staff-certificate-api';
+import {exactStaffCertificateView,staffCertificateActions} from '../../../../../../../lib/staff-certificate-api';
 import {CERT_STATE_LABELS,canChangeCertificate,certOperation,certScope,certificatePath} from '../../../../../../../lib/staff-certificate-contracts';
 import {HomeworkFrame} from '../../../../homework/frame';
 import styles from '../../../../homework/homework.module.css';
@@ -21,9 +21,10 @@ export default async function ReviewCertificate({params,searchParams}:{
   if(!scope.success||!id.success)notFound();
   const path=scope.data;
   const {school,token,grants}=await exactStudentCertificateAccess(path);
-  const certificate=await academicView(exactStaffCertificate(token,path,id.data));
-  const eligibility=await academicView(staffCertificateActions(token,path,id.data));
-  const operation=certOperation.options.find(item=>canChangeCertificate(certificate,item,grants,eligibility));
+  const certificate=await academicView(exactStaffCertificateView(token,path,id.data));
+  // The authorized exact record is enough for terminal history; a withdrawn certificate cannot transition again.
+  const eligibility=certificate.state==='WITHDRAWN'?null:await academicView(staffCertificateActions(token,path,id.data));
+  const operation=eligibility?certOperation.options.find(item=>canChangeCertificate(certificate,item,grants,eligibility)):undefined;
   // This is only a list position, never an input to the exact certificate or actions reads.
   const listAfter=schoolIdSchema.safeParse((await searchParams).listAfter);
   const back=certificatePath(path,undefined,

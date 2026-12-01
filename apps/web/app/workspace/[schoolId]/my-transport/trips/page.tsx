@@ -58,6 +58,9 @@ export default async function RecordedTransportTrips({ params, searchParams }: {
   const inWindow = window && date.success ? withinMemberTripWindow(window, date.data) : null;
   const result = date.success && inWindow ? await academicView(readMemberTransportTrips(token, school.id, date.data, selected?.studentId)) : null;
   const invalidDay = day !== undefined && (!date.success || inWindow === false || result?.kind === 'invalid-day');
+  // This is a manual link to the date shown, not a moving "today" or a trip read.
+  const latestDateLink = window?.completeEnvelope && view && day !== window.schoolToday
+    ? memberTransportTripUrl(school.id, view, selection, window.schoolToday) : null;
   const picker = view === 'children' && !selected;
   const childOptions = picker ? await Promise.all(children.map(async ({ studentId, displayName }) => ({
     displayName, href: memberTransportTripUrl(school.id, 'children', await sealTransportTripSelection(key(), token, school.id,
@@ -110,6 +113,7 @@ export default async function RecordedTransportTrips({ params, searchParams }: {
       </form>
       {window ? <p className="hint" id="transport-window">Available dates: {window.earliestDay} through {window.schoolToday} ({window.timezone}).</p> :
         <p role="status" id="transport-window">The school’s date window is unavailable right now. Reload to try again.</p>}
+      {latestDateLink && window && <p><a className="button secondary" href={latestDateLink}>Show records for {window.schoolToday}</a></p>}
       {invalidDay && <p className="alert" role="alert">Choose a valid school-local date within the previous 31 days, including the school’s current date.</p>}
     </section>}
     {result && result.kind !== 'invalid-day' && date.success && <section className="panel" aria-labelledby="trip-results">
