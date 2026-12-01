@@ -42,7 +42,13 @@ export default async function StudentWorkspace({ params, searchParams }: {
   const last = visible.at(-1);
   const selected = work ? visible.find((row) => row.id === work) : undefined;
   if (work && !selected) notFound();
-  const saved = selected?.submissionRevision != null ? await academicView(ownHomeworkAnswer(token, school.id, selected.id)) : undefined;
+  const saved = selected?.submissionRevision != null
+    ? await academicView(ownHomeworkAnswer(token, school.id, selected.id)).catch((error: unknown) => {
+      if ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+      throw error;
+    })
+    : undefined;
   const returnUrl = after ? base + '?' + new URLSearchParams({ after }) : base;
   const open = (id: string) => base + '?' + new URLSearchParams({ ...(after ? { after } : {}), work: id }) + '#written-answer';
 
@@ -53,8 +59,12 @@ export default async function StudentWorkspace({ params, searchParams }: {
       <h2 id="assignment-answer">{selected.title}</h2>
       <p>Due <time dateTime={selected.dueOn}>{selected.dueOn}</time> (school local date)</p>
       <p className={styles.instructions}>{selected.instructions}</p>
-      <StudentAnswerForm key={selected.id} schoolId={school.id} workId={selected.id} initial={saved} feedbackBase={base}
-        assignmentFingerprint={studentAssignmentFingerprint(selected)} after={after} />
+      {saved === null ? <section aria-labelledby="written-answer">
+        <h2 id="written-answer">Your written answer</h2>
+        <p role="status">We couldn’t check your saved answer. Editing is unavailable until it can be loaded.</p>
+        <p><a className="button secondary" href={open(selected.id)}>Reload latest answer</a></p>
+      </section> : <StudentAnswerForm key={selected.id} schoolId={school.id} workId={selected.id} initial={saved} feedbackBase={base}
+        assignmentFingerprint={studentAssignmentFingerprint(selected)} after={after} />}
     </section>}
     {!selected && <section className={'panel ' + styles.panel} aria-labelledby="student-homework-label">
       <h2 id="student-homework-label">Published assignments</h2>
