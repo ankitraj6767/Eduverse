@@ -86,6 +86,24 @@ export function PipelineBuilder({ schoolId }: { schoolId: string }) {
 
   if (review) {
     const labelByKey = new Map(review.stages.map((stage) => [stage.key, stage.label]));
+    const spoken = (label: string) => label.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase();
+    // Name each endpoint as it appeared in the chooser when names would otherwise collide.
+    // Recheck the qualified names too: an authored label can already resemble one.
+    for (;;) {
+      const counts = new Map<string, number>();
+      for (const label of labelByKey.values()) {
+        const caption = spoken(label);
+        counts.set(caption, (counts.get(caption) ?? 0) + 1);
+      }
+      let changed = false;
+      for (const { key, label } of review.stages) {
+        if (labelByKey.get(key) === label && (counts.get(spoken(label)) ?? 0) > 1) {
+          labelByKey.set(key, label + ' (' + key + ')');
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
     return <section className="panel">
       <h2 ref={reviewTitle} tabIndex={-1}>Review {review.label}</h2>
       <p className="hint">Review the entry point, outcomes and allowed transitions. To change a published workflow later, create a new pipeline.</p>

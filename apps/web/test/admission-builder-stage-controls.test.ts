@@ -138,3 +138,37 @@ test('making a non-entry stage terminal explains multiple outgoing changes and k
   assert.match(edited.html,/role="status">Reconnect 2 outgoing transitions from an in-progress stage/);
   assert.doesNotMatch(edited.html,/Entry point cleared/);
 });
+
+test('prepublication review distinguishes each exact direction between same-named stages',()=>{
+  const render=fixture();
+  render().change('stage-label-1','Review');
+  render().review();
+  const {html}=render();
+  assert.match(html,/Review Fictional workflow/);
+  assert.match(html,/<li>Review \(intake\) → Review \(review\)<\/li>/);
+  assert.match(html,/<li>Review \(review\) → Approved<\/li>/);
+  assert.match(html,/<li>Review \(review\) → Review \(intake\)<\/li>/);
+  assert.doesNotMatch(html,/<li>Review → Review<\/li>/);
+  assert.match(html,/<input(?=[^>]*name="confirmed")(?=[^>]*required="")[^>]*>/);
+});
+
+test('stage qualification handles spoken collisions and does not match a literal authored label',()=>{
+  const render=fixture();
+  render().change('stage-label-1','Réview   Group');
+  render().change('stage-label-2','Re\u0301view Group');
+  render().change('stage-label-3','Réview Group (intake)');
+  render().review();
+  const {html}=render();
+  assert.match(html,/<li>Réview   Group \(intake\) → Re\u0301view Group \(review\)<\/li>/);
+  assert.match(html,/<li>Re\u0301view Group \(review\) → Réview Group \(intake\) \(approved\)<\/li>/);
+  assert.match(html,/<li>Re\u0301view Group \(review\) → Réview   Group \(intake\)<\/li>/);
+});
+
+test('distinct plain labels retain the existing reviewed transition text',()=>{
+  const render=fixture();
+  render().review();
+  const {html}=render();
+  assert.match(html,/<li>Intake → Review<\/li>/);
+  assert.match(html,/<li>Review → Approved<\/li>/);
+  assert.match(html,/<li>Review → Intake<\/li>/);
+});
