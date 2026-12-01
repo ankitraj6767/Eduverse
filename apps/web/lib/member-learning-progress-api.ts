@@ -9,7 +9,14 @@ const course = (root: string, courseId: string) => root + '/courses/' + z.uuid()
 
 export async function readLearningProgress(token: string, schoolId: string, courseId: string, child?: string) {
   const scope = base(schoolId) + (child ? '/children/' + z.uuid().parse(child) : '');
-  return learningProgressSchema.parse(await (await response(course(scope, courseId) + '/progress', token)).json());
+  const result = await response(course(scope, courseId) + '/progress', token);
+  // Omitted completions mean 'not marked' only in the complete synchronous
+  // projection, not in a ranged or pending reply with an otherwise valid shape.
+  if (result.status !== 200 || result.headers.has('Content-Range')) {
+    void result.body?.cancel().catch(() => {});
+    throw new Error('Incomplete lesson progress response');
+  }
+  return learningProgressSchema.parse(await result.json());
 }
 
 export async function putOwnLessonCompletion(token: string, untrusted: z.input<typeof ownLessonCompletionTarget>) {

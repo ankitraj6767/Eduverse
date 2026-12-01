@@ -19,7 +19,11 @@ async function post(path: string, token: string, fields: unknown) {
   return result.json();
 }
 export async function createTerm(token: string, school: string, year: string, fields: z.output<typeof newTermSchema>) {
-  return termSchema.parse(await post(yearPath(school, year) + '/terms', token, fields));
+  const term = termSchema.parse(await post(yearPath(school, year) + '/terms', token, fields));
+  if (term.label !== fields.label || term.startsOn !== fields.startsOn || term.endsOn !== fields.endsOn) {
+    throw new Error('Unconfirmed academic term');
+  }
+  return term;
 }
 export async function createSubject(token: string, school: string, year: string, fields: z.output<typeof newSubjectSchema>) {
   return subjectSchema.parse(await post(yearPath(school, year) + '/subjects', token, fields));

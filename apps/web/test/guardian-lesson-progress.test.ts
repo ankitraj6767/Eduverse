@@ -25,8 +25,8 @@ const unavailable=/Lesson completion is unavailable right now/;
 const absent='Not marked complete.';
 
 function fixture({mode='children',progress=verifiedProgress,progressStatus=200,linked=true,content=course,
-  providedLessons=lessons}:{
-  mode?:'children'|'self';progress?:unknown;progressStatus?:number;linked?:boolean;content?:typeof course;providedLessons?:typeof lessons;
+  providedLessons=lessons,progressReply}:{
+  mode?:'children'|'self';progress?:unknown;progressStatus?:number;linked?:boolean;content?:typeof course;providedLessons?:typeof lessons;progressReply?:Response;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -46,7 +46,7 @@ function fixture({mode='children',progress=verifiedProgress,progressStatus=200,l
     if(path===ownerPath)return mode==='children'?Response.json(linked?[child]:[]):Response.json({displayName:'Synthetic learner'});
     if(path===coursePath)return Response.json({course:content,lessons:providedLessons});
     assert.equal(path,coursePath+'/progress');
-    return progressStatus!==200?new Response(null,{status:progressStatus}):Response.json(progress);
+    return progressReply??(progressStatus!==200?new Response(null,{status:progressStatus}):Response.json(progress));
   };
   function load(file:string):Record<string,unknown>{
     const cached=cache.get(file);
@@ -129,5 +129,21 @@ test('absent link or non-published course cannot request progress; denied progre
   for(const progressStatus of [401,403,404]){
     const f=fixture({progressStatus});
     await assert.rejects(f.render(),denied);
+  }
+});
+
+
+test('partial and pending successful progress replies cannot imply incomplete learning or offer the wrong next lesson',async()=>{
+  for(const mode of ['children','self'] as const){
+    for(const init of [{status:206},{status:202},{headers:{'Content-Range':'items 0-0/2'}}]){
+      const f=fixture({mode,progressReply:Response.json({lessonCount:2,completed:[]},init)});
+      const html=await f.render();
+      assert.match(html,unavailable);
+      assert.match(html,/First lesson/);
+      assert.match(html,/Second lesson/);
+      assert.doesNotMatch(html,/Not marked complete|Completed on|of 2 lessons completed|aria-label="Mark [^"]* complete"|first incomplete lesson/i);
+      assert.deepEqual(f.calls,[{path:member,query:{}},{path:learning+'/capabilities',query:{}},
+        {path:f.ownerPath,query:mode==='children'?{limit:'25'}:{}},{path:f.coursePath,query:{}},{path:f.coursePath+'/progress',query:{}}]);
+    }
   }
 });
