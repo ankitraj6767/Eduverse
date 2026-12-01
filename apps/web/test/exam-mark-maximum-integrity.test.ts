@@ -17,6 +17,7 @@ const session={id:id(22),title:'Synthetic exam',classLabel:'Synthetic class',sec
   examOn:'2026-11-29',state:'PUBLISHED',maximumPoints:40.25};
 const learner={studentId:id(41),studentName:'Synthetic learner'};
 const validMark={revision:4,version:2,approvedVersion:2,releasedVersion:1,status:'SCORED',points:35.25,maximumPoints:session.maximumPoints};
+type MarkFixture=Omit<typeof validMark,'approvedVersion'|'releasedVersion'>&{approvedVersion:number|null;releasedVersion:number|null};
 const member='/api/v1/me/schools',base='/api/v1/schools/'+school.id;
 const sessions=base+'/exam-mark-sessions',roster=base+'/exam-sessions/'+session.id+'/mark-roster';
 const exact=base+'/exam-sessions/'+session.id+'/students/'+learner.studentId+'/mark';
@@ -26,11 +27,11 @@ const unavailable=new Error('Synthetic not found');
 const alert=/This mark could not be verified against the exam’s permanent maximum/;
 
 function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approve','exams.marks.publish'],onRoster=true,confirmedRoster=200,rosterRows}:{
-  mark?:typeof validMark;markStatus?:number|Error;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';rosterRows?:typeof learner[];
+  mark?:MarkFixture;markStatus?:number|Error;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';rosterRows?:typeof learner[];
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
-  let readRoster=0,selectedStatus=markStatus;
+  let readRoster=0,selectedStatus=markStatus,selectedMark=mark;
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -48,7 +49,7 @@ function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approv
     }
     assert.equal(path,exact);
     if(selectedStatus instanceof Error)throw selectedStatus;
-    return selectedStatus===200?Response.json(mark):new Response('Private synthetic mark error',{status:selectedStatus});
+    return selectedStatus===200?Response.json(selectedMark):new Response('Private synthetic mark error',{status:selectedStatus});
   };
   function load(file:string):Record<string,unknown>{
     const cached=cache.get(file);
@@ -82,7 +83,7 @@ function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approv
   const entry=load(resolve(web,'app/workspace/[schoolId]/exam-marks/page.tsx')) as {
     default:(request:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
   };
-  return {calls,setMarkStatus:(status:number)=>{selectedStatus=status;},paths:()=>calls.map(({path})=>path),async render(searchParams:Query=query){
+  return {calls,setMark:(value:MarkFixture)=>{selectedMark=value;},setMarkStatus:(status:number)=>{selectedStatus=status;},paths:()=>calls.map(({path})=>path),async render(searchParams:Query=query){
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve(searchParams)}));
   }};
 }
@@ -200,4 +201,36 @@ test('a confirmed authorized empty roster page stays empty without seeking any i
   assert.match(html,/No students are available for this exam on this page/);
   assert.doesNotMatch(html,/Synthetic learner|Existing mark editor|No mark recorded for this student/);
   assert.deepEqual(f.paths(),[member,sessions,roster]);
+});
+
+
+test('an unapproved current revision cannot be presented as released or used for review',async()=>{
+  const impossible={...validMark,approvedVersion:null,releasedVersion:validMark.version};
+  const f=fixture({mark:impossible});
+  const html=await f.render();
+  assert.match(html,/This mark’s release status could not be verified/);
+  assert.doesNotMatch(html,/Current version 2|35\.25 \/ 40\.25 points|The current version is released|The current version is not approved|No mark recorded|Existing mark editor/);
+  const href=html.match(/href="([^"]+)"[^>]*data-prefetch="off">Reload this exact mark<\/a>/)?.[1];
+  assert.ok(href);
+  const retry=new URL(href.replaceAll('&amp;','&'),origin);
+  assert.equal(retry.pathname,app);
+  assert.deepEqual(Object.fromEntries(retry.searchParams),query);
+  assert.deepEqual(f.calls,normalCalls);
+
+  f.setMark({...impossible,approvedVersion:validMark.version});
+  const verified=await f.render(Object.fromEntries(retry.searchParams));
+  assert.match(verified,/The current version is approved/);
+  assert.match(verified,/The current version is released/);
+  assert.match(verified,/Existing mark editor/);
+  assert.deepEqual(f.calls,[...normalCalls,...normalCalls]);
+});
+
+test('an older release remains visible with a genuinely newer private unapproved draft',async()=>{
+  const f=fixture({mark:{...validMark,approvedVersion:null}});
+  const html=await f.render();
+  assert.match(html,/The current version is not approved/);
+  assert.match(html,/Version 1 remains released. The current version is private/);
+  assert.match(html,/Existing mark editor/);
+  assert.doesNotMatch(html,/This mark’s release status could not be verified|The current version is released/);
+  assert.deepEqual(f.calls,normalCalls);
 });

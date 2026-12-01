@@ -54,6 +54,11 @@ export default async function ExamMarksPage({ params, searchParams }: {
   const rosterQuery = { exam: session?.id, sessionAfter: query.sessionAfter };
   // Both reads project the same immutable exam policy. Do not review a conflicting mark.
   const conflictingMaximum = mark !== null && mark.maximumPoints !== session?.maximumPoints;
+  // Releasing the current version requires its approval. A prior release can outlive approval of a new draft.
+  const conflictingRelease = mark !== null && mark.releasedVersion === mark.version && mark.approvedVersion !== mark.version;
+  const reviewIssue = markUnavailable ? 'This mark could not be checked right now.' :
+    conflictingMaximum ? 'This mark could not be verified against the exam’s permanent maximum.' :
+      conflictingRelease ? 'This mark’s release status could not be verified.' : null;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption={school.displayName} title="Exam marks">
     <p className="lead">Private school records. Recording a mark, approving it, and releasing it are separate actions.</p>
     {!session && <section className={'panel ' + styles.panel}>
@@ -89,9 +94,7 @@ export default async function ExamMarksPage({ params, searchParams }: {
       </section>}
       {student && <section className={'panel ' + styles.panel} aria-labelledby="selected-exam-mark">
         <h2 id="selected-exam-mark">{student.studentName}’s mark</h2>
-        {markUnavailable || conflictingMaximum ? <p role="alert">{markUnavailable
-          ? 'This mark could not be checked right now.'
-          : 'This mark could not be verified against the exam’s permanent maximum.'}{' '}
+        {reviewIssue ? <p role="alert">{reviewIssue}{' '}
           {markUnavailable
             ? <a href={examMarksUrl(school.id, {...rosterQuery, after: query.after, student: student.studentId})}>Reload this exact mark</a>
             : <Link prefetch={false} href={examMarksUrl(school.id, {...rosterQuery, after: query.after, student: student.studentId})}>Reload this exact mark</Link>}
