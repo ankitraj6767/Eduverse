@@ -31,8 +31,8 @@ const detailApi=schoolApi+'/academic-years/'+subject.yearId+'/terms/'+subject.te
 const ownDetailApi=detailApi+'/exact';
 
 
-function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],detail=detailFor(),membership=true,availability=false,rawList,refreshedList,verifiedOwn=true}:{
-  verifiedOwn?:boolean;rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:number|string|Error|Response;refreshedList?:ReturnType<typeof report>[]|number|string;
+function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],detail=detailFor(),membership=true,availability=false,rawList,refreshedList,pdfReply,verifiedOwn=true}:{
+  pdfReply?:Response;verifiedOwn?:boolean;rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:number|string|Error|Response;refreshedList?:ReturnType<typeof report>[]|number|string;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const exactSelections:Record<string,string|null>[]=[];
@@ -64,7 +64,7 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
     if(path===ownApi)return verifiedOwn?Response.json({displayName:child.displayName}):new Response(null,{status:404});
     if(path===detailApi+'/children/'+child.studentId+'/pdf'){
       assert.equal(url.searchParams.get('version'),'1');
-      return new Response('%PDF-1.4\n1 0 obj\n<< >>\nendobj\n%%EOF\n',{headers:{'Content-Type':'application/pdf'}});
+      return pdfReply??new Response('%PDF-1.4\n1 0 obj\n<< >>\nendobj\n%%EOF\n',{headers:{'Content-Type':'application/pdf'}});
     }
     if(path===ownDetailApi||path===detailApi+'/children/'+child.studentId){
       if(detail instanceof Error)throw detail;
@@ -548,6 +548,44 @@ test('the private PDF rechecks exact linked-child page integrity before any rele
   assert.deepEqual(intact.calls,[{path:member,query:{}},{path:linkedApi,query:{limit:'25',after:childCursor}},
     {path:reportsApi+'/children/'+child.studentId,query:{limit:'21',after:reportCursor}},
     {path:detailApi+'/children/'+child.studentId+'/pdf',query:{version:'1'}}]);
+});
+
+test('guardian PDF returns a complete exact-version stream but never relabels a ranged reply as the full report',async()=>{
+  const bytes=new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<< >>\nendobj\n%%EOF\n');
+  const requested=[
+    {path:member,query:{}},{path:linkedApi,query:{limit:'25',after:childCursor}},
+    {path:reportsApi+'/children/'+child.studentId,query:{limit:'21',after:reportCursor}},
+    {path:detailApi+'/children/'+child.studentId+'/pdf',query:{version:'1'}},
+  ];
+  for(const {status,ranged,expected} of [
+    {status:200,ranged:false,expected:200},
+    {status:206,ranged:false,expected:503},
+    {status:200,ranged:true,expected:503},
+  ]){
+    const headers=new Headers({'Content-Type':'application/pdf','Content-Length':String(bytes.byteLength)});
+    if(ranged)headers.set('Content-Range','bytes 0-'+(bytes.byteLength-1)+'/'+(bytes.byteLength+1));
+    const payload=new ReadableStream<Uint8Array>({start(controller){
+      controller.enqueue(bytes.slice(0,11));
+      controller.enqueue(bytes.slice(11));
+      controller.close();
+    }});
+    const f=fixture({rows:[subject],pdfReply:new Response(payload,{status,headers})});
+    const result=await f.download(childLink);
+    assert.equal(result.status,expected);
+    assert.equal(result.headers.get('Cache-Control'),'private, no-store');
+    assert.deepEqual(f.calls,requested);
+    if(expected===200){
+      assert.equal(result.headers.get('Content-Type'),'application/pdf');
+      assert.equal(result.headers.get('Content-Length'),String(bytes.byteLength));
+      assert.equal(result.headers.get('Content-Disposition'),'attachment; filename="Eduverse-Report-Card.pdf"');
+      assert.deepEqual(new Uint8Array(await result.arrayBuffer()),bytes);
+    }else{
+      assert.equal(result.headers.get('Content-Disposition'),null);
+      assert.deepEqual(await result.json(),{
+        message:'The report PDF is unavailable right now. You can print the report instead.',
+      });
+    }
+  }
 });
 
 test('unchanged report labels are not proof that a newer exact guardian report remains selectable',async()=>{

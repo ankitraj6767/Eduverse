@@ -23,7 +23,7 @@ export async function releasedReportPdf(token: string, schoolId: string, selecte
   }
   const type = result.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
   const length = result.headers.get('content-length');
-  if (result.status !== 200 || type !== 'application/pdf' || !result.body ||
+  if (result.status !== 200 || result.headers.has('content-range') || type !== 'application/pdf' || !result.body ||
       (length !== null && (!/^\d{1,7}$/.test(length) || Number(length) < 16 || Number(length) > MAX_REPORT_PDF_BYTES))) {
     await result.body?.cancel().catch(() => {});
     throw new Error('Invalid report PDF response');
