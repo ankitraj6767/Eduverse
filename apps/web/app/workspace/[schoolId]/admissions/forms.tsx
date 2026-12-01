@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useSyncExternalStore } from 'react';
+import { useActionState, useEffect, useRef, useSyncExternalStore } from 'react';
 import { outcomeLabels, type AdmissionCaseView } from '../../../../lib/admission-contracts';
 import { addAdmissionCase, changeAdmissionCase, type AdmissionState } from './actions';
 
@@ -43,6 +43,8 @@ export function AdmissionUpdateForm({school, caseId, revision, operation, stages
 }) {
   const ready = useReady();
   const enrolling = operation === 'enroll';
+  const submittedForm = useRef<HTMLFormElement | null>(null);
+  const reloadCase = useRef<HTMLButtonElement | null>(null);
   const [state, action, pending] = useActionState<AdmissionState, FormData>(async (previous, fields) => {
     // A second submission may already be queued before the first result
     // disables this form. A confirmed move also consumes the old revision;
@@ -59,8 +61,26 @@ export function AdmissionUpdateForm({school, caseId, revision, operation, stages
   const enrollmentConfirmed = enrolling && state.kind === 'success';
   const needsReload = mustReloadCase(state);
   const locked = !ready || pending || needsReload;
+  const moveConflict = !enrolling && state.kind === 'conflict';
+  const conflictDescription = moveConflict && state.message ? 'move-conflict-feedback' : undefined;
+  useEffect(() => {
+    if (pending) return;
+    const form = submittedForm.current;
+    submittedForm.current = null;
+    const target = reloadCase.current;
+    if (!moveConflict || !form || !target || !form.contains(target)) return;
+    const {activeElement, body} = form.ownerDocument;
+    // The disabled controls can drop focus to the body; don't interrupt another control.
+    if (activeElement === body || form.contains(activeElement)) target.focus();
+  }, [moveConflict, pending, state]);
   return <form action={action} className="panel academic-form" aria-labelledby={'heading-' + operation}
-    onSubmit={(event) => { if (locked) event.preventDefault(); }}>
+    onSubmit={(event) => {
+      if (locked) { event.preventDefault(); return; }
+      if (!enrolling) {
+        const form = event.currentTarget;
+        submittedForm.current = form.contains(form.ownerDocument.activeElement) ? form : null;
+      }
+    }}>
     <h2 id={'heading-' + operation}>{label}</h2>
     <input type="hidden" name="revision" value={revision} />
     <fieldset className="academic-fields" disabled={locked} aria-label={label + ' fields'}>
@@ -73,7 +93,8 @@ export function AdmissionUpdateForm({school, caseId, revision, operation, stages
         <p className="hint">Enrollment creates a student record using the applicant’s name.</p></div>}
     </fieldset>
     <button className="button" type="submit" disabled={locked}>{pending ? 'Saving…' : label}</button>
-    {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
-    {needsReload && <button type="button" className="button secondary" onClick={() => window.location.reload()}>{enrollmentConfirmed ? 'Check enrolled student' : 'Reload case'}</button>}
+    {state.message && <p id={conflictDescription} role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
+    {needsReload && <button ref={moveConflict ? reloadCase : undefined} aria-describedby={conflictDescription}
+      type="button" className="button secondary" onClick={() => window.location.reload()}>{enrollmentConfirmed ? 'Check enrolled student' : 'Reload case'}</button>}
   </form>;
 }

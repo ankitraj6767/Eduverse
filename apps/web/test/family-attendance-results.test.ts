@@ -24,7 +24,7 @@ const historic={cursor:'2025-09-04~'+id(4),date:'2025-09-04',status:'PRESENT',cl
 type Query=Record<string,string|string[]|undefined>;
 
 function fixture({status=200,rows=[historic] as unknown[],linked=true,own=false}: {
-  status?:number;rows?:unknown[];linked?:boolean;own?:boolean;
+  status?:number|Error;rows?:unknown[];linked?:boolean;own?:boolean;
 }={}){
   const calls:string[]=[],linkedReads:Record<string,string>[]=[];
   let resultStatus=status,hasLinks=linked;
@@ -42,6 +42,7 @@ function fixture({status=200,rows=[historic] as unknown[],linked=true,own=false}
     calls.push(input.pathname+input.search);
     if(input.pathname==='/api/v1/me/schools')return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions:[]}]);
     assert.ok([scope,scope.replace(child,other),'/api/v1/schools/'+school+'/my-attendance'].includes(input.pathname));
+    if(resultStatus instanceof Error)throw resultStatus;
     return resultStatus===200?Response.json(rows):new Response(null,{status:resultStatus});
   };
   function load(file:string):Record<string,unknown>{
@@ -120,6 +121,8 @@ test('revoked child, wrong school, auth, other rejections and malformed history 
     await assert.rejects(fixture({status}).render(),
       (error)=>status===401?error===signIn:status===404?error===noAccess:(error as {status?:number}).status===status);
   }
+  const abort=new DOMException('Private synthetic cancellation','AbortError');
+  await assert.rejects(fixture({status:abort}).render(),(error)=>error===abort);
   await assert.rejects(fixture({rows:[{...historic,status:'UNKNOWN'}]}).render(),{name:'ZodError'});
 });
 
@@ -159,10 +162,12 @@ test('a past chooser name is not repeated on an unavailable exact attendance rea
 });
 
 
-test('exact later linked-child attendance retry keeps both previously validated cursors and reauthorizes on click',async()=>{
-  const f=fixture({status:503}),childAfter=id(10),queried={...next,child:other,childAfter};
+for(const [reason,status] of [
+  ['HTTP 503',503],['DOM TimeoutError',new DOMException('Private synthetic attendance deadline','TimeoutError')],
+] as const) test('exact later linked-child attendance retry ('+reason+') keeps both validated cursors and reauthorizes on click',async()=>{
+  const f=fixture({status}),childAfter=id(10),queried={...next,child:other,childAfter};
   const html=await f.render(queried);
-  assert.doesNotMatch(html,/Synthetic child|Other linked child|Grade 4|No attendance marks/);
+  assert.doesNotMatch(html,/Synthetic child|Other linked child|Grade 4|No attendance marks|Recorded attendance table|Private synthetic attendance deadline/);
   const anchor=html.match(/<a [^>]*href="([^"]+)"[^>]*>Retry this attendance page<[/]a>/)?.[1];
   assert.ok(anchor,'temporary results need a same-page retry link');
   const retry=new URL(anchor.replaceAll('&amp;','&'),'http://127.0.0.1:8080');

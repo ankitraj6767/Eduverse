@@ -39,12 +39,13 @@ const defaultCohort={cursor:cohort,yearId:year,yearLabel:'2026',termId:term,term
   classId:classroom,classLabel:'Grade 5',section:'A'};
 
 function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,reviewRange=false,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,session=token,reviewOutcome,cohorts=[defaultCohort],templateChoices=templates,templateTail=[],readTemplate,templateSectionsById={},hasDraft=true}:{
-  permissions?:string[];context?:typeof target;contextStatus?:number;reviewStatus?:number|Error;reviewRange?:boolean;membership?:boolean;released?:boolean;sourceStatus?:number;wrongSnapshot?:boolean;
+  permissions?:string[];context?:typeof target;contextStatus?:number;reviewStatus?:number|Error;reviewRange?:boolean;membership?:boolean;released?:boolean;sourceStatus?:number|Error;wrongSnapshot?:boolean;
   cohorts?:typeof defaultCohort[]; templateChoices?:typeof templates; templateTail?:typeof templates;
   readTemplate?:(item:(typeof templates)[number])=>Response|Error|undefined; templateSectionsById?:Record<string,typeof currentTemplate.sections>; hasDraft?:boolean; session?:string; reviewOutcome?:'conflict'|'unconfirmed'; scheduleContext?:{version:number;reviewRevision:number;releasedVersion?:number};
 }={}) {
   const received:Array<{path:string; query:Record<string,string>}>=[];
   const modules=new Map<string,Record<string,unknown>>();
+  let sourceReply=sourceStatus;
   const fetchFixture:typeof fetch=async(input, init)=>{
     assert.ok(input instanceof URL);
     assert.equal(input.origin,origin);
@@ -62,9 +63,12 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
     const current={id:id(58),templateId:currentTemplate.id,version,cardRevision:scheduleContext?.version??latestVersion,
       content:{...target,...(version===releasedVersion?{classLabel:historicalClass}:{}),
         templateLabel:currentTemplate.label,sections:currentTemplate.sections,exams:[],attendance:[]}};
-    if(path===draftApi+'/source-review')return sourceStatus===200
-      ? Response.json({version:releasedVersion,examSources:'NOT_INCLUDED',attendanceSources:query.compareAttendance?'CAPTURED_ROWS_MATCH':'NOT_VERSIONED'})
-      : new Response('Private source error',{status:sourceStatus});
+    if(path===draftApi+'/source-review'){
+      if(sourceReply instanceof Error)throw sourceReply;
+      return sourceReply===200
+        ? Response.json({version:releasedVersion,examSources:'NOT_INCLUDED',attendanceSources:query.compareAttendance?'CAPTURED_ROWS_MATCH':'NOT_VERSIONED'})
+        : new Response('Private source error',{status:sourceReply});
+    }
     if(path===draftApi+'/schedule/availability')return scheduleContext?Response.json({enabled:true}):new Response(null,{status:404});
     if(path===draftApi+'/schedule'&&scheduleContext)return Response.json({publishAt:'2027-01-01T00:00:00Z',
       scheduleRevision:4,cardVersion:scheduleContext.version,state:'PENDING',processedAt:null});
@@ -139,7 +143,7 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
     };
     return proof.openReportReviewReturn(new Uint8Array(32).fill(21),session,scope,ticket);
   };
-  return {received,inspectReturn,paths:()=>received.map(({path})=>path),list:(query:Query=discovered)=>render('',query),
+  return {received,inspectReturn,setSourceStatus:(status:number)=>{sourceReply=status;},paths:()=>received.map(({path})=>path),list:(query:Query=discovered)=>render('',query),
     compose:(query:Query)=>render('[yearId]/[termId]/[studentId]',query),review:(query:Query)=>render('[yearId]/[termId]/[studentId]/review',query),
     sources:(query:Query)=>render('[yearId]/[termId]/[studentId]/review/released-sources',query),
     schedule:(query:Query={})=>render('[yearId]/[termId]/[studentId]/review/schedule',query)};
@@ -425,6 +429,33 @@ test('released source review can open exactly the captured draft version rather 
     {path:draftApi,query:{version:'2'}}]);
   const later=fixture({permissions:[...sourceGrants,'reports.cards.draft'],wrongSnapshot:true});
   await assert.rejects(later.compose(snapshot.query),/Unexpected report card version/);
+});
+
+test('temporary passive released source failure offers exact manual retry and review return without claiming release facts',async()=>{
+  for(const sourceStatus of [502,503,504,new DOMException('Private synthetic deadline','TimeoutError')]){
+    const f=fixture({permissions:[...sourceGrants,'attendance.read'],released:true,sourceStatus});
+    const review=link(await f.list(),'Review report card');
+    const source=link(await f.review(review.query),'Review sources for released version 2');
+    const before=f.received.length;
+    const expected=[{path:'/api/v1/me/schools',query:{}},{path:draftApi+'/source-review',query:{version:'2'}}];
+    const unavailable=await f.sources(source.query);
+    assert.match(unavailable,/Released report sources temporarily unavailable/);
+    assert.doesNotMatch(unavailable,/Private source error|Private synthetic deadline|Released version [23]|Open saved draft|Compare captured attendance|Exam source references|Attendance source review/);
+    const retry=link(unavailable,'Retry this released source review');
+    assert.deepEqual(retry,source);
+    assert.deepEqual(link(unavailable,'Back to exact report review'),review);
+    assert.deepEqual(f.received.slice(before),expected);
+    await assert.rejects(f.sources({...source.query,compareAttendance:'true'}),
+      (error)=>typeof sourceStatus==='number'?(error as {status?:number}).status===sourceStatus:error===sourceStatus);
+    assert.deepEqual(f.received.at(-1),{path:draftApi+'/source-review',query:{version:'2',compareAttendance:'true'}});
+
+    f.setSourceStatus(200);
+    assert.match(await f.sources(retry.query),/Released version 2/);
+    assert.deepEqual(f.received.slice(-2),expected);
+    f.setSourceStatus(404);
+    await assert.rejects(f.sources(retry.query),denied);
+    assert.deepEqual(f.received.slice(-2),expected);
+  }
 });
 
 test('reviewers without draft grant cannot acquire historical draft access and refused sources expose no link',async()=>{

@@ -84,17 +84,34 @@ function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; m
 }
 
 type ChangeTransition = (state: AdmissionState, fields: FormData) => Promise<AdmissionState>;
+function focusLifecycle() {
+  const body = {}, inside = {}, outside = {};
+  const document = {body, activeElement: inside};
+  let focused = 0;
+  const button = {focus() {focused++; document.activeElement = button;}};
+  return {body, inside, outside, document, button, focused: () => focused, refs: [] as {current: unknown}[],
+    form: {ownerDocument: document, contains: (node: unknown) => node === inside || node === button}};
+}
 function renderedForm(lane: Lane, state: AdmissionState, options: {ready?: boolean; pending?: boolean; revision?:number;
   change?: ReturnType<typeof fixture>['actions']['changeAdmissionCase'];
   stages?: Parameters<typeof import('../app/workspace/[schoolId]/admissions/forms.tsx')['AdmissionUpdateForm']>[0]['stages'];
+  focus?: ReturnType<typeof focusLifecycle>;
 } = {}) {
   let reloads = 0;
   let transition: ChangeTransition | undefined;
+  const focus = options.focus ?? focusLifecycle();
+  let hookIndex = 0;
+  const effects: (() => void)[] = [];
   const forms = load<typeof import('../app/workspace/[schoolId]/admissions/forms.tsx')>(root + 'forms.tsx', {
     'react/jsx-runtime': external('react/jsx-runtime'),
     '../../../../lib/admission-contracts': contracts,
     react: {
       useSyncExternalStore: () => options.ready ?? true,
+      useRef(seed: unknown) {
+        const index = hookIndex++;
+        return focus.refs[index] ?? (focus.refs[index] = {current: seed});
+      },
+      useEffect: (effect: () => void) => effects.push(effect),
       useActionState: (callback: ChangeTransition) => {
         transition = callback;
         return [state, () => {}, options.pending ?? false];
@@ -108,12 +125,17 @@ function renderedForm(lane: Lane, state: AdmissionState, options: {ready?: boole
   const children = tree.props.children as unknown[];
   const button = children.find((element) => isValidElement(element) && element.type === 'button' &&
     ['Reload case', 'Check enrolled student'].includes(String((element as ReactElement<{children?: string}>).props.children))) as
-      ReactElement<{children?: string; type: string; onClick: () => void}> | undefined;
+      ReactElement<{children?: string; type: string; onClick: () => void; ref?: {current: unknown}}> | undefined;
   let prevented = false;
-  (tree.props as {onSubmit?: (event: {preventDefault: () => void}) => void})
-    .onSubmit?.({preventDefault: () => {prevented = true;}});
+  (tree.props as {onSubmit?: (event: {preventDefault: () => void; currentTarget: typeof focus.form}) => void})
+    .onSubmit?.({preventDefault: () => {prevented = true;}, currentTarget: focus.form});
   assert.ok(transition);
-  return {html, button, reloads: () => reloads, prevented, submit: transition as ChangeTransition};
+  return {html, button, reloads: () => reloads, prevented, submit: transition as ChangeTransition,
+    commitFocus() {
+      if (button?.props.ref) button.props.ref.current = focus.button;
+      effects.forEach(effect => effect());
+    },
+  };
 }
 
 const disabledWrite = /<button(?=[^>]*type="submit")(?=[^>]*disabled="")[^>]*>/;
@@ -532,4 +554,61 @@ test('a confirmed move consumes only its old rendered revision and preserves suc
   assert.deepEqual(await next.submit({kind:'idle'},newChoice),first);
   assert.deepEqual(f.writes.at(-1),[apiUrl+'/moves','fixture-token',{targetStage:'accept',expectedRevision:8},'POST']);
   assert.deepEqual(f.revalidations,[queueUrl,caseUrl,queueUrl,caseUrl]);
+});
+
+test('a stale move routes focus from the disabled decision controls to the associated current-case reload',async()=>{
+  const f=fixture(()=>{throw new ApiError(409);});
+  const focus=focusLifecycle();
+  const original=renderedForm('move',{kind:'idle'},{focus,change:f.actions.changeAdmissionCase});
+  const fields=new FormData();
+  fields.set('revision','7');
+  fields.set('targetStage','review');
+  const state=await original.submit({kind:'idle'},fields);
+  assert.equal(state.kind,'conflict');
+  focus.document.activeElement=focus.body;
+  const locked=renderedForm('move',state,{focus,change:f.actions.changeAdmissionCase});
+  locked.commitFocus();
+  assert.equal(focus.document.activeElement,focus.button);
+  assert.equal(focus.focused(),1);
+  assert.match(locked.html,/<p(?=[^>]*id="move-conflict-feedback")(?=[^>]*role="alert")[^>]*>The case changed/);
+  assert.match(locked.html,/<button(?=[^>]*aria-describedby="move-conflict-feedback")(?=[^>]*type="button")[^>]*>Reload case/);
+  assert.match(locked.html,disabledWrite);
+  assert.equal(locked.prevented,true);
+  assert.equal(await locked.submit(state,fields),state);
+  assert.equal(locked.reloads(),0);
+  assert.deepEqual(f.writes,[[apiUrl+'/moves','fixture-token',{targetStage:'review',expectedRevision:7},'POST']]);
+  assert.deepEqual(f.revalidations,[]);
+  locked.button?.props.onClick();
+  assert.equal(locked.reloads(),1);
+});
+
+test('stale-move focus stays put after outside activation, outside navigation, or an unrelated outcome',async()=>{
+  for(const scenario of [
+    {lane:'move',status:409,initial:'outside',final:'body'},
+    {lane:'move',status:409,initial:'inside',final:'outside'},
+    {lane:'move',status:403,initial:'inside',final:'body'},
+    {lane:'move',status:503,initial:'inside',final:'body'},
+    {lane:'enroll',status:409,initial:'inside',final:'body'},
+  ] as const){
+    const f=fixture(()=>{throw new ApiError(scenario.status);});
+    const focus=focusLifecycle();
+    focus.document.activeElement=focus[scenario.initial];
+    const original=renderedForm(scenario.lane,{kind:'idle'},{focus,change:f.actions.changeAdmissionCase});
+    const fields=new FormData();
+    fields.set('revision','7');
+    fields.set(scenario.lane==='move'?'targetStage':'studentNumber',scenario.lane==='move'?'review':'QA.123');
+    const state=await original.submit({kind:'idle'},fields);
+    focus.document.activeElement=focus[scenario.final];
+    const result=renderedForm(scenario.lane,state,{focus});
+    result.commitFocus();
+    assert.equal(focus.document.activeElement,focus[scenario.final]);
+    assert.equal(focus.focused(),0);
+    assert.equal(f.writes.length,1);
+    if(scenario.lane!=='move'||scenario.status!==409)assert.doesNotMatch(result.html,/move-conflict-feedback/);
+  }
+  const f=fixture(()=>{throw new ApiError(409);});
+  const state=await f.update('move'),focus=focusLifecycle();
+  const detached=renderedForm('move',state,{focus});
+  detached.commitFocus();
+  assert.equal(focus.focused(),0);
 });

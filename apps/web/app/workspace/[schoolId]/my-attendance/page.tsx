@@ -55,7 +55,8 @@ export default async function MyAttendancePage({ params, searchParams }: {
     .then((rows) => ({ kind: 'available', rows } as const))
     .catch((error: unknown) => {
       if (error instanceof ApiError && error.status === 403) return { kind: 'unavailable' } as const;
-      if (error instanceof ApiError && error.status >= 500 && error.status < 600) return { kind: 'temporary' } as const;
+      if ((error instanceof ApiError && error.status >= 500 && error.status < 600) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')) return { kind: 'temporary' } as const;
       throw error;
     })) : null;
   // Do not redisplay a linked name from the earlier chooser response when
