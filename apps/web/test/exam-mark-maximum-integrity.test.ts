@@ -26,11 +26,11 @@ const unavailable=new Error('Synthetic not found');
 const alert=/This mark could not be verified against the exam’s permanent maximum/;
 
 function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approve','exams.marks.publish'],onRoster=true,confirmedRoster=200}:{
-  mark?:typeof validMark;markStatus?:number;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';
+  mark?:typeof validMark;markStatus?:number|Error;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
-  let readRoster=0;
+  let readRoster=0,selectedStatus=markStatus;
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -47,7 +47,8 @@ function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approv
       return Response.json(onRoster?[learner]:[]);
     }
     assert.equal(path,exact);
-    return markStatus===200?Response.json(mark):new Response(null,{status:markStatus});
+    if(selectedStatus instanceof Error)throw selectedStatus;
+    return selectedStatus===200?Response.json(mark):new Response('Private synthetic mark error',{status:selectedStatus});
   };
   function load(file:string):Record<string,unknown>{
     const cached=cache.get(file);
@@ -81,7 +82,7 @@ function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approv
   const entry=load(resolve(web,'app/workspace/[schoolId]/exam-marks/page.tsx')) as {
     default:(request:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
   };
-  return {calls,paths:()=>calls.map(({path})=>path),async render(searchParams:Query=query){
+  return {calls,setMarkStatus:(status:number)=>{selectedStatus=status;},paths:()=>calls.map(({path})=>path),async render(searchParams:Query=query){
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve(searchParams)}));
   }};
 }
@@ -112,6 +113,35 @@ test('matching cent-precision marks retain recorded, approved and prior released
   assert.match(html,/data-mark-maximum="40.25" data-editor-grants="exams.marks.approve,exams.marks.publish"/);
   assert.doesNotMatch(html,alert);
   assert.deepEqual(f.calls,normalCalls);
+});
+
+test('a transient exact mark read preserves the authorized selection and offers only a fresh read before editing',async()=>{
+  const permissions=['exams.marks.enter'];
+  for(const markStatus of [502,503,504,new DOMException('Private synthetic deadline','TimeoutError')]){
+    const f=fixture({markStatus,permissions});
+    const html=await f.render();
+    assert.match(html,/This mark could not be checked right now/);
+    assert.match(html,/Synthetic learner’s mark/);
+    assert.doesNotMatch(html,/Private synthetic|Current version|35\.25|remains released|No mark recorded|Existing mark editor/);
+    const href=html.match(/href="([^"]+)">Reload this exact mark<\/a>/)?.[1];
+    assert.ok(href);
+    const url=new URL(href.replaceAll('&amp;','&'),origin);
+    assert.equal(url.pathname,app);
+    const retry=Object.fromEntries(url.searchParams);
+    assert.deepEqual(retry,query);
+    assert.deepEqual(f.calls,normalCalls);
+
+    f.setMarkStatus(200);
+    const recovered=await f.render(retry);
+    assert.match(recovered,/Current version 2/);
+    assert.match(recovered,/Version 1 remains released/);
+    assert.match(recovered,/data-editor-grants="exams.marks.enter"/);
+    assert.doesNotMatch(recovered,/This mark could not be checked right now/);
+    assert.deepEqual(f.calls,[...normalCalls,...normalCalls]);
+    f.setMarkStatus(403);
+    await assert.rejects(f.render(retry),unavailable);
+    assert.deepEqual(f.calls,[...normalCalls,...normalCalls,...normalCalls]);
+  }
 });
 
 test('a not-yet-recorded mark remains distinct from a contradictory result',async()=>{

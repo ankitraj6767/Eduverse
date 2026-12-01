@@ -1081,3 +1081,65 @@ test('ordinary complete exact placement reads still distinguish an empty year an
   assert.deepEqual(recorded.prepared,[]);
   for(const f of [empty,recorded])assert.ok(f.calls.every(({method})=>method==='GET'));
 });
+
+test('an admitted learner can recheck an unavailable exact classroom without leaving its case and roster page',async()=>{
+  const failures=[
+    ()=>new Response('Private current placement failure',{status:502}),
+    ()=>new Response('Private current placement failure',{status:503}),
+    ()=>new Response('Private current placement failure',{status:504}),
+    ()=>{throw new DOMException('Private current placement failure','TimeoutError');},
+  ];
+  const caseContext={revisionAfter:'1',caseListAfter:id(84)};
+  for(const fail of failures){
+    let unavailable=false;
+    const f=fixture({permissions:[...admissionGrants,'attendance.read'],academicPaging:true,
+      placementStatus:()=>unavailable?fail():Response.json([placed()])});
+    const fromCase=extract(await f.admission(caseContext),'Continue to class placement');
+    const exactYear=extract(await f.academics(fromCase.query),'View classes');
+    const exactClass=extract(await f.academics(exactYear.query),'Open recorded class roster');
+    const query={...exactClass.query,after:'ROSTER-024'};
+    unavailable=true;
+    const start=f.calls.length;
+    const html=await f.academics(query);
+    assert.match(html,/Placement temporarily unavailable/);
+    assert.match(html,/role="alert">The current placement could not be checked/);
+    assert.doesNotMatch(html,/Private current placement failure|data-kind="placement"|name="studentId"|Placement already recorded|Placing:|Class attendance|Class agenda|Class roster table/);
+    assert.deepEqual(extract(html,'Check this classroom placement again'),{path:academics,query});
+    assert.deepEqual(extract(html,'Back to this admission case'),{path:directory+'/admissions/'+admission.id,query:caseContext});
+    assert.deepEqual(f.paths().slice(start),[member,detail,years,classes,placements]);
+    assert.deepEqual(f.prepared,[]);
+
+    unavailable=false;
+    const again=await f.academics(extract(html,'Check this classroom placement again').query);
+    assert.match(again,/Placement already recorded/);
+    assert.match(again,/Synthetic roster learner 25/);
+    assert.doesNotMatch(again,/Placement temporarily unavailable|data-kind="placement"/);
+    assert.deepEqual(f.calls.at(-1),{path:roster,query:{after:'ROSTER-024',limit:'25'},method:'GET',body:undefined});
+    assert.ok(f.calls.every(({method})=>method==='GET'));
+  }
+});
+
+test('unavailable classroom recovery does not override denials, malformed data or an unverified handoff',async()=>{
+  const f=fixture({permissions:admissionGrants});
+  const handoff=extract(await f.admission(),'Continue to class placement');
+  const trusted={...handoff.query,year:year.id,class:classroom.id};
+  for(const placementStatus of [401,403,404]){
+    const lost=fixture({permissions:admissionGrants,placementStatus});
+    await assert.rejects(lost.academics(trusted),denied);
+    assert.deepEqual(lost.paths(),[member,detail,years,classes,placements]);
+  }
+  const noPermission=fixture({permissions:['admissions.read','academics.read','students.read'],placementStatus:503});
+  await assert.rejects(noPermission.academics(trusted),denied);
+  assert.deepEqual(noPermission.paths(),[member]);
+  const noAdmissionReturn=fixture({permissions:full,placementStatus:503});
+  await assert.rejects(noAdmissionReturn.academics(trusted),{status:503});
+  assert.deepEqual(noAdmissionReturn.paths(),[member,detail,years,classes,placements]);
+  const otherClass=fixture({permissions:admissionGrants,placementStatus:503});
+  await assert.rejects(otherClass.academics({...trusted,class:id(90)}),denied);
+  assert.deepEqual(otherClass.paths(),[member,detail,years,classes]);
+  for(const placementStatus of [500,()=>Response.json([{...placed(),classId:'invalid'}])]){
+    const unexpected=fixture({permissions:admissionGrants,placementStatus});
+    await assert.rejects(unexpected.academics(trusted));
+    assert.deepEqual(unexpected.paths(),[member,detail,years,classes,placements]);
+  }
+});

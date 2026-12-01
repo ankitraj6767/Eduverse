@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { ApiError } from '../../../../lib/api';
 import { EXAMS_MANAGE } from '../../../../lib/exam-contracts';
 import { currentExamMark, markRoster, markSessions } from '../../../../lib/exam-mark-api';
 import { examMarksUrl, MARK_GRANTS, MARK_PAGE, markQuery } from '../../../../lib/exam-mark-contracts';
@@ -34,10 +35,16 @@ export default async function ExamMarksPage({ params, searchParams }: {
   const currentRoster = roster.slice(0, MARK_PAGE);
   const student = currentRoster.find(({ studentId }) => studentId === query.student);
   if ((query.after && !rosterAvailable) || (query.student && !student)) notFound();
-  const mark = session && student ? await academicView(currentExamMark(token, school.id, session.id, student.studentId)) : null;
+  let markUnavailable = false;
+  const mark = session && student ? await academicView(currentExamMark(token, school.id, session.id, student.studentId)).catch((error: unknown) => {
+    if (!((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+        (error instanceof DOMException && error.name === 'TimeoutError'))) throw error;
+    markUnavailable = true;
+    return null;
+  }) : null;
   // The exact mark endpoint uses 404 for both no mark and a disappeared session/assignment.
   // Confirm this learner is still on the same authorized page before showing a first-mark state.
-  if (session && student && mark === null) {
+  if (session && student && mark === null && !markUnavailable) {
     const current = await academicView(markRoster(token, school.id, session.id, query.after));
     if (!current.slice(0, MARK_PAGE).some(({ studentId }) => studentId === student.studentId)) notFound();
   }
@@ -82,8 +89,12 @@ export default async function ExamMarksPage({ params, searchParams }: {
       </section>}
       {student && <section className={'panel ' + styles.panel} aria-labelledby="selected-exam-mark">
         <h2 id="selected-exam-mark">{student.studentName}’s mark</h2>
-        {conflictingMaximum ? <p role="alert">This mark could not be verified against the exam’s permanent maximum.{' '}
-          <Link prefetch={false} href={examMarksUrl(school.id, {...rosterQuery, after: query.after, student: student.studentId})}>Reload this exact mark</Link>
+        {markUnavailable || conflictingMaximum ? <p role="alert">{markUnavailable
+          ? 'This mark could not be checked right now.'
+          : 'This mark could not be verified against the exam’s permanent maximum.'}{' '}
+          {markUnavailable
+            ? <a href={examMarksUrl(school.id, {...rosterQuery, after: query.after, student: student.studentId})}>Reload this exact mark</a>
+            : <Link prefetch={false} href={examMarksUrl(school.id, {...rosterQuery, after: query.after, student: student.studentId})}>Reload this exact mark</Link>}
         </p> : <>
           {mark ? <>
             <p><strong>Current version {mark.version}:</strong> {statusLabel[mark.status]}
