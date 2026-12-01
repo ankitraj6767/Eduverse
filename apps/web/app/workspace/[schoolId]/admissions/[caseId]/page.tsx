@@ -56,9 +56,10 @@ export default async function AdmissionCasePage({params, searchParams}: {
   const newerHistory = events.some((event) => event.revision > record.revision);
   // An unavailable receipt cannot be used as proof there is no enrollment.
   const enrolled = enrollmentRead?.kind === 'loaded' ? enrollmentRead.enrolled : null;
-  // Unavailable answers must not interrupt a verified enrollment handoff.
-  // Before enrollment is verified, keep the existing failure with no actions.
-  if (answersRead.kind === 'unavailable' && !enrolled) throw answersRead.error;
+  // Unavailable answers must not interrupt a verified enrollment handoff
+  // or the read-only retry when an authorized enrollment read is inconclusive.
+  // Do not turn a missing or inaccessible enrollment into that recovery state.
+  if (answersRead.kind === 'unavailable' && !enrolled && enrollmentRead?.kind !== 'unavailable') throw answersRead.error;
   const answers = answersRead.kind === 'loaded' ? answersRead.answers : null;
   const placementSelection = !newerHistory && enrolled && canOpenAcademicPlacement(school.permissions)
     ? await sealAdmissionPlacement(key(), token, school.id, enrolled.studentId, {
@@ -127,8 +128,9 @@ export default async function AdmissionCasePage({params, searchParams}: {
       <section className="panel attendance-roster" aria-labelledby="case-answers">
         <h2 id="case-answers">Application form answers</h2>
         {answersRead.kind === 'unavailable' ? <>
-          <p id="case-answers-unavailable" className="hint" role="status">Application form answers could not be checked. The recorded enrollment is verified.</p>
-          <p><a className="text-link" href={historyUrl(after >= 0 ? after : undefined)} aria-describedby="case-answers-unavailable">Reload application form answers</a></p>
+          <p id="case-answers-unavailable" className="hint" role="status">Application form answers could not be checked.
+            {enrolled && ' The recorded enrollment is verified.'}</p>
+          {enrolled && <p><a className="text-link" href={historyUrl(after >= 0 ? after : undefined)} aria-describedby="case-answers-unavailable">Reload application form answers</a></p>}
         </> : answers === null ? <p className="hint">No public form submission is linked to this case.</p> :
           answers.length ? <dl className="academic-list">{answers.map((answer, index) => <div key={index} className="attendance-roster">
             <dt><strong>{answer.label}</strong></dt><dd>{answer.selected}</dd>

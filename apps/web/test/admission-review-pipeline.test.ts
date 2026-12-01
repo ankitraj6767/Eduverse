@@ -438,12 +438,38 @@ test('a transient answers outage cannot hide the already verified exact enrolled
   }
 });
 
+test('simultaneously unavailable enrollment and answers retain only the exact read-only enrollment retry',async()=>{
+  const permissions=['admissions.read','students.read','admissions.enroll','students.create','academics.read','academics.manage'];
+  const item=caseApi+'/'+second.id;
+  const query={caseListAfter:priorCursor,revisionAfter:'23'};
+  const enrollmentResult={caseId:second.id,studentId:id(301),studentNumber:'ENR.901',enrolledAt:createdAt};
+  const paths=[member,item,summaryApi+'/'+pipelineB.id,item+'/history',item+'/enrollment',item+'/form-answers'];
+  for(const unknown of [503,new DOMException('Private synthetic enrollment deadline','TimeoutError'),Response.json(enrollmentResult,{status:202})]){
+    const f=fixture({permissions,approved:true,enrollmentResult:unknown,paged:true,showEnrollmentForm:true,answersResult:503});
+    const pending=await f.detail(query);
+    assert.match(pending,/Enrollment status could not be checked/);
+    assert.match(pending,/Application form answers could not be checked/);
+    assert.doesNotMatch(pending,/Private synthetic|ENR\.901|Enrolled as|Enrollment recorded at|Continue to class placement|not yet enrolled|Synthetic enrollment form|Synthetic move form|The recorded enrollment is verified|No public form submission|Reload application form answers/);
+    const retry=renderedLink(pending,'Check enrollment status');
+    assert.deepEqual(retry,{path:root+'/'+second.id,query});
+    assert.deepEqual(f.paths(),paths);
+    f.setEnrollmentResult(enrollmentResult);
+    const recovered=await f.detail(retry.query);
+    assert.match(recovered,/Enrolled as/);
+    assert.match(recovered,/ENR\.901/);
+    assert.doesNotMatch(recovered,/Check enrollment status|Synthetic enrollment form/);
+    assert.deepEqual(f.paths(),[...paths,...paths]);
+  }
+  for(const [enrollment,answers] of [[403,503],[503,403]]){
+    await assert.rejects(fixture({permissions,approved:true,enrollmentResult:enrollment,answersResult:answers}).detail(),missing);
+  }
+});
+
 test('answer read degradation is not authority to show an unverified case or learner',async()=>{
   const permissions=['admissions.read','students.read','admissions.enroll','students.create'];
   const enrollmentResult={caseId:second.id,studentId:id(301),studentNumber:'ENR.901',enrolledAt:createdAt};
   for(const unavailable of [
     fixture({permissions,approved:true,enrollmentResult:404,answersResult:503}),
-    fixture({permissions,approved:true,enrollmentResult:503,answersResult:503}),
     fixture({permissions:['admissions.read'],approved:true,enrollmentResult,answersResult:503}),
     fixture({permissions,approved:false,enrollmentResult,answersResult:503}),
   ])await assert.rejects(unavailable.detail(),/Eduverse API request failed/);
