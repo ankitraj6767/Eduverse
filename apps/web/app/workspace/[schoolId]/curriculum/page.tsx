@@ -8,6 +8,7 @@ import { subjects, terms } from '../../../../lib/curriculum-api';
 import { EduverseMark } from '../../../mark';
 import { canReadSubjectGroups, subjectGroupPath } from '../../../../lib/subject-group-contracts';
 import { CurriculumForm } from './form';
+import { canReadTermCalendar, termCalendarPath, termCalendarWindow } from '../../../../lib/term-calendar-contracts';
 
 export const metadata: Metadata = { title: 'Curriculum', robots: { index: false, follow: false } };
 export default async function Curriculum({ params, searchParams }: {
@@ -24,6 +25,7 @@ export default async function Curriculum({ params, searchParams }: {
     terms(token, school.id, year.id), subjects(token, school.id, year.id),
   ])) : [[], []];
   const canCreate = school.permissions.includes(ACADEMICS_MANAGE);
+  const canOpenCalendar = canReadTermCalendar(school.permissions);
   const canOpenSubjectGroups = year && canReadSubjectGroups(school.permissions);
   const base = '/workspace/' + school.id;
   return <div className="page-shell">
@@ -45,8 +47,10 @@ export default async function Curriculum({ params, searchParams }: {
         <p className="lead">This academic year runs from <time dateTime={year.startsOn}>{year.startsOn}</time> to <time dateTime={year.endsOn}>{year.endsOn}</time>.</p>
         <div className="academic-layout">
           <section className="panel" aria-labelledby="term-list"><h2 id="term-list">Academic terms</h2>
-            {yearTerms.length ? <ul className="academic-list">{yearTerms.map((term) => <li key={term.id}><strong>{term.label}</strong>
-              <p className="hint"><time dateTime={term.startsOn}>{term.startsOn}</time> to <time dateTime={term.endsOn}>{term.endsOn}</time></p>
+            {yearTerms.length ? <ul className="academic-list">{yearTerms.map((term) => <li key={term.id}><div><strong>{term.label}</strong>
+              <p className="hint"><time dateTime={term.startsOn}>{term.startsOn}</time> to <time dateTime={term.endsOn}>{term.endsOn}</time></p></div>
+              {canOpenCalendar && termCalendarWindow(year, term, 0) && <Link className="button secondary" prefetch={false}
+                href={termCalendarPath(school.id, year.id, term.id)} aria-label={'Calendar for ' + term.label}>Term calendar</Link>}
             </li>)}</ul> : <p className="hint">No terms have been added.</p>}
           </section>
           {canCreate && <CurriculumForm key={year.id + ':term'} kind="term" schoolId={school.id} year={year} />}
