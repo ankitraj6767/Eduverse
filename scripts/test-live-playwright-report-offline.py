@@ -1,4 +1,5 @@
 """Fabricated reports only: no browser, temporary files, or application setup."""
+from copy import deepcopy
 import runpy
 from pathlib import Path
 import unittest
@@ -44,9 +45,9 @@ def fixture():
 
 
 class NoRawReporter(unittest.TestCase):
-    def check(self,data,m=4,mode="canonical"):
+    def check(self,data,m=4,mode="canonical",strict=False):
         output=[]
-        status=SUMMARIZE(data,m,mode,output.append)
+        status=SUMMARIZE(data,m,mode,output.append,require_canonical_identity=strict)
         self.assertFalse(any(SECRET in item or "1654" in item for item in output))
         return status,output
 
@@ -96,6 +97,36 @@ class NoRawReporter(unittest.TestCase):
             t=s["specs"][0]["tests"][0]
             t.update(status="expected",results=[{"status":"passed"}])
         self.assertEqual(self.check(r)[0],0)
+
+    def test_canonical_success_requires_exact_project_and_result_identities_when_requested(self):
+        r=fixture()
+        count_line="Live Playwright: 4 passed, 0 failed, 0 skipped, 0 flaky."
+        r["stats"].update(expected=4,unexpected=0)
+        r["config"]["projects"]=[dict(name="",id="",repeatEach=1,retries=0)]
+        for s in r["suites"]:
+            t=s["specs"][0]["tests"][0]
+            t.update(projectName="",projectId="",status="expected",results=[dict(status="passed",retry=0)])
+        self.assertEqual(self.check(r,strict=True),(0,[count_line]+[
+            "Live Playwright browser-test "+label+": passed." for _,_,label in SAFE_CASES]))
+        changes=(
+            lambda x:x["suites"].pop(),
+            lambda x:x["suites"][0]["specs"][0].update(title=SECRET),
+            lambda x:x["suites"][0]["specs"][0]["tests"][0].update(projectId=SECRET),
+            lambda x:x["suites"][0]["specs"][0]["tests"][0].update(projectName=SECRET),
+            lambda x:x["config"].pop("projects"),
+            lambda x:x["config"]["projects"].append(dict(name=SECRET,id=SECRET)),
+            lambda x:x["config"]["projects"][0].update(retries=1),
+            lambda x:x["config"]["projects"][0].update(repeatEach=True),
+            lambda x:attempt(x).update(retry=1),
+            lambda x:x["suites"][0]["specs"][0]["tests"][0]["results"].append(dict(status="passed",retry=1)),
+        )
+        for mutate in changes:
+            wrong=deepcopy(r)
+            mutate(wrong)
+            self.assertEqual(self.check(wrong,strict=True),(1,[count_line,UNAVAILABLE,
+                "Live Playwright canonical case and project identities could not be verified."]))
+            self.assertEqual(self.check(wrong)[0],0)  # Legacy parser remains diagnostic-only.
+        self.assertEqual(self.check(fixture(),strict=True),self.check(fixture()))
 
     def test_malformed_or_secret_sized_counts_never_render(self):
         for report in (None, [], {}, {"stats":{"expected":True}}, {"stats":dict.fromkeys(NS["_STATS"],True)},

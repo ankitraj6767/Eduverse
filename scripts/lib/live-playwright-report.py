@@ -116,7 +116,29 @@ def _canonical_rows(report, expected_counts):
     return rows
 
 
-def summarize(report, minimum, mode, emit):
+def _exact_canonical_project(report):
+    # Called only after _canonical_rows has verified the exact suite, spec and
+    # test nesting. The pinned live config has one unnamed project, no repeats
+    # or retries, and the JSON reporter preserves that project on every case.
+    config = report.get("config")
+    projects = config.get("projects") if type(config) is dict else None
+    if type(projects) is not list or len(projects) != 1 or type(projects[0]) is not dict:
+        return False
+    project = projects[0]
+    if (project.get("id") != "" or project.get("name") != ""
+            or type(project.get("retries")) is not int or project["retries"] != 0
+            or type(project.get("repeatEach")) is not int or project["repeatEach"] != 1):
+        return False
+    for suite in report["suites"]:
+        test = suite["specs"][0]["tests"][0]
+        attempts = test["results"]
+        if (test.get("projectId") != "" or test.get("projectName") != "" or len(attempts) != 1
+                or type(attempts[0].get("retry")) is not int or attempts[0]["retry"] != 0):
+            return False
+    return True
+
+
+def summarize(report, minimum, mode, emit, *, require_canonical_identity=False):
     # Numeric stats only, capped well above either consented mode's case count.
     try:
         counts = tuple(report["stats"][key] for key in _STATS)
@@ -126,17 +148,22 @@ def summarize(report, minimum, mode, emit):
         return 2
     passed, failed, skipped, flaky = counts
     emit(f"Live Playwright: {passed} passed, {failed} failed, {skipped} skipped, {flaky} flaky.")
+    counts_pass = passed >= minimum and not (failed or skipped or flaky)
     if mode == "canonical":
         rows = _canonical_rows(report, counts)
+        if rows is not None and require_canonical_identity and counts_pass and not _exact_canonical_project(report):
+            rows = None
         if rows is None:
             emit("Live Playwright browser-test localization unavailable.")
+            if require_canonical_identity and counts_pass:
+                emit("Live Playwright canonical case and project identities could not be verified.")
+                return 1
         else:
             for label, status, checkpoint in rows:
                 emit(f"Live Playwright browser-test {label}: {status}.")
                 if checkpoint is not None:
                     emit(f"Live Playwright browser-test {label} checkpoints: {checkpoint}.")
-    # Localization is diagnostic only. Preserve existing aggregate result guard.
-    return 0 if passed >= minimum and not (failed or skipped or flaky) else 1
+    return 0 if counts_pass else 1
 
 
 def _unique(pairs):
@@ -153,7 +180,10 @@ def _bad_constant(_):
 
 
 def main(argv):
-    if len(argv) != 4 or (argv[2], argv[3]) not in (("4", "canonical"), ("1", "library")):
+    if len(argv) not in (4, 5) or (argv[2], argv[3]) not in (("4", "canonical"), ("1", "library")):
+        return 2
+    strict = len(argv) == 5
+    if strict and (argv[3] != "canonical" or argv[4] != "--require-canonical-identity"):
         return 2
     try:
         with open(argv[1], "rb") as f:
@@ -163,7 +193,7 @@ def main(argv):
         report = json.loads(data.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_bad_constant)
     except (OSError, ValueError, RecursionError):
         return 2
-    return summarize(report, int(argv[2]), argv[3], print)
+    return summarize(report, int(argv[2]), argv[3], print, require_canonical_identity=strict)
 
 
 if __name__ == "__main__":

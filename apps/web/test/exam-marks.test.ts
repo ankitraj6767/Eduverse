@@ -139,10 +139,12 @@ class WorkflowApiError extends Error {
   constructor(status:number) {super('Synthetic response status');this.status=status;}
 }
 function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
-  before?:markContracts.StaffMark; after?:markContracts.StaffMark; recordStatus?:number; permissions?:readonly string[];
+  before?:markContracts.StaffMark; after?:markContracts.StaffMark; recordStatus?:number; permissions?:readonly string[]; transitionEnvelope?:Response;
 }={}){
   const requests:unknown[][]=[], invalidations:string[]=[];
-  let clientCalls=0;
+  let clientCalls=0,widgetHook=0;
+  const widgetState:unknown[]=[];
+  let viewReply=rendered;
   let dispatch:((previous:Reply, form:FormData)=>Promise<Reply>)|undefined;
   const api = {
     ApiError:WorkflowApiError,
@@ -165,6 +167,7 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
         return Response.json(fixture.after??{...workflowMark,points:6.25,revision:5,version:3,approvedVersion:null});
       }
       assert.equal(args[0],receiptBase+'/state');
+      if(fixture.transitionEnvelope)return fixture.transitionEnvelope;
       return Response.json(fixture.after??{...workflowMark,revision:5,releasedVersion:mode==='receipt-mismatch'?1:2});
     },
   };
@@ -186,9 +189,12 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
     name=>name.endsWith('/exam-mark-api')?markApi:shared(name));
   const form=loadWorkflow<typeof import('../app/workspace/[schoolId]/exam-marks/forms.tsx')>(markPath+'forms.tsx',name=>{
     if(name==='react'){
-      let stateIndex=0;
-      return {useSyncExternalStore:()=>true,useActionState:(fn:typeof dispatch)=>{dispatch=fn;return [rendered,()=>{},false];},
-        useState:(seed?:unknown)=>[stateIndex++===0?'RELEASE':seed,()=>{}]};
+      return {useSyncExternalStore:()=>true,useActionState:(fn:typeof dispatch)=>{dispatch=fn;return [viewReply,()=>{},false];},
+        useState:(seed?:unknown)=>{
+          const index=widgetHook++;
+          if(!(index in widgetState))widgetState[index]=index===0?'RELEASE':seed;
+          return [widgetState[index],(value:unknown)=>{widgetState[index]=value;}];
+        }};
     }
     if(name==='./actions')return {...actions,changeMark:async(...args:Parameters<typeof actions.changeMark>)=>{
       clientCalls++;
@@ -201,10 +207,12 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
     }};
     return shared(name);
   });
-  const html=()=>renderToStaticMarkup(createElement(form.MarkEditor,{
-    schoolId:receiptSchool,exam:workflowExam,studentId:receiptLearner,value:workflowMark,
-    permissions:[markContracts.MARKS_ENTER,markContracts.MARKS_PUBLISH],
-  }));
+  const html=(value=workflowMark,state=rendered,
+    permissions:string[]=[markContracts.MARKS_ENTER,markContracts.MARKS_PUBLISH],studentId=receiptLearner)=>{
+    widgetHook=0;
+    viewReply=state;
+    return renderToStaticMarkup(createElement(form.MarkEditor,{schoolId:receiptSchool,exam:workflowExam,studentId,value,permissions}));
+  };
   return {actions,requests,invalidations,clientCalls:()=>clientCalls,html,dispatch:(state:Reply, form:FormData)=>{
     assert.ok(dispatch);
     return dispatch(state,form);
@@ -496,5 +504,56 @@ test('a definitive access refusal hides stale mark editors and allows only a fre
     assert.equal(await stale.dispatch(initial,releaseForm()),initial);
     assert.equal(stale.clientCalls(),0);
     assert.deepEqual(stale.requests,[]);
+  }
+});
+
+
+test('a confirmed current-version withdrawal cannot lead the same editor back into an impossible release',async()=>{
+  const before={...workflowMark,releasedVersion:2},after={...before,revision:5,releasedVersion:null};
+  const f=workflow('success',{kind:'idle'},{before,after});
+  assert.match(f.html(before),/Withdraw released version/);
+  const commandsBeforeRefresh=(action:'WITHDRAW'|'RELEASE')=>transitionForm(action,2,4);
+  const withdrawal=await f.dispatch({kind:'idle'},commandsBeforeRefresh('WITHDRAW'));
+  assert.equal(withdrawal.kind,'success');
+  assert.equal(await f.dispatch(withdrawal,commandsBeforeRefresh('WITHDRAW')),withdrawal);
+  assert.equal(await f.dispatch(withdrawal,commandsBeforeRefresh('RELEASE')),withdrawal);
+  assert.deepEqual(f.requests,[[receiptBase+'/state',syntheticToken,{action:'WITHDRAW',expectedRevision:4,version:2},'PUT']]);
+  assert.doesNotMatch(f.html(before,withdrawal),/Withdraw released version/);
+  const refreshed=f.html(after,withdrawal);
+  assert.doesNotMatch(refreshed,/Release approved version/);
+  assert.match(refreshed,/Withdrawn version 2 cannot be released again/);
+  assert.match(refreshed,/Record a corrected version/);
+  const publisherOnly=f.html(after,withdrawal,[markContracts.MARKS_PUBLISH]);
+  assert.match(publisherOnly,/Ask a staff member with mark-entry permission/);
+  assert.doesNotMatch(publisherOnly,/Record private exam mark|Release approved version/);
+  assert.match(f.html({...after,revision:6,version:3,approvedVersion:3},withdrawal),/Release approved version \(version 3\)/);
+  assert.match(f.html(after,withdrawal,undefined,receiptExam),/Release approved version \(version 2\)/);
+  assert.match(workflow('success').html(after),/Release approved version \(version 2\)/);
+  assert.equal(f.requests.length,1,'refresh rendering does not send or check any mutation');
+});
+
+test('withdrawal of an older released version leaves the newer approved mark eligible',async()=>{
+  const after={...workflowMark,revision:5,releasedVersion:null};
+  const f=workflow('success',{kind:'idle'},{after});
+  f.html();
+  const withdrawal=await f.dispatch({kind:'idle'},transitionForm('WITHDRAW',1));
+  assert.equal(withdrawal.kind,'success');
+  const view=f.html(after,withdrawal);
+  assert.match(view,/Release approved version \(version 2\)/);
+  assert.doesNotMatch(view,/cannot be released again/);
+  assert.deepEqual(f.requests,[[receiptBase+'/state',syntheticToken,{action:'WITHDRAW',expectedRevision:4,version:1},'PUT']]);
+});
+
+test('an incomplete withdrawal acknowledgement does not establish a withdrawn release version',async()=>{
+  const before={...workflowMark,releasedVersion:2},after={...before,revision:5,releasedVersion:null};
+  for(const transitionEnvelope of [Response.json(after,{status:202}),Response.json(after,{status:206}),
+    Response.json(after,{headers:{'Content-Range':'bytes 0-199/250'}})]){
+    const f=workflow('success',{kind:'idle'},{transitionEnvelope});
+    f.html(before);
+    const result=await f.dispatch({kind:'idle'},transitionForm('WITHDRAW',2));
+    assert.equal(result.kind,'unconfirmed');
+    assert.doesNotMatch(f.html(after,result),/Withdrawn version 2 cannot be released again/);
+    assert.deepEqual(f.invalidations,[]);
+    assert.equal(f.requests.length,1);
   }
 });

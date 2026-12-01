@@ -1086,7 +1086,9 @@ wait "$test_pid" || test_status=$?
 # Publish only safe counts and exact allowlisted canonical result categories.
 # Never show report diagnostics, locations, invitation codes, or login values.
 report_status=0
-python3 -I scripts/lib/live-playwright-report.py "$tmp/playwright.json" "$minimum_cases" "$mode" \
+report_options=()
+if [[ $mode == canonical ]]; then report_options+=(--require-canonical-identity); fi
+python3 -I scripts/lib/live-playwright-report.py "$tmp/playwright.json" "$minimum_cases" "$mode" "${report_options[@]}" \
   2>/dev/null || report_status=$?
 ((report_status != 2)) || die 'no complete Playwright report; check Chromium installation and the browser timeout.'
 if ! audit_state=$(seed < "$audit_path" 2>"$tmp/auth-audit.log"); then

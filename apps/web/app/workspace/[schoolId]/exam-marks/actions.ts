@@ -12,7 +12,9 @@ import {
   MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, markInputSchema, markPolicyInput, markTransitionInput, unconfirmedMarkRecording, unconfirmedMarkTransition,
 } from '../../../../lib/exam-mark-contracts';
 
-export type MarkActionReply = { kind: 'idle' | 'error' | 'access-unavailable' | 'conflict' | 'unconfirmed' | 'success'; message?: string };
+export type MarkActionReply =
+  | { kind: 'idle' | 'error' | 'access-unavailable' | 'conflict' | 'unconfirmed'; message?: string }
+  | { kind: 'success'; message?: string; withdrawal?: { schoolId: string; examId: string; studentId: string; version: number } };
 const fail = (message: string): MarkActionReply => ({ kind: 'error', message });
 const accessUnavailable = (message: string): MarkActionReply => ({ kind: 'access-unavailable', message });
 const markConflict = (): MarkActionReply => ({ kind: 'conflict', message: 'The policy or mark changed, or this action is no longer allowed. Reload and review the current versions.' });
@@ -92,6 +94,9 @@ export async function changeMark(schoolId: string, examId: string, rawStudent: s
     refresh(auth.school);
     return { kind: 'success', message: body.data.action === 'APPROVE' ? 'This version was approved. It was not released.' :
       body.data.action === 'RELEASE' ? 'This version was released to authorized linked viewers. No notification was sent.' :
-      'The previously released version was withdrawn.' };
+      'The previously released version was withdrawn.',
+      ...(body.data.action === 'WITHDRAW'
+        ? { withdrawal: { schoolId: auth.school, examId: auth.exam, studentId: student.data, version: body.data.version } }
+        : {}) };
   } catch (cause) { return errors(cause, attempted ? unconfirmedMarkTransition : undefined, accessUnavailable); }
 }

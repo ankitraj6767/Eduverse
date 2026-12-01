@@ -45,7 +45,12 @@ export async function transitionExamMark(token: string, schoolId: string, examId
   previous?: StaffMark) {
   if (input.action === 'APPROVE' && (!previous || previous.revision !== input.expectedRevision ||
       previous.version !== input.version || previous.approvedVersion !== null)) throw new Error('Expected exact mark before approval');
-  const result = staffMarkSchema.parse(await (await response(mark(schoolId, examId, studentId) + '/state', token, input, 'PUT')).json());
+  const receipt = await response(mark(schoolId, examId, studentId) + '/state', token, input, 'PUT');
+  if (input.action === 'WITHDRAW' && (receipt.status !== 200 || receipt.headers.has('Content-Range'))) {
+    void receipt.body?.cancel().catch(() => {});
+    throw new Error('Incomplete examination mark withdrawal receipt');
+  }
+  const result = staffMarkSchema.parse(await receipt.json());
   if (result.revision !== input.expectedRevision + 1 ||
       (input.action === 'APPROVE' && (!previous || result.approvedVersion !== input.version ||
         result.releasedVersion !== previous.releasedVersion || result.status !== previous.status ||

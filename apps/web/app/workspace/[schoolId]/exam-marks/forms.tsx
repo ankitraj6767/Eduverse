@@ -73,12 +73,24 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value }: {
 }) {
   const ready = useSyncExternalStore(subscribe, client, server);
   const [transition, selectTransition] = useState<TransitionChoice | null>(null);
+  type Withdrawal = Extract<MarkActionReply, {kind:'success'}>['withdrawal'];
+  const [withdrawal, setWithdrawal] = useState<Withdrawal>();
+  const exactWithdrawal = (receipt?: Withdrawal) =>
+    receipt?.schoolId === schoolId && receipt.examId === exam.id && receipt.studentId === studentId ? receipt.version : undefined;
+  const withdrawnVersion = exactWithdrawal(withdrawal);
   const [state, action, pending] = useActionState<MarkActionReply, FormData>(async (previous, data) => {
     if (needsReload(previous.kind)) return previous;
+    const known = (previous.kind === 'success' ? exactWithdrawal(previous.withdrawal) : undefined) ?? withdrawnVersion;
+    const request = data.get('action');
+    if (known !== undefined && data.get('intent') === 'transition' && data.get('version') === String(known) &&
+        (request === 'WITHDRAW' || request === 'RELEASE')) return previous;
     const reply = await (data.get('intent') === 'record' ?
       recordMark(schoolId, exam.id, studentId, data).catch(unconfirmedMarkRecording) :
       changeMark(schoolId, exam.id, studentId, data).catch(unconfirmedMarkTransition));
-    if (reply.kind === 'success') selectTransition(null);
+    if (reply.kind === 'success') {
+      selectTransition(null);
+      if (reply.withdrawal) setWithdrawal(reply.withdrawal);
+    }
     return reply;
   }, { kind: 'idle' });
   // The loaded mark is no longer a trustworthy edit basis after an access
@@ -94,11 +106,12 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value }: {
         note: 'I confirm that this version has been reviewed. Approval does not release it.' });
     }
     if (permissions.includes(MARKS_PUBLISH)) {
-      if (exam.state === 'PUBLISHED' && value.approvedVersion === value.version && value.releasedVersion !== value.version) {
+      if (exam.state === 'PUBLISHED' && value.approvedVersion === value.version &&
+          value.releasedVersion !== value.version && withdrawnVersion !== value.version) {
         controls.push({ action: 'RELEASE', version: value.version, label: 'Release approved version',
           note: 'I confirm showing this version to the authorized student and linked guardians.' });
       }
-      if (value.releasedVersion !== null) controls.push({ action: 'WITHDRAW', version: value.releasedVersion, label: 'Withdraw released version',
+      if (value.releasedVersion !== null && value.releasedVersion !== withdrawnVersion) controls.push({ action: 'WITHDRAW', version: value.releasedVersion, label: 'Withdraw released version',
         note: 'I confirm withdrawing the version currently visible in linked portals.' });
     }
   }
@@ -132,6 +145,10 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value }: {
       <div className={styles.actions}><button type="submit" className="button secondary" disabled={blocked || !chosen}>
         {pending ? 'Saving…' : 'Apply mark action'}</button></div>
     </form>}
+    {value && withdrawnVersion === value.version && exam.state === 'PUBLISHED' && permissions.includes(MARKS_PUBLISH) &&
+      <p className="hint">Withdrawn version {withdrawnVersion} cannot be released again.
+        {!maxed && (mayRecord ? ' Record a corrected version, then have that exact version approved before release.' :
+          ' Ask a staff member with mark-entry permission to record a corrected version for approval and release.')}</p>}
     {maxed && <p className="hint">This record reached its version or revision limit and cannot be changed.</p>}
     {!mayRecord && controls.length === 0 && <p className="hint">No mark changes are available with your permissions and this exam’s state.</p>}
     <Feedback state={state} />
