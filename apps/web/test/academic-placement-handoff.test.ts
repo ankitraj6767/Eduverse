@@ -467,7 +467,8 @@ test('only the exact enrolled case hands off to the same learner’s existing pr
   assert.match(picker,/Placing:<\/strong> Synthetic enrolled learner \(S-ENROLLED\)/);
   assert.doesNotMatch(picker,/Synthetic other learner|name="studentId"/);
   const yearLink=extract(picker,'View classes');
-  const classLink=extract(await f.academics(yearLink.query),'Choose class for placement');
+  const classLink=extract(await f.academics(yearLink.query),'Open recorded class roster');
+  assert.deepEqual(classLink,{path:academics,query:{year:year.id,class:classroom.id,placement:next.query.placement}});
   const recorded=await f.academics(classLink.query);
   assert.match(recorded,/already placed in Grade 5 · Section A/);
   assert.doesNotMatch(recorded,/data-kind="placement"/);
@@ -625,6 +626,39 @@ test('confirmed enrollment can open the actual recorded class attendance directl
   assert.ok(f.paths().includes(classes+'/'+assignedElsewhere.id+'/attendance/'+attendanceDay+'/roster'));
   assert.ok(!f.paths().includes(classes+'/'+classroom.id+'/attendance/'+attendanceDay+'/roster'));
   assert.ok(f.calls.every(({method})=>method==='GET'));
+});
+
+test('an already-placed admission opens classroom rosters without offering a second placement in that year',async()=>{
+  const f=fixture({permissions:[...admissionGrants,'attendance.read'],existingPlacements:[placed(assignedElsewhere)],
+    classOptions:[classroom,assignedElsewhere]});
+  const caseListAfter=id(89);
+  const entry=extract(await f.admission({caseListAfter}),'Continue to class placement');
+  const yearLink=extract(await f.academics(entry.query),'View classes');
+  const yearPage=await f.academics(yearLink.query);
+  assert.doesNotMatch(yearPage,/Choose class for placement|Choose an existing academic year and class|Placing:/);
+  const another=extract(yearPage,'View roster');
+  assert.deepEqual(another,{path:academics,query:{year:year.id,class:classroom.id,placement:entry.query.placement}});
+  const unrelated=await f.academics(another.query);
+  assert.match(unrelated,/This is not the student’s recorded class/);
+  assert.doesNotMatch(unrelated,/Placing:|data-kind="placement"|name="studentId"/);
+  assert.deepEqual(extract(unrelated,'Class attendance for Grade 5 · Section A'),{
+    path:attendance,query:{year:year.id,class:classroom.id},
+  });
+  const actual=extract(unrelated,'Open the recorded class roster');
+  assert.deepEqual(actual,{path:academics,query:{year:year.id,class:assignedElsewhere.id,placement:entry.query.placement}});
+  const recorded=await f.academics(actual.query);
+  assert.doesNotMatch(recorded,/not the student’s recorded class|Placing:|data-kind="placement"|name="studentId"/);
+  const continuation=extract(recorded,'Class attendance');
+  assert.equal(continuation.path,attendance);
+  const {fromPlacement,...scope}=continuation.query;
+  assert.deepEqual(scope,{year:year.id,class:assignedElsewhere.id});
+  assert.ok(fromPlacement);
+  assert.ok(!fromPlacement.includes(student.id));
+  assert.deepEqual(extract(recorded,'Back to this admission case'),{path:directory+'/admissions/'+admission.id,query:{caseListAfter}});
+  assert.deepEqual(f.paths().filter((path)=>path.endsWith('/students')&&path.startsWith(classes)),
+    [classes+'/'+classroom.id+'/students',classes+'/'+assignedElsewhere.id+'/students']);
+  assert.ok(f.calls.every(({method})=>method==='GET'));
+  assert.ok(!f.paths().includes(apply));
 });
 
 test('wrong-year, unavailable and unauthorized placement contexts never suggest a guessed attendance link',async()=>{

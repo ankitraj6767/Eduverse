@@ -81,6 +81,7 @@ export default async function AcademicSetup({ params, searchParams }: {
     }) : null;
   const currentClass = placementState?.kind === 'placed' ? placementState.placement : null;
   const currentClassChoice = currentClass && classList.find(({id}) => id === currentClass.classId);
+  const viewingDifferentClass = currentClass && selectedClass && selectedClass.id !== currentClass.classId;
   const placementReview = placementStudent && year && selectedClass && placementState?.kind === 'empty'
     ? await sealAcademicPlacement(key(), token, school.id, placementStudent.id, {year:year.id,classId:selectedClass.id}) : undefined;
 
@@ -145,14 +146,18 @@ export default async function AcademicSetup({ params, searchParams }: {
       <p className="eyebrow">{year ? year.label : school.displayName}</p>
       <h1>{selectedClass ? selectedClass.label + ' · ' + selectedClass.section : year ? display.classPlural : 'Academic setup'}</h1>
       {placementStudent && <section className="panel" aria-label="Exact placement student">
-        <p><strong>Placing:</strong> {placementStudent.displayName} ({placementStudent.studentNumber})</p>
-        <p>Choose an existing academic year and class, then confirm the placement. Nothing is changed by choosing a class.</p>
+        <p><strong>{currentClass ? 'Student:' : 'Placing:'}</strong> {placementStudent.displayName} ({placementStudent.studentNumber})</p>
+        {currentClass ? <p>{viewingDifferentClass
+          ? 'This is not the student’s recorded class. Use the recorded class roster link if it is available.'
+          : 'Placement is already recorded for this academic year.'}</p>
+          : <p>Choose an existing academic year and class, then confirm the placement. Nothing is changed by choosing a class.</p>}
         <p><Link className="text-link" prefetch={false} href={'/workspace/' + school.id + '/students/' + placementStudent.id}>Back to this student record</Link></p>
         {admissionReturn && <p><Link className="text-link" prefetch={false} href={admissionReturn}>Back to this admission case</Link></p>}
       </section>}
       {classQuery && (selectedAgendaLink || canViewAttendance) && <nav className="workspace-tools" aria-label="Class tools">
         {canViewAttendance && <Link className="button secondary" prefetch={attendanceReturn ? false : undefined}
-          href={attendanceHref(classQuery, attendanceReturn)}>Class attendance <span aria-hidden="true">→</span></Link>}
+          href={attendanceHref(classQuery, attendanceReturn)}>Class attendance{viewingDifferentClass && selectedClass
+            ? <> for {selectedClass.label} · {display.sectionSingular} {selectedClass.section}</> : null} <span aria-hidden="true">→</span></Link>}
         {selectedAgendaLink && <a className="button secondary" href={selectedAgendaLink}>Class agenda <span aria-hidden="true">→</span></a>}
       </nav>}
       {!year && <div className="academic-layout">
@@ -190,9 +195,9 @@ export default async function AcademicSetup({ params, searchParams }: {
             <div><strong>{row.label}</strong><p className="hint">{display.sectionSingular} {row.section}</p></div>
             <div className="workspace-tools">
               {canSeeStudents && <Link className="button secondary"
-                aria-label={(placementStudent ? 'Choose class for placement: ' : 'View roster for ') + row.label + ' section ' + row.section}
+                aria-label={(placementStudent && !currentClass ? 'Choose class for placement: ' : 'View roster for ') + row.label + ' section ' + row.section}
                 href={url({ ...yearQuery, class: row.id })} prefetch={placement ? false : undefined}>
-                {placementStudent ? 'Choose class for placement' : 'View roster'}</Link>}
+                {placementStudent && !currentClass ? 'Choose class for placement' : 'View roster'}</Link>}
               {classAgendaLinks.has(row.id) && <a className="button secondary" href={classAgendaLinks.get(row.id)}
                 aria-label={'Class agenda for ' + row.label + ' section ' + row.section}>Class agenda</a>}
             </div>
