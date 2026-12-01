@@ -9,6 +9,7 @@ import {createElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 import {beforeHelpdeskNote,helpdeskNoteUrl} from '../lib/member-helpdesk-note-contracts.ts';
+import {openHelpdesk} from '../lib/member-helpdesk-ticket.ts';
 import {openHelpdeskNote,sealHelpdeskNote} from '../lib/member-helpdesk-note-ticket.ts';
 
 const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
@@ -64,6 +65,7 @@ function fixture({rows=[],enabled=true,notesStatus=200,ticketStatus=200}:{
       if(path===resolve(web,'lib/auth'))return {key:()=>key,sessionToken:async()=>token};
       const workspace='app/workspace/[schoolId]';
       if(path===resolve(web,workspace,'my-report-cards/print-controls'))return {RevalidatePrivatePage:()=>null};
+      if(path===resolve(web,workspace,'my-helpdesk/forms'))return {};
       if(path===resolve(web,workspace,'my-helpdesk/notes/note-form'))return {HelpdeskNoteForm:()=>createElement('p',null,'Existing note form')};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
@@ -77,7 +79,12 @@ function fixture({rows=[],enabled=true,notesStatus=200,ticketStatus=200}:{
   const renderSelection=async(selection:string)=>renderToStaticMarkup(await entry.default({
     params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve({selection}),
   }));
-  return {calls,paths:()=>calls.map(({path})=>path),renderSelection,async render(after?:number,ownerToken=token){
+  const renderTicket=async(selection:string)=>{
+    const {default: Detail}=load(resolve(web,'app/workspace/[schoolId]/my-helpdesk/page.tsx')) as
+      typeof import('../app/workspace/[schoolId]/my-helpdesk/page.tsx');
+    return renderToStaticMarkup(await Detail({params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve({selection})}));
+  };
+  return {calls,paths:()=>calls.map(({path})=>path),renderSelection,renderTicket,async render(after?:number,ownerToken=token){
     return renderSelection(await sealHelpdeskNote(key,ownerToken,school.id,{kind:'history',ticket:ticketId,after}));
   }};
 }
@@ -164,4 +171,29 @@ test('temporary missing history offers exactly one manual retry for the same ver
   assert.deepEqual(ownTicketDenied.paths(),ordinary.slice(0,3));
   const abort=new DOMException('Synthetic abort','AbortError');
   await assert.rejects(fixture({notesStatus:abort}).renderSelection(selection),abort);
+});
+
+
+test('an unavailable note page can return to its verified owned ticket status without reading notes again',async()=>{
+  const f=fixture({notesStatus:503});
+  const html=await f.render(24);
+  assert.match(html,/Follow-up history unavailable/);
+  assert.doesNotMatch(html,/Synthetic ticket|Synthetic follow-up|Existing note form|Review cancellation/);
+  const link=html.match(/href="([^"]+)">Back to ticket details<[/]a>/)?.[1];
+  assert.ok(link,'the independently readable ticket remains reachable during a note outage');
+  assert.ok(!link.includes(ticketId));
+  const address=new URL(link,origin);
+  assert.equal(address.pathname,'/workspace/'+school.id+'/my-helpdesk');
+  assert.deepEqual([...address.searchParams.keys()],['selection']);
+  const detail=address.searchParams.get('selection')!;
+  assert.deepEqual(await openHelpdesk(key,detail,token,school.id),{kind:'detail',ticket:ticketId});
+  assert.deepEqual(f.paths(),ordinary);
+  const returned=await f.renderTicket(detail);
+  assert.match(returned,/<h2 id="helpdesk-exact">Ticket details/);
+  assert.match(returned,/Synthetic ticket/);
+  assert.deepEqual(f.paths().slice(4),ordinary.slice(0,3));
+
+  const revoked=fixture({ticketStatus:404,notesStatus:503});
+  await assert.rejects(revoked.renderTicket(detail),denied);
+  assert.deepEqual(revoked.paths(),ordinary.slice(0,3));
 });

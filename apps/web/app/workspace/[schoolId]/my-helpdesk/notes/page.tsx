@@ -37,6 +37,8 @@ export default async function HelpdeskHistory({ params, searchParams }: {
         (error instanceof DOMException && error.name === 'TimeoutError')) return null;
     throw error;
   }));
+  const detailLink = sealHelpdesk(key(), token, school.id, { kind: 'detail', ticket: ticket.id })
+    .then((location) => helpdeskUrl(school.id, location));
   if (rows === null) return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
     caption="Private school portal" title="Ticket follow-up">
     <RevalidatePrivatePage />
@@ -45,13 +47,14 @@ export default async function HelpdeskHistory({ params, searchParams }: {
       <p id="note-history-retry-status" role="status">Follow-up history could not be checked right now.</p>
       <p><a className="button secondary" href={helpdeskNoteUrl(school.id, selection)}
         aria-describedby="note-history-retry-status">Retry this follow-up page</a></p>
+      <p><a href={await detailLink}>Back to ticket details</a></p>
     </section>
   </HomeworkFrame>;
   const notes = rows.slice(0, MEMBER_HELPDESK_NOTE_PAGE);
   const link = async (after: number) =>
     helpdeskNoteUrl(school.id, await sealHelpdeskNote(key(), token, school.id, { kind: 'history', ticket: ticket.id, after }));
   const [detail, first, next] = await Promise.all([
-    sealHelpdesk(key(), token, school.id, { kind: 'detail', ticket: ticket.id }).then((location) => helpdeskUrl(school.id, location)),
+    detailLink,
     selected.after ? link(0) : null,
     rows.length > notes.length ? link(notes.at(-1)!.sequence) : null,
   ]);

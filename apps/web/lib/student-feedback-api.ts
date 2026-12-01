@@ -15,11 +15,12 @@ export async function currentStudentFeedback(token: string, schoolId: string, wo
   const path = '/api/v1/schools/' + z.uuid().parse(schoolId) + '/my-student-homework/' + z.uuid().parse(workId) + '/feedback';
   try {
     const result = await response(path, token);
-    const state = classifyReleasedStudentFeedback(await result.json(), expectedRevision);
-    // Only a complete current response proves the answer advanced after the separate selection checks.
-    if (state.kind === 'changed' && (result.status !== 200 || result.headers.has('Content-Range')))
-      return { kind: 'absent' as const };
-    return state;
+    // This exact read returns one complete grade; an incomplete response proves neither grade nor absence.
+    if (result.status !== 200 || result.headers.has('Content-Range')) {
+      await result.body?.cancel().catch(() => {});
+      return { kind: 'unverified' as const };
+    }
+    return classifyReleasedStudentFeedback(await result.json(), expectedRevision);
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) return { kind: 'absent' as const };
     if (error instanceof ApiError && error.status === 403) return { kind: 'denied' as const };

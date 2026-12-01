@@ -39,6 +39,7 @@ export default async function StudentFeedbackPage({params, searchParams}: {
       <h2 id="current-feedback">{selected.title}</h2>
       {!canView || view?.kind === 'changed' ? <p>The assignment or answer changed. Return to the assignment to view its current feedback.</p> :
         view?.kind === 'denied' ? <p>Feedback is not available with your current access.</p> :
+        view?.kind === 'unverified' ? <p role="status">Could not verify the released feedback for this answer. Return to the assignment to check again.</p> :
         view?.kind === 'released' ? <>
           <p><strong>Score:</strong> {view.feedback.score} / {view.feedback.maxScore}</p>
           <h3>Teacher comment</h3>

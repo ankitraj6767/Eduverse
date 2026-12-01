@@ -149,3 +149,25 @@ test('newly published feedback for a newer answer is not mistaken for missing fe
   await assert.rejects(f.page(selected), notFound);
   assert.deepEqual(f.reads.splice(0), [member, own]);
 });
+
+test('only complete feedback can report an exact grade or a change to the selected answer', async () => {
+  const f = fixture();
+  const selected = { after, assignment: assignmentFingerprint, revision: '3' };
+  const expectedReads = [member, own, listing + '?limit=31&after=' + after, exact, feedback];
+  for (const envelope of [{ status: 202 }, { status: 206 }, { headers: { 'Content-Range': 'items 0-0/2' } }]) {
+    for (const submissionRevision of [3, 4]) {
+      f.change(() => Response.json({ ...input, submissionRevision, score: 7, comment: 'Partial teacher comment' }, envelope));
+      const partial = await f.page(selected);
+      assert.doesNotMatch(partial, /Score:|Partial teacher comment|No feedback has been released|The assignment or answer changed/);
+      assert.match(partial, /Could not verify the released feedback for this answer/);
+      const href = partial.match(/href="([^"]+)">Back to assignment<[/]a>/)?.[1]?.replaceAll('&amp;', '&');
+      assert.equal(href, page + '?work=' + work + '&after=' + after);
+      assert.deepEqual(f.reads.splice(0), expectedReads);
+    }
+  }
+  f.change(() => Response.json({ ...input, submissionRevision: 3, score: 7 }));
+  const verified = await f.page(selected);
+  assert.match(verified, /Score:<[/]strong> 7 \/ 12/);
+  assert.doesNotMatch(verified, /Could not verify/);
+  assert.deepEqual(f.reads, expectedReads);
+});
