@@ -29,6 +29,11 @@ export async function staffFormAnswers(token: string, school: string, caseId: st
   const path = '/api/v1/schools/' + z.uuid().parse(school) + '/admission-cases/' + z.uuid().parse(caseId) + '/form-answers';
   try {
     const result = await response(path, token);
+    // An accepted or partial response cannot establish the submitted choices or their absence.
+    if (result.status !== 200 || result.headers.has('content-range')) {
+      void result.body?.cancel().catch(() => {});
+      throw new Error('Incomplete application form answers');
+    }
     return z.array(formAnswerSchema).max(8).parse(await result.json());
   } catch (cause) {
     // The case page already authorized and loaded the case; 404 here means there was no public form submission.

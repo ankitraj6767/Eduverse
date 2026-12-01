@@ -28,6 +28,13 @@ function optionalLink<T>(result: Promise<T>) {
     throw reason;
   });
 }
+function optionalChoice<T>(result: Promise<T>, canRecover: boolean) {
+  return optionalLink(result).catch((error: unknown) => {
+    if (canRecover && ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+      (error instanceof DOMException && error.name === 'TimeoutError'))) return undefined;
+    throw error;
+  });
+}
 function isTemporaryReportReadFailure(error: unknown) {
   return (error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
     (error instanceof DOMException && error.name === 'TimeoutError');
@@ -48,19 +55,15 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   if (!decoded.success) notFound();
   const { mode, child, childAfter, report, version, after } = decoded.data;
   // Verify the exact link before requesting any report metadata or content.
+  // With no selection, a temporary failure to confirm one role must not block a confirmed other role.
   const [own, childPage] = await academicView(Promise.all([
-    mode !== 'children' ? optionalLink(ownStudent(token, school.id)) : null,
-    mode !== 'student' ? optionalLink(reportLinkedChildren(token, school.id, childAfter, mode === 'children' ? CHILD_PAGE_SIZE + 1 : 1))
-      .catch((error: unknown) => {
-        // Only an unselected chooser can retry this page without claiming a child link.
-        if (mode === 'children' && !child && (
-          (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
-          (error instanceof DOMException && error.name === 'TimeoutError')
-        )) return undefined;
-        throw error;
-      }) : null,
+    mode !== 'children' ? optionalChoice(ownStudent(token, school.id), !mode) : null,
+    mode !== 'student' ? optionalChoice(
+      reportLinkedChildren(token, school.id, childAfter, mode === 'children' ? CHILD_PAGE_SIZE + 1 : 1), !child) : null,
   ]));
-  if ((!mode && !own && !childPage?.length) || (mode === 'student' && !own) ||
+  const choicesUnavailable = !mode && (own === undefined || childPage === undefined);
+  const hasReportChoice = !!own || !!childPage?.length;
+  if ((!mode && !hasReportChoice && !choicesUnavailable) || (mode === 'student' && !own) ||
       (mode === 'children' && childPage === null)) notFound();
   const children = childPage?.slice(0, CHILD_PAGE_SIZE) ?? [];
   const selectedChild = child && children.find(({ studentId }) => studentId === child);
@@ -170,13 +173,18 @@ export default async function MyReportCardsPage({ params, searchParams }: {
       </nav>
       <div className={styles.screenHeading}><p className="eyebrow">Private school portal</p><h1>My report cards</h1>
         <p className="lead">Only released report cards for this account are available here.</p></div>
-      {!mode && <section className={'panel ' + styles.panel}><h2>Choose whose reports to view</h2>
+      {!mode && hasReportChoice && <section className={'panel ' + styles.panel}><h2>Choose whose reports to view</h2>
         <div className={styles.controls}>
           {own && <a className="button" href={route({ mode: 'student' })}>View my report cards</a>}
           {!!childPage?.length && <a className="button secondary" href={route({ mode: 'children' })}>Choose a linked child</a>}
         </div>
       </section>}
-      {childPage === undefined && <section className={'panel ' + styles.panel} aria-labelledby="linked-students-unverified">
+      {choicesUnavailable && <section className={'panel ' + styles.panel} aria-labelledby="report-choices-unverified">
+        <h2 id="report-choices-unverified">Could not verify all report choices</h2>
+        <p role="status">Retry the choices for this school. No report was opened.</p>
+        <a className="button secondary" href={base}>Retry report choices</a>
+      </section>}
+      {mode === 'children' && childPage === undefined && <section className={'panel ' + styles.panel} aria-labelledby="linked-students-unverified">
         <h2 id="linked-students-unverified">Could not verify linked students</h2>
         <p role="alert">No linked student or report was opened. Retry the same linked student page.</p>
         <a className="button secondary" href={route({ mode: 'children', childAfter })}>Retry this linked student page</a>

@@ -70,6 +70,7 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
     }
     if(path===caseApi+'/'+second.id+'/form-answers'){
       if(currentAnswers instanceof Error)throw currentAnswers;
+      if(currentAnswers instanceof Response)return currentAnswers;
       return typeof currentAnswers==='number'?new Response('Private synthetic answer failure',{status:currentAnswers}):Response.json(currentAnswers);
     }
     if(path===caseApi+'/'+second.id+'/history') {
@@ -578,4 +579,34 @@ test('the case pipeline does not inherit malformed return hints or expose a stag
   assert.deepEqual(renderedLink(unavailable,'Retry this history page'),{
     path:root+'/'+second.id,query:{caseListAfter:priorCursor,revisionAfter:'23'},
   });
+});
+
+test('only complete 200 reads can establish submitted form choices or verified empty answers',async()=>{
+  const answers=[{label:'Preferred program',selected:'Day'}];
+  const item=caseApi+'/'+second.id;
+  const expected=[member,item,summaryApi+'/'+pipelineB.id,item+'/history',item+'/form-answers'];
+  for(const response of [
+    Response.json([],{status:202}),
+    Response.json(answers,{status:206}),
+    Response.json(answers,{status:206,headers:{'Content-Range':'bytes 0-54/90'}}),
+    Response.json([],{status:200,headers:{'Content-Range':'bytes 0-1/90'}}),
+  ]){
+    let parsed=false;
+    const original=response.json.bind(response);
+    response.json=async()=>{parsed=true;return original();};
+    const f=fixture({answersResult:response});
+    await assert.rejects(f.detail(),/Incomplete application form answers/);
+    assert.equal(parsed,false);
+    assert.deepEqual(f.paths(),expected);
+  }
+
+  const answered=fixture({answersResult:Response.json(answers)});
+  assert.match(await answered.detail(),/<dt><strong>Preferred program<\/strong><\/dt><dd>Day<\/dd>/);
+  assert.deepEqual(answered.paths(),expected);
+  const empty=fixture({answersResult:Response.json([])});
+  assert.match(await empty.detail(),/No multiple-choice answers were submitted/);
+  assert.deepEqual(empty.paths(),expected);
+  const absent=fixture({answersResult:404});
+  assert.match(await absent.detail(),/No public form submission is linked to this case/);
+  assert.deepEqual(absent.paths(),expected);
 });

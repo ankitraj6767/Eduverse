@@ -19,7 +19,8 @@ export async function createExam(token: string, schoolId: string, body: NewExam)
   const result = await response(staffRoot(schoolId), token, body, 'POST');
   const row = staffExamSchema.parse(await result.json());
   if (result.status !== 201 || row.state !== 'DRAFT' || row.revision !== 0 || row.yearId !== body.yearId ||
-      row.termId !== body.termId || row.classId !== body.classId || row.subjectId !== body.subjectId)
+      row.termId !== body.termId || row.classId !== body.classId || row.subjectId !== body.subjectId ||
+      row.examOn !== body.examOn || row.startsAt !== body.startsAt || row.endsAt !== body.endsAt)
     throw new Error('Unexpected exam draft state');
   return row;
 }

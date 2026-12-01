@@ -31,8 +31,8 @@ const detailApi=schoolApi+'/academic-years/'+subject.yearId+'/terms/'+subject.te
 const ownDetailApi=detailApi+'/exact';
 
 
-function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],linkedReply,detail=detailFor(),membership=true,availability=false,rawList,refreshedList,pdfReply,verifiedOwn=true}:{
-  pdfReply?:Response;verifiedOwn?:boolean;linkedReply?:number|Error;rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:number|string|Error|Response;refreshedList?:ReturnType<typeof report>[]|number|string;
+function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],linkedReply,detail=detailFor(),membership=true,availability=false,rawList,refreshedList,pdfReply,verifiedOwn=true,ownReply}:{
+  pdfReply?:Response;verifiedOwn?:boolean;ownReply?:number|Error;linkedReply?:number|Error;rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:number|string|Error|Response;refreshedList?:ReturnType<typeof report>[]|number|string;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const exactSelections:Record<string,string|null>[]=[];
@@ -65,7 +65,11 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
       if(linkedReply!==undefined)return new Response('Private linked-child upstream reason',{status:linkedReply});
       return Response.json(linked?linkedChildren:[]);
     }
-    if(path===ownApi)return verifiedOwn?Response.json({displayName:child.displayName}):new Response(null,{status:404});
+    if(path===ownApi){
+      if(ownReply instanceof Error)throw ownReply;
+      if(ownReply!==undefined)return new Response('Private own-student upstream reason',{status:ownReply});
+      return verifiedOwn?Response.json({displayName:child.displayName}):new Response(null,{status:404});
+    }
     if(path===detailApi+'/children/'+child.studentId+'/pdf'){
       assert.equal(url.searchParams.get('version'),'1');
       return pdfReply??new Response('%PDF-1.4\n1 0 obj\n<< >>\nendobj\n%%EOF\n',{headers:{'Content-Type':'application/pdf'}});
@@ -744,4 +748,48 @@ test('the exact released report links directly to each included section before t
   const unverified=await fixture({rows:[subject],detail:503}).render(childLink);
   assert.doesNotMatch(unverified,/Jump to a report section|School record|Synthetic exam/);
   await assert.rejects(fixture({rows:[subject],linked:false}).render(childLink),denied);
+});
+
+test('report entry keeps only independently verified choices when the other role check is temporarily unavailable',async()=>{
+  for(const [inputs,showsGuardian,showsOwn] of [
+    [{ownReply:503},true,false],
+    [{linkedReply:new DOMException('Private child timeout','TimeoutError')},false,true],
+    [{linked:false,ownReply:502},false,false],
+    [{ownReply:503,linkedReply:504},false,false],
+  ] as const){
+    const f=fixture({availability:true,...inputs});
+    const html=await f.render({});
+    assert.equal(html.includes('>Choose a linked child</a>'),showsGuardian);
+    assert.equal(html.includes('>View my report cards</a>'),showsOwn);
+    assert.match(html,/Could not verify all report choices/);
+    const retry=html.match(/href="([^"]+)">Retry report choices<\/a>/)?.[1];
+    assert.equal(retry,app);
+    assert.doesNotMatch(html,/Synthetic student|Private own-student|Private child timeout|Open report card|Download PDF|Check report availability/);
+    assert.deepEqual(f.calls,[{path:member,query:{}},{path:ownApi,query:{}},{path:linkedApi,query:{limit:'1'}}]);
+
+    // A manual request to the exact chooser runs both current role checks again.
+    const current=fixture({verifiedOwn:false});
+    assert.match(await current.render(Object.fromEntries(new URL(retry!,origin).searchParams)),/>Choose a linked child<\/a>/);
+    assert.deepEqual(current.paths(),[member,ownApi,linkedApi]);
+    const chosen=fixture({linked:false,verifiedOwn:false});
+    await assert.rejects(chosen.render({mode:'children',child:child.studentId}),denied);
+    assert.deepEqual(chosen.paths(),[member,linkedApi]);
+  }
+});
+
+test('default report chooser never softens stale session, malformed reads or no role, and explicit selection is unchanged',async()=>{
+  for(const inputs of [{ownReply:401,linkedReply:503},{ownReply:503,linkedReply:401},
+    {verifiedOwn:false,linked:false},{ownReply:403,linkedReply:404}] as const){
+    const f=fixture(inputs);
+    await assert.rejects(f.render({}),denied);
+    assert.deepEqual(f.paths(),[member,ownApi,linkedApi]);
+  }
+  const unknown=new TypeError('Unexpected read error');
+  await assert.rejects(fixture({ownReply:unknown}).render({}),unknown);
+  await assert.rejects(fixture({ownReply:503}).render({mode:'student'}),{status:503});
+  await assert.rejects(fixture({linkedReply:503}).render({mode:'children',child:child.studentId}),{status:503});
+  const healthy=await fixture().render({});
+  assert.match(healthy,/>Choose a linked child<\/a>/);
+  assert.match(healthy,/>View my report cards<\/a>/);
+  assert.doesNotMatch(healthy,/Retry report choices/);
 });

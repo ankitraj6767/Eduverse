@@ -2,6 +2,7 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicClasses,academicYears} from '../../../../lib/api';
 import {academicView} from '../../../../lib/academic-view';
+import {ACADEMICS_MANAGE} from '../../../../lib/contracts';
 import {subjects,terms} from '../../../../lib/curriculum-api';
 import {objectiveId,objectiveTuple,objectiveWorkspacePath} from '../../../../lib/curriculum-objective-contracts';
 import {HomeworkFrame} from '../homework/frame';
@@ -27,6 +28,9 @@ export default async function CurriculumObjectiveLanding({params,searchParams}:{
     yearTerms.some(item=>item.id===chosen.data.termId)&&yearSubjects.some(item=>item.id===chosen.data.subjectId);
   const hasDetails=['classId','termId','subjectId'].some(key=>raw[key]!==undefined);
   const base=objectiveWorkspacePath(school.id);
+  const setupScope=year&&school.permissions.includes(ACADEMICS_MANAGE)
+    ? '/workspace/'+school.id+'/' : null;
+  const setupYear=year?'?'+new URLSearchParams({year:year.id}):'';
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Academic planning" title="Curriculum objectives">
     <p className="lead">Choose an exact academic year, configured term, class and catalog subject. These are private learning goals,
       not teaching allocations, a timetable, or learner progress records.</p>
@@ -57,7 +61,12 @@ export default async function CurriculumObjectiveLanding({params,searchParams}:{
           {yearSubjects.map(item=><option key={item.id} value={item.id}>{item.code} · {item.label}</option>)}
         </select></label>
         <button type="submit" className="button secondary">Check this exact scope</button>
-      </form>:<p>This year needs an available term, class and subject before an exact objectives workspace can be opened.</p>}
+      </form>:<>
+        <p>This year needs an available term, class and subject before an exact objectives workspace can be opened.</p>
+        {setupScope&&classes.length===0&&<p><a href={setupScope+'academics'+setupYear}>Open class setup for this year</a></p>}
+        {setupScope&&(yearTerms.length===0||yearSubjects.length===0)&&
+          <p><a href={setupScope+'curriculum'+setupYear}>Open term and subject setup for this year</a></p>}
+      </>}
       {hasDetails&&!exact&&<p role="alert">Select one configured term, class and catalog subject for this same year.</p>}
       {exact&&<p><a className="button primary" href={objectiveWorkspacePath(school.id,chosen.data)}>Open this exact objectives workspace</a></p>}
     </section>}

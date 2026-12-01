@@ -97,7 +97,7 @@ function actionFixture(reply:()=>Response, options:{browserLoss?:boolean;origin?
     return form;
   }
   return {requests,invalidations,edits,calls:()=>browserCalls,submit:(answer:string,revision?:string)=>serverSubmit!(school,work,fields(answer,revision)),
-    reduce:(prev:AnswerState,typed:string)=>reducer!(prev,fields(typed)),
+    reduce:(prev:AnswerState,typed:string,revision?:string)=>reducer!(prev,fields(typed,revision)),
     render(state:AnswerState,typed='Learner draft',wasSaved=false){
       viewState=state;draft=typed;readState=0;
       return renderToStaticMarkup(React.createElement(StudentAnswerForm,{
@@ -138,7 +138,7 @@ test('exact saved text and next revision must bind to a complete 200 before stud
 
 test('definite conflict, class access loss and school-local deadline retain their existing distinct outcomes',async()=>{
   for(const [status,kind,message] of [[409,'conflict',/newer answer/],[403,'error',/no longer available/],
-    [404,'error',/no longer available/],[422,'closed',/deadline has passed/]] as const){
+    [404,'unavailable',/no longer available/],[422,'closed',/deadline has passed/]] as const){
     const f=actionFixture(()=>new Response(null,{status}));
     const result=await f.submit('Synthetic answer.');
     assert.equal(result.kind,kind);
@@ -170,4 +170,30 @@ test('unconfirmed answer preserves the draft, blocks queued repeats and offers e
     assert.match(markup,/>Reload latest answer<\/button>/);
     assert.doesNotMatch(markup,/View feedback|Wrong receipt value/);
   }
+});
+
+test('an assignment that becomes unavailable leaves the local draft readable but stops repeat submissions and feedback links',async()=>{
+  const first='Draft written before the assignment stopped being available.';
+  let status=404;
+  const f=actionFixture(()=>status===404?new Response(null,{status}):Response.json(receipt(first,2)));
+  assert.match(f.render({kind:'idle'},first,true),/>View feedback<\/a>/);
+  const result=await f.reduce({kind:'idle'},first,'1');
+  assert.equal(result.kind,'unavailable');
+  assert.match(result.message??'',/no longer available/);
+  const unavailable=f.render(result,first,true);
+  assert.match(unavailable,/<textarea[^>]* readOnly=""[^>]*>Draft written before the assignment stopped being available\./);
+  assert.match(unavailable,/<button[^>]* disabled="">Submit revised answer<\/button>/);
+  assert.doesNotMatch(unavailable,/View feedback|Reload latest answer|Your answer was submitted|Last submitted/);
+  assert.equal(await f.reduce(result,first,'1'),result);
+  assert.deepEqual(f.requests,[{answer:first,expectedRevision:1}]);
+  assert.equal(f.calls(),1);
+  assert.deepEqual(f.edits,[]);
+  assert.deepEqual(f.invalidations,[]);
+
+  // A fresh, independently authorized editor starts idle; it does not inherit the refusal.
+  status=200;
+  assert.match(f.render({kind:'idle'},first,true),/>View feedback<\/a>/);
+  assert.equal((await f.reduce({kind:'idle'},first,'1')).kind,'success');
+  assert.deepEqual(f.requests,[{answer:first,expectedRevision:1},{answer:first,expectedRevision:1}]);
+  assert.deepEqual(f.invalidations,[studentPath]);
 });

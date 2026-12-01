@@ -19,10 +19,11 @@ export const memberConferenceBooking = z.object({ ...shape, active: z.boolean(),
 export const memberConferenceSlotPage = z.array(memberConferenceSlot).max(MEMBER_CONFERENCE_PAGE + 1);
 export const memberConferenceBookingPage = z.array(memberConferenceBooking.refine(({ active }) => active)).max(MEMBER_CONFERENCE_PAGE + 1);
 const child = { child: id, childAfter: id.optional() };
+const browsePage = { slotsAfter: id.optional(), ownAfter: id.optional() };
 export const memberConferenceSelection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('children'), after: id }),
-  z.object({ kind: z.literal('child'), ...child, slotsAfter: id.optional(), ownAfter: id.optional() }),
-  z.object({ kind: z.literal('review'), ...child, operation: z.enum(['book', 'cancel']), item: memberConferenceSlot }),
+  z.object({ kind: z.literal('child'), ...child, ...browsePage }),
+  z.object({ kind: z.literal('review'), ...child, ...browsePage, operation: z.enum(['book', 'cancel']), item: memberConferenceSlot }),
 ]);
 
 export type MemberConferenceItem = z.output<typeof memberConferenceSlot>;

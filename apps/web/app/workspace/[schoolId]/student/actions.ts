@@ -8,7 +8,7 @@ import { schoolIdSchema } from '../../../../lib/contracts';
 import { saveOwnHomeworkAnswer } from '../../../../lib/student-homework-api';
 import { ownHomeworkAnswerInput, UNCONFIRMED_STUDENT_ANSWER, type OwnHomeworkAnswer } from '../../../../lib/student-homework-contracts';
 
-export type AnswerState = { kind: 'idle' | 'error' | 'conflict' | 'closed' | 'unconfirmed' | 'success'; message?: string; saved?: OwnHomeworkAnswer };
+export type AnswerState = { kind: 'idle' | 'error' | 'conflict' | 'closed' | 'unavailable' | 'unconfirmed' | 'success'; message?: string; saved?: OwnHomeworkAnswer };
 
 export async function submitAnswer(rawSchool: string, rawWork: string, form: FormData): Promise<AnswerState> {
   if ((await headers()).get('origin') !== appOrigin()) return { kind: 'error', message: 'Request not permitted.' };
@@ -27,7 +27,10 @@ export async function submitAnswer(rawSchool: string, rawWork: string, form: For
   } catch (error) {
     if (error instanceof ApiError) {
       if (error.status === 401) return { kind: 'error', message: 'Sign in again before submitting your answer.' };
-      if (error.status === 403 || error.status === 404) return { kind: 'error', message: 'This assignment is no longer available to your student account.' };
+      if (error.status === 403 || error.status === 404) return {
+        kind: error.status === 404 ? 'unavailable' : 'error',
+        message: 'This assignment is no longer available to your student account.',
+      };
       if (error.status === 409) return { kind: 'conflict', message: 'A newer answer was already saved. Your changes were not saved. Copy your draft if needed, then reload the latest answer.' };
       if (error.status === 422) return { kind: 'closed', message: 'The school’s submission deadline has passed. Your changes were not saved.' };
       if (error.status === 400) return { kind: 'error', message: 'Check your answer, then try again.' };

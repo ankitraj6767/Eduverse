@@ -54,7 +54,9 @@ export default async function MemberConferences({ params, searchParams }: {
   const moreChildren = !child && roster.length > CHILD_PAGE_SIZE && finalChild
     ? await seal({ kind: 'children', after: finalChild.studentId }) : null;
   const childScope = child ? { kind: 'child' as const, child: child.studentId, childAfter: cursor } : null;
-  const childHome = childScope ? await seal(childScope) : root;
+  // Review breadcrumbs carry only the current browse pages; confirmation still uses the exact review item.
+  const childHome = childScope && opened?.kind === 'review'
+    ? await seal({ ...childScope, slotsAfter: opened.slotsAfter, ownAfter: opened.ownAfter }) : root;
   const slotsAfter = opened?.kind === 'child' ? opened.slotsAfter : undefined;
   const ownAfter = opened?.kind === 'child' ? opened.ownAfter : undefined;
   const showingList = opened?.kind === 'child' && childScope;
@@ -75,7 +77,7 @@ export default async function MemberConferences({ params, searchParams }: {
     const next = last && items.length > visible.length ? await seal(pageScope(last.id)) : null;
     const rows = await Promise.all(visible.map(async (item) => ({
       item, href: operation === 'book' || ('canCancel' in item && item.canCancel === true)
-        ? await seal({ kind: 'review', child: showingList.child, childAfter: cursor, operation, item }) : null,
+        ? await seal({ ...showingList, kind: 'review', slotsAfter, ownAfter, operation, item }) : null,
     })));
     return { operation, label, rows, first, next };
   })) : [];
