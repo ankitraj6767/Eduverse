@@ -26,6 +26,7 @@ export default async function SchoolModuleOverview({ params, searchParams }: {
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school settings" title="Check school module settings">
     <p className="lead">Read this school’s optional module settings without changing them.</p>
     <p>Setting a module to enabled does not give anyone permission to use it. Access also depends on the account’s roles and the feature’s own requirements.</p>
+    <p>These settings do not verify feature or provider availability.</p>
     <p><a className="text-link" href={settings}>Back to manage modules</a></p>
     <section className="panel" aria-labelledby="module-filter">
       <h2 id="module-filter">Find a module</h2>
@@ -42,14 +43,16 @@ export default async function SchoolModuleOverview({ params, searchParams }: {
     {rows && <section className="panel" aria-labelledby="module-results">
       <h2 id="module-results">Current school module settings</h2>
       {!rows.length ? <p>No optional modules are listed for this school.</p> : <>
-        <p>Showing {visible.length} of {rows.length} configured modules.</p>
+        <p>Showing {visible.length} of {rows.length} module settings.</p>
         {visible.length ? <ul className="academic-list">
-          {visible.map(({ key, enabled }) => {
+          {visible.map(({ key, enabled, revision }) => {
+            // The API uses revision zero only when no school setting exists.
+            const settingSource = revision === 0 ? 'by default' : 'by this school';
             const prerequisite = blockers.get(key);
             return <li key={key}>
               <div><h3>{schoolModuleLabel(key)}</h3><p className="hint">{key}</p></div>
               <div>
-                <p>{enabled ? 'Enabled in school settings' : 'Disabled in school settings'}</p>
+                <p>{enabled ? 'Enabled' : 'Disabled'} {settingSource}</p>
                 {prerequisite && <p className="hint">Unavailable while {schoolModuleLabel(prerequisite)} is disabled.</p>}
               </div>
             </li>;

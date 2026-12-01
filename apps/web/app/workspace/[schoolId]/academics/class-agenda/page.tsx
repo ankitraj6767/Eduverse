@@ -5,7 +5,7 @@ import {academicClasses,academicYears,ApiError} from '../../../../../lib/api';
 import {key} from '../../../../../lib/auth';
 import {ACADEMICS_READ} from '../../../../../lib/contracts';
 import {fetchClassAgenda} from '../../../../../lib/class-agenda-api';
-import {classAgendaQuery,classAgendaRange,classAgendaRangeAllowed,CLASS_AGENDA_DAYS,type ClassAgenda} from '../../../../../lib/class-agenda-contracts';
+import {classAgendaDay,classAgendaQuery,classAgendaRange,classAgendaRangeAllowed,CLASS_AGENDA_DAYS,type ClassAgenda} from '../../../../../lib/class-agenda-contracts';
 import {openClassAgenda} from '../../../../../lib/class-agenda-ticket';
 import {HomeworkFrame} from '../../homework/frame';
 import {RevalidatePrivatePage} from '../../my-report-cards/print-controls';
@@ -13,6 +13,11 @@ import styles from './agenda.module.css';
 
 export const metadata:Metadata={title:'Staff class agenda',robots:{index:false,follow:false},referrer:'no-referrer'};
 export const dynamic='force-dynamic';
+
+function agendaFieldDate(input:unknown,year:{startsOn:string;endsOn:string}){
+  const day=classAgendaDay.safeParse(input);
+  return day.success&&year.startsOn<=day.data&&day.data<=year.endsOn?day.data:undefined;
+}
 
 function SchoolDate({value}:{value:string}){return <time dateTime={value}>{value}</time>;}
 function CalendarSource({source}:{source:ClassAgenda['calendar']}) {
@@ -59,6 +64,11 @@ export default async function StaffClassAgendaPage({params,searchParams}:{
   const attempted=from!==undefined||to!==undefined;
   const range=classAgendaRange.safeParse({from,to});
   const valid=attempted&&range.success&&classAgendaRangeAllowed(range.data,year);
+  const fromValue=agendaFieldDate(from,year),toValue=agendaFieldDate(to,year);
+  const invalidRange=attempted&&!valid;
+  const pairInvalid=invalidRange&&fromValue!==undefined&&toValue!==undefined;
+  const fromInvalid=invalidRange&&(fromValue===undefined||pairInvalid);
+  const toInvalid=invalidRange&&(toValue===undefined||pairInvalid);
   let failed=false;
   const result=valid&&range.success?await academicView(fetchClassAgenda(token,scope,range.data).catch((cause:unknown)=>{
     if(cause instanceof ApiError&&[401,403,404].includes(cause.status))throw cause;
@@ -73,11 +83,13 @@ export default async function StaffClassAgendaPage({params,searchParams}:{
       <p>Choose up to {CLASS_AGENDA_DAYS} school-local days in {year.label}: <SchoolDate value={year.startsOn}/> through <SchoolDate value={year.endsOn}/>.</p>
       <form action={base+'/class-agenda'} method="get" className={styles.picker} aria-label="Choose class agenda dates">
         <input type="hidden" name="selection" value={query.data.selection}/>
-        <label>First school date<input type="date" name="from" min={year.startsOn} max={year.endsOn} defaultValue={range.success?range.data.from:undefined} required/></label>
-        <label>Last school date<input type="date" name="to" min={year.startsOn} max={year.endsOn} defaultValue={range.success?range.data.to:undefined} required/></label>
+        <label>First school date<input type="date" name="from" min={year.startsOn} max={year.endsOn} defaultValue={fromValue}
+          aria-invalid={fromInvalid||undefined} aria-describedby={fromInvalid?'agenda-range-error':undefined} required/></label>
+        <label>Last school date<input type="date" name="to" min={year.startsOn} max={year.endsOn} defaultValue={toValue}
+          aria-invalid={toInvalid||undefined} aria-describedby={toInvalid?'agenda-range-error':undefined} required/></label>
         <button type="submit" className="button secondary">Show class agenda</button>
       </form>
-      {attempted&&!valid&&<p role="alert" className="alert">Choose dates in order within this academic year, no more than 31 days inclusive.</p>}
+      {invalidRange&&<p id="agenda-range-error" role="alert" className="alert">Choose dates in order within this academic year, no more than 31 days inclusive.</p>}
       {failed&&<p role="alert" className="alert">The agenda could not be loaded for these dates. No source results are shown.</p>}
     </section>
     {result&&<>

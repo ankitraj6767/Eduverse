@@ -72,7 +72,7 @@ test('read-only school overview renders enabled vs disabled and filters without 
   const f=fixture();
   const all=await f.render();
   assert.match(all,/Calendar Events/);assert.match(all,/Family Notices/);
-  assert.match(all,/Enabled in school settings/);assert.match(all,/Disabled in school settings/);
+  assert.match(all,/Enabled by this school/);assert.match(all,/Disabled by default/);
   assert.match(all,/does not give anyone permission to use it/);
   assert.doesNotMatch(all,/type="checkbox"|expectedRevision|Save module|Bearer synthetic/);
   const filtered=await f.render({state:'disabled',q:'family_notices'});
@@ -125,11 +125,40 @@ test('filtered SSR distinguishes a configured switch from a blocked feature with
   ]});
   const selected=await f.render({q:'library_reservations',state:'enabled'});
   assert.match(selected,/Showing 1 of 4/);
-  assert.match(selected,/Enabled in school settings/);
+  assert.match(selected,/Enabled by this school/);
   assert.match(selected,/Unavailable while Library is disabled/);
-  assert.doesNotMatch(selected,/Disabled in school settings|Event Registration/);
+  assert.doesNotMatch(selected,/Disabled by|Event Registration/);
   assert.deepEqual(f.calls,['/api/v1/me/schools',modulePath]);
   const openFlag=await f.render({q:'event_registration',state:'enabled'});
   assert.match(openFlag,/Event Registration/);
   assert.doesNotMatch(openFlag,/Unavailable while|ready to use/);
+});
+
+test('read-only overview distinguishes catalog defaults and school overrides without claiming feature or provider availability',async()=>{
+  const f=fixture({data:[
+    {key:'attendance',enabled:true,revision:0},
+    {key:'placement_lifecycle',enabled:false,revision:0},
+    {key:'library',enabled:true,revision:2},
+    {key:'calendar',enabled:false,revision:1},
+  ]});
+  const html=await f.render();
+  assert.match(html,/Showing 4 of 4 module settings/);
+  const settings=html.match(/<li>.*?<[/]li>/g) ?? [];
+  assert.equal(settings.length,4);
+  for(const [i,name,label] of [
+    [0,'Attendance','Enabled by default'],
+    [1,'Placement Lifecycle','Disabled by default'],
+    [2,'Library','Enabled by this school'],
+    [3,'Calendar','Disabled by this school'],
+  ] as const) {
+    assert.ok(settings[i].includes('<h3>'+name+'</h3>') && settings[i].includes('<p>'+label+'</p>'));
+  }
+  assert.match(html,/These settings do not verify feature or provider availability/);
+  assert.doesNotMatch(html,/configured modules|feature is available|provider is connected|ready to use/);
+  assert.deepEqual(f.calls,['/api/v1/me/schools',modulePath]);
+  const empty=fixture({data:[]});
+  const emptyHtml=await empty.render();
+  assert.match(emptyHtml,/No optional modules are listed for this school/);
+  assert.doesNotMatch(emptyHtml,/Enabled by|Disabled by|Showing 0 of/);
+  assert.deepEqual(empty.calls,['/api/v1/me/schools',modulePath]);
 });
