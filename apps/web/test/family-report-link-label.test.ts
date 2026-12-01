@@ -29,6 +29,8 @@ const detailFor=(row=subject,version=row.version)=>({
 });
 const detailApi=schoolApi+'/academic-years/'+subject.yearId+'/terms/'+subject.termId+'/my-report-card';
 const ownDetailApi=detailApi+'/exact';
+const childPdfApi=detailApi+'/children/'+child.studentId+'/pdf',ownPdfApi=detailApi+'/pdf';
+const fixturePdf='%PDF-1.4\n1 0 obj\n<< >>\nendobj\n%%EOF\n';
 
 
 function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],linkedReply,detail=detailFor(),membership=true,availability=false,rawList,refreshedList,pdfReply,verifiedOwn=true,ownReply}:{
@@ -36,6 +38,7 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const exactSelections:Record<string,string|null>[]=[];
+  const pdfSelections:Record<string,string|null>[]=[];
   let reportLists=0;
   const cache=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
@@ -54,6 +57,11 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
       assert.equal(headers.get('Accept'),'application/json');
       assert.ok(options?.signal instanceof AbortSignal);
       exactSelections.push({cursor,version});
+    } else if(path===childPdfApi||path===ownPdfApi){
+      assert.equal(options?.redirect,'error');
+      assert.equal(headers.get('Accept'),'application/pdf');
+      assert.ok(options?.signal instanceof AbortSignal);
+      pdfSelections.push({cursor,version});
     } else {
       assert.equal(cursor,null);
       assert.equal(version,null);
@@ -70,9 +78,10 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
       if(ownReply!==undefined)return new Response('Private own-student upstream reason',{status:ownReply});
       return verifiedOwn?Response.json({displayName:child.displayName}):new Response(null,{status:404});
     }
-    if(path===detailApi+'/children/'+child.studentId+'/pdf'){
-      assert.equal(url.searchParams.get('version'),'1');
-      return pdfReply??new Response('%PDF-1.4\n1 0 obj\n<< >>\nendobj\n%%EOF\n',{headers:{'Content-Type':'application/pdf'}});
+    if(path===childPdfApi||path===ownPdfApi){
+      assert.deepEqual([...url.searchParams],[['version','1']]);
+      return pdfReply??new Response(fixturePdf,{headers:{'Content-Type':'application/pdf',
+        ...(path===childPdfApi?{'X-Eduverse-Report-Selection':'exact-v1'}:{})}});
     }
     if(path===ownDetailApi||path===detailApi+'/children/'+child.studentId){
       if(detail instanceof Error)throw detail;
@@ -116,7 +125,7 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
   };
   const tree=(query:Query={mode:'student'})=>entry.default({params:Promise.resolve({schoolId:school.id}),
     searchParams:Promise.resolve(query)});
-  return {calls,exactSelections,paths:()=>calls.map(({path})=>path),tree,async render(query?:Query){
+  return {calls,exactSelections,pdfSelections,paths:()=>calls.map(({path})=>path),tree,async render(query?:Query){
     return renderToStaticMarkup(await tree(query));
   },async download(query:Record<string,string>){
     const pdf=load(resolve(web,'app/workspace/[schoolId]/my-report-cards/pdf/route.ts')) as {
@@ -553,6 +562,8 @@ test('the private PDF rechecks exact linked-child page integrity before any rele
   const ok=await intact.download(childLink);
   assert.equal(ok.status,200);
   assert.match(await ok.text(),/^%PDF-/);
+  assert.deepEqual(intact.pdfSelections,[{cursor:subject.cursor,version:'1'}]);
+  assert.equal(ok.headers.get('X-Eduverse-Report-Selection'),null);
   assert.deepEqual(intact.calls,[{path:member,query:{}},{path:linkedApi,query:{limit:'25',after:childCursor}},
     {path:reportsApi+'/children/'+child.studentId,query:{limit:'21',after:reportCursor}},
     {path:detailApi+'/children/'+child.studentId+'/pdf',query:{version:'1'}}]);
@@ -570,7 +581,8 @@ test('guardian PDF returns a complete exact-version stream but never relabels a 
     {status:206,ranged:false,expected:503},
     {status:200,ranged:true,expected:503},
   ]){
-    const headers=new Headers({'Content-Type':'application/pdf','Content-Length':String(bytes.byteLength)});
+    const headers=new Headers({'Content-Type':'application/pdf','Content-Length':String(bytes.byteLength),
+      'X-Eduverse-Report-Selection':'exact-v1'});
     if(ranged)headers.set('Content-Range','bytes 0-'+(bytes.byteLength-1)+'/'+(bytes.byteLength+1));
     const payload=new ReadableStream<Uint8Array>({start(controller){
       controller.enqueue(bytes.slice(0,11));
@@ -594,6 +606,48 @@ test('guardian PDF returns a complete exact-version stream but never relabels a 
       });
     }
   }
+});
+
+test('guardian PDF refuses a version-only or ambiguously acknowledged response, without a fallback read',async()=>{
+  for(const marker of [undefined,'legacy','exact-v1, exact-v1']){
+    let cancelled=0;
+    const body=new ReadableStream<Uint8Array>({
+      pull(controller){controller.enqueue(new TextEncoder().encode(fixturePdf));controller.close();},
+      cancel(){cancelled++;},
+    },{highWaterMark:0});
+    const headers=new Headers({'Content-Type':'application/pdf'});
+    if(marker!==undefined)headers.set('X-Eduverse-Report-Selection',marker);
+    const f=fixture({rows:[subject],pdfReply:new Response(body,{headers})});
+    const response=await f.download(childLink);
+    assert.equal(response.status,503);
+    assert.equal(response.headers.get('Cache-Control'),'private, no-store');
+    assert.equal(response.headers.get('Content-Disposition'),null);
+    assert.equal(response.headers.get('X-Eduverse-Report-Selection'),null);
+    assert.deepEqual(await response.json(),{message:'The report PDF is unavailable right now. You can print the report instead.'});
+    assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId,childPdfApi]);
+    assert.deepEqual(f.pdfSelections,[{cursor:subject.cursor,version:'1'}]);
+    assert.equal(cancelled,1);
+  }
+});
+
+test('a linked exact selection that is withdrawn returns a neutral denial; own learner PDF remains version-only',async()=>{
+  const withdrawn=fixture({rows:[subject],pdfReply:new Response('Stale private upstream selection',{
+    status:404,headers:{'X-Eduverse-Report-Selection':'exact-v1'},
+  })});
+  const refused=await withdrawn.download(childLink);
+  assert.equal(refused.status,404);
+  assert.equal(refused.headers.get('Content-Disposition'),null);
+  assert.deepEqual(await refused.json(),{message:'That exact released report is no longer available.'});
+  assert.deepEqual(withdrawn.pdfSelections,[{cursor:subject.cursor,version:'1'}]);
+  assert.deepEqual(withdrawn.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId,childPdfApi]);
+
+  const f=fixture({rows:[subject]});
+  const own=await f.download({mode:'student',report:subject.cursor,version:'1'});
+  assert.equal(own.status,200);
+  assert.equal(own.headers.get('Cache-Control'),'private, no-store');
+  assert.equal(await own.text(),fixturePdf);
+  assert.deepEqual(f.pdfSelections,[{cursor:null,version:null}]);
+  assert.deepEqual(f.paths(),[member,ownApi,reportsApi,ownPdfApi]);
 });
 
 test('unchanged report labels are not proof that a newer exact guardian report remains selectable',async()=>{

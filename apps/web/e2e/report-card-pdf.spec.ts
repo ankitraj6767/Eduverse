@@ -9,7 +9,7 @@ const report = base + '?' + query;
 const pdf = base + '/pdf?' + query;
 const toggle = 'http://127.0.0.1:8024/health/report-pdf';
 
-test('explicit authorized PDF download returns only a complete bounded private attachment; busy and malformed results offer print', async ({ page, context, request }) => {
+test('explicit authorized PDF download returns only a complete bounded private attachment; busy, malformed and unconfirmed results offer print', async ({ page, context, request }) => {
   await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
   await page.goto('/workspace');
   await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
@@ -43,7 +43,7 @@ test('explicit authorized PDF download returns only a complete bounded private a
   await expect(page.getByRole('status').filter({ hasText: 'PDF download started.' })).toBeVisible();
 
   try {
-    for (const mode of ['busy', 'bad-magic', 'oversize', 'wrong-type']) {
+    for (const mode of ['busy', 'bad-magic', 'oversize', 'wrong-type', 'legacy-unmarked']) {
       expect((await request.post(toggle, { data: { mode } })).ok()).toBeTruthy();
       const failed = page.waitForResponse(isDownload);
       await button.click();

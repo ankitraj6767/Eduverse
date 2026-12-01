@@ -11,15 +11,27 @@ export async function releasedReportPdf(token: string, schoolId: string, selecte
   const upstream = new URL('/api/v1/schools/' + z.uuid().parse(schoolId) + '/academic-years/' +
     z.uuid().parse(selected.yearId) + '/terms/' + z.uuid().parse(selected.termId) + '/my-report-card' +
     (child ? '/children/' + z.uuid().parse(child) : '') + '/pdf', base.origin);
-  upstream.searchParams.set('version', String(selected.version));
+  const version = String(selected.version);
+  upstream.searchParams.set('version', version);
+  // The linked-child native endpoint can bind the PDF to the same report selected in the list.
+  // The own-student PDF endpoint does not implement this opt-in contract.
+  const selection = child ? {
+    'X-Eduverse-Report-Cursor': z.uuid().parse(selected.cursor).toLowerCase(),
+    'X-Eduverse-Report-Version': version,
+  } : undefined;
   const upstreamSignal = AbortSignal.any([signal, AbortSignal.timeout(16_000)]);
   const result = await fetch(upstream, {
     method: 'GET', redirect: 'error', cache: 'no-store', signal: upstreamSignal,
-    headers: { Accept: 'application/pdf', Authorization: 'Bearer ' + token },
+    headers: { Accept: 'application/pdf', Authorization: 'Bearer ' + token, ...selection },
   });
   if (!result.ok) {
     await result.body?.cancel().catch(() => {});
     throw new ApiError(result.status);
+  }
+  // A version-only server may silently ignore the identity headers. Never stream or retry that response.
+  if (selection && result.headers.get('X-Eduverse-Report-Selection') !== 'exact-v1') {
+    await result.body?.cancel().catch(() => {});
+    throw new Error('Unconfirmed exact report selection');
   }
   const type = result.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
   const length = result.headers.get('content-length');
