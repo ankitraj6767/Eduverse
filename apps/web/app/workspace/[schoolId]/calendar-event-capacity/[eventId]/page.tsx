@@ -1,6 +1,7 @@
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
+import {CALENDAR_MANAGE,CALENDAR_READ,calendarEventUrl,calendarWindowSchema} from '../../../../../lib/calendar-event-contracts';
 import {getCalendarEventCapacityContext,readCalendarEventCapacity} from '../../../../../lib/event-capacity-api';
 import {eventCapacityId,eventCapacityPath} from '../../../../../lib/event-capacity-contracts';
 import {HomeworkFrame} from '../../homework/frame';
@@ -9,7 +10,8 @@ import {CapacityForm} from '../form';
 
 export const metadata:Metadata={title:'Exact event seat capacity',robots:{index:false,follow:false}};
 export const dynamic='force-dynamic';
-export default async function ExactEventCapacity({params}:{params:Promise<{schoolId:string;eventId:string}>}){
+export default async function ExactEventCapacity({params,searchParams}:{params:Promise<{schoolId:string;eventId:string}>;
+  searchParams?:Promise<Record<string,string|string[]|undefined>>}){
   const {schoolId,eventId}=await params;
   const parsed=eventCapacityId.safeParse(eventId);
   if(!parsed.success)notFound();
@@ -19,7 +21,14 @@ export default async function ExactEventCapacity({params}:{params:Promise<{schoo
   const config=grants.canRead?await academicView(readCalendarEventCapacity(token,scope)):null;
   const conflictingWindow=config?.closesOn!=null&&config.closesOn>=event.startsOn;
   const today=(conflictingWindow?undefined:config?.schoolToday)??schoolToday;
+  // Return hints only restore the calendar view; they never affect event scope.
+  const query=await searchParams;
+  const window=calendarWindowSchema.safeParse({from:query?.calendarFrom,to:query?.calendarTo,after:query?.calendarAfter});
+  const calendarBack=[CALENDAR_READ,CALENDAR_MANAGE].some(permission=>school.permissions.includes(permission))&&window.success&&
+    (!window.data.after||(window.data.after===window.data.after.toLowerCase()&&window.data.after<event.eventId))
+    ? calendarEventUrl(school.id,window.data) : null;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="School calendar" title="Exact event seat capacity">
+    {calendarBack&&<p><a href={calendarBack}>Back to school calendar</a></p>}
     <p><a href={eventCapacityPath(school.id)}>Open another known event</a></p>
     <section className="panel" aria-labelledby="capacity-exact-heading">
       <h2 id="capacity-exact-heading">{event.title}</h2>

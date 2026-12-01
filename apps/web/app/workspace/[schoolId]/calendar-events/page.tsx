@@ -65,7 +65,9 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
               : 'This cancelled closure does not block work. Other closures may still apply.'}
         </p>}
         {hasEventCapacity && event.state === 'PUBLISHED' && event.kind === 'EVENT' &&
-          <p><a className="button secondary" href={eventCapacityPath(school.id, event.id)}>Seat capacity for {event.title}</a></p>}
+          <p><a className="button secondary" href={eventCapacityPath(school.id, event.id) + '?' + new URLSearchParams({
+            calendarFrom: view.from, calendarTo: view.to, ...(view.after ? { calendarAfter: view.after } : {}),
+          })}>Seat capacity for {event.title}</a></p>}
         {canManage && <CalendarStateForm schoolId={school.id} event={event} view={view} />}
       </li>)}</ul> : <p className="hint">No calendar records overlap these dates.</p>}
       {(view.after || (last && rows.length > CALENDAR_EVENT_PAGE)) && <nav className="pagination" aria-label="Calendar event pages">

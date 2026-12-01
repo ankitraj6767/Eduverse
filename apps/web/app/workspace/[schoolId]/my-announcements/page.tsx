@@ -70,6 +70,11 @@ export default async function MemberAnnouncements({ params, searchParams }: {
   })) : [];
   const visible = records?.slice(0, MEMBER_ANNOUNCEMENT_PAGE) ?? [];
   const last = visible.at(-1);
+  const indexed = visible.length > 1;
+  const notices = visible.map((notice, index) => ({
+    notice, number: index + 1, anchor: 'published-notice-' + (index + 1),
+    audience: notice.audience === 'CLASS' ? 'Current class' : 'School-wide',
+  }));
   const root = memberAnnouncementsUrl(school.id);
   const picker = memberAnnouncementsUrl(school.id, true);
   const ticket = async (target: AnnouncementSelection) => memberAnnouncementsUrl(school.id, target.kind !== 'feed',
@@ -111,10 +116,19 @@ export default async function MemberAnnouncements({ params, searchParams }: {
       {selected ? <nav className={styles.actions} aria-label="Announcement views">
         <a href={returnToPicker}>Choose another linked child</a><a href={root}>Back to my announcements</a>
       </nav> : !!links?.length && <p><a href={picker} className="button secondary">Choose a linked child</a></p>}
-      {visible.length ? <ul className={styles.notices} role="list">{visible.map((notice, index) =>
-        <li className={styles.notice} key={index}>
-          <p className="eyebrow">{notice.audience === 'CLASS' ? 'Current class' : 'School-wide'}</p>
-          <h3>{notice.title}</h3>
+      {indexed && <nav aria-label="Notices on this page">
+        <details>
+          <summary>Find a notice on this page</summary>
+          <ol>{notices.map(({ notice, number, anchor, audience }) => <li key={anchor}>
+            <a href={'#' + anchor} aria-label={notice.title + ' · ' + audience + ' · Notice ' + number + ' on this page'}>{notice.title}</a>
+            {' · '}{audience}
+          </li>)}</ol>
+        </details>
+      </nav>}
+      {notices.length ? <ul className={styles.notices} role="list">{notices.map(({ notice, anchor, audience }) =>
+        <li className={styles.notice} key={anchor}>
+          <p className="eyebrow">{audience}</p>
+          <h3 id={indexed ? anchor : undefined} tabIndex={indexed ? -1 : undefined}>{notice.title}</h3>
           <p className="hint">Published <time dateTime={notice.publishedAt}>{publication.format(new Date(notice.publishedAt))} UTC</time></p>
           <p className={styles.plain}>{notice.body}</p>
         </li>)}

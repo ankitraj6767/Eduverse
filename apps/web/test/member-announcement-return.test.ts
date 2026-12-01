@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { compileFunction } from 'node:vm';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { ReactNode } from 'react';
+import { isValidElement, type ReactNode } from 'react';
 import ts from 'typescript';
 import { openAnnouncementSelection, sealAnnouncementSelection } from '../lib/member-announcement-ticket.ts';
 
@@ -24,7 +24,8 @@ const siblingNotice={...notices[0],title:'Synthetic sibling notice',body:'Synthe
 const noticeAnchor=notices[23]!.cursor;
 const denied=new Error('Synthetic private not found');
 
-function fixture({revoked=false,anyLinked=true,ownFeedStatus=200}: {revoked?:boolean;anyLinked?:boolean;ownFeedStatus?:number}={}) {
+function fixture({revoked=false,anyLinked=true,ownFeedStatus=200,duplicateTitles=false}:
+  {revoked?:boolean;anyLinked?:boolean;ownFeedStatus?:number;duplicateTitles?:boolean}={}) {
   let exactStatus=200;
   const calls:{path:string;query:Record<string,string>}[]=[];
   const modules=new Map<string,Record<string,unknown>>();
@@ -51,7 +52,8 @@ function fixture({revoked=false,anyLinked=true,ownFeedStatus=200}: {revoked?:boo
     if(path===feedApi+'/children/'+exact.studentId){
       if(exactStatus!==200)return new Response(null,{status:exactStatus});
       assert.ok(query.after===undefined||query.after===noticeAnchor);
-      return Response.json(notices.filter(row=>row.cursor>(query.after??'')));
+      return Response.json(notices.map((row,index)=>duplicateTitles&&index<2 ?
+        {...row,title:'Synthetic duplicate notice'} : row).filter(row=>row.cursor>(query.after??'')));
     }
     if(path===schoolApi+'/my-announcements/children/'+linked[0]!.studentId)return Response.json([notices[0]]);
     assert.equal(path,schoolApi+'/my-announcements/children/'+sibling.studentId);
@@ -84,7 +86,16 @@ function fixture({revoked=false,anyLinked=true,ownFeedStatus=200}: {revoked?:boo
     const page=load(resolve(web,'app/workspace/[schoolId]/my-announcements/page.tsx')) as {
       default:(request:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
     };
-    return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(query)}));
+    const tree=await page.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(query)});
+    const verifyKeys=(node:ReactNode)=>{
+      if(Array.isArray(node))node.forEach(verifyKeys);
+      else if(isValidElement<{children?:ReactNode}>(node)){
+        assert.ok(!notices.some(({cursor})=>node.key===cursor),'Server element keys must not expose notice cursors');
+        verifyKeys(node.props.children);
+      }
+    };
+    verifyKeys(tree);
+    return renderToStaticMarkup(tree);
   }
   return {calls,render,setExactStatus:(status:number)=>{exactStatus=status;}};
 }
@@ -183,4 +194,40 @@ test('a temporary school feed failure offers the independently verified linked-c
 
   const noChildren=fixture({ownFeedStatus:503,anyLinked:false});
   assert.doesNotMatch(await noChildren.render({}),/Choose a linked child/);
+});
+
+test('a verified family can find a notice directly in the current page without a new request or a different feed',async()=>{
+  const f=fixture({duplicateTitles:true});
+  const second=readLink(await f.render({view:'children'}),'Next page');
+  const input=readLink(await f.render(second),'View announcements for '+exact.displayName);
+  f.calls.length=0;
+  const feed=await f.render(input);
+  assert.match(feed,/<h3[^>]*>Synthetic duplicate notice<[/]h3>/);
+  const index=feed.match(/<details><summary>Find a notice on this page<[/]summary>(.*?)<[/]details>/)?.[1];
+  assert.ok(index,'The verified page has an optional native index before its long notice bodies');
+  const anchors=[...index.matchAll(/<a href="#([^"]+)" aria-label="([^"]+)">([^<]+)<[/]a>/g)];
+  assert.equal(anchors.length,24);
+  const [, idOne, labelOne]=anchors[0]!;
+  const [, idTwo, labelTwo]=anchors[1]!;
+  assert.match(labelOne!,/^Synthetic duplicate notice.*Current class.*Notice 1 on this page$/);
+  assert.match(labelTwo!,/^Synthetic duplicate notice.*Current class.*Notice 2 on this page$/);
+  assert.notEqual(idOne,idTwo);
+  for(const [,id,,title] of anchors){
+    assert.match(feed,new RegExp('<h3 id="'+id+'" tabindex="-1">'+title+'<[/]h3>'));
+    assert.equal([...feed.matchAll(new RegExp('id="'+id+'"','g'))].length,1);
+  }
+  assert.doesNotMatch(index,/Synthetic first child notice 25|Synthetic first child notice body/);
+  assert.ok(notices.every(({cursor})=>!feed.includes(cursor)));
+  assert.deepEqual(f.calls,[{path:member,query:{}},{path:caps,query:{}},
+    {path:childApi,query:{limit:'25',after:firstAnchor}},{path:feedApi+'/children/'+exact.studentId,query:{limit:'25'}}]);
+  const next=readLink(feed,'Next page');
+  assert.deepEqual(await openAnnouncementSelection(key,next.selection!,session,school),
+    {kind:'child',child:exact.studentId,childAfter:firstAnchor,after:noticeAnchor});
+  const remaining=await f.render(next);
+  assert.match(remaining,/Synthetic first child notice 25/);
+  assert.doesNotMatch(remaining,/Find a notice on this page/);
+  f.setExactStatus(503);
+  assert.doesNotMatch(await f.render(input),/Find a notice on this page|Synthetic duplicate notice/);
+  f.setExactStatus(403);
+  await assert.rejects(f.render(input),denied);
 });

@@ -37,7 +37,7 @@ export function schoolOperationsCards(value:SchoolOperationsOverview):Operations
   const {learners,attendance,admissions,libraryInventory,circulation,transport,hostel}=value;
   const cards:OperationsCard[]=[];
   if(learners)cards.push(card('learners','Learners','Learner records and current academic-year placements.',[
-    ['On the roster',learners.rostered],['Placed today',learners.placedToday],
+    ['On the roster',learners.rostered],['Learners placed in a current academic year',learners.placedToday],
   ]));
   if(attendance)cards.push(card('attendance','Attendance','Recorded attendance marks, not a headcount or attendance rate.',[
     ['Total marked',attendance.marked],['Present',attendance.present],['Late',attendance.late],['Absent',attendance.absent],['Excused',attendance.excused],

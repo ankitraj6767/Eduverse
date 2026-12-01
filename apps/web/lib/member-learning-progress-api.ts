@@ -15,7 +15,13 @@ export async function readLearningProgress(token: string, schoolId: string, cour
 export async function putOwnLessonCompletion(token: string, untrusted: z.input<typeof ownLessonCompletionTarget>) {
   const { schoolId, courseId, lessonId } = ownLessonCompletionTarget.parse(untrusted);
   const path = course(base(schoolId), courseId) + '/lessons/' + lessonId + '/completion';
-  const saved = learningCompletionItem.parse(await (await response(path, token, undefined, 'PUT')).json());
+  const result = await response(path, token, undefined, 'PUT');
+  // The synchronous completion endpoint returns the original exact saved item on every successful replay.
+  if (result.status !== 200 || result.headers.has('content-range')) {
+    void result.body?.cancel().catch(() => {});
+    throw new Error('Incomplete lesson completion acknowledgment');
+  }
+  const saved = learningCompletionItem.parse(await result.json());
   if (saved.lessonId !== lessonId) throw new Error('Unexpected lesson completion acknowledgment');
   return saved;
 }
