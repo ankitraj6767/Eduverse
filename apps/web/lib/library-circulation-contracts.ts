@@ -43,10 +43,16 @@ export function staffLoanDueStatus({dueOn,returnedOn}:Pick<StaffLoan,'dueOn'|'re
   return dueOn<schoolToday?'Past due':dueOn===schoolToday?'Due today':'On loan';
 }
 
+export function loanDueWindow(schoolToday: string) {
+  if (!iso.safeParse(schoolToday).success) return null;
+  // Use only the authorized civil day, represented at UTC midnight for math.
+  // The date contract accepts four-digit years, including at the upper bound.
+  const end = Math.min(Date.parse(schoolToday) + 365 * 86_400_000, Date.parse('9999-12-31'));
+  return { first: schoolToday, last: new Date(end).toISOString().slice(0, 10) };
+}
 export function validLoanDue(dueOn: string, today: string) {
-  if (!iso.safeParse(dueOn).success || !iso.safeParse(today).success) return false;
-  const days = (Date.parse(dueOn) - Date.parse(today)) / 86_400_000;
-  return days >= 0 && days <= 365;
+  const window = loanDueWindow(today);
+  return !!window && iso.safeParse(dueOn).success && dueOn >= window.first && dueOn <= window.last;
 }
 export function strictCirculationPage<T>(rows: T[], cursor: (row:T) => string, after?: string) {
   if (rows.some((row, index) => cursor(row) <= (index ? cursor(rows[index - 1]) : after ?? ''))) {

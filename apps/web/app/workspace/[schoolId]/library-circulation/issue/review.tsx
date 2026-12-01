@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import type {Borrower,CirculationSearch,LendableCopy,LoanReviewSummary} from '../../../../../lib/library-circulation-contracts';
-import {validLoanDue} from '../../../../../lib/library-circulation-contracts';
+import {loanDueWindow,validLoanDue} from '../../../../../lib/library-circulation-contracts';
 import styles from '../../homework/homework.module.css';
 import {issueLibraryLoan,resumeLibraryIssue,reviewLibraryIssue,searchLibraryBorrowers,searchLibraryCopies} from '../actions';
 
@@ -66,6 +66,8 @@ export function ReviewIssueForm({school,base,schoolToday}: {school:string;base:s
   const [discardOk,setDiscardOk]=useState(false);
   const [reply,setReply]=useState<{kind:'error'|'success';message:string;id?:string}>();
   const flight=useRef(false);
+  const dueWindow=loanDueWindow(schoolToday);
+  const dueValid=validLoanDue(dueOn,schoolToday);
 
   useEffect(()=>{
     try {setRetry(sessionStorage.getItem(storageKey)??undefined);setReady(true);}
@@ -89,7 +91,7 @@ export function ReviewIssueForm({school,base,schoolToday}: {school:string;base:s
   }
   function collect(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!copy||!borrower||retry||!ready||!validLoanDue(dueOn,schoolToday)) return;
+    if (!copy||!borrower||retry||!ready||!dueValid) return;
     void perform(async ()=>{
       const result=await reviewLibraryIssue(school,{copyPage:copy.scope,borrowerPage:borrower.scope,
         bookId:copy.row.bookId,copyId:copy.row.copyId,studentId:borrower.row.studentId,dueOn});
@@ -147,9 +149,14 @@ export function ReviewIssueForm({school,base,schoolToday}: {school:string;base:s
         <p>Copy: {copy?copy.row.title+' · '+copy.row.accessionCode:'Not selected'}</p>
         <p>Borrower: {borrower?borrower.row.studentName+' · ref '+borrower.row.studentId.slice(-8):'Not selected'}</p>
         <form method="post" onSubmit={collect} className={styles.form} aria-label="Prepare exact loan review">
-          <label>Due date (school local)<input type="date" required min={schoolToday} value={dueOn}
+          <label>Due date (school local)<input type="date" required min={dueWindow?.first} max={dueWindow?.last}
+            aria-describedby="loan-issue-due-window" aria-invalid={dueOn&&!dueValid?true:undefined} value={dueOn}
             onChange={(event)=>setDueOn(event.target.value)}/></label>
-          <div><button type="submit" className="button primary" disabled={busy||!copy||!borrower}>Review loan</button></div>
+          <p id="loan-issue-due-window" className="hint" aria-live="polite">{dueWindow ? <>
+            Choose a date from {dueWindow.first} to {dueWindow.last}.
+            {dueOn&&!dueValid&&' The selected date is outside this range.'}
+          </> : 'The school’s due-date window could not be verified.'}</p>
+          <div><button type="submit" className="button primary" disabled={busy||!copy||!borrower||!dueValid}>Review loan</button></div>
         </form>
       </section>
     </>}
