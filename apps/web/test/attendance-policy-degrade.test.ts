@@ -481,7 +481,8 @@ test('assigned teacher keeps an unavailable day read-only and retries its exact 
   assert.ok(viewer.calls.every(([kind])=>kind!=='write policy'));
 });
 
-test('same staff attendance row distinguishes its confirmed older save from a newer roster mark', async () => {
+for (const route of routes) {
+test(route+' same exact attendance row distinguishes its confirmed older save from a newer roster mark', async () => {
   type Reply = marks.AttendanceMarkState;
   const recorded: marks.AttendanceMark = { studentId: recordedId, status: 'PRESENT', revision: 4 };
   const saved: marks.AttendanceMark = { studentId: recordedId, status: 'EXCUSED', revision: 5 };
@@ -490,7 +491,7 @@ test('same staff attendance row distinguishes its confirmed older save from a ne
   let hook = 0, actionReply: Reply = { kind: 'idle' }, actionCalls = 0;
   let pending = false;
   let action: ((previous: Reply, form: FormData) => Promise<Reply>) | undefined;
-  const { MarkEditor } = load<typeof import('../app/workspace/[schoolId]/attendance/row.tsx')>(root + 'attendance/row.tsx', {
+  const dependencies = {
     react: {
       useState: (seed: unknown) => {
         const index = hook++;
@@ -498,13 +499,19 @@ test('same staff attendance row distinguishes its confirmed older save from a ne
         return [slots[index], (value: unknown) => { slots[index] = value; }];
       },
       useActionState: (fn: typeof action) => { action = fn; return [actionReply, () => {}, pending]; },
+      useSyncExternalStore: () => true,
     },
     'react/jsx-runtime': external('react/jsx-runtime'),
     '../../../../lib/attendance-contracts': marks,
     './actions': {
-      saveMark: async () => { actionCalls++; return { kind: 'success', message: 'Attendance saved.', saved }; },
+      [route === 'attendance' ? 'saveMark' : 'saveAssignedMark']: async () => {
+        actionCalls++; return { kind: 'success', message: 'Attendance saved.', saved };
+      },
     },
-  });
+  };
+  const MarkEditor=route==='attendance'
+    ? load<typeof import('../app/workspace/[schoolId]/attendance/row.tsx')>(root+'attendance/row.tsx',dependencies).MarkEditor
+    : load<typeof import('../app/workspace/[schoolId]/my-classes/mark-form.tsx')>(root+'my-classes/mark-form.tsx',dependencies).AssignedMarkForm;
   const context={ ...scope, studentId: recordedId };
   const render = (current: marks.AttendanceMark) => {
     hook = 0;
@@ -554,17 +561,22 @@ test('same staff attendance row distinguishes its confirmed older save from a ne
   assert.doesNotMatch(refreshed,/Reload marks|<select[^>]*disabled|Attendance saved/);
 });
 
-test('a verified roster advance before a staff save does not claim that the prior selection was saved', () => {
+test(route+' verified roster advance before any save requires a fresh review and never claims an old save', () => {
   let call = 0;
-  const { MarkEditor } = load<typeof import('../app/workspace/[schoolId]/attendance/row.tsx')>(root + 'attendance/row.tsx', {
-    react: { useState: () => [call++===0?'ABSENT':3,()=>{}], useActionState: () => [{kind:'idle'},()=>{},false] },
+  const dependencies = {
+    react: { useState: () => [call++===0?'ABSENT':3,()=>{}], useActionState: () => [{kind:'idle'},()=>{},false],
+      useSyncExternalStore: () => true },
     'react/jsx-runtime': external('react/jsx-runtime'),
     '../../../../lib/attendance-contracts': marks,
     './actions': {},
-  });
+  };
+  const MarkEditor=route==='attendance'
+    ? load<typeof import('../app/workspace/[schoolId]/attendance/row.tsx')>(root+'attendance/row.tsx',dependencies).MarkEditor
+    : load<typeof import('../app/workspace/[schoolId]/my-classes/mark-form.tsx')>(root+'my-classes/mark-form.tsx',dependencies).AssignedMarkForm;
   const html=renderToStaticMarkup(MarkEditor({context:{...scope,studentId:recordedId},studentName:'Synthetic recorded learner',
     current:{studentId:recordedId,status:'PRESENT',revision:4}}));
   assert.match(html,/<option value="PRESENT" selected="">Present/);
   assert.match(html,/role="status"[^>]*>A newer mark is now recorded/);
   assert.doesNotMatch(html,/Attendance saved/);
 });
+}
