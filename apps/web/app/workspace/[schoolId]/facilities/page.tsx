@@ -77,15 +77,16 @@ export default async function SchoolFacilities({ params, searchParams }: {
   const categoryLinks = view?.kind === 'categories' ? await Promise.all(pageCategories.map(async (item) => ({
     ...item, href: await link({ kind:'catalog', category:item.id, categoryAfter:view.after }),
   }))) : [];
-  const facilityLinks = await Promise.all(pageFacilities.map(async (item) => ({
-    ...item, href: await link({kind:'detail', category:item.categoryId, facility:item.id}),
-  })));
+  const facilityLinks = view?.kind === 'catalog' ? await Promise.all(pageFacilities.map(async (item) => ({
+    ...item, href: await link({kind:'detail', category:item.categoryId, facility:item.id,
+      catalogueReturn:{categoryAfter:view.categoryAfter, after:view.after}}),
+  }))) : [];
   const scheduleRows = view?.kind === 'schedule' ? await Promise.all([...pageRows]
     .sort((a,b) => Date.parse(a.startsAt) - Date.parse(b.startsAt)).map(async (item) => ({
       ...item, canCancel: caps.canManageReservations && item.state === 'BOOKED' && Date.parse(item.startsAt) > observedTime
         ? await link({ ...view, kind:'cancel-row', reservation:item.id }) : null,
     }))) : [];
-  const [nextCategory, nextFacility, firstFacility, nextRow, firstRow, exactSchedule, exactBook, backToSchedule] = await Promise.all([
+  const [nextCategory, nextFacility, firstFacility, nextRow, firstRow, exactSchedule, exactBook, backToSchedule, backToCatalogue] = await Promise.all([
     categories.length > pageCategories.length ? link({ kind:'categories', after:pageCategories.at(-1)!.id }) : null,
     view?.kind === 'catalog' && facilities.length > pageFacilities.length ? link({...view, after:pageFacilities.at(-1)!.id}) : null,
     view?.kind === 'catalog' && view.after ? link({...view, after:undefined}) : null,
@@ -96,6 +97,9 @@ export default async function SchoolFacilities({ params, searchParams }: {
     view?.kind === 'detail' && caps.canBook && detail?.state === 'AVAILABLE'
       ? link({kind:'reservation-form', action:'book', exact:{category:view.category, facility:view.facility}}) : null,
     view?.kind === 'cancel-row' ? link({kind:'schedule', category:view.category, facility:view.facility, from:view.from, to:view.to, after:view.after}) : null,
+    // The detail read already rechecked catalogue authority and the exact room.
+    detail && view?.kind === 'detail' && view.catalogueReturn
+      ? link({kind:'catalog', category:view.category, ...view.catalogueReturn}) : null,
   ]);
 
   const ownMaintenance = detail && maintenanceCaps?.canReport
@@ -136,6 +140,7 @@ export default async function SchoolFacilities({ params, searchParams }: {
       </section>}
       {detail && <section className="panel" aria-labelledby="facility-detail">
         <h2 id="facility-detail">Facility details</h2>
+        {backToCatalogue && <p><a className="text-link" href={backToCatalogue}>Back to facility catalogue</a></p>}
         <dl><dt>Facility</dt><dd>{detail.label} ({detail.code})</dd><dt>Capacity</dt><dd>{detail.capacity}</dd>
           <dt>State</dt><dd>{facilityStateText[detail.state]}</dd><dt>Revision</dt><dd>{detail.revision}</dd>
           <dt>Category reference</dt><dd><code>{detail.categoryId}</code></dd><dt>Facility reference</dt><dd><code>{detail.id}</code></dd></dl>

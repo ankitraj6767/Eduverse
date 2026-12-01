@@ -20,7 +20,9 @@ const links=Array.from({length:25},(_,i)=>({subject:'synthetic-guardian-'+String
 const notFound=new Error('Synthetic not found'), signIn=new Error('Synthetic sign-in');
 const teacher=['students.read','students.guardians.manage'];
 
-function fixture({permissions=teacher, status=200, signed=true}: {permissions?:string[];status?:number;signed?:boolean}={}) {
+function fixture({permissions=teacher, status=200, signed=true, studentStatus=200}: {
+  permissions?:string[];status?:number|DOMException;signed?:boolean;studentStatus?:number;
+}={}) {
   const calls:{path:string;query:Record<string,string>}[]=[];
   const modules=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,request)=>{
@@ -35,11 +37,17 @@ function fixture({permissions=teacher, status=200, signed=true}: {permissions?:s
     if(path===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions}]);
     if(path===allocation){
       assert.deepEqual(query,{});
+      if(studentStatus!==200){
+        // Use a real asynchronous completion so the list can fail first.
+        await new Promise<void>((resolve)=>setImmediate(resolve));
+        return new Response(null,{status:studentStatus});
+      }
       return Response.json({id:student,studentNumber:'SYNTH.025',displayName:'Synthetic current learner',revision:0});
     }
     assert.equal(path,guardianApi);
     assert.equal(query.limit,'25');
     assert.deepEqual(Object.keys(query).sort(),query.after?['after','limit']:['limit']);
+    if(status instanceof DOMException)throw status;
     return status===200?Response.json(links.filter(row=>row.subject>(query.after??''))):new Response(null,{status});
   };
   function load(file:string):Record<string,unknown>{
@@ -128,4 +136,37 @@ test('direct navigation stays unchanged and directory return cannot replace a pe
   const anon=fixture({signed:false});
   await assert.rejects(anon.render(access,{from:cursor}),signIn);
   assert.deepEqual(anon.calls,[]);
+});
+
+test('a temporary later guardian-list failure preserves both cursors after fresh exact student proof',async()=>{
+  const after='synthetic-guardian-24';
+  const query={from:cursor,after};
+  const expected=[
+    {path:member,query:{}},{path:allocation,query:{}},{path:guardianApi,query:{limit:'25',after}},
+  ];
+  for(const status of [502,503,504,new DOMException('Synthetic upstream timeout','TimeoutError')]){
+    const f=fixture({status});
+    const html=await f.render(access,query);
+    assert.match(html,/Linked guardian accounts could not be checked right now/);
+    assert.doesNotMatch(html,/Synthetic current learner|synthetic-guardian-25|No active guardian accounts|First page|Next page|Revoke|Create guardian invitation/);
+    assert.deepEqual(click(html,'Student directory'),{path:workspace,query:{after:cursor}});
+    assert.deepEqual(click(html,'Student record'),{path:profile,query:{from:cursor}});
+    const retry=click(html,'Retry this guardian page');
+    assert.deepEqual(retry,{path:access,query});
+    assert.deepEqual(f.calls,expected);
+
+    const restored=fixture();
+    const verified=await restored.render(retry.path,retry.query);
+    assert.match(verified,/synthetic-guardian-25/);
+    assert.doesNotMatch(verified,/Retry this guardian page|synthetic-guardian-24/);
+    assert.deepEqual(restored.calls,expected);
+  }
+  for(const studentStatus of [401,403,404]){
+    const f=fixture({status:503,studentStatus});
+    await assert.rejects(f.render(access,query),studentStatus===401?signIn:notFound);
+    assert.deepEqual(f.calls,expected);
+  }
+  const aborted=new DOMException('Synthetic cancellation','AbortError');
+  await assert.rejects(fixture({status:aborted}).render(access,query),aborted);
+  await assert.rejects(fixture({status:429}).render(access,query),{status:429});
 });

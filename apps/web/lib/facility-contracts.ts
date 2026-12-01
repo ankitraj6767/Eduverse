@@ -60,7 +60,8 @@ export const facilityWindow = z.strictObject({ ...room, ...period });
 export const facilitySelection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('categories'), after: facilityId.optional() }),
   z.object({ kind: z.literal('catalog'), ...category, categoryAfter: facilityId.optional(), after: facilityId.optional() }),
-  z.object({ kind: z.literal('detail'), ...room }),
+  z.object({ kind: z.literal('detail'), ...room,
+    catalogueReturn: z.strictObject({ categoryAfter: facilityId.optional(), after: facilityId.optional() }).optional() }),
   z.object({ kind: z.literal('manage') }),
   z.object({ kind: z.literal('schedule-form'), exact: knownFacility.optional() }),
   z.object({ kind: z.literal('schedule'), ...room, ...period, after: facilityId.optional() }),

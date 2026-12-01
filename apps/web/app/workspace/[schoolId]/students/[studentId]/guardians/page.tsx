@@ -30,7 +30,13 @@ export default async function GuardianAccess({ params, searchParams }: {
       const membership = (await memberships(token)).find(({ id }) => id === school.data);
       if (!membership || ![STUDENT_READ, GUARDIAN_MANAGE].every((permission) => membership.permissions.includes(permission))) notFound();
       const [record, links] = await Promise.all([
-        studentRecord(token, school.data, student.data), studentGuardians(token, school.data, student.data, after),
+        studentRecord(token, school.data, student.data),
+        studentGuardians(token, school.data, student.data, after).catch((error: unknown) => {
+          // An unavailable list does not settle the separate exact student proof.
+          if ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+              (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+          throw error;
+        }),
       ]);
       return { record, links };
     } catch (error) {
@@ -56,22 +62,25 @@ export default async function GuardianAccess({ params, searchParams }: {
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={directoryPath}>Student directory</Link>
         <span aria-hidden="true">/</span><Link href={studentReturn}>Student record</Link></nav>
-      <p className="eyebrow">{record.displayName}</p><h1>Guardian access</h1>
+      {links && <p className="eyebrow">{record.displayName}</p>}<h1>Guardian access</h1>
       <div className="academic-layout">
         <section className="panel" aria-labelledby="active-guardian-heading">
           <h2 id="active-guardian-heading">Linked guardian accounts</h2>
           <p className="hint">These are verified app access links, not a record of legal custody.</p>
-          {links.length ? <ul className="academic-list">{links.slice(0, GUARDIAN_PAGE_SIZE).map((link) =>
+          {links === null ? <>
+            <p className="hint" role="status">Linked guardian accounts could not be checked right now.</p>
+            <p><a className="button secondary" href={guardianPage(after)}>Retry this guardian page</a></p>
+          </> : links.length ? <ul className="academic-list">{links.slice(0, GUARDIAN_PAGE_SIZE).map((link) =>
             <li key={link.subject}><div><strong>{link.subject}</strong>
               <p className="hint">Verified <time dateTime={link.verifiedAt}>{link.verifiedAt.slice(0, 10)}</time></p>
               <GuardianRevokeForm schoolId={school.data} studentId={student.data} subject={link.subject} /></div></li>)}</ul> :
             <p className="hint">No active guardian accounts are listed on this page.</p>}
-          {(after || links.length > GUARDIAN_PAGE_SIZE) && <nav className="workspace-tools academic-pages" aria-label="Guardian account pages">
+          {links && (after || links.length > GUARDIAN_PAGE_SIZE) && <nav className="workspace-tools academic-pages" aria-label="Guardian account pages">
             {after && <Link className="button secondary" href={guardianPage()}>First page</Link>}
             {links.length > GUARDIAN_PAGE_SIZE && <Link className="button secondary" href={guardianPage(links[GUARDIAN_PAGE_SIZE - 1].subject)}>Next page</Link>}
           </nav>}
         </section>
-        <GuardianInviteForm schoolId={school.data} studentId={student.data} />
+        {links && <GuardianInviteForm schoolId={school.data} studentId={student.data} />}
       </div>
     </main>
   </div>;
