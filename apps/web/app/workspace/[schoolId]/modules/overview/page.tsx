@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../lib/academic-view';
+import { ApiError } from '../../../../../lib/api';
 import { moduleSettings } from '../../../../../lib/school-modules';
 import { schoolModuleLabel } from '../../../../../lib/school-module-contracts';
 import { disabledModulePrerequisites, filterSchoolModules, moduleOverviewQuery } from '../../../../../lib/module-overview-contracts';
@@ -17,11 +18,19 @@ export default async function SchoolModuleOverview({ params, searchParams }: {
   const { school, token } = await signedSchool((await params).schoolId);
   if (!school.permissions.includes('schools.modules.manage')) notFound();
   const filter = moduleOverviewQuery.safeParse(await searchParams);
-  const rows = filter.success ? await academicView(moduleSettings(token, school.id)) : null;
+  const rows = filter.success ? await academicView(moduleSettings(token, school.id)).catch((error: unknown) => {
+    if ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+        (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+    throw error;
+  }) : null;
   const visible = filter.success && rows ? filterSchoolModules(rows, filter.data) : [];
   const blockers = disabledModulePrerequisites(rows ?? []);
   const settings = '/workspace/' + school.id + '/modules';
   const root = settings + '/overview';
+  const retryQuery = new URLSearchParams();
+  if (filter.data?.q !== undefined) retryQuery.set('q', filter.data.q);
+  if (filter.data?.state !== undefined) retryQuery.set('state', filter.data.state);
+  const retry = root + (retryQuery.size ? '?' + retryQuery : '');
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school settings" title="Check school module settings">
     <p className="lead">Read this school’s optional module settings without changing them.</p>
@@ -40,6 +49,11 @@ export default async function SchoolModuleOverview({ params, searchParams }: {
       </form>
       {!filter.success && <p className="alert" role="alert">Use a module name or key of up to 64 characters and choose a listed setting. No module results were requested.</p>}
     </section>
+    {filter.success && rows === null && <section className="panel" aria-labelledby="module-settings-unavailable-heading">
+      <h2 id="module-settings-unavailable-heading">Module settings unavailable</h2>
+      <p id="module-settings-unavailable" role="alert">We couldn’t verify the current school module settings. Reload to check again.</p>
+      <a className="button secondary" aria-describedby="module-settings-unavailable" href={retry}>Reload module settings</a>
+    </section>}
     {rows && <section className="panel" aria-labelledby="module-results">
       <h2 id="module-results">Current school module settings</h2>
       {!rows.length ? <p>No optional modules are listed for this school.</p> : <>

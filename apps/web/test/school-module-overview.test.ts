@@ -17,8 +17,8 @@ const rows=[{key:'calendar_events',enabled:true,revision:4},{key:'family_notices
 const noSchool=new Error('Exact school unavailable'), signIn=new Error('Sign-in needed');
 type Query=Record<string,string|string[]|undefined>;
 
-function fixture({granted=true, signedIn=true, status=200, data=rows}: {
-  granted?:boolean;signedIn?:boolean;status?:number;data?:typeof rows;
+function fixture({granted=true, signedIn=true, status=200, data=rows, settingsReplies, memberships}: {
+  granted?:boolean;signedIn?:boolean;status?:number;data?:typeof rows;settingsReplies?:(Response|Error)[];memberships?:boolean[];
 }={}) {
   const calls:string[]=[];
   const modules=new Map<string,Record<string,unknown>>();
@@ -27,9 +27,11 @@ function fixture({granted=true, signedIn=true, status=200, data=rows}: {
     assert.equal(options?.method,'GET');assert.equal(options?.cache,'no-store');
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer synthetic-only');
     calls.push(url.pathname);
-    if(url.pathname==='/api/v1/me/schools')return Response.json([{...school,permissions:granted?['schools.modules.manage']:[]}]);
+    if(url.pathname==='/api/v1/me/schools')return Response.json([{...school,permissions:(memberships?.shift()??granted)?['schools.modules.manage']:[]}]);
     assert.equal(url.pathname,modulePath);assert.equal(url.search,'');
-    return status===200?Response.json(data):new Response(null,{status});
+    const reply=settingsReplies?.shift();
+    if(reply instanceof Error)throw reply;
+    return reply??(status===200?Response.json(data):new Response(null,{status}));
   };
   function load(file:string):Record<string,unknown>{
     const cached=modules.get(file);
@@ -161,4 +163,36 @@ test('read-only overview distinguishes catalog defaults and school overrides wit
   assert.match(emptyHtml,/No optional modules are listed for this school/);
   assert.doesNotMatch(emptyHtml,/Enabled by|Disabled by|Showing 0 of/);
   assert.deepEqual(empty.calls,['/api/v1/me/schools',modulePath]);
+});
+
+
+test('temporary post-change verification outage keeps a manual exact filtered read without guessing status',async()=>{
+  for(const failure of [
+    ...[502,503,504].map(status=>new Response('private upstream diagnostic',{status})),
+    new DOMException('private timeout diagnostic','TimeoutError'),
+  ]){
+    const f=fixture({settingsReplies:[failure,Response.json(rows)]});
+    const query={q:'  family_notices  ',state:'disabled'};
+    const unavailable=await f.render(query);
+    assert.match(unavailable,/id="module-settings-unavailable" role="alert"/);
+    assert.doesNotMatch(unavailable,/Current school module settings|Enabled by|Disabled by|No optional modules|No module settings match|private .* diagnostic|expectedRevision|Save module/);
+    const retry=unavailable.match(/aria-describedby="module-settings-unavailable" href="([^"]+)"/)?.[1];
+    assert.equal(retry,'/workspace/'+school.id+'/modules/overview?q=family_notices&amp;state=disabled');
+    assert.deepEqual(f.calls,['/api/v1/me/schools',modulePath]);
+    const url=new URL(retry!.replaceAll('&amp;','&'),'https://eduverse.test');
+    const restored=await f.render(Object.fromEntries(url.searchParams));
+    assert.match(restored,/Family Notices/);
+    assert.match(restored,/Disabled by default/);
+    assert.doesNotMatch(restored,/Calendar Events|Reload module settings/);
+    assert.deepEqual(f.calls,['/api/v1/me/schools',modulePath,'/api/v1/me/schools',modulePath]);
+  }
+});
+
+test('manual module check reauthorizes current manager and does not catch corruption or unclassified failures',async()=>{
+  const f=fixture({settingsReplies:[new Response(null,{status:503})],memberships:[true,false]});
+  assert.match(await f.render(),/Reload module settings/);
+  await assert.rejects(f.render(),error=>error===noSchool);
+  assert.deepEqual(f.calls,['/api/v1/me/schools',modulePath,'/api/v1/me/schools']);
+  await assert.rejects(fixture({status:500}).render(),{status:500});
+  await assert.rejects(fixture({settingsReplies:[Response.json({diagnostic:'opaque failure'})]}).render(),{name:'ZodError'});
 });
