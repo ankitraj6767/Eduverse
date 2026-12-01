@@ -42,14 +42,23 @@ export function CategoryForm({school,row,after}:{school:string;row?:StaffHelpdes
     <Result state={state} url={staffHelpdeskPath(school,'categories',undefined,{after})}/>
   </form>;
 }
-export function HelpdeskActionForm({school,guided}:{school:string;guided?:{id:string;operation:HelpdeskOperation;revision:number}}){
+type TicketActionProps={school:string;guided?:{id:string;operation:HelpdeskOperation;revision:number}};
+export function HelpdeskActionForm(props:TicketActionProps){
+  const {school,guided}=props;
+  const scope=guided?JSON.stringify([school,guided.id,guided.operation,guided.revision]):school;
+  return <ScopedHelpdeskActionForm key={scope} {...props}/>;
+}
+function ScopedHelpdeskActionForm({school,guided}:TicketActionProps){
   const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [operation,setOperation]=useState<HelpdeskOperation>('claim');
   const [ticket,setTicket]=useState('');
   const [revision,setRevision]=useState('');
   const [note,setNote]=useState('');
   const [checked,setChecked]=useState(false);
-  const [state,submit,busy]=useActionState<HelpdeskSave,FormData>(async(_state,data)=>{
+  const [state,submit,busy]=useActionState<HelpdeskSave,FormData>(async(previous,data)=>{
+    // A queued submit can execute after the reviewed form has already settled.
+    // Keep its exact confirmation or manual-recheck outcome without sending again.
+    if(stopped(previous))return previous;
     const result=await performReviewedHelpdeskAction(school,guided??null,data);
     if(result.kind==='saved')setNote('');
     return result;

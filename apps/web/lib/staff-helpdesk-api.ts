@@ -49,8 +49,12 @@ export async function exactStaffHelpdeskTicket(token:string,school:string,id:str
 }
 export async function actOnStaffHelpdeskTicket(token:string,school:string,id:string,action:HelpdeskOperation,expectedRevision:number,resolution?:string){
   const res=await response(ticket(school,id)+'/'+action,token,action==='claim'?{expectedRevision}:{expectedRevision,resolution},'PUT');
+  if(res.status!==200||res.headers.has('Content-Range')){
+    void res.body?.cancel().catch(()=>{});
+    throw new Error('Exact helpdesk operation not confirmed');
+  }
   const receipt=helpdeskReceipt.parse(await res.json());
-  if(res.status!==200||receipt.id!==id||receipt.state!==(action==='claim'?'IN_PROGRESS':'RESOLVED')||receipt.revision!==expectedRevision+1||!receipt.assignedToMe)
+  if(receipt.id!==id||receipt.state!==(action==='claim'?'IN_PROGRESS':'RESOLVED')||receipt.revision!==expectedRevision+1||!receipt.assignedToMe)
     throw new Error('Exact helpdesk operation not confirmed');
   return receipt;
 }
