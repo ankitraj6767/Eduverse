@@ -38,7 +38,7 @@ type Reducer=(previous:ApplicationState,fields:FormData)=>ApplicationState|Promi
 type FocusOwner='inside'|'body'|'outside';
 type Options={ready?:boolean; pending?:boolean; state?:ApplicationState; focusOwner?:FocusOwner; simulateSubmit?:boolean};
 type ResetFixture={preventDefault:()=>void;currentTarget:{querySelector:(selector:string)=>{checked:boolean}}};
-function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false,writeCode=200,readback=404,publicDefinition=formView,publicList=[],managedTitles,grants=['admissions.configure']}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean;writeCode?:number;readback?:number|object|Error;publicDefinition?:object|number;publicList?:object|number|Error;managedTitles?:readonly [string,string];grants?:string[]}={}){
+function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrigin=origin,loseBrowserReply=false,writeCode=200,readback=404,publicDefinition=formView,publicList=[],managedTitles,grants=['admissions.configure']}:{signed?:boolean;requestOrigin?:string;loseBrowserReply?:boolean;writeCode?:number;readback?:number|object|Error|(()=>Response);publicDefinition?:object|number;publicList?:object|number|Error;managedTitles?:readonly [string,string];grants?:string[]}={}){
   const writes:unknown[][]=[], invalidations:string[]=[], reads:Array<[string,string|null]>=[];
   let options:Options={}, reducer:Reducer|undefined, clientCalls=0, hookIndex=0, focusCalls=0;
   const refs:{current:unknown}[]=[], effects:(()=>void)[]=[];
@@ -76,6 +76,7 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
       if (url.pathname===mine+'/cancellation') return new Response(null,{status:404});
       assert.equal(url.pathname,mine);
       if(readback instanceof Error)throw readback;
+      if(typeof readback==='function')return readback();
       if(readback instanceof Response)return readback;
       return typeof readback==='number'?new Response('Synthetic private receipt response',{status:readback}):Response.json(readback);
     }
@@ -86,6 +87,7 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
     assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+token);
     writes.push([url.pathname,init?.body]);
     if(reply instanceof Error)throw reply;
+    if(reply instanceof Response)return reply;
     return typeof reply==='number'?new Response('Private upstream detail',{status:reply}):Response.json(reply,{status:writeCode});
   };
   function load(file:string):Record<string,unknown>{
@@ -647,4 +649,47 @@ test('validation does not move focus that started or ended outside the applicant
     assert.equal(correction.commitFocus('body'),0);
     assert.equal(f.writes.length,1);
   }
+});
+
+
+const rangedReceipt={reference:'APP-'+'B'.repeat(32),outcome:'ADMITTED',submittedAt:exactReceipt.submittedAt};
+const rangedEnvelope=()=>Response.json(rangedReceipt,{headers:{'Content-Range':'bytes 0-120/171'}});
+
+test('a ranged synchronous-looking applicant POST cannot confirm receipt or replay submitted fields',async()=>{
+  const f=fixture(rangedEnvelope());
+  const original=f.form({}),fields=input();
+  // An intentionally unanswered optional choice must stay absent on the wire.
+  fields.set('q:route','');
+  const result=await original.submitQueued({kind:'idle'},fields);
+  assert.equal(result.kind,'unconfirmed');
+  assert.match(result.message??'',/Check application status for a receipt/);
+  assert.doesNotMatch(result.message??'',/Application received|Approved|APP-/);
+  assert.equal(await original.submitQueued(result,fields),result);
+  assert.deepEqual(f.writes,[[upstream,JSON.stringify({applicantName:'Synthetic applicant',answers:{attendance:'Choice A'}})]]);
+  assert.deepEqual(f.reads,[]);
+  assert.deepEqual(f.invalidations,[]);
+});
+
+test('after uncertain application submission, ranged owner read never presents the wrong receipt and exact fresh check succeeds',async()=>{
+  let n=0;
+  const f=fixture(new DOMException('Synthetic lost write reply','TimeoutError'),{readback:()=>++n===1?rangedEnvelope():Response.json(exactReceipt)});
+  const original=f.form({});
+  const unconfirmed=await original.submitQueued({kind:'idle'},input());
+  assert.equal(unconfirmed.kind,'unconfirmed');
+  const statusEntry=f.form({state:unconfirmed}).html;
+  assert.ok(statusEntry.includes('href="/schools/'+slug+'/apply/'+formKey+'"'));
+  assert.match(statusEntry,/>\s*Check application status\s*<[/]a>/);
+  assert.deepEqual(f.reads,[]);
+  const neutral=await f.renderFreshStatus();
+  assert.match(neutral,/Application status temporarily unavailable/);
+  assert.match(neutral,new RegExp('href="/schools/'+slug+'/apply/'+formKey+'"[^>]*>Try checking application status again'));
+  assert.doesNotMatch(neutral,/Application reference|Approved|Under review|APP-|Submit application|Review application cancellation/);
+  assert.deepEqual(f.reads,[[formApi,null],[mine,'Bearer '+token]]);
+  const verified=await f.renderFreshStatus();
+  assert.match(verified,new RegExp(exactReceipt.reference));
+  assert.doesNotMatch(verified,new RegExp(rangedReceipt.reference));
+  assert.match(verified,/Under review/);
+  assert.deepEqual(f.reads,[[formApi,null],[mine,'Bearer '+token],[formApi,null],[mine,'Bearer '+token],[mine+'/cancellation','Bearer '+token]]);
+  assert.equal(f.writes.length,1);
+  assert.deepEqual(f.invalidations,[]);
 });

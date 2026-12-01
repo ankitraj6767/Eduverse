@@ -35,7 +35,7 @@ export async function privateReceipt(token: string, school: string, form: string
     const result = await response(formPath(school,form) + '/my-application',token);
     // The owner receipt getter is synchronous. Accepted, partial or other
     // successful envelopes cannot establish a receipt or a missing submission.
-    if (result.status !== 200) {
+    if (result.status !== 200 || result.headers.has('Content-Range')) {
       await result.body?.cancel().catch(() => {});
       return { kind: 'unavailable' as const };
     }
@@ -50,7 +50,10 @@ export async function privateReceipt(token: string, school: string, form: string
 export async function submitApplication(token: string, school: string, form: string, input: z.output<typeof applicationSchema>) {
   const result = await response(formPath(school,form) + '/applications',token,input,'POST');
   // Creation and an idempotent replay both return a synchronous 200 receipt.
-  // A different 2xx (such as Accepted) is not proof that submission finished.
-  if (result.status !== 200) throw new ApiError(result.status);
+  // Neither a different 2xx nor a partial envelope proves submission finished.
+  if (result.status !== 200 || result.headers.has('Content-Range')) {
+    void result.body?.cancel().catch(() => {});
+    throw new ApiError(result.status);
+  }
   return receiptSchema.parse(await result.json());
 }
