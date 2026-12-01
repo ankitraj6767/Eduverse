@@ -98,5 +98,25 @@ test('verified applicant submits a configured private application without school
     await expect(nextStage.locator('option')).toHaveText(['Choose a permitted stage','Family meeting']);
     await expect(nextStage.locator('option[value="review"]')).toHaveText('Family meeting');
     await expect(staff.getByRole('form',{name:'Enroll student',exact:true})).toHaveCount(0);
+
+    const history=staff.getByRole('region',{name:'Stage history',exact:true}).locator('ol > li strong');
+    await expect(history).toHaveText(['Started at Inquiry']);
+    if (!baseURL || !['http://localhost:3000','http://127.0.0.1:3000'].includes(baseURL) ||
+      new URL(staff.url()).origin !== baseURL) throw new Error('Expected the disposable local admissions workspace.');
+    // Move only to the configured nonfinal stage. This does not prove a meeting or document review.
+    await nextStage.selectOption('review');
+    await move.getByRole('button',{name:'Move case',exact:true}).click();
+    const expectedHistory=['Started at Inquiry','Inquiry → Family meeting'];
+    await expect(history).toHaveText(expectedHistory);
+
+    // Confirm the exact committed case using a fresh page read, not the action's message.
+    expect((await staff.reload())?.status()).toBe(200);
+    expect(new URL(staff.url()).pathname===caseHref).toBe(true);
+    await expect(staff.getByText('Case '+reference,{exact:true})).toBeVisible();
+    await expect(currentStage.getByText('Family meeting · In progress',{exact:true})).toBeVisible();
+    await expect(history).toHaveText(expectedHistory);
+    await expect(move.locator('input[type="hidden"][name="revision"]')).toHaveValue('1');
+    await expect(program.locator('dd')).toHaveText('Day');
+    await expect(staff.getByRole('form',{name:'Enroll student',exact:true})).toHaveCount(0);
   } finally { await registrar.close(); }
 });

@@ -32,11 +32,14 @@ export default async function StudentGraduationPage({params,searchParams}:{
   if(!Object.values(grants).some(Boolean))notFound();
   // Use only for proof of the existing selected student; do not expose identity again.
   await academicView(studentRecord(token,scope.schoolId,scope.studentId));
-  const root=graduationPath(scope);
-  const href=async(choice:GraduationSelection)=>graduationPath(scope,await sealGraduation(key(),token,scope,choice));
   const raw=query.data.selection;
   const selection=raw?await openGraduation(key(),token,scope,raw):null;
   if((raw&&!selection)||(selection&&selection.kind!=='placement'&&selection.kind!=='record'))notFound();
+
+  const from=grants.canRead&&selection?.kind!=='placement'?query.data.from:undefined;
+  const root=graduationPath(scope,undefined,from);
+  const href=async(choice:GraduationSelection)=>graduationPath(scope,await sealGraduation(key(),token,scope,choice),
+    choice.kind==='record'?from:undefined);
 
   const record=selection?.kind==='record'
     ? grants.canRead?await academicView(getExactGraduation(token,scope,selection.id)):notFound()
@@ -68,7 +71,8 @@ export default async function StudentGraduationPage({params,searchParams}:{
   const placementLinks=await Promise.all(placements.map(async({yearId,classId,yearLabel,classLabel,section})=>({
     yearLabel,classLabel,section,link:await href({kind:'placement',source:{academicYearId:yearId,classId}}),
   })));
-  const profile='/workspace/'+scope.schoolId+'/students/'+scope.studentId;
+  const profile='/workspace/'+scope.schoolId+'/students/'+scope.studentId+
+    (from?'?'+new URLSearchParams({from}):'');
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Exact private staff record" title="Graduation record">
     <RevalidatePrivatePage/>
@@ -106,6 +110,6 @@ export default async function StudentGraduationPage({params,searchParams}:{
         <div><dt>School date</dt><dd><time dateTime={context.schoolToday}>{context.schoolToday}</time> · {context.timezone}</dd></div>
       </dl>:<p role="alert">This placement or school date is no longer eligible. Choose a current placement from the overview.</p>}
     </section>}
-    {options.length>0&&<GraduationReview scope={scope} options={options} reloadPath={raw?graduationPath(scope,raw):root}/>}
+    {options.length>0&&<GraduationReview scope={scope} options={options} reloadPath={graduationPath(scope,raw)}/>}
   </HomeworkFrame>;
 }

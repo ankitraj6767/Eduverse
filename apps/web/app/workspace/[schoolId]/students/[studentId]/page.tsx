@@ -90,7 +90,7 @@ export default async function StudentProfile({ params, searchParams }: {
         {canAssignTransport && <a className="button secondary" href={staffAssignmentPath(school.id, record.id)}>Transport assignment <span aria-hidden="true">→</span></a>}
         {canAllocateHostel && <a className="button secondary" href={staffHostelAllocationPath(school.id, record.id)}>Hostel allocation <span aria-hidden="true">→</span></a>}
         {canOpenRecognition && <a className="button secondary" href={staffRecognitionPath({schoolId:school.id,studentId:record.id})}>Private recognition <span aria-hidden="true">→</span></a>}
-        {canOpenGraduation && <a className="button secondary" href={graduationPath({schoolId:school.id,studentId:record.id})}>Graduation record <span aria-hidden="true">→</span></a>}
+        {canOpenGraduation && <a className="button secondary" href={graduationPath({schoolId:school.id,studentId:record.id},undefined,from.data)}>Graduation record <span aria-hidden="true">→</span></a>}
         {canOpenCertificates && <a className="button secondary" href={certificatePath(certificateScope)}>Bonafide certificates <span aria-hidden="true">→</span></a>}
         {school.permissions.includes(STUDENT_ACCOUNT_MANAGE) && <Link className="button secondary" href={'/workspace/' + school.id + '/students/' + record.id + '/account'}>Student account access <span aria-hidden="true">→</span></Link>}
       </nav>}

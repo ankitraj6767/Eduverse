@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {cursorSchema} from './contracts.ts';
 
 export const GRADUATION_READ='graduation.read';
 export const GRADUATION_DRAFT='graduation.draft';
@@ -38,17 +39,24 @@ export const graduationSelection=z.discriminatedUnion('kind',[
   z.strictObject({kind:z.literal('release'),id,revision:z.literal(1),clock:graduationReviewedClock}),
   z.strictObject({kind:z.literal('cancel'),id,revision:z.literal(1)}),
 ]);
-export const graduationQuery=z.strictObject({selection:z.string().max(1900).optional()});
+export const graduationQuery=z.strictObject({selection:z.string().max(1900).optional(),
+  // A directory return hint is never part of the record selector.
+  from:z.unknown().optional().transform((value)=>{
+    const checked=cursorSchema.safeParse(value);
+    return checked.success&&checked.data?checked.data:undefined;
+  }),
+});
 export type GraduationReviewedClock=z.output<typeof graduationReviewedClock>;
 export type GraduationScope=z.output<typeof graduationScope>;
 export type GraduationSource=z.output<typeof graduationSource>;
 export type GraduationSelection=z.output<typeof graduationSelection>;
 export type GraduationRecord=z.output<typeof graduationRecord>;
 
-export function graduationPath(scope:GraduationScope,selection?:string) {
+export function graduationPath(scope:GraduationScope,selection?:string,from?:string) {
   const {schoolId,studentId}=graduationScope.parse(scope);
   const root='/workspace/'+schoolId+'/students/'+studentId+'/graduation';
-  return selection?root+'?'+new URLSearchParams({selection}):root;
+  const query=new URLSearchParams({...(selection?{selection}:{}),...(from?{from:cursorSchema.parse(from)}:{})});
+  return query.size?root+'?'+query:root;
 }
 export function placementIsCurrent(placement:z.output<typeof graduationPlacement>,schoolToday:string){
   const today=day.parse(schoolToday);
