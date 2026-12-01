@@ -12,8 +12,18 @@ const page = (after?: string) => '?' + new URLSearchParams({ limit: String(INVOI
 export async function staffInvoices(token: string, schoolId: string, after?: string) {
   return z.array(invoiceSummarySchema).max(INVOICE_PAGE_SIZE + 1).parse(await (await response(staffBase(schoolId) + page(after), token)).json());
 }
-export async function staffInvoice(token: string, schoolId: string, invoiceId: string) {
-  const value = feeInvoiceSchema.parse(await (await response(item(staffBase(schoolId), invoiceId), token)).json());
+export class IncompleteStaffInvoiceRead extends Error {
+  constructor() { super('Incomplete school invoice read'); }
+}
+
+export async function staffInvoice(token: string, schoolId: string, invoiceId: string,
+    { requireCompleteResponse = false }: { requireCompleteResponse?: boolean } = {}) {
+  const result = await response(item(staffBase(schoolId), invoiceId), token);
+  if (requireCompleteResponse && (result.status !== 200 || result.headers.has('Content-Range'))) {
+    void result.body?.cancel().catch(() => {});
+    throw new IncompleteStaffInvoiceRead();
+  }
+  const value = feeInvoiceSchema.parse(await result.json());
   if (value.invoice.id !== invoiceId) throw new Error('Unexpected invoice record');
   return value;
 }

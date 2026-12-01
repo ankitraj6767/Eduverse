@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation';
 import { academicView } from '../../../../../../lib/academic-view';
 import { ApiError } from '../../../../../../lib/api';
 import { schoolIdSchema } from '../../../../../../lib/contracts';
-import { staffInvoice } from '../../../../../../lib/fee-invoices';
+import { IncompleteStaffInvoiceRead, staffInvoice } from '../../../../../../lib/fee-invoices';
 import { showMinorAmount } from '../../../../../../lib/fee-plan-contracts';
 import { studentRecord } from '../../../../../../lib/student-record-api';
 import { FeeFrame } from '../../frame';
@@ -19,7 +19,19 @@ export default async function StaffInvoicePage({ params }: { params: Promise<{ s
   const id = schoolIdSchema.safeParse(raw.invoiceId);
   if (!id.success) notFound();
   const { school, token, canIssue, base } = await invoiceAccess(raw.schoolId);
-  const { invoice, lines, totalMinor } = await academicView(staffInvoice(token, school.id, id.data));
+  const detail = await academicView(staffInvoice(token, school.id, id.data, { requireCompleteResponse: true }))
+    .catch((cause: unknown) => {
+      if (cause instanceof IncompleteStaffInvoiceRead) return null;
+      throw cause;
+    });
+  if (!detail) return <FeeFrame schoolName={school.displayName} schoolId={school.id} title="School invoice" detail>
+    <section className="panel" aria-labelledby="unverified-staff-invoice">
+      <h2 id="unverified-staff-invoice">Invoice could not be verified</h2>
+      <p role="status">The whole invoice was not available. No invoice or source plan was opened.</p>
+      <a className="button secondary" href={base + '/' + id.data}>Reload this invoice</a>
+    </section>
+  </FeeFrame>;
+  const { invoice, lines, totalMinor } = detail;
   const student = school.permissions.includes('students.read') ?
     await academicView(studentRecord(token, school.id, invoice.studentId).catch((error: unknown) => {
       if (error instanceof ApiError && error.status === 401) throw error;
@@ -28,6 +40,7 @@ export default async function StaffInvoicePage({ params }: { params: Promise<{ s
   return <FeeFrame schoolName={school.displayName} schoolId={school.id} title={invoice.reference} detail>
     <nav className="workspace-tools" aria-label="Invoice navigation">
       <Link className="button secondary" href={base}>Back to invoices</Link>
+      <a className="button secondary" href={'/workspace/' + school.id + '/fees/' + invoice.planId}>View source fee plan</a>
       {invoice.state === 'ISSUED' && <Link className="button secondary" prefetch={false} href={base + '/' + invoice.id + '/recorded-payments'}>Recorded payments</Link>}
       {invoice.state === 'ISSUED' && <a className="button secondary" href={base + '/' + invoice.id + '/integrity'}>Ledger integrity check</a>}
     </nav>

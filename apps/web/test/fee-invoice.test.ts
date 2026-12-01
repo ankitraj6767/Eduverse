@@ -36,10 +36,14 @@ const draft:InvoiceSummary={id:id(2),planId:id(4),studentId:id(5),reference:'INV
   state:'DRAFT',revision:0,createdAt:'2026-11-26T08:00:00Z',issuedAt:null};
 const issued:InvoiceSummary={...draft,state:'ISSUED',revision:1,issuedAt:'2026-11-26T10:00:00Z'};
 const invoicePath='/api/v1/schools/'+school.id+'/fee-invoices/'+draft.id;
+const planPath='/api/v1/schools/'+school.id+'/fee-plans/'+draft.planId;
+const planUrl='/workspace/'+school.id+'/fees/'+draft.planId;
+const syntheticLines=[{label:'School fee',dueOn:'2026-11-30',amountMinor:1234}];
 const member='/api/v1/me/schools',denied=new Error('Synthetic not found');
 
 function issuance({permissions=['fees.read','fees.issue'],saved=issued}:{permissions?:string[];saved?:InvoiceSummary}={}){
   let summary=draft,localMirror:unknown;
+  let currentPermissions=permissions, invoiceOutput:Response|undefined, planOverride:Response|undefined;
   let state:InvoiceState={kind:'idle'};
   let reduce:((before:InvoiceState,form:FormData)=>Promise<InvoiceState>)|undefined;
   const calls:string[]=[],actions:unknown[][]=[];
@@ -51,9 +55,12 @@ function issuance({permissions=['fees.read','fees.issue'],saved=issued}:{permiss
     assert.equal(options?.cache,'no-store');
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer synthetic-invoice-actor');
     calls.push(url.pathname);
-    if(url.pathname===member)return Response.json([{...school,permissions}]);
+    if(url.pathname===member)return Response.json([{...school,permissions:currentPermissions}]);
+    if(url.pathname===planPath)return planOverride??Response.json({
+      plan:{id:draft.planId,yearId:id(6),classId:null,label:'Configured source fee plan',currency:'KWD',
+        currencyMinorDigits:3,published:true,revision:1},lines:syntheticLines,totalMinor:1234});
     assert.equal(url.pathname,invoicePath);
-    return Response.json({invoice:summary,lines:[{label:'School fee',dueOn:'2026-11-30',amountMinor:1234}],totalMinor:1234});
+    return invoiceOutput??Response.json({invoice:summary,lines:syntheticLines,totalMinor:1234});
   };
   function load(file:string):Record<string,unknown>{
     const existing=cache.get(file);
@@ -92,6 +99,20 @@ function issuance({permissions=['fees.read','fees.issue'],saved=issued}:{permiss
     default:(input:{params:Promise<{schoolId:string;invoiceId:string}>})=>Promise<ReactNode>;
   };
   return {calls,actions,
+    access(values:string[]){currentPermissions=values;},
+    invoiceResponse(raw:Response){invoiceOutput=raw;},
+    planResponse(raw:Response){planOverride=raw;},
+    async openPlan(href:string, selectedSchool=school.id){
+      const target=new URL(href,'https://fixture.example');
+      assert.equal(target.origin,'https://fixture.example');
+      assert.equal(target.search,'');
+      const route=load(resolve(web,'app/workspace/[schoolId]/fees/[planId]/page.tsx')) as {
+        default:(input:{params:Promise<{schoolId:string;planId:string}>})=>Promise<ReactNode>;
+      };
+      return renderToStaticMarkup(await route.default({
+        params:Promise.resolve({schoolId:selectedSchool,planId:target.pathname.split('/').at(-1)!}),
+      }));
+    },
     async render(invoice:InvoiceSummary=draft){
       summary=invoice;
       return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school.id,invoiceId:invoice.id})}));
@@ -133,4 +154,56 @@ test('an exact local confirmation hides the draft during the render gap and a qu
   const cannotRead=issuance({permissions:['fees.issue']});
   await assert.rejects(cannotRead.render(),denied);
   assert.deepEqual(cannotRead.calls,[member]);
+});
+
+test('staff can open the exact source plan of a verified invoice without browsing or prefetching the plan list',async()=>{
+  const f=issuance({permissions:['fees.read']});
+  for(const invoice of [draft,issued]){
+    const before=f.calls.length;
+    const html=await f.render(invoice);
+    const href=html.match(/href="([^"]+)">View source fee plan<\/a>/)?.[1];
+    assert.equal(href,planUrl);
+    assert.deepEqual(f.calls.slice(before),[member,invoicePath]);
+    const plan=await f.openPlan(href!);
+    assert.match(plan,/Configured source fee plan/);
+    assert.match(plan,/Installments/);
+    assert.doesNotMatch(plan,/Issue invoice|Generate invoice draft|Record money/);
+    assert.deepEqual(f.calls.slice(before),[member,invoicePath,member,planPath]);
+  }
+});
+
+test('source plan selection rechecks same-school read permission and exact returned plan independently',async()=>{
+  const f=issuance({permissions:['fees.read']});
+  const href=(await f.render(issued)).match(/href="([^"]+)">View source fee plan<\/a>/)?.[1];
+  assert.equal(href,planUrl);
+  f.calls.length=0;
+  await assert.rejects(f.openPlan(href!,id(10)),denied);
+  assert.deepEqual(f.calls,[member]);
+  f.access(['fees.issue']);
+  await assert.rejects(f.openPlan(href!),denied);
+  assert.deepEqual(f.calls,[member,member]);
+  f.access(['fees.read']);
+  f.planResponse(new Response(null,{status:403}));
+  await assert.rejects(f.openPlan(href!),denied);
+  assert.deepEqual(f.calls,[member,member,member,planPath]);
+  f.planResponse(Response.json({plan:{id:id(11),yearId:id(6),classId:null,label:'Wrong source fee plan',currency:'KWD',
+    currencyMinorDigits:3,published:true,revision:1},lines:syntheticLines,totalMinor:1234}));
+  await assert.rejects(f.openPlan(href!),/Unexpected fee plan/);
+  assert.deepEqual(f.calls,[member,member,member,planPath,member,planPath]);
+});
+
+test('an incomplete staff invoice cannot offer its draft controls, amount, receipt routes or source plan link',async()=>{
+  for(const result of [
+    Response.json({invoice:draft,lines:syntheticLines,totalMinor:1234},{status:202}),
+    Response.json({invoice:issued,lines:syntheticLines,totalMinor:1234},{status:206}),
+    Response.json({invoice:issued,lines:syntheticLines,totalMinor:1234},{headers:{'Content-Range':'bytes 0-128/256'}}),
+  ]){
+    const f=issuance();
+    f.invoiceResponse(result);
+    const html=await f.render();
+    assert.match(html,/Invoice could not be verified/);
+    assert.match(html,/Reload this invoice/);
+    assert.doesNotMatch(html,/INV-FIXTURE|KWD 1\.234|View source fee plan|Ledger integrity check|Recorded payments|Issue invoice/);
+    assert.deepEqual(f.calls,[member,invoicePath]);
+  }
 });
