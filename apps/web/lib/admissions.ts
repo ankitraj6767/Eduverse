@@ -15,10 +15,25 @@ export async function pipeline(token: string, school: string, id: string) {
   if (value.id !== id) throw new Error('Unexpected admission pipeline');
   return value;
 }
+export class UnverifiedAdmissionQueue extends Error {
+  constructor() { super('Unverified admission queue page'); }
+}
 export async function cases(token: string, school: string, after: string | null) {
   const query = new URLSearchParams({limit: String(CASE_PAGE + 1), ...(after ? {after: schoolIdSchema.parse(after)} : {})});
-  return z.array(admissionCaseSchema).max(CASE_PAGE + 1)
-    .parse(await (await response(base(school) + '/admission-cases?' + query, token)).json());
+  const result = await response(base(school) + '/admission-cases?' + query, token);
+  if (result.status !== 200 || result.headers.has('content-range')) {
+    void result.body?.cancel().catch(() => {});
+    throw new UnverifiedAdmissionQueue();
+  }
+  const rows = z.array(admissionCaseSchema).max(CASE_PAGE + 1).parse(await result.json());
+  // All UUIDs, including lookahead, must follow the server's exclusive keyset.
+  let previous = after?.toLowerCase() ?? '';
+  for (const row of rows) {
+    const current = row.id.toLowerCase();
+    if (current <= previous) throw new UnverifiedAdmissionQueue();
+    previous = current;
+  }
+  return rows;
 }
 export async function loadCase(token: string, school: string, id: string) {
   const value = admissionCaseSchema.parse(await (await response(item(school, id), token)).json());

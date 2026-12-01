@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
-import { CASE_PAGE, cases, pipelines } from '../../../../lib/admissions';
+import { CASE_PAGE, cases, pipelines, UnverifiedAdmissionQueue } from '../../../../lib/admissions';
 import { admissionStageAnchor, outcomeLabels } from '../../../../lib/admission-contracts';
 import { schoolIdSchema } from '../../../../lib/contracts';
 import { EduverseMark } from '../../../mark';
@@ -20,9 +20,13 @@ export default async function AdmissionsPage({params, searchParams}: {
   const canRead = school.permissions.includes('admissions.read');
   const canIntake = canRead && school.permissions.includes('admissions.intake');
   const [workflows, rows] = await Promise.all([
-    pipelines(token, school.id), canRead ? cases(token, school.id, cursor?.data ?? null) : [],
+    pipelines(token, school.id), canRead ? cases(token, school.id, cursor?.data ?? null).catch((error: unknown) => {
+      if (error instanceof UnverifiedAdmissionQueue) return null;
+      throw error;
+    }) : [],
   ]).catch(onAdmissionError);
-  const page = rows.slice(0, CASE_PAGE);
+  const page = rows?.slice(0, CASE_PAGE) ?? [];
+  const retryPage = cursor ? url + '?' + new URLSearchParams({after: cursor.data}) : url;
   const caseListReturn = canRead && cursor ? '?' + new URLSearchParams({caseListAfter: cursor.data}) : '';
   const pipelineNames = new Map(workflows.map(({id, label}) => [id, label]));
 
@@ -41,7 +45,10 @@ export default async function AdmissionsPage({params, searchParams}: {
       <div className="academic-layout">
         {canRead && <section className="panel" aria-labelledby="admission-cases">
           <h2 id="admission-cases">Admission cases</h2>
-          {page.length ? <div className="table-scroll academic-table" role="region" aria-label="Admission cases table" tabIndex={0}>
+          {rows === null ? <>
+            <p role="alert">Admission cases could not be checked on this page.</p>
+            <a className="button secondary" href={retryPage}>Retry this case page</a>
+          </> : page.length ? <div className="table-scroll academic-table" role="region" aria-label="Admission cases table" tabIndex={0}>
             <table><thead><tr><th scope="col">Reference</th><th scope="col">Applicant</th><th scope="col">Pipeline</th><th scope="col">Stage</th><th scope="col">Status</th></tr></thead>
               <tbody>{page.map((item) => {
                 const pipelineLabel = pipelineNames.get(item.pipelineId);
@@ -54,7 +61,7 @@ export default async function AdmissionsPage({params, searchParams}: {
               })}</tbody>
             </table>
           </div> : <p>No admission cases are listed on this page.</p>}
-          {(cursor || rows.length > CASE_PAGE) && <nav className="workspace-tools academic-pages" aria-label="Admission case pages">
+          {rows !== null && (cursor || rows.length > CASE_PAGE) && <nav className="workspace-tools academic-pages" aria-label="Admission case pages">
             {cursor && <Link className="button secondary" href={url}>First case page</Link>}
             {rows.length > CASE_PAGE && <Link className="button secondary" href={url + '?' + new URLSearchParams({after: page.at(-1)!.id})}>Next case page</Link>}
           </nav>}

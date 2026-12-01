@@ -39,7 +39,7 @@ test('opaque child room selection is tenant/session/purpose bound and raw learne
 });
 
 
-test('a boarding allocation opened from a later guardian chooser returns to that freshly verified chooser page', async () => {
+function boardingPageFixture() {
   const web=fileURLToPath(new URL('../',import.meta.url)), external=createRequire(import.meta.url);
   const key=Buffer.alloc(32,23), token='synthetic-family-boarding';
   const membership='/api/v1/me/schools', api='/api/v1/schools/'+school, cap=api+'/my-hostel/capabilities';
@@ -50,6 +50,7 @@ test('a boarding allocation opened from a later guardian chooser returns to that
   const exact=api+'/my-hostel/children/'+selected.studentId+'/allocation';
   const calls:string[]=[];
   let linkedNow=roster;
+  let ownStatus=200, childStatus=200, enabled=true, selectedTimeout=false, ownMalformed=false;
   const denied=new Error('synthetic scope denied');
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
@@ -59,11 +60,16 @@ test('a boarding allocation opened from a later guardian chooser returns to that
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
     calls.push(url.pathname+url.search);
     if(url.pathname===membership)return Response.json([{id:school,slug:'synthetic-school',displayName:'Fixture school'}]);
-    if(url.pathname===cap)return Response.json({enabled:true});
+    if(url.pathname===cap)return Response.json({enabled});
+    if(url.pathname===api+'/my-student'){
+      return Response.json(ownMalformed ? {invalid:true} : {displayName:'Synthetic own person'}, {status:ownStatus});
+    }
     if(url.pathname===linked){
-      assert.equal(url.searchParams.get('limit'),'25');
+      const limit=Number(url.searchParams.get('limit'));
+      assert.ok(limit===1||limit===25);
+      if(selectedTimeout)throw new DOMException('Synthetic timeout','TimeoutError');
       const cursor=url.searchParams.get('after');
-      return Response.json(linkedNow.filter(({studentId})=>!cursor||studentId>cursor).slice(0,25));
+      return Response.json(linkedNow.filter(({studentId})=>!cursor||studentId>cursor).slice(0,limit),{status:childStatus});
     }
     assert.equal(url.pathname,exact);
     return Response.json(row);
@@ -104,6 +110,17 @@ test('a boarding allocation opened from a later guardian chooser returns to that
     assert.equal(target.pathname,app);
     return Object.fromEntries(target.searchParams);
   };
+  return { key, token, roster, after, selected, sibling, membership, cap, linked, exact, calls, denied, render, follow,
+    setLinks(rows: typeof roster) { linkedNow=rows; },
+    setStatus(own: number, children: number) { ownStatus=own; childStatus=children; },
+    useTimeout() { selectedTimeout=true; },
+    useMalformed() { ownMalformed=true; },
+    disable() { enabled=false; },
+  };
+}
+
+test('a boarding allocation opened from a later guardian chooser returns to that freshly verified chooser page', async () => {
+  const {key, token, roster, after, selected, sibling, membership, cap, linked, exact, calls, denied, render, follow, setLinks}=boardingPageFixture();
   const first=await render({view:'children'});
   const later=follow(first,'Next page');
   const chosenPage=await render(later);
@@ -120,7 +137,7 @@ test('a boarding allocation opened from a later guardian chooser returns to that
   const originReads=[membership,cap,linked+'?limit=25&after='+after];
   assert.deepEqual(calls.splice(0),[membership,cap,linked+'?limit=25',...originReads,...originReads,exact]);
 
-  linkedNow=roster.filter(({studentId})=>studentId!==selected.studentId);
+  setLinks(roster.filter(({studentId})=>studentId!==selected.studentId));
   const returned=await render(back);
   assert.match(returned,new RegExp(sibling.displayName));
   assert.doesNotMatch(returned,/Synthetic child 25|BED_A-1/);
@@ -128,4 +145,70 @@ test('a boarding allocation opened from a later guardian chooser returns to that
   assert.deepEqual(follow(returned,'First page'),{view:'children'});
   await assert.rejects(render(selectedLink),denied);
   assert.deepEqual(calls.splice(0),originReads);
+});
+
+
+test('an unavailable own-learner probe preserves the independently authorized linked-child boarding path', async () => {
+  const { membership, cap, linked, calls, render, follow, selected, setStatus, denied, setLinks, roster }=boardingPageFixture();
+  setStatus(503,200);
+  const choices=await render({});
+  assert.match(choices,/Some boarding choices are unavailable/);
+  assert.doesNotMatch(choices,/View my boarding bed|Synthetic child|Synthetic own person|BED_A-1/);
+  assert.deepEqual(calls.splice(0),[membership,cap,'/api/v1/schools/'+school+'/my-student',linked+'?limit=1']);
+  const children=await render(follow(choices,'Choose a linked child'));
+  const second=await render(follow(children,'Next page'));
+  const exactChoice=follow(second,'View boarding bed for '+selected.displayName);
+  assert.match(await render(exactChoice),/BED_A-1/);
+  setLinks(roster.filter(({studentId})=>studentId!==selected.studentId));
+  await assert.rejects(render(exactChoice),denied);
+
+  setStatus(200,200);
+  const restored=await render(follow(choices,'Check boarding choices again'));
+  assert.match(restored,/View my boarding bed/);
+  assert.match(restored,/Choose a linked child/);
+  assert.doesNotMatch(restored,/boarding choices are unavailable/);
+});
+
+test('link read timeout leaves own boarding choice usable but cannot soften an explicitly selected child page', async () => {
+  const { render, follow, useTimeout, calls, linked }=boardingPageFixture();
+  useTimeout();
+  const choices=await render({});
+  assert.match(choices,/View my boarding bed/);
+  assert.match(choices,/Some boarding choices are unavailable/);
+  assert.doesNotMatch(choices,/Choose a linked child|Synthetic own person|BED_A-1/);
+  assert.deepEqual(follow(choices,'Check boarding choices again'),{});
+  await assert.rejects(render({view:'children'}),{name:'TimeoutError'});
+  assert.ok(calls.includes(linked+'?limit=25'));
+  assert.ok(!calls.some(path=>path.endsWith('/allocation')));
+});
+
+test('no confirmed boarding role shows neutral temporary recovery without creating an entry link', async () => {
+  const { render, follow, setStatus, denied, calls }=boardingPageFixture();
+  setStatus(502,404);
+  const choices=await render({});
+  assert.match(choices,/Boarding choices are unavailable right now/);
+  assert.doesNotMatch(choices,/View my boarding bed|Choose a linked child|Synthetic child|BED_A-1/);
+  assert.deepEqual(follow(choices,'Check boarding choices again'),{});
+  setStatus(404,404);
+  await assert.rejects(render({}),denied);
+  assert.ok(!calls.some(path=>path.endsWith('/allocation')));
+});
+
+test('expired session, disabled boarding, and malformed role data are not a recoverable choice', async () => {
+  {
+    const { render, denied, setStatus }=boardingPageFixture();
+    setStatus(401,200);
+    await assert.rejects(render({}),denied);
+  }
+  {
+    const { render, denied, disable, calls, membership, cap }=boardingPageFixture();
+    disable();
+    await assert.rejects(render({}),denied);
+    assert.deepEqual(calls,[membership,cap]);
+  }
+  {
+    const { render, useMalformed }=boardingPageFixture();
+    useMalformed();
+    await assert.rejects(render({}),{name:'ZodError'});
+  }
 });

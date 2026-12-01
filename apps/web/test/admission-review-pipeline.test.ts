@@ -42,6 +42,7 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
   historyRows?:HistoryEvent[];allowMove?:boolean;answersResult?:number|object|Error;
 }={}){
   let currentEnrollment = enrollmentResult, currentAnswers = answersResult;
+  let queueResponse: Response | undefined;
   let currentHistoryFailure: number | Error | undefined;
   let currentCase=approved?{...second,stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED',revision:paged?24:2}
     :paged?{...second,revision:24}:second;
@@ -58,9 +59,9 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===member)return Response.json([{...school,permissions}]);
     if(path===summaryApi)return Response.json([pipelineB,pipelineA]);
-    if(path===caseApi)return Response.json(paged
+    if(path===caseApi)return queueResponse??Response.json(paged
       ? url.searchParams.get('after')===priorCursor ? [second] : [...firstBatch,second]
-      : [first,second,unlisted]);
+      : [first,unlisted,second]);
     if(path===caseApi+'/'+second.id)return caseError?new Response(null,{status:caseError}):
       Response.json(currentCase);
     if(path===caseApi+'/'+second.id+'/enrollment'){
@@ -122,7 +123,7 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
     })=>Promise<ReactNode>};
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id,...params}),searchParams:Promise.resolve(query)}));
   };
-  return {calls,setCase:(record:typeof second)=>{currentCase=record;},
+  return {calls,setQueueResponse:(response?:Response)=>{queueResponse=response;},setCase:(record:typeof second)=>{currentCase=record;},
     setEnrollmentResult:(result:number|object)=>{currentEnrollment=result;},
     setAnswers:(result:number|object)=>{currentAnswers=result;},
     setHistoryFailure:(result?:number|Error)=>{currentHistoryFailure=result;},
@@ -609,4 +610,53 @@ test('only complete 200 reads can establish submitted form choices or verified e
   const absent=fixture({answersResult:404});
   assert.match(await absent.detail(),/No public form submission is linked to this case/);
   assert.deepEqual(absent.paths(),expected);
+});
+
+
+test('unverified admission queue pages keep the exact retry, never rows, false absence or a cursor loop',async context=>{
+  const at=id(23);
+  const firstPage=Array.from({length:24},(_,index)=>row(100+index,pipelineB.id,second.stageKey));
+  const attempts=[
+    ['before cursor',Response.json([row(22,pipelineB.id,second.stageKey)])],
+    ['inclusive start',Response.json([row(23,pipelineB.id,second.stageKey)])],
+    ['next link would repeat selected page',Response.json([...firstPage.slice(0,23),row(23,pipelineB.id,second.stageKey),second])],
+    ['duplicate lookahead',Response.json([...firstPage,firstPage[23]])],
+    ['out-of-order lookahead',Response.json([...firstPage,row(50,pipelineB.id,second.stageKey)])],
+    ['accepted but not complete',Response.json([],{status:202})],
+    ['partial without range metadata',Response.json([second],{status:206})],
+    ['partial with range metadata',Response.json([second],{status:206,headers:{'Content-Range':'bytes 0-5/999'}})],
+    ['range metadata on 200',Response.json([second],{headers:{'Content-Range':'bytes 0-5/999'}})],
+  ] as const;
+  for(const [name,response] of attempts){
+    await context.test(name,async()=>{
+      const f=fixture({paged:true});
+      f.setQueueResponse(response);
+      const html=await f.queue({after:at});
+      assert.match(html,/Admission cases could not be checked on this page/);
+      assert.doesNotMatch(html,/Synthetic applicant|No admission cases are listed|Next case page/);
+      assert.match(html,/Admission pipelines/);
+      const retry=renderedLink(html,'Retry this case page');
+      assert.deepEqual(retry,{path:root,query:{after:at}});
+      assert.deepEqual(f.calls,[{path:member,query:{}},{path:summaryApi,query:{}},{path:caseApi,query:{limit:'25',after:at}}]);
+      f.setQueueResponse(Response.json([second]));
+      const checked=await f.queue(retry.query);
+      assert.match(checked,/Synthetic applicant 200/);
+      const back=renderedLink(checked,second.reference);
+      assert.deepEqual(back,{path:root+'/'+second.id,query:{caseListAfter:at}});
+      assert.equal(f.calls.length,6);
+    });
+  }
+});
+
+test('confirmed empty docket pages and hard scope denials are distinct',async()=>{
+  const empty=fixture();
+  empty.setQueueResponse(Response.json([]));
+  const html=await empty.queue({after:priorCursor});
+  assert.match(html,/No admission cases are listed on this page/);
+  assert.doesNotMatch(html,/Retry this case page/);
+  assert.deepEqual(renderedLink(html,'First case page'),{path:root,query:{}});
+  const deniedQueue=fixture();
+  deniedQueue.setQueueResponse(new Response(null,{status:403}));
+  await assert.rejects(deniedQueue.queue({after:priorCursor}),missing);
+  assert.deepEqual(deniedQueue.paths(),[member,summaryApi,caseApi]);
 });

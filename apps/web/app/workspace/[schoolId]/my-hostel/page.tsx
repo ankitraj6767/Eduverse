@@ -16,9 +16,11 @@ import styles from './hostel.module.css';
 export const metadata: Metadata = { title: 'My boarding bed', robots: { index: false, follow: false }, referrer: 'no-referrer' };
 export const dynamic = 'force-dynamic';
 
-function optional<T>(request: Promise<T>) {
+function optionalChoice<T>(request: Promise<T>, allowTemporaryFailure: boolean) {
   return request.catch((cause: unknown) => {
     if (cause instanceof ApiError && [403, 404].includes(cause.status)) return null;
+    if (allowTemporaryFailure && ((cause instanceof ApiError && [502, 503, 504].includes(cause.status)) ||
+      (cause instanceof DOMException && cause.name === 'TimeoutError'))) return undefined;
     throw cause;
   });
 }
@@ -33,11 +35,16 @@ export default async function MyHostelAllocation({ params, searchParams }: {
   const requested = selection ? await openHostelSelection(key(), selection, token, school.id) : null;
   if (selection && !requested) notFound();
 
+  // Only the initial chooser can use an independently verified role while the other is unavailable.
   const [own, links] = await academicView(Promise.all([
-    view !== 'children' ? optional(ownStudent(token, school.id)) : null,
-    view !== 'self' ? optional(linkedChildren(token, school.id, requested?.after, view === 'children' ? CHILD_PAGE_SIZE + 1 : 1)) : null,
+    view !== 'children' ? optionalChoice(ownStudent(token, school.id), !view) : null,
+    view !== 'self' ? optionalChoice(
+      linkedChildren(token, school.id, requested?.after, view === 'children' ? CHILD_PAGE_SIZE + 1 : 1), !view) : null,
   ]));
-  if ((!view && !own && !links?.length) || (view === 'self' && !own) || (view === 'children' && links === null)) notFound();
+  const choicesUnavailable = !view && (own === undefined || links === undefined);
+  const hasChoice = !!own || !!links?.length;
+  if ((!view && !hasChoice && !choicesUnavailable) || (view === 'self' && !own) ||
+      (view === 'children' && links === null)) notFound();
   const children = links?.slice(0, CHILD_PAGE_SIZE) ?? [];
   const selected = requested?.kind === 'child' ? children.find((row) => row.studentId === requested.studentId) : undefined;
   if (requested?.kind === 'child' && !selected) notFound();
@@ -65,10 +72,14 @@ export default async function MyHostelAllocation({ params, searchParams }: {
     <p className="lead">View one current boarding assignment. To request a change, contact the school.</p>
     {!view && <section className="panel" aria-labelledby="bed-owner">
       <h2 id="bed-owner">Choose whose boarding bed to view</h2>
-      <p className={styles.actions}>
+      {hasChoice && <p className={styles.actions}>
         {own && <a className="button" href={memberHostelUrl(school.id, 'self')}>View my boarding bed</a>}
         {!!links?.length && <a className="button secondary" href={chooser}>Choose a linked child</a>}
-      </p>
+      </p>}
+      {choicesUnavailable && <>
+        <p role="status">{hasChoice ? 'Some boarding choices are unavailable right now.' : 'Boarding choices are unavailable right now.'}</p>
+        <p><a href={root}>Check boarding choices again</a></p>
+      </>}
     </section>}
     {picker && <section className="panel" aria-labelledby="bed-picker">
       <h2 id="bed-picker">Choose a linked child</h2>
