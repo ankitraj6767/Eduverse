@@ -2,6 +2,15 @@ import assert from 'node:assert/strict';
 import {createHash,randomBytes} from 'node:crypto';
 import {EncryptJWT} from 'jose';
 import test from 'node:test';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+
 import {canReadPlacementProvenance,placementProvenance,placementProvenancePath,placementProvenanceQuery,recordedInstantLabel} from '../lib/placement-provenance-contracts.ts';
 import {openPlacementProvenance,sealPlacementProvenance} from '../lib/placement-provenance-ticket.ts';
 
@@ -70,4 +79,95 @@ test('roster continuation is optional, bounded and opaque alongside an existing 
   for(const cursor of ['','a'.repeat(41),'a&studentAfter=b']){
     await assert.rejects(sealPlacementProvenance(key,'synthetic-a',scope,undefined,cursor));
   }
+});
+
+const web = fileURLToPath(new URL('../', import.meta.url)), external = createRequire(import.meta.url);
+const actor = 'fictional-placement-reader', routeKey = Buffer.alloc(32, 43);
+const membership = '/api/v1/me/schools', exact = '/api/v1/schools/' + scope.school + '/academic-years/' + scope.year
+  + '/classes/' + scope.cls + '/students/' + scope.student + '/placement-provenance';
+const rosterAfter = 'S-STUDENT.040';
+const roster = '/workspace/' + scope.school + '/academics?' + new URLSearchParams({year:scope.year,class:scope.cls,after:rosterAfter});
+const noAccess = new Error('synthetic not found'), signIn = new Error('synthetic sign-in');
+
+function fixture({status = 200, headers, grants = roles, body = present}: {
+  status?:number;headers?:HeadersInit;grants?:string[];body?:unknown;
+} = {}) {
+  const requests: string[] = [];
+  const g = new Map<string, Record<string, unknown>>();
+  const fetchFixture: typeof fetch = async (url, opts) => {
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin, 'http://127.0.0.1:8080');
+    assert.equal(opts?.cache, 'no-store');
+    assert.equal(opts?.method, 'GET');
+    assert.equal(new Headers(opts?.headers).get('Authorization'), 'Bearer ' + actor);
+    requests.push(url.pathname + url.search);
+    if (url.pathname === membership)
+      return Response.json([{ id: scope.school, slug: 'synthetic-school', displayName: 'Synthetic school',permissions:grants }]);
+    assert.equal(url.pathname + url.search, exact);
+    return status >= 200 && status < 300 ? Response.json(body,{status,headers}) : new Response(null,{status});
+  };
+  function load(file:string):Record<string,unknown>{
+    const prior=g.get(file);if(prior)return prior;
+    const compiled=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,ignoreDeprecations:'6.0'}});
+    assert.deepEqual(compiled.diagnostics,[]);
+    const mod={exports:{}};g.set(file,mod.exports);
+    const importer=(name:string):unknown=>{
+      if(name==='server-only')return {};
+      if(name==='next/navigation')return {notFound:()=>{throw noAccess;},redirect:(value:string)=>{assert.equal(value,'/workspace');throw signIn;}};
+      if(name==='next/link')return ({children,href,className}:{children?:ReactNode;href:string;className?:string})=>createElement('a',{href,className},children);
+      if(name.endsWith('.module.css'))return {form:'form',panel:'panel',results:'results',table:'table'};
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor,key:()=>routeKey};
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(compiled.outputText,['require','module','exports','fetch','process'],{filename:file})(
+      importer,mod,mod.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:'http://127.0.0.1:8080'}});
+    return mod.exports;
+  }
+
+
+  const {default: Page} = load(resolve(web, 'app/workspace/[schoolId]/academics/placement-provenance/page.tsx')) as {
+    default: (props: {params: Promise<{schoolId: string}>; searchParams: Promise<Record<string, string>>}) => Promise<ReactNode>;
+  };
+  return { requests, render: (selection: string) => Page({
+    params: Promise.resolve({schoolId: scope.school}), searchParams: Promise.resolve({selection}),
+  }).then(renderToStaticMarkup) };
+}
+
+test('incomplete exact placement read cannot certify no outgoing promotion and retries only the same signed selection', async () => {
+  const selection=await sealPlacementProvenance(routeKey,actor,scope,undefined,rosterAfter);
+  const expected=placementProvenancePath(scope.school,selection);
+  const body={...present,outgoingPromotionRecordedAt:null};
+  for(const settings of [{status:200,headers:{'Content-Range':'items 0-0/2'}},{status:202},{status:206}]){
+    const f=fixture({...settings,body});
+    const unverified=await f.render(selection);
+    assert.doesNotMatch(unverified,/No outgoing promotion recorded|Recorded evidence|13:05:02|Asia\/Kolkata/);
+    assert.match(unverified,/Placement evidence could not be verified/);
+    const retry=unverified.match(/href="([^"]+)"[^>]*>Retry this placement read<[/]a>/)?.[1];
+    assert.equal(retry,expected);
+    const back=unverified.match(/href="([^"]+)"[^>]*>Back to selected class<[/]a>/)?.[1].replaceAll('&amp;','&');
+    assert.equal(back,roster);
+    assert.deepEqual(f.requests,[membership,exact]);
+
+    const restored=fixture();
+    const restoredSelection=new URL(retry!,'https://fictional.example').searchParams.get('selection')!;
+    const valid=await restored.render(restoredSelection);
+    assert.match(valid,/2026-11-27 08:29:01\.001-03:30/);
+    assert.doesNotMatch(valid,/Retry this placement read|No outgoing promotion recorded/);
+    assert.deepEqual(restored.requests,[membership,exact]);
+  }
+  assert.match(await fixture({body}).render(selection),/No outgoing promotion recorded for this placement/);
+  for(const status of [401,403,404,503]){
+    const f=fixture({status});
+    await assert.rejects(f.render(selection),status===401?signIn:status===503?{status}:noAccess);
+    assert.deepEqual(f.requests,[membership,exact]);
+  }
+  const missing=fixture({grants:[]});
+  await assert.rejects(missing.render(selection),noAccess);
+  assert.deepEqual(missing.requests,[membership]);
+  const wrong=fixture();
+  await assert.rejects(wrong.render(await sealPlacementProvenance(routeKey,'other session',scope)),noAccess);
+  assert.deepEqual(wrong.requests,[membership]);
 });

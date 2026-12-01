@@ -9,15 +9,18 @@ import {createElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 import {sealAssetRegister} from '../lib/asset-register-ticket.ts';
+import {assetSelection} from '../lib/asset-register-contracts.ts';
 
 type AssetState='AVAILABLE'|'OUT_OF_SERVICE'|'RETIRED';
 const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
 const id=(n:number)=>'9bbf4cdc-58fd-4315-8f17-'+String(n).padStart(12,'0');
 const school={id:id(1),slug:'synthetic-school',displayName:'Synthetic school'};
-const category=id(11),asset=id(12),token='synthetic-asset-staff',origin='http://127.0.0.1:8080';
+const category=id(31),asset=id(71),token='synthetic-asset-staff',origin='http://127.0.0.1:8080';
 const key=new Uint8Array(32).fill(69);
 const member='/api/v1/me/schools',base='/api/v1/schools/'+school.id+'/inventory/assets';
-const exact=base+'/categories/'+category+'/items/'+asset,history=exact+'/state-events';
+const categoryList=base+'/categories',items=categoryList+'/'+category+'/items';
+const exact=items+'/'+asset,history=exact+'/state-events';
+const categoryCursor=id(24),assetCursor=id(64);
 const denied=new Error('Synthetic not found'),changedOn='2026-11-27',changedAt='2026-11-26T21:00:00Z';
 const event=(revision:number,beforeState:AssetState,afterState:AssetState)=>({
   id:id(100+revision),assetRevision:revision,beforeState,afterState,changedOn,changedAt,
@@ -40,8 +43,21 @@ function fixture({rows=[],state='AVAILABLE',revision=0,canRead=true,canManage=fa
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===member)return Response.json([{...school,permissions:canRead?['inventory.assets.read']:[]}]);
     if(path===base+'/capabilities')return Response.json({canRead,canManage});
-    if(path===exact)return Response.json({id:asset,categoryId:category,tag:'TAG-1',categoryLabel:'Synthetic category',
-      label:'Synthetic asset',state,registeredOn:'2026-11-20',revision});
+    const assetRow={id:asset,categoryId:category,tag:'TAG-1',categoryLabel:'Synthetic category',
+      label:'Synthetic asset',state,registeredOn:'2026-11-20',revision};
+    if(path===exact)return Response.json(assetRow);
+    if(path===categoryList||path===items){
+      assert.equal(url.searchParams.get('limit'),'25');
+      const after=url.searchParams.get('after')??'';
+      const rows=path===categoryList?[
+        ...Array.from({length:24},(_,i)=>({id:id(i+1),code:'EARLY-'+i,label:'Earlier category',enabled:true,revision:0})),
+        {id:category,code:'SYNTH',label:'Synthetic category',enabled:true,revision:0},
+      ]:[
+        ...Array.from({length:24},(_,i)=>({...assetRow,id:id(41+i),tag:'EARLY-'+i,label:'Earlier asset'})),
+        assetRow,
+      ];
+      return Response.json(rows.filter(row=>row.id>after).slice(0,25));
+    }
     assert.equal(path,history);
     return Response.json(rows);
   };
@@ -74,10 +90,10 @@ function fixture({rows=[],state='AVAILABLE',revision=0,canRead=true,canManage=fa
   const entry=load(resolve(web,'app/workspace/[schoolId]/inventory-assets/page.tsx')) as {
     default:(request:{params:Promise<{schoolId:string}>;searchParams:Promise<{selection:string}>})=>Promise<ReactNode>;
   };
-  return {calls,paths:()=>calls.map(({path})=>path),async render(after?:number,ownerToken=token){
-    const selection=await sealAssetRegister(key,ownerToken,school.id,{kind:'history',asset,category,after});
-    return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id}),
-      searchParams:Promise.resolve({selection})}));
+  const renderSelection=async(selection:string)=>renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id}),
+    searchParams:Promise.resolve({selection})}));
+  return {calls,paths:()=>calls.map(({path})=>path),renderSelection,revokeRead(){canRead=false;},async render(after?:number,ownerToken=token){
+    return renderSelection(await sealAssetRegister(key,ownerToken,school.id,{kind:'history',asset,category,after}));
   }};
 }
 
@@ -113,4 +129,58 @@ test('a missing read role/capability or wrong-session selection does not request
   const wrongSession=fixture();
   await assert.rejects(wrongSession.render(undefined,'unrelated synthetic session'),denied);
   assert.deepEqual(wrongSession.paths(),[member,base+'/capabilities']);
+});
+
+function fromLink(markup:string,label:string){
+  const href=[...markup.matchAll(/<a [^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/g)].find(([, ,text])=>text===label)?.[1];
+  assert.ok(href,'Missing '+label);
+  const path=new URL(href,'https://eduverse.example');
+  assert.equal(path.pathname,'/workspace/'+school.id+'/inventory-assets');
+  assert.deepEqual([...path.searchParams.keys()],['selection']);
+  const value=path.searchParams.get('selection');
+  assert.ok(value);
+  for(const scope of [categoryCursor,assetCursor,category,asset])assert.ok(!href.includes(scope));
+  return value;
+}
+
+test('exact service-state asset returns to both original catalogue page anchors, requiring fresh read authority',async()=>{
+  const f=fixture();
+  const firstCategories=await f.renderSelection(await sealAssetRegister(key,token,school.id,{kind:'categories'}));
+  const laterCategories=await f.renderSelection(fromLink(firstCategories,'Next page'));
+  const firstItems=await f.renderSelection(fromLink(laterCategories,'Synthetic category (SYNTH)'));
+  const laterItems=await f.renderSelection(fromLink(firstItems,'Next page'));
+  const selected=fromLink(laterItems,'Synthetic asset (TAG-1)');
+  const detail=await f.renderSelection(selected);
+  assert.match(detail,/Asset details/);
+  assert.deepEqual(f.paths().slice(-3),[member,base+'/capabilities',exact]);
+  assert.doesNotMatch(detail,/Manage asset records|Earlier asset/);
+  const back=fromLink(detail,'Back to this asset catalogue page');
+  const list=await f.renderSelection(back);
+  assert.match(list,/Assets in this category/);
+  assert.match(list,/Synthetic asset/);
+  assert.doesNotMatch(list,/Earlier asset/);
+  assert.deepEqual(f.calls.slice(-2),[
+    {path:categoryList,query:{limit:'25',after:categoryCursor}},
+    {path:items,query:{limit:'25',after:assetCursor}},
+  ]);
+  f.revokeRead();
+  for(const destination of [selected,back]){
+    await assert.rejects(f.renderSelection(destination),denied);
+    assert.deepEqual(f.paths().slice(-2),[member,base+'/capabilities']);
+  }
+});
+
+test('legacy, invalid and unrelated catalogue hints do not affect the unchanged exact asset read',async()=>{
+  const legacy={kind:'detail',asset,category,categoryAfter:categoryCursor} as const;
+  for(const view of [legacy,...[
+    {category,categoryAfter:categoryCursor,after:'not-an-asset-cursor'},
+    {category,categoryAfter:categoryCursor,after:asset},
+    {category,categoryAfter:category,after:assetCursor},
+    {category:id(32),categoryAfter:categoryCursor,after:assetCursor},
+  ].map(catalogueReturn=>assetSelection.parse({...legacy,catalogueReturn}))]){
+    const f=fixture(),html=await f.renderSelection(await sealAssetRegister(key,token,school.id,view));
+    assert.match(html,/Asset details/);
+    assert.doesNotMatch(html,/Back to this asset catalogue page/);
+    assert.deepEqual(f.paths(),[member,base+'/capabilities',exact]);
+  }
 });

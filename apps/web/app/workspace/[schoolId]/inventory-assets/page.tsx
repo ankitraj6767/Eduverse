@@ -51,7 +51,8 @@ export default async function InventoryAssets({ params, searchParams }: {
     ...item, url: await link({ kind: 'catalog', category: item.id, categoryAfter: view.after }),
   }))) : [];
   const itemLinks = view?.kind === 'catalog' ? await Promise.all(itemPage.map(async (item) => ({
-    ...item, url: await link({ kind: 'detail', category: item.categoryId, asset: item.id, categoryAfter: view.categoryAfter }),
+    ...item, url: await link({ kind: 'detail', category: item.categoryId, asset: item.id, categoryAfter: view.categoryAfter,
+      catalogueReturn: { category: view.category, categoryAfter: view.categoryAfter, after: view.after } }),
   }))) : [];
   const [nextCategory, nextItem, firstItem, nextHistory, firstHistory, currentAsset, categoryTarget, assetTarget] = await Promise.all([
     categories.length > categoryPage.length ? link({ kind: 'categories', after: categoryPage.at(-1)!.id }) : null,
@@ -67,6 +68,11 @@ export default async function InventoryAssets({ params, searchParams }: {
   ]);
   const historyUrl = view?.kind === 'detail' && exact
     ? await link({ kind: 'history', category: exact.categoryId, asset: exact.id, categoryAfter: view.categoryAfter }) : null;
+
+  const origin = view?.kind === 'detail' ? view.catalogueReturn : undefined;
+  const catalogueBack = exact && origin && origin.category === exact.categoryId &&
+      (!origin.categoryAfter || origin.categoryAfter < exact.categoryId) && (!origin.after || origin.after < exact.id)
+    ? await link({ kind: 'catalog', ...origin }) : null;
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private staff workspace" title="Physical asset register">
     <RevalidatePrivatePage />
@@ -111,6 +117,7 @@ export default async function InventoryAssets({ params, searchParams }: {
           <dt>Registered on (school-local)</dt><dd><time dateTime={exact.registeredOn}>{exact.registeredOn}</time></dd>
           <dt>Category reference</dt><dd><code>{exact.categoryId}</code></dd><dt>Asset reference</dt><dd><code>{exact.id}</code></dd>
           <dt>Revision</dt><dd>{exact.revision}</dd></dl>
+        {catalogueBack && <p><a href={catalogueBack}>Back to this asset catalogue page</a></p>}
         {historyUrl && <p><a className="button secondary" href={historyUrl}>View state history</a></p>}
         {assetTarget && <AssetManageForm key={selection} school={school.id} target={{ kind: 'asset', category: exact.categoryId, asset: exact.id,
           revision: exact.revision, state: exact.state, selection: assetTarget }} />}

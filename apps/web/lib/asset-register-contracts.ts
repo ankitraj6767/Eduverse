@@ -47,10 +47,14 @@ export const assetReview = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('asset-label'), ...labelEdit }),
   z.object({ kind: z.literal('asset-state'), ...stateEdit, operationId: id }),
 ]);
+// Presentation-only context from the already verified catalogue. An older
+// or unusable hint must not change whether the exact detail can be read.
+const catalogueReturn = z.strictObject({...category,categoryAfter:id.optional(),after:id.optional()})
+  .optional().catch(undefined);
 export const assetSelection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('categories'), after: id.optional() }),
   z.object({ kind: z.literal('catalog'), ...category, categoryAfter: id.optional(), after: id.optional() }),
-  z.object({ kind: z.literal('detail'), ...asset, categoryAfter: id.optional() }),
+  z.object({ kind: z.literal('detail'), ...asset, categoryAfter: id.optional(), catalogueReturn }),
   z.object({ kind: z.literal('history'), ...asset, categoryAfter: id.optional(), after: revision.optional() }),
   z.object({ kind: z.literal('manage') }),
   z.object({ kind: z.literal('category-target'), ...category, categoryAfter: id.optional(), expectedRevision }),

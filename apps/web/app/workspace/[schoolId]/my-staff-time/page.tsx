@@ -53,7 +53,9 @@ export default async function MyStaffTimePage({params,searchParams}:{
     {allowed&&day&&<section className="panel" aria-labelledby="time-own">
       <h2 id="time-own">My record for <time dateTime={day}>{day}</time></h2>
       {!current&&<p className="hint">Past days are read-only. No times are added automatically.</p>}
-      {!record?<p>No check-in was recorded for this date.</p>:<>
+      {/* A history lookup can return 404 after the school date rolls and the selected day ages out. */}
+      {!record?<p>{current?'No check-in was recorded for this date.':
+        'Could not confirm a check-in for this date. The school’s history window may have changed.'}</p>:<>
         <p>Recorded timezone: {record.timezone}.</p>
         <dl className={styles.times}>
           <div><dt>Check-in</dt><dd><time dateTime={record.checkedInAt}>{staffTimeLocalClock(record.checkedInAt,record.timezone)}</time></dd></div>

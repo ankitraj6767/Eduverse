@@ -50,7 +50,7 @@ export default async function ClassHomeworkPage({ params, searchParams }: {
   const yearHref = (id: string) => base + '?' + new URLSearchParams({ year: id });
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Class homework"
     caption={group ? group.label + ' · Section ' + group.section + ' · ' + group.yearLabel : school.displayName}>
-    <p className="lead">Review class assignments. Publishing makes work visible in the linked family portal, without sending notifications. Online submission is not available.</p>
+    <p className="lead">Review class assignments. Publishing makes work visible in the linked family portal, without sending notifications. Eligible students can submit written answers for published assignments in the student workspace through the school-local due date.</p>
     {group && <p><Link className="button secondary" href={base}>Choose another class</Link></p>}
     {!group && broad && !year && <section className="panel">
       <h2>Select an academic year</h2>

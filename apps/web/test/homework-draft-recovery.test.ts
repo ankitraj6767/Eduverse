@@ -24,7 +24,7 @@ const subjectRow={id:subject,code:'MATH',label:'Synthetic subject'};
 const requiredOptions={canManage:true,terms:[termRow],subjects:[subjectRow]};
 const member='/api/v1/me/schools',origin='https://eduverse.example';
 
-function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|'browser-loss';optionsStatus?:number;writeStatus?:number;existingDraft?:boolean;listReplies?:(Response|Error)[];after?:string;optionsAfterPublicationStatus?:number}={}){
+function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|'browser-loss';optionsStatus?:number;writeStatus?:number;existingDraft?:boolean;listReplies?:(Response|Error)[];after?:string;optionsAfterPublicationStatus?:number;assignedReader?:boolean}={}){
   const calls:{path:string;method:string;body?:string}[]=[],invalidations:string[]=[];
   const modules=new Map<string,Record<string,unknown>>();
   let row:typeof saved|undefined=options.existingDraft?saved:undefined, current:HomeworkState={kind:'idle'},pending=false,stateIndex=0,clientCalls=0;
@@ -39,12 +39,15 @@ function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|
     const path=url.pathname,method=request?.method??'GET';
     calls.push({path,method,body:typeof request?.body==='string'?request.body:undefined});
     if(path===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
-      permissions:['academics.read','academics.assignments.read','academics.assignments.manage']}]);
+      permissions:options.assignedReader?['academics.assignments.read']:['academics.read','academics.assignments.read','academics.assignments.manage']}]);
+    if(path==='/api/v1/schools/'+school+'/my-classes'&&options.assignedReader)
+      return Response.json([{yearId:year,yearLabel:'Synthetic year',startsOn:'2026-01-01',endsOn:'2026-12-31',
+        classId:cls,label:'Synthetic class',section:'A',attendanceAvailable:false,canMarkAttendance:false}]);
     if(path===api)return Response.json([{id:year,label:'Synthetic year',startsOn:'2026-01-01',endsOn:'2026-12-31'}]);
     if(path===classApi)return Response.json([{id:cls,yearId:year,label:'Synthetic class',section:'A'}]);
     if(path===classApi+'/'+cls+'/homework-options'){
       const status=(row?.published&&options.optionsAfterPublicationStatus)||options.optionsStatus;
-      return status?new Response(null,{status}):Response.json(requiredOptions);
+      return status?new Response(null,{status}):Response.json({...requiredOptions,canManage:!options.assignedReader});
     }
     if(path===homeworkApi+'/'+saved.id+'/publication'){
       assert.equal(method,'PUT');
@@ -230,4 +233,20 @@ test('failed publication verification never masks an options denial, list denial
   }
   const unknown=fixture({listReplies:[Response.json({diagnostic:'not a homework list'})]});
   await assert.rejects(unknown.render({year,class:cls}),{name:'ZodError'});
+});
+
+test('a read-only assigned teacher sees accurate written-answer availability on a later homework page',async()=>{
+  const after=id(8);
+  const f=fixture({assignedReader:true,after,listReplies:[Response.json([{...saved,published:true,revision:1}])]});
+  const html=await f.render({year,class:cls,after});
+  assert.match(html,/Your account can view published homework but cannot make changes/);
+  assert.match(html,/Synthetic reviewed assignment/);
+  assert.ok(html.includes('Due <time dateTime="'+saved.dueOn+'">'+saved.dueOn+'</time>'));
+  assert.match(html,/Eligible students can submit written answers for published assignments in the student workspace through the school-local due date/);
+  assert.doesNotMatch(html,/Online submission is not available|Review submissions|Save draft|Withdraw homework/);
+  assert.deepEqual(f.calls.map(({path,method})=>[path,method]),[
+    [member,'GET'],['/api/v1/schools/'+school+'/my-classes','GET'],
+    [homeworkApi+'-options','GET'],[homeworkApi,'GET'],
+  ]);
+  assert.ok(html.includes('href="'+route+'?year='+year+'&amp;class='+cls+'">First page</a>'));
 });

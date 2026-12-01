@@ -3,8 +3,8 @@ import {notFound} from 'next/navigation';
 import {admissionPlacementReturnPath} from '../../../../../lib/academic-placement-entry';
 import {academicView,signedSchool} from '../../../../../lib/academic-view';
 import {key} from '../../../../../lib/auth';
-import {getPlacementProvenance} from '../../../../../lib/placement-provenance-api';
-import {canReadPlacementProvenance,placementProvenanceQuery,recordedInstantLabel} from '../../../../../lib/placement-provenance-contracts';
+import {getPlacementProvenance,IncompletePlacementProvenance} from '../../../../../lib/placement-provenance-api';
+import {canReadPlacementProvenance,placementProvenancePath,placementProvenanceQuery,recordedInstantLabel} from '../../../../../lib/placement-provenance-contracts';
 import {openPlacementProvenance} from '../../../../../lib/placement-provenance-ticket';
 import {HomeworkFrame} from '../../homework/frame';
 import {RevalidatePrivatePage} from '../../my-report-cards/print-controls';
@@ -26,9 +26,22 @@ export default async function ExactPlacementProvenancePage({params,searchParams}
   const selection=await openPlacementProvenance(key(),token,school.id,query.data.selection);
   if(!selection)notFound();
   const {admissionReturn,rosterAfter,...scope}=selection;
-  const evidence=await academicView(getPlacementProvenance(token,scope));
+  const evidence=await academicView(getPlacementProvenance(token,scope).catch((error:unknown)=>{
+    if(error instanceof IncompletePlacementProvenance)return null;
+    throw error;
+  }));
   const previous='/workspace/'+school.id+'/academics?'+new URLSearchParams({year:scope.year,class:scope.cls,
     ...(rosterAfter?{after:rosterAfter}:{})});
+  if(evidence===null)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
+    caption="Private academic staff view" title="Placement provenance">
+    <RevalidatePrivatePage/>
+    <p><a className="text-link" href={previous}>Back to selected class</a></p>
+    <section className="panel" aria-labelledby="placement-evidence-unavailable">
+      <h2 id="placement-evidence-unavailable">Placement evidence could not be verified</h2>
+      <p role="status">No placement or promotion details are shown until the exact record can be checked.</p>
+      <p><a className="button secondary" href={placementProvenancePath(school.id,query.data.selection)}>Retry this placement read</a></p>
+    </section>
+  </HomeworkFrame>;
   const caseBack=admissionReturn&&school.permissions.includes('admissions.read')
     ? admissionPlacementReturnPath(school.id,admissionReturn) : null;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private academic staff view" title="Placement provenance">

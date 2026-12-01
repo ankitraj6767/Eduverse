@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import {existsSync,readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import test from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {compileFunction} from 'node:vm';
+import {createElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+import {seal} from '../lib/session-crypto.ts';
+
+const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
+const school='b472777a-9863-43c1-bb19-000000000001',entry='b472777a-9863-43c1-bb19-000000000002',
+  token='synthetic-staff-time-session',origin='http://127.0.0.1:8080',today='2026-11-27',oldest='2026-10-28',
+  timezone='Asia/Kolkata',recordZone='Europe/London',member='/api/v1/me/schools';
+const api='/api/v1/schools/'+school+'/my-staff-time',root='/workspace/'+school+'/my-staff-time';
+const denied=new Error('Synthetic not found');
+
+async function fixture(dayResponse:(day:string)=>Response,{hasGrant=true}:{hasGrant?:boolean}={}){
+  const env={EDUVERSE_API_ORIGIN:origin,EDUVERSE_WEB_ORIGIN:'https://eduverse.example',
+    EDUVERSE_SESSION_KEY:Buffer.alloc(32,65).toString('base64url')};
+  const session=await seal({accessToken:token},'session',600,Buffer.alloc(32,65));
+  const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[];
+  const fetchFixture:typeof fetch=async(url,options)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,origin);
+    assert.equal(url.search,'');
+    assert.equal(options?.method,'GET');
+    assert.equal(options?.cache,'no-store');
+    assert.equal(options?.body,undefined);
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
+    calls.push(url.pathname);
+    if(url.pathname===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
+      permissions:hasGrant?['staff_time.self']:[]}]);
+    if(url.pathname===api+'/capabilities')return Response.json({enabled:true,schoolToday:today,timezone});
+    assert.ok(url.pathname.startsWith(api+'/days/'));
+    return dayResponse(url.pathname.slice((api+'/days/').length));
+  };
+  function load(file:string):Record<string,unknown>{
+    const prior=modules.get(file); if(prior)return prior;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}});
+    assert.deepEqual(diagnostics,[]);
+    const mod:{exports:Record<string,unknown>}={exports:{}}; modules.set(file,mod.exports);
+    compileFunction(outputText,['require','module','exports','fetch','process'])((name:string)=>{
+      if(name==='server-only')return {};
+      if(name==='next/headers')return {cookies:async()=>({get:()=>({value:session})})};
+      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw denied;}};
+      if(name.endsWith('.module.css'))return {};
+      if(!name.startsWith('.'))return external(name);
+      if(name.endsWith('/homework/frame'))return {HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)};
+      if(name.endsWith('/print-controls'))return {RevalidatePrivatePage:()=>null};
+      if(name==='./review')return {StaffTimeReview:({action}:{action:string})=>createElement('p',null,'Synthetic review: '+action)};
+      const path=resolve(dirname(file),name);
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    },mod,mod.exports,fetchFixture,{env});
+    return mod.exports;
+  }
+  const route=load(resolve(web,'app/workspace/[schoolId]/my-staff-time/page.tsx')) as typeof import('../app/workspace/[schoolId]/my-staff-time/page.tsx');
+  return {calls,async render(day:string){
+    calls.length=0;
+    return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve({day})}));
+  }};
+}
+const reads=[member,api+'/capabilities'];
+const dayRead=(day:string)=>[...reads,api+'/days/'+day];
+
+test('an oldest history day closed between the two authorized reads does not claim no check-in was recorded',async()=>{
+  const f=await fixture(day=>{
+    // Capability still shows November 27; the independent date-addressed GET
+    // now applies November 28 at school and the same date is outside its window.
+    assert.equal(day,oldest);
+    return new Response(null,{status:404});
+  });
+  const html=await f.render(oldest);
+  assert.match(html,/Could not confirm a check-in for this date/);
+  assert.match(html,/history window may have changed/);
+  assert.doesNotMatch(html,/No check-in was recorded|Synthetic review|Recorded timezone/);
+  assert.ok(html.includes('href="'+root+'"'));
+  assert.deepEqual(f.calls,dayRead(oldest));
+});
+
+test('confirmed historical times keep the recorded zone and neither historical read offers a write',async()=>{
+  const f=await fixture(day=> Response.json({id:entry,day,timezone:recordZone,state:'CLOSED',
+    checkedInAt:day+'T09:00:00Z',checkedOutAt:day+'T15:00:00Z'}));
+  const html=await f.render(oldest);
+  assert.match(html,/Recorded timezone: Europe\/London/);
+  assert.ok(html.includes('dateTime="'+oldest+'T09:00:00Z"'));
+  assert.ok(html.includes('dateTime="'+oldest+'T15:00:00Z"'));
+  assert.doesNotMatch(html,/Synthetic review|Could not confirm/);
+  assert.deepEqual(f.calls,dayRead(oldest));
+});
+
+test('today, date validation, denied reads and temporary errors keep their old boundary',async()=>{
+  const missing=await fixture(()=>new Response(null,{status:404}));
+  const current=await missing.render(today);
+  assert.match(current,/No check-in was recorded for this date/);
+  assert.match(current,/Synthetic review: CHECK_IN/);
+  assert.doesNotMatch(current,/Could not confirm/);
+  assert.deepEqual(missing.calls,dayRead(today));
+  assert.match(await missing.render('2026-10-27'),/Choose an exact date within/);
+  assert.deepEqual(missing.calls,reads);
+  const noGrant=await fixture(()=>assert.fail('An ungranted actor does not read a record.'),{hasGrant:false});
+  await assert.rejects(noGrant.render(oldest),err=>err===denied);
+  assert.deepEqual(noGrant.calls,[member]);
+  const rejected=await fixture(()=>new Response(null,{status:403}));
+  await assert.rejects(rejected.render(oldest),err=>err===denied);
+  const unavailable=await fixture(()=>new Response(null,{status:503}));
+  await assert.rejects(unavailable.render(oldest),{status:503});
+  for(const f of [rejected,unavailable])assert.deepEqual(f.calls,dayRead(oldest));
+});

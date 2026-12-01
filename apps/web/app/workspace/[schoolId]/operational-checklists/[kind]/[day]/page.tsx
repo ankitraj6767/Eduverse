@@ -1,11 +1,12 @@
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView,signedSchool} from '../../../../../../lib/academic-view';
+import {ApiError} from '../../../../../../lib/api';
 import {key} from '../../../../../../lib/auth';
 import {getOperationalChecklistCapabilities} from '../../../../../../lib/operational-checklist-capability-api';
 import {operationalChecklistGrants} from '../../../../../../lib/operational-checklist-capability-contracts';
 import {getOperationalChecklistTemplates,readChecklistDayIfOpened} from '../../../../../../lib/operational-checklist-day-api';
-import {checklistCodeLabels,checklistKindLabels,checklistRoot,operationalChecklistDayChoice} from '../../../../../../lib/operational-checklist-day-contracts';
+import {checklistCodeLabels,checklistDayPath,checklistKindLabels,checklistRoot,operationalChecklistDayChoice} from '../../../../../../lib/operational-checklist-day-contracts';
 import {sealOperationalChecklistDay} from '../../../../../../lib/operational-checklist-day-ticket';
 import {HomeworkFrame} from '../../../homework/frame';
 import {RevalidatePrivatePage} from '../../../my-report-cards/print-controls';
@@ -28,11 +29,25 @@ export default async function OperationalChecklistDayPage({params}:{
   if(!caps.canRead||day>caps.schoolToday)notFound();
   const scope={school:school.id,kind,day};
   const current=day===caps.schoolToday;
-  const daily=await academicView(readChecklistDayIfOpened(token,scope));
+  const root=checklistRoot(school.id);
+  const daily=await academicView(readChecklistDayIfOpened(token,scope).catch((error:unknown)=>{
+    if(!current&&((error instanceof ApiError&&[502,503,504].includes(error.status))||
+        (error instanceof DOMException&&error.name==='TimeoutError')))return 'unavailable' as const;
+    throw error;
+  }));
+  if(daily==='unavailable')return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
+    caption="Private school workspace" title="Historical checklist unavailable">
+    <RevalidatePrivatePage/>
+    <p><a className="text-link" href={root}>Daily operational checklists</a></p>
+    <section className="panel" aria-labelledby="historical-checklist-retry">
+      <h2 id="historical-checklist-retry">Could not verify this historical checklist</h2>
+      <p role="status">No routine items are shown until this school day can be checked.</p>
+      <p><a className="button secondary" href={checklistDayPath(school.id,kind,day)}>Retry this checklist</a></p>
+    </section>
+  </HomeworkFrame>;
   const template=!daily&&current&&caps.canComplete
     ? (await academicView(getOperationalChecklistTemplates(token,school.id))).find((item)=>item.kind===kind&&item.state==='ACTIVE')
     : undefined;
-  const root=checklistRoot(school.id);
   const name=checklistKindLabels[kind];
   const options:ChecklistReviewOption[]=[];
   if(template){

@@ -62,7 +62,7 @@ const school='a509f140-6adf-4a60-ae2d-84a2f6416037', invoice='55f6d177-2c8c-45c6
 const invoicePath='/workspace/'+school+'/fees/invoices/'+invoice, integrityApi='/api/v1/schools/'+school+'/fee-invoices/'+invoice+'/recorded-payments/integrity';
 const membershipApi='/api/v1/me/schools';
 const routeDirectory='app/workspace/[schoolId]/fees/invoices/[invoiceId]/integrity';
-function routeFixture(options:{row?:unknown;status?:number;schoolId?:string;invoiceId?:string;permissions?:readonly string[];signed?:boolean}={}){
+function routeFixture(options:{row?:unknown;status?:number;headers?:HeadersInit;schoolId?:string;invoiceId?:string;permissions?:readonly string[];signed?:boolean}={}){
   const session='synthetic-integrity-staff',cache=new Map<string,object>(),calls:string[]=[];
   const fixtureFetch:typeof fetch=async(input,init)=>{
     assert.ok(input instanceof URL);
@@ -77,7 +77,8 @@ function routeFixture(options:{row?:unknown;status?:number;schoolId?:string;invo
         permissions:options.permissions??['fees.read']}]);
     }
     assert.equal(input.pathname+input.search,integrityApi);
-    return options.status?new Response(null,{status:options.status}):Response.json(options.row??full);
+    return options.status&&options.status>=400?new Response(null,{status:options.status}):
+      Response.json(options.row??full,{status:options.status,headers:options.headers});
   };
   function load(file:string){
     const cached=cache.get(file);
@@ -152,4 +153,24 @@ test('temporary integrity read failure keeps only the exact retry and invoice na
   assert.ok(html.includes('href="'+invoicePath+'"'));
   assert.ok(html.includes('href="'+invoicePath+'/integrity"'));
   assert.deepEqual(outage.calls,[membershipApi,integrityApi]);
+});
+
+test('a nominally successful ranged integrity response cannot certify the invoice snapshot',async()=>{
+  const rangeOptions={row:full,headers:{'Content-Range':'items 0-0/2'}};
+  for(const options of [rangeOptions,{row:full,status:202},{row:full,status:206}]){
+    const f=routeFixture(options);
+    const neutral=await f.render();
+    assert.match(neutral,/Integrity information unavailable/);
+    assert.doesNotMatch(neutral,/No discrepancy was found|Ledger amounts|Fully recorded|INR [0-9]/);
+    assert.ok(neutral.includes('href="'+invoicePath+'">Back to this invoice'));
+    assert.ok(neutral.includes('href="'+invoicePath+'/integrity">Refresh integrity check'));
+    assert.deepEqual(f.calls,[membershipApi,integrityApi]);
+  }
+  const complete=routeFixture({row:full});
+  const verified=await complete.render();
+  assert.match(verified,/Ledger amounts/);
+  assert.match(verified,/Fully recorded/);
+  assert.match(verified,/No discrepancy was found/);
+  assert.doesNotMatch(verified,/Integrity information unavailable/);
+  assert.deepEqual(complete.calls,[membershipApi,integrityApi]);
 });
