@@ -40,8 +40,9 @@ export default async function FamilyReceiptsPage({ params, searchParams }: {
     ledger = await academicView(familyReceipts(token, school.id, invoice, cursor.data));
   } catch (cause) {
     // The exact invoice has already been authorized. Recover only from an
-    // upstream availability response, not a denial or inconsistent ledger.
-    if (!(cause instanceof ApiError) || ![502, 503, 504].includes(cause.status)) throw cause;
+    // upstream availability failure, not a denial or inconsistent ledger.
+    if (!((cause instanceof ApiError && [502, 503, 504].includes(cause.status)) ||
+        (cause instanceof DOMException && cause.name === 'TimeoutError'))) throw cause;
     return <FamilyInvoiceFrame schoolId={school.id} schoolName={school.displayName} title="Recorded fee receipts" detail invoiceAfter={listCursor.data}>
       <section className="panel" aria-labelledby="receipt-unavailable">
         <h2 id="receipt-unavailable">Receipts are temporarily unavailable</h2>

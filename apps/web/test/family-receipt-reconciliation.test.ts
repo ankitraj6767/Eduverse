@@ -27,12 +27,12 @@ const receiptApi=invoiceApi+'/recorded-payments';
 const token='synthetic-guardian',origin='http://127.0.0.1:8080';
 const denied=new Error('Synthetic not found');
 
-function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoice}:{
-  recordedMinor:number;payments:ReturnType<typeof receipt>[];invoiceStatus?:number;invoiceOverride?:typeof invoice;
+function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoice,receiptTimeout=false}:{
+  recordedMinor:number;payments:ReturnType<typeof receipt>[];invoiceStatus?:number;invoiceOverride?:typeof invoice;receiptTimeout?:boolean;
 }){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
-  let linked=true, reloads=0;
+  let linked=true, reloads=0, timeOutNextReceipt=receiptTimeout;
   const effects:Array<()=>void|(()=>void)>=[];
   const listeners=new Set<(event:{persisted:boolean})=>void>();
   const browser={
@@ -61,6 +61,11 @@ function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoi
     if(path===invoiceApi)return !linked||invoiceStatus!==200?new Response(null,{status:linked?invoiceStatus:404}):
       Response.json({invoice:invoiceOverride,lines:[{label:'Synthetic fee',dueOn:'2026-12-01',amountMinor:1234}]});
     assert.equal(path,receiptApi);
+    if(timeOutNextReceipt){
+      timeOutNextReceipt=false;
+      assert.ok(options?.signal instanceof AbortSignal);
+      throw new DOMException('Private fixture receipt timeout','TimeoutError');
+    }
     return Response.json({balance:{currency:invoice.currency,currencyMinorDigits:invoice.currencyMinorDigits,invoiceMinor:1234,
       recordedMinor,remainingMinor:1234-recordedMinor},payments});
   };
@@ -222,6 +227,34 @@ test('guardian invoice navigation returns from receipts to the exact original in
   expectNavigation(navigation(nextPage,'First receipt page'),receiptsPath,{invoiceAfter});
   expectNavigation(navigation(nextPage,'My invoices'),invoicesPath,{after});
   assert.deepEqual(later.calls,[{path:memberApi,query:{}},{path:invoiceApi,query:{}},{path:receiptApi,query:{limit:'25',after:receiptAfter}}]);
+});
+
+test('a receipt request deadline preserves one read-only retry and the exact invoice return, without claiming any ledger result',async()=>{
+  const invoiceAfter=id(0),after=id(10);
+  const options={recordedMinor:25,payments:[receipt(11,25)],receiptTimeout:true};
+  const f=fixture(options);
+  const query={invoiceAfter,after};
+  const expected=[{path:memberApi,query:{}},{path:invoiceApi,query:{}},
+    {path:receiptApi,query:{limit:'25',after}}];
+  const unavailable=await f.renderTarget(receiptsPath,query);
+  assert.match(unavailable,/Receipts are temporarily unavailable/);
+  assert.doesNotMatch(unavailable,/Invoice balance|Receipt history|No receipts|RCPT-|KWD|Private fixture|INV-SYNTHETIC|Synthetic student/i);
+  const back=navigation(unavailable,'Back to invoice');
+  expectNavigation(back,invoicePath,{invoiceAfter});
+  const retry=navigation(unavailable,'Retry receipt page');
+  expectNavigation(retry,receiptsPath,query);
+  assert.deepEqual(f.calls,expected);
+
+  const restored=await f.renderTarget(retry.pathname,Object.fromEntries(retry.searchParams));
+  assert.match(restored,/Receipt history/);
+  assert.match(restored,new RegExp(options.payments[0]!.receiptReference));
+  assert.deepEqual(f.calls,[...expected,...expected]);
+
+  const revoked=fixture(options);
+  await revoked.renderTarget(receiptsPath,query);
+  revoked.unlink();
+  await assert.rejects(revoked.renderTarget(retry.pathname,Object.fromEntries(retry.searchParams)),denied);
+  assert.deepEqual(revoked.calls,[...expected,{path:memberApi,query:{}},{path:invoiceApi,query:{}}]);
 });
 
 test('invoice return context is optional, rejects duplicate/redirect input, and cannot authorize denied invoice reads',async()=>{
