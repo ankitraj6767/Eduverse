@@ -15,7 +15,7 @@ const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(i
 const id=(n:number)=>'61e9134c-db7c-499e-99fc-'+String(n).padStart(12,'0');
 const origin='http://127.0.0.1:8080', school=id(1), session='synthetic-guardian-notices', key=new Uint8Array(32).fill(33);
 const base='/workspace/'+school+'/my-announcements', schoolApi='/api/v1/schools/'+school;
-const member='/api/v1/me/schools', caps=schoolApi+'/my-announcements/capabilities', childApi=schoolApi+'/my-children';
+const member='/api/v1/me/schools', feedApi=schoolApi+'/my-announcements', caps=feedApi+'/capabilities', childApi=schoolApi+'/my-children';
 const linked=Array.from({length:26},(_,i)=>({studentId:id(i+50),displayName:'Synthetic linked student '+(i+1)}));
 const firstAnchor=linked[23]!.studentId, exact=linked[24]!, sibling=linked[25]!;
 const notices=Array.from({length:25},(_,i)=>({cursor:id(i+110),audience:'CLASS',publishedAt:'2026-11-01T12:00:00Z',
@@ -24,7 +24,8 @@ const siblingNotice={...notices[0],title:'Synthetic sibling notice',body:'Synthe
 const noticeAnchor=notices[23]!.cursor;
 const denied=new Error('Synthetic private not found');
 
-function fixture({revoked=false}: {revoked?:boolean}={}) {
+function fixture({revoked=false,anyLinked=true,ownFeedStatus=200}: {revoked?:boolean;anyLinked?:boolean;ownFeedStatus?:number}={}) {
+  let exactStatus=200;
   const calls:{path:string;query:Record<string,string>}[]=[];
   const modules=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,request)=>{
@@ -39,12 +40,16 @@ function fixture({revoked=false}: {revoked?:boolean}={}) {
     if(path===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions:[]}]);
     if(path===caps)return Response.json({enabled:true});
     if(path===childApi){
+      if(query.limit==='1')return Response.json(anyLinked?[linked[0]]:[]);
       assert.equal(query.limit,'25');
       assert.ok(query.after===undefined||query.after===firstAnchor);
       return Response.json(linked.filter(row=>row.studentId>(query.after??'')&&!(revoked&&row.studentId===exact.studentId)).slice(0,25));
     }
+    if(path===schoolApi+'/my-student')return new Response(null,{status:404});
     assert.equal(query.limit,'25');
-    if(path===schoolApi+'/my-announcements/children/'+exact.studentId){
+    if(path===feedApi)return ownFeedStatus===200?Response.json([{...notices[0],audience:'SCHOOL',title:'Synthetic school notice'}]):new Response(null,{status:ownFeedStatus});
+    if(path===feedApi+'/children/'+exact.studentId){
+      if(exactStatus!==200)return new Response(null,{status:exactStatus});
       assert.ok(query.after===undefined||query.after===noticeAnchor);
       return Response.json(notices.filter(row=>row.cursor>(query.after??'')));
     }
@@ -81,7 +86,7 @@ function fixture({revoked=false}: {revoked?:boolean}={}) {
     };
     return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(query)}));
   }
-  return {calls,render};
+  return {calls,render,setExactStatus:(status:number)=>{exactStatus=status;}};
 }
 
 function readLink(html:string,label:string){
@@ -137,4 +142,45 @@ test('first-page chooser remains canonical and revoked or lookahead-only links c
   const hidden=await sealAnnouncementSelection(key,session,school,{kind:'child',child:exact.studentId});
   await assert.rejects(lookahead.render({view:'children',selection:hidden}),denied);
   assert.deepEqual(lookahead.calls,[{path:member,query:{}},{path:caps,query:{}},{path:childApi,query:{limit:'25'}}]);
+});
+
+
+test('a temporary child feed failure still allows the guardian to open a sibling or the school feed',async()=>{
+  const f=fixture();
+  const second=readLink(await f.render({view:'children'}),'Next page');
+  const selection=readLink(await f.render(second),'View announcements for '+exact.displayName);
+  const next=readLink(await f.render(selection),'Next page');
+  f.setExactStatus(503);
+
+  const before=f.calls.length;
+  const failed=await f.render(next);
+  assert.match(failed,/Announcements are temporarily unavailable/);
+  assert.doesNotMatch(failed,/Synthetic linked student|Synthetic first child notice|Synthetic sibling notice/);
+  assert.deepEqual(readLink(failed,'Retry announcements'),next);
+  const choose=readLink(failed,'Choose another linked child');
+  assert.deepEqual(await openAnnouncementSelection(key,choose.selection!,session,school),{kind:'children',childAfter:firstAnchor});
+  assert.deepEqual(f.calls.slice(before),[{path:member,query:{}},{path:caps,query:{}},
+    {path:childApi,query:{limit:'25',after:firstAnchor}},
+    {path:feedApi+'/children/'+exact.studentId,query:{limit:'25',after:noticeAnchor}}]);
+
+  const choices=await f.render(choose);
+  assert.doesNotMatch(choices,/Synthetic linked student 1</);
+  const secondChild=readLink(choices,'View announcements for '+sibling.displayName);
+  assert.match(await f.render(secondChild),/Synthetic sibling notice body/);
+  assert.match(await f.render(readLink(failed,'Back to my announcements')),/Synthetic school notice/);
+  f.setExactStatus(403);
+  await assert.rejects(f.render(next),denied);
+});
+
+test('a temporary school feed failure offers the independently verified linked-child chooser only when available',async()=>{
+  const f=fixture({ownFeedStatus:503});
+  const failed=await f.render({});
+  const chooser=readLink(failed,'Choose a linked child');
+  assert.deepEqual(chooser,{view:'children'});
+  assert.doesNotMatch(failed,/Synthetic linked student|Synthetic school notice/);
+  const selected=readLink(await f.render(chooser),'View announcements for '+linked[0]!.displayName);
+  assert.match(await f.render(selected),/Synthetic first child notice body/);
+
+  const noChildren=fixture({ownFeedStatus:503,anyLinked:false});
+  assert.doesNotMatch(await noChildren.render({}),/Choose a linked child/);
 });

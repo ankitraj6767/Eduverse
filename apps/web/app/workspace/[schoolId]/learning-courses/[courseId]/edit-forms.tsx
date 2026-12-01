@@ -14,10 +14,18 @@ export function DraftEditForm({scope,course,revision,item}:{scope:LearningScope;
   const [expanded,setExpanded]=useState(false);
   const [local,setLocal]=useState<LocalDraft|null>(null);
   const [ignoredResult,setIgnoredResult]=useState<CourseSave>();
-  const [state,send,busy]=useActionState<CourseSave,FormData>(async(_previous,form)=>{
-    const result=item.kind==='course'?await editCourseDraft(scope,course,form):await editCourseLesson(scope,course,item.id,form);
-    if(result.kind==='success')setLocal(null);
-    return result;
+  const [state,send,busy]=useActionState<CourseSave,FormData>(async(previous,form)=>{
+    if(previous.kind==='stale')return previous;
+    try {
+      const result=item.kind==='course'?await editCourseDraft(scope,course,form):await editCourseLesson(scope,course,item.id,form);
+      if(result.kind==='success')setLocal(null);
+      return result;
+    } catch (error:unknown) {
+      // Browser fetch failures reject with TypeError. Leave Next route
+      // control flow and other action failures to the existing boundary.
+      if(!(error instanceof TypeError))throw error;
+      return {kind:'stale',message:'The edit could not be confirmed. Copy your unsaved text, then reload the latest draft before trying again.'};
+    }
   },{kind:'idle'});
   const display=local??item;
   const isCourse=item.kind==='course';
