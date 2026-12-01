@@ -30,6 +30,8 @@ export default async function ExactStaffQuizPage({params,searchParams}:{
     <section className={'panel '+styles.panel} aria-labelledby="exact-quiz-paper">
       <h2 id="exact-quiz-paper">Ordered questions and staff answer key</h2>
       <p><strong>Status:</strong> {quiz.state==='DRAFT'?'Private draft':quiz.state==='PUBLISHED'?'Published · paper frozen':'Archived'}</p>
+      {quiz.state==='PUBLISHED'&&context.courseState==='DRAFT'&&
+        <p>Learners cannot open this quiz while its course is a private draft.</p>}
       {questions.length?<ol className={styles.items}>{questions.map(question=><li className={styles.item} key={question.id}>
         <h3>{question.position}. {question.prompt}</h3>
         <ol type="A">{question.choices.map((choice,index)=><li key={index} className={styles.instructions}>

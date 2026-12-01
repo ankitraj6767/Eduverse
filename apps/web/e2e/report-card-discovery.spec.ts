@@ -18,7 +18,7 @@ test('administrator selects an exact cohort, pages a minimal roster and opens th
   await cohorts.getByRole('link', { name: 'Next page' }).click();
   await expect(page.getByText('Synthetic cohort 24 · Section A', { exact: true })).toBeVisible();
   await cohorts.getByRole('link', { name: 'First page' }).click();
-  await page.getByRole('link', { name: 'View roster for Grade 1, Fixture report term, Fixture report year' }).click();
+  await page.getByRole('link', { name: 'View class roster: Grade 1, Section A, Fixture report term, Fixture report year', exact: true }).click();
 
   await expect(page.getByText('Hidden student number')).toHaveCount(0);
   await expect(page.getByText('Hidden student contact')).toHaveCount(0);
@@ -41,7 +41,7 @@ test('assigned drafter can navigate only assigned cohorts and cannot query a for
   expect((await page.goto(instructor + '?' + new URLSearchParams({ cohort: examTerm + '~' + otherClass })))?.status()).toBe(404);
   expect(await (await request.get(stats)).json()).toEqual(before);
   await page.goto(instructor);
-  await page.getByRole('link', { name: 'View roster for Write Class, Fixture report term, Fixture report year' }).click();
+  await page.getByRole('link', { name: 'View class roster: Write Class, Section A, Fixture report term, Fixture report year', exact: true }).click();
   await page.getByRole('link', { name: 'Open report draft for Synthetic assigned learner' }).click();
   await expect(page.getByRole('heading', { name: 'Report card draft', exact: true })).toBeVisible();
   await expect(page.getByText('Protected principal note', { exact: true })).toBeVisible();

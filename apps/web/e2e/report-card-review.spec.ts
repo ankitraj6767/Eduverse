@@ -68,7 +68,7 @@ test('write controls follow separate capabilities and unauthorized scopes never 
 
   await page.goto(publisher);
   await page.getByRole('link', { name: 'Report card review' }).click();
-  await page.getByRole('link', { name: 'View roster for Grade 1, Fixture report term, Fixture report year' }).click();
+  await page.getByRole('link', { name: 'View class roster: Grade 1, Section A, Fixture report term, Fixture report year', exact: true }).click();
   await expect(page.getByText('Synthetic scoped learner')).toHaveCount(0);
   await expect(page.getByText('Hidden student contact')).toHaveCount(0);
   await expect(page.getByRole('link', { name: /Open report draft/ })).toHaveCount(0);
@@ -97,7 +97,7 @@ test('approve-only staff return to the exact cohort and roster pages after revie
   await page.goto(approver);
   await page.getByRole('link', { name: 'Report card review' }).click();
 
-  const grade = page.getByRole('link', { name: 'View roster for Grade 1, Fixture report term, Fixture report year' });
+  const grade = page.getByRole('link', { name: 'View class roster: Grade 1, Section A, Fixture report term, Fixture report year', exact: true });
   await expect(grade).toHaveCount(0);
   const classPages = page.getByRole('navigation', { name: 'Report-card class and term pages' });
   await classPages.getByRole('link', { name: 'Next page' }).click();

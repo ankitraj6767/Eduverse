@@ -111,7 +111,7 @@ test('source inspection and explicit attendance comparison return to the same au
     await page.goto('/workspace/'+id(1));
     await page.getByRole('link',{name:'Report card review',exact:true}).click();
     await page.getByRole('navigation',{name:'Report-card class and term pages'}).getByRole('link',{name:'Next page'}).click();
-    await page.getByRole('link',{name:'View roster for Synthetic report class, Synthetic report term, Synthetic report year'}).click();
+    await page.getByRole('link',{name:'View class roster: Synthetic report class, Section A, Synthetic report term, Synthetic report year', exact: true}).click();
     const learner=page.getByRole('link',{name:'Review report card for DO NOT REPEAT SYNTHETIC LEARNER',exact:true});
     await expect(learner).toHaveCount(0);
     await page.getByRole('navigation',{name:'Report-card roster pages'}).getByRole('link',{name:'Next page'}).click();

@@ -35,9 +35,12 @@ const currentTemplate={...templates[0],sections:[{kind:'TEACHER_REMARKS',heading
 const target={classId:classroom,classLabel:'Grade 5',section:'A',studentName:'Synthetic learner',termLabel:'Term one',
   startsOn:'2026-01-01',endsOn:'2026-12-31'};
 
-function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,reviewRange=false,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,session=token,reviewOutcome}:{
+const defaultCohort={cursor:cohort,yearId:year,yearLabel:'2026',termId:term,termLabel:'Term one',
+  classId:classroom,classLabel:'Grade 5',section:'A'};
+
+function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,reviewRange=false,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,session=token,reviewOutcome,cohorts=[defaultCohort]}:{
   permissions?:string[];context?:typeof target;contextStatus?:number;reviewStatus?:number|Error;reviewRange?:boolean;membership?:boolean;released?:boolean;sourceStatus?:number;wrongSnapshot?:boolean;
-  session?:string; reviewOutcome?:'conflict'|'unconfirmed'; scheduleContext?:{version:number;reviewRevision:number;releasedVersion?:number};
+  cohorts?:typeof defaultCohort[]; session?:string; reviewOutcome?:'conflict'|'unconfirmed'; scheduleContext?:{version:number;reviewRevision:number;releasedVersion?:number};
 }={}) {
   const received:Array<{path:string; query:Record<string,string>}>=[];
   const modules=new Map<string,Record<string,unknown>>();
@@ -51,8 +54,7 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
     const path=input.pathname, query=Object.fromEntries(input.searchParams);
     received.push({path,query});
     if(path==='/api/v1/me/schools')return Response.json(membership?[{...school,permissions}]:[]);
-    if(path===cohortApi)return Response.json([{cursor:cohort,yearId:year,yearLabel:'2026',termId:term,termLabel:'Term one',
-      classId:classroom,classLabel:'Grade 5',section:'A'}]);
+    if(path===cohortApi)return Response.json(cohorts);
     if(path===rosterApi)return Response.json([{studentId:learner,studentName:target.studentName}]);
     if(path===draftApi+'/context')return contextStatus===200?Response.json(context):new Response('Private error',{status:contextStatus});
     const version=query.version&&!wrongSnapshot?Number(query.version):scheduleContext?.version??latestVersion;
@@ -94,8 +96,8 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
     const from=(name:string):unknown=>{
       if(name==='server-only')return {};
       if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw redirect;}};
-      if(name==='next/link')return ({children,href,prefetch}:{children?:ReactNode;href:string;prefetch?:boolean})=>
-        createElement('a',{href,'data-prefetch':prefetch===false?'off':undefined},children);
+      if(name==='next/link')return ({children,href,prefetch,'aria-label':ariaLabel}:{children?:ReactNode;href:string;prefetch?:boolean;'aria-label'?:string})=>
+        createElement('a',{href,'aria-label':ariaLabel,'data-prefetch':prefetch===false?'off':undefined},children);
       if(name.endsWith('.module.css'))return {};
       if(reviewOutcome&&file.endsWith('/review/form.tsx')){
         if(name==='react')return {
@@ -643,4 +645,25 @@ test('terminal reload keeps only existing safe draft navigation and rejects an u
     assert.deepEqual(link(html,'Back to report card review list'),{path:base,query:{}});
     assert.deepEqual(f.paths(),['/api/v1/me/schools',draftApi+'/review',draftApi+'/schedule/availability']);
   }
+});
+
+test('same class label and term in distinct sections have distinct accessible exact-roster links',async()=>{
+  const other={...defaultCohort,classId:id(32),cursor:term+'~'+id(32),section:'B'};
+  const f=fixture({cohorts:[defaultCohort,other]});
+  const html=await f.list({cohortAfter});
+  const rosterLinks=[...html.matchAll(/<a [^>]*aria-label="([^"]+)"[^>]*>View class roster<[\/]a>/g)];
+  assert.deepEqual(rosterLinks.map(([,name])=>name),[
+    'View class roster: Grade 5, Section A, Term one, 2026',
+    'View class roster: Grade 5, Section B, Term one, 2026',
+  ]);
+  assert.deepEqual(rosterLinks.map(([tag])=>{
+    const match=/href="([^"]+)"/.exec(tag);
+    assert.ok(match);
+    const url=new URL(match[1].replaceAll('&amp;','&'),origin);
+    return {path:url.pathname,query:Object.fromEntries(url.searchParams)};
+  }),[
+    {path:base,query:{cohort:defaultCohort.cursor,cohortAfter}},
+    {path:base,query:{cohort:other.cursor,cohortAfter}},
+  ]);
+  assert.deepEqual(f.received,[{path:'/api/v1/me/schools',query:{}},{path:cohortApi,query:{limit:'25',after:cohortAfter}}]);
 });

@@ -74,7 +74,7 @@ export default async function ReportCardDiscovery({ params, searchParams }: {
       {visibleCohorts.length ? <ul className={styles.list}>{visibleCohorts.map((item) => <li className={styles.item} key={item.cursor}>
         <strong>{item.classLabel} · Section {item.section}</strong>
         <p className="hint">{item.yearLabel} · {item.termLabel}</p>
-        <Link className="text-link" aria-label={'View roster for ' + item.classLabel + ', ' + item.termLabel + ', ' + item.yearLabel}
+        <Link className="text-link" aria-label={`View class roster: ${item.classLabel}, Section ${item.section}, ${item.termLabel}, ${item.yearLabel}`}
           href={reportCardDiscoveryUrl(school.id, { cohort: item.cursor, cohortAfter })} prefetch={false}>View class roster</Link>
       </li>)}</ul> : <p className="hint">No available classes and terms are listed on this page.</p>}
       {(cohortAfter || (lastCohort && cohorts.length > REPORT_CARD_COHORT_PAGE)) && <nav className="pagination" aria-label="Report-card class and term pages">

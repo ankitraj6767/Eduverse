@@ -94,7 +94,7 @@ test('publish-only staff keep the exact paged roster through schedule Back and t
     await page.goto(publisher);
     await page.getByRole('link', { name: 'Report card review' }).click();
     await page.getByRole('navigation', { name: 'Report-card class and term pages' }).getByRole('link', { name: 'Next page' }).click();
-    await page.getByRole('link', { name: 'View roster for Grade 1, Fixture report term, Fixture report year' }).click();
+    await page.getByRole('link', { name: 'View class roster: Grade 1, Section A, Fixture report term, Fixture report year', exact: true }).click();
     const learner = page.getByRole('link', { name: 'Review report card for Synthetic review learner' });
     await expect(learner).toHaveCount(0);
     await page.getByRole('navigation', { name: 'Report-card roster pages' }).getByRole('link', { name: 'Next page' }).click();

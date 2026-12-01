@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {existsSync,readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
 import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
 import {compileFunction} from 'node:vm';
 import * as React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
@@ -93,4 +95,94 @@ test('controlled quiz authoring remains read-only until the exact form can captu
   assert.doesNotMatch(readyToReview,disabledFieldset);
   assert.match(readyToReview,/<button[^>]* disabled="">Publish and freeze quiz<\/button>/);
   assert.match(renderPublish([true]),/<button class="button primary" type="submit">Publish and freeze quiz<\/button>/);
+});
+
+const rootUrl='/api/v1/schools/'+schoolId+'/academic-years/'+yearId+'/classes/'+classId+'/learning-courses/'+courseId+'/quizzes';
+const memberPath='/api/v1/me/schools',syntheticOrigin='http://127.0.0.1:8080';
+const pageFile='app/workspace/[schoolId]/learning-courses/[courseId]/quizzes/[quizId]/page.tsx';
+const web=fileURLToPath(new URL('../',import.meta.url));
+const pageDenied=new Error('Synthetic not found');
+
+function exactPaperFixture({courseState='DRAFT',paperState='PUBLISHED',granted=true,validId=true}:{
+  courseState?:'DRAFT'|'PUBLISHED';paperState?:'DRAFT'|'PUBLISHED'|'ARCHIVED';granted?:boolean;validId?:boolean;
+}={}){
+  const calls:string[]=[],modules=new Map<string,Record<string,unknown>>();
+  const readFetch:typeof fetch=async(url,options)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,syntheticOrigin);
+    assert.equal(url.search,'');
+    assert.equal(options?.method,'GET');
+    assert.equal(options?.cache,'no-store');
+    assert.equal(options?.body,undefined);
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer synthetic-only');
+    const path=url.pathname;
+    calls.push(path);
+    if(path===memberPath)return Response.json([{id:schoolId,displayName:'Synthetic school',slug:'synthetic-school',
+      permissions:granted?['learning.quizzes.manage']:[]}]);
+    if(path===rootUrl+'/capabilities')return Response.json({courseTitle:'Synthetic course',courseState,classLabel:'Synthetic class',
+      section:'A',yearLabel:'Synthetic year'});
+    assert.equal(path,rootUrl+'/'+quizId);
+    return Response.json({quiz:{...quiz,state:paperState,id:validId?quizId:courseId},questions:[question]});
+  };
+  const loader=createRequire(import.meta.url);
+  function load(file:string):Record<string,unknown>{
+    const cached=modules.get(file);
+    if(cached)return cached;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,ignoreDeprecations:'6.0'}});
+    assert.deepEqual(diagnostics,[]);
+    const module={exports:{}};
+    modules.set(file,module.exports);
+    const requireModule=(name:string):unknown=>{
+      if(name==='server-only')return {};
+      if(name==='next/navigation')return {notFound:()=>{throw pageDenied;},redirect:()=>{throw pageDenied;}};
+      if(name==='next/link')return ({children,href}:{children?:React.ReactNode;href:string})=>React.createElement('a',{href},children);
+      if(name.endsWith('.module.css'))return {panel:'panel',items:'items',item:'item',instructions:'instructions'};
+      if(!name.startsWith('.'))return loader(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>'synthetic-only'};
+      if(path===resolve(dirname(resolve(web,pageFile)),'../forms'))return {
+        QuizQuestionForm:()=>React.createElement('p',{},'Existing question entry control'),
+        QuizPublicationForm:()=>React.createElement('p',{},'Existing publication control'),
+      };
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      requireModule,module,module.exports,readFetch,{env:{EDUVERSE_API_ORIGIN:syntheticOrigin}});
+    return module.exports;
+  }
+  return {calls,async render(){
+    const page=load(resolve(web,pageFile)) as typeof import('../app/workspace/[schoolId]/learning-courses/[courseId]/quizzes/[quizId]/page.tsx');
+    return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId,courseId,quizId}),
+      searchParams:Promise.resolve({year:yearId,class:classId})}));
+  }};
+}
+
+test('exact frozen paper reopened under a private draft course still explains why learners cannot open it',async()=>{
+  const f=exactPaperFixture();
+  const html=await f.render();
+  assert.match(html,/Published · paper frozen/);
+  assert.match(html,/Learners cannot open this quiz while its course is a private draft\./);
+  assert.doesNotMatch(html,/Existing question entry control|Existing publication control/);
+  assert.deepEqual(f.calls,[memberPath,rootUrl+'/capabilities',rootUrl+'/'+quizId]);
+});
+
+test('exact paper does not claim learner availability in a published course, or the draft-course blocker for draft or archived quizzes',async()=>{
+  for(const options of [{courseState:'PUBLISHED'},{paperState:'DRAFT'},{paperState:'ARCHIVED'}] as const){
+    const f=exactPaperFixture(options),html=await f.render();
+    assert.doesNotMatch(html,/Learners cannot open this quiz while its course is a private draft|available to all|all learners can open/i);
+    if('paperState' in options&&options.paperState==='DRAFT'){
+      assert.match(html,/Existing question entry control/);
+      assert.match(html,/Existing publication control/);
+    }else assert.doesNotMatch(html,/Existing question entry control|Existing publication control/);
+    assert.deepEqual(f.calls,[memberPath,rootUrl+'/capabilities',rootUrl+'/'+quizId]);
+  }
+});
+
+test('a missing original grant or mismatched paper identity cannot render publication status',async()=>{
+  const denied=exactPaperFixture({granted:false});
+  await assert.rejects(denied.render(),pageDenied);
+  assert.deepEqual(denied.calls,[memberPath]);
+  const mismatch=exactPaperFixture({validId:false});
+  await assert.rejects(mismatch.render(),/Unexpected staff quiz identity/);
 });
