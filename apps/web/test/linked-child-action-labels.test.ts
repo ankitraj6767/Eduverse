@@ -96,6 +96,14 @@ function fixture(linked: Child[], config: {recognition?: boolean; reservations?:
         return config.conferences;
       },
     },
+    '../../../../lib/member-transport-api': {
+      async memberTransportEnabled(token: string, id: string) {
+        calls.push(['transport', token, id]);
+        return false;
+      },
+    },
+    '../../../../lib/member-transport-contracts': {},
+    '../../../../lib/member-transport-ticket': {},
     '../../../../lib/member-conference-contracts': conferenceContracts,
     '../../../../lib/member-conference-ticket': {
       async sealMemberConference(key: string, token: string, id: string, selection: conferenceContracts.MemberConferenceSelection) {
@@ -125,7 +133,7 @@ test('the real linked-child page gives each existing action a visible-name-compa
   assert.match(html, /href="[^"]+\/my-recognition\?selection=recognition-selection-1" aria-label="View positive recognition for Asha/);
   assert.match(html, /href="[^"]+\/my-library\/reservations\?selection=library-selection-2" aria-label="View library reservations for Leo/);
   assert.match(html, /<ul class="academic-list" role="list">/);
-  assert.deepEqual(calls, [['memberships', syntheticToken], ['linked', syntheticToken, school, after], ['library', syntheticToken, school], ['recognition', syntheticToken, school]]);
+  assert.deepEqual(calls, [['memberships', syntheticToken], ['linked', syntheticToken, school, after], ['transport', syntheticToken, school], ['library', syntheticToken, school], ['recognition', syntheticToken, school]]);
   assert.deepEqual(libraryTickets, profiles.map(({studentId}) =>
     ['synthetic-key', syntheticToken, school, {kind: 'child', child: studentId, childAfter: after}]));
   assert.deepEqual(recognitionTickets, profiles.map(({studentId}) =>

@@ -60,8 +60,8 @@ const membership = '/api/v1/me/schools', base = '/api/v1/schools/' + school + '/
 const caps = base + '/capabilities', menus = base + '/menus';
 const signIn = new Error('fictional sign in'), noAccess = new Error('fictional not found');
 
-function fixture(schoolToday: string, { enabled = true, exactStatus = 200, available = true }: {
-  enabled?: boolean; exactStatus?: number; available?: boolean;
+function fixture(schoolToday: string, { enabled = true, exactStatus = 200, available = true, todayMenus = false }: {
+  enabled?: boolean; exactStatus?: number; available?: boolean; todayMenus?: boolean;
 } = {}) {
   const requests: string[] = [];
   const g = new Map<string, Record<string, unknown>>();
@@ -84,6 +84,8 @@ function fixture(schoolToday: string, { enabled = true, exactStatus = 200, avail
     assert.ok(from && to);
     assert.equal(url.searchParams.get('limit'), '25');
     assert.ok(canteenRangeAllowed({from,to},schoolToday));
+    if (todayMenus && from === schoolToday && to === schoolToday)
+      return Response.json([{ ...fixtureMenu, servingOn: schoolToday }]);
     return Response.json(schoolToday === currentDay ? [] : [fixtureMenu]);
   };
   function load(file:string):Record<string,unknown>{
@@ -109,10 +111,13 @@ function fixture(schoolToday: string, { enabled = true, exactStatus = 200, avail
 
 
   const {default: Page} = load(resolve(web, 'app/workspace/[schoolId]/my-canteen/page.tsx')) as {
-    default: (props: {params: Promise<{schoolId: string}>; searchParams: Promise<Record<string, string>>}) => Promise<ReactNode>;
+    default: (props: {params: Promise<{schoolId: string}>; searchParams: Promise<Record<string, string | string[]>>}) => Promise<ReactNode>;
   };
   return { requests, render: (url: URL) => Page({ params: Promise.resolve({schoolId: school}),
-    searchParams: Promise.resolve(Object.fromEntries(url.searchParams)),
+    searchParams: Promise.resolve(Object.fromEntries([...new Set(url.searchParams.keys())].map((name) => {
+      const values = url.searchParams.getAll(name);
+      return [name, values.length === 1 ? values[0]! : values] as const;
+    }))),
   }).then(renderToStaticMarkup) };
 }
 
@@ -168,5 +173,40 @@ test('an expired serving day or denied exact menu does not gain a return proof',
     const denied = fixture(currentDay,{exactStatus});
     await assert.rejects(denied.render(locked),exactStatus===401?signIn:noAccess);
     assert.deepEqual(denied.requests,[membership,caps,exact]);
+  }
+});
+
+
+test('the explicit today shortcut uses the fresh school day and requests no menus before it is chosen', async () => {
+  const before = fixture(previousDay, { todayMenus: true });
+  const landing = await before.render(new URL(schoolPath, origin));
+  assert.deepEqual(before.requests, [membership, caps]);
+  assert.doesNotMatch(landing, /Published canteen menus|Fictional listed food/);
+  const href = landing.match(/href="([^"]+)">Show today’s menus<[/]a>/)?.[1];
+  assert.ok(href, 'the authoritative school day can be chosen without entering it twice');
+  const choice = new URL(href, origin);
+  assert.equal(choice.pathname, schoolPath);
+  assert.deepEqual(Object.fromEntries(choice.searchParams), { today: '1' });
+
+  for (const day of [previousDay, currentDay]) {
+    const f = fixture(day, { todayMenus: true });
+    const opened = await f.render(choice);
+    assert.match(opened, /Published canteen menus/);
+    const selected = follow(opened, /^Lunch/);
+    const range = { from: day, to: day };
+    assert.deepEqual(await openMemberCanteen(key, actor, school, selected.searchParams.get('selection')!),
+      { kind: 'detail', range, menu, servingOn: day });
+    assert.deepEqual(f.requests, [membership, caps, menus + '?' + new URLSearchParams({ ...range, limit: '25' })]);
+  }
+  const off = fixture(currentDay, { enabled: false });
+  await assert.rejects(off.render(choice), noAccess);
+  assert.deepEqual(off.requests, [membership, caps]);
+  const unlinked = fixture(currentDay, { available: false });
+  await assert.rejects(unlinked.render(choice), noAccess);
+  assert.deepEqual(unlinked.requests, [membership]);
+  for (const invalid of ['today=1&today=1', 'today=0', 'today=1&selection=old', 'today=1&from='+previousDay+'&to='+previousDay]) {
+    const f = fixture(currentDay);
+    await assert.rejects(f.render(new URL(schoolPath + '?' + invalid, origin)), noAccess);
+    assert.deepEqual(f.requests, []);
   }
 });

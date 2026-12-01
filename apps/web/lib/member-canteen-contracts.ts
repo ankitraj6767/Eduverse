@@ -18,7 +18,8 @@ export const memberCanteenMenu=z.object({
 }).refine(({startsAt,endsAt})=>startsAt<endsAt);
 export const canteenRange=z.strictObject(dates).refine(span);
 export const canteenSelectionQuery=z.strictObject({selection:opaque});
-export const canteenQuery=z.union([canteenRange,canteenSelectionQuery,z.strictObject({})]);
+export const canteenTodayQuery=z.strictObject({today:z.literal('1')});
+export const canteenQuery=z.union([canteenRange,canteenSelectionQuery,canteenTodayQuery,z.strictObject({})]);
 export const canteenChoice=z.discriminatedUnion('kind',[
   z.object({kind:z.literal('list'),range:canteenRange,after:id.optional()}),
   z.object({kind:z.literal('detail'),range:canteenRange,menu:id,servingOn:calendarDay,listAfter:id.optional()})

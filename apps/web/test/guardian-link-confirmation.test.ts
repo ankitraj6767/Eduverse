@@ -15,6 +15,7 @@ const id = (n: number) => '55536b25-8951-494e-b085-' + String(n).padStart(12,'0'
 const cedar = id(1), willow = id(2), outsider = id(3), learner = id(4), after = id(5);
 const origin = 'http://127.0.0.1:8080', memberships = '/api/v1/me/schools';
 const childrenPath = (school: string) => '/api/v1/schools/' + school + '/my-children';
+const transportCapability = (school: string) => '/api/v1/schools/' + school + '/my-transport/capabilities';
 const conferenceCapability = (school: string) => '/api/v1/schools/' + school + '/my-conferences/capabilities';
 const web = (school: string) => '/workspace/' + school + '/my-children';
 const row = { studentId: learner, displayName: 'Fictional learner' };
@@ -38,7 +39,7 @@ function fixture() {
       { id: cedar, slug:'cedar',displayName:'Synthetic Cedar',permissions:[] },
       { id: willow, slug:'willow',displayName:'Synthetic Willow',permissions:[] },
     ]);
-    if (url.pathname === conferenceCapability(cedar)) return Response.json({enabled:false});
+    if (url.pathname === conferenceCapability(cedar) || url.pathname === transportCapability(cedar)) return Response.json({enabled:false});
     for (const [school,reply] of state) {
       if (url.pathname === childrenPath(school)) return reply();
     }
@@ -85,7 +86,7 @@ test('an incomplete guardian checkpoint does not claim a link or an empty list a
       f.state.set(cedar,()=>Response.json(claimed,headers));
       const unavailable=await f.render(cedar,after);
       assert.match(unavailable,/couldn’t check your linked students/);
-      assert.doesNotMatch(unavailable,/Fictional learner|No additional students|No students are linked|View positive recognition|View library reservations|View conferences|Next page/);
+      assert.doesNotMatch(unavailable,/Fictional learner|No additional students|No students are linked|View positive recognition|View library reservations|View conferences|View transport stop|Next page/);
       const href=unavailable.match(/href="([^"]+)">Reload linked students<[/]a>/)?.[1];
       assert.equal(href,web(cedar)+'?after='+after);
       assert.deepEqual(f.calls.splice(0),[[memberships,''],[childrenPath(cedar),'?limit=25&after='+after]]);
@@ -94,8 +95,8 @@ test('an incomplete guardian checkpoint does not claim a link or an empty list a
       const request = new URL(href!,origin);
       const latest = await f.render(request.pathname.split('/')[2]!,request.searchParams.get('after')??undefined);
       assert.match(latest,/Fictional learner/);
-      assert.doesNotMatch(latest,/Reload linked students|View conferences/);
-      assert.deepEqual(f.calls,[[memberships,''],[childrenPath(cedar),'?limit=25&after='+after],['optional reservations',''],['optional recognition',''],[conferenceCapability(cedar),'']]);
+      assert.doesNotMatch(latest,/Reload linked students|View conferences|View transport stop/);
+      assert.deepEqual(f.calls,[[memberships,''],[childrenPath(cedar),'?limit=25&after='+after],[transportCapability(cedar),''],['optional reservations',''],['optional recognition',''],[conferenceCapability(cedar),'']]);
     }
   }
 });

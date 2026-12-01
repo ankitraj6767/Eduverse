@@ -49,7 +49,8 @@ class ApiError extends Error {
   constructor(status: number) {super('Synthetic upstream error'); this.status = status;}
 }
 type Options = {session?: string | null; school?: string; enabled?: boolean; linked?: boolean; self?: boolean;
-  absentCurrent?: boolean; assignmentFailure?: number|Error; tripStatus?: 403|404};
+  absentCurrent?: boolean; assignmentFailure?: number|Error; tripStatus?: 403|404;
+  transportCapabilityGate?:Promise<void>; transportCapabilityStatus?:number};
 function fixture(options: Options={}) {
   const calls: unknown[][]=[];
   const userSession = options.session === undefined ? session : options.session;
@@ -63,7 +64,11 @@ function fixture(options: Options={}) {
     async response(path:string, token:string) {
       calls.push(['api',path,token]);
       let body: object;
-      if (path.endsWith('/capabilities')) body={enabled:options.enabled ?? true};
+      if (path.endsWith('/capabilities')) {
+        if(options.transportCapabilityGate)await options.transportCapabilityGate;
+        if(options.transportCapabilityStatus)throw new ApiError(options.transportCapabilityStatus);
+        body={enabled:options.enabled ?? true};
+      }
       else if (path.endsWith('/assignment')) {
         if (options.absentCurrent) throw new ApiError(404);
         if (options.assignmentFailure instanceof Error) throw options.assignmentFailure;
@@ -113,7 +118,29 @@ function fixture(options: Options={}) {
     const {default:Page} = load<{default:(input:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>}>(pathname,deps);
     return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:tenant}),searchParams:Promise.resolve(query)}));
   }
-  return {page,calls};
+  const childrenPage=async(after?:string)=>{
+    const p='../../../../lib/';
+    const deps:Record<string,unknown>={
+      'next/navigation':navigation,'react/jsx-runtime':external('react/jsx-runtime'),
+      'next/link':({href,children}:{href:string;children:ReactNode})=>createElement('a',{href},children),
+      '../../../mark':{EduverseMark:()=>null},
+      [p+'contracts']:{schoolIdSchema},
+      [p+'member-library-reservation-api']:{getMemberLibraryReservationCapability:async()=>{
+        calls.push(['optional library']);return {canReadLinkedChildren:false};}},
+      [p+'member-recognition-api']:{getMemberRecognitionCaps:async()=>{
+        calls.push(['optional recognition']);return {canReadLinkedChildren:false};}},
+      [p+'member-conference-api']:{memberConferencesEnabled:async()=>{
+        calls.push(['optional conference']);return false;}},
+      [p+'member-library-reservation-contracts']:{},[p+'member-library-reservation-ticket']:{},
+      [p+'member-recognition-contracts']:{},[p+'member-recognition-ticket']:{},
+      [p+'member-conference-contracts']:{},[p+'member-conference-ticket']:{},
+    };
+    for(const [name,dependency] of Object.entries(commonDeps)) deps[p+name]=dependency;
+    const {default:Page}=load<typeof import('../app/workspace/[schoolId]/my-children/page.tsx')>(
+      '../app/workspace/[schoolId]/my-children/page.tsx',deps);
+    return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:tenant}),searchParams:Promise.resolve({after})}));
+  };
+  return {page,calls,childrenPage};
 }
 
 const fromHtml = (html:string,label:string) => {
@@ -260,5 +287,50 @@ test('only the transport stop transient response uses recovery; ordinary absence
     const f=fixture({assignmentFailure});
     await assert.rejects(f.page('stop',scoped),reason);
     assert.equal(apiChoice(f,'/assignment').length,1);
+  }
+});
+
+
+test('a verified child’s current scheduled stop opens directly from My Children after a parallel optional capability read',async()=>{
+  const rosterAfter=schoolId; // synthetic, canonically before both returned child IDs
+  const cap='/api/v1/schools/'+schoolId+'/my-transport/capabilities';
+  const selectedStop='/api/v1/schools/'+schoolId+'/my-transport/children/'+selectedId+'/assignment';
+  const gate=Promise.withResolvers<void>();
+  const f=fixture({transportCapabilityGate:gate.promise});
+  const page=f.childrenPage(rosterAfter);
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  const starts=f.calls.slice();
+  gate.resolve();
+  const html=await page;
+  const target=fromHtml(html,'View transport stop');
+  assert.ok(starts.some(([kind,path])=>kind==='api'&&path===cap),'transport starts before other optional reads settle');
+  assert.ok(starts.some(([kind])=>kind==='optional library')&&starts.some(([kind])=>kind==='optional conference'),
+    'the unsettled transport capability must not delay other independent reads');
+  assert.deepEqual(starts.slice(0,3),[['membership',session],['links',session,schoolId,rosterAfter,25],['api',cap,session]]);
+  assert.deepEqual(f.calls.filter(([kind])=>kind==='api'),[['api',cap,session]]);
+  assert.equal(target.pathname,'/workspace/'+schoolId+'/my-transport');
+  assert.deepEqual(Object.keys(queryOf(target)),['view','selection']);
+  assert.equal(target.searchParams.get('view'),'children');
+  assert.ok(!target.href.includes(selectedId));
+  assert.deepEqual(await stopTicket.openTransportSelection(key,target.searchParams.get('selection')!,session,schoolId),
+    {kind:'child',studentId:selectedId,after:rosterAfter});
+
+  f.calls.length=0;
+  const details=await f.page('stop',queryOf(target));
+  assert.match(details,/Assigned stop for Synthetic linked child/);
+  assert.match(details,/08:00/);
+  assert.doesNotMatch(details,/Synthetic peer child|Past stop/);
+  assert.deepEqual(f.calls,[['membership',session],['api',cap,session],['links',session,schoolId,rosterAfter,25],['api',selectedStop,session]]);
+
+  const disabled=fixture({enabled:false});
+  await assert.rejects(disabled.page('stop',queryOf(target)),/fixture-not-found/);
+  assert.deepEqual(disabled.calls,[['membership',session],['api',cap,session]]);
+  const revoked=fixture({linked:false});
+  await assert.rejects(revoked.page('stop',queryOf(target)),/fixture-not-found/);
+  assert.deepEqual(revoked.calls,[['membership',session],['api',cap,session],['links',session,schoolId,rosterAfter,25]]);
+  for(const options of [{enabled:false},{transportCapabilityStatus:503},{linked:false}]){
+    const hidden=fixture(options);
+    assert.doesNotMatch(await hidden.childrenPage(rosterAfter),/View transport stop/);
+    if(options.linked===false)assert.deepEqual(hidden.calls,[['membership',session],['links',session,schoolId,rosterAfter,25]]);
   }
 });

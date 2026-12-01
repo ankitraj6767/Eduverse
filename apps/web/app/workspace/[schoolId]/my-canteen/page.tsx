@@ -4,7 +4,7 @@ import { academicView,signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
 import { getMemberCanteenCaps,getPublishedCanteenMenu,getPublishedCanteenMenus } from '../../../../lib/member-canteen-api';
-import { MEMBER_CANTEEN_PAGE,canteenBounds,canteenQuery,canteenRange,canteenRangeAllowed,canteenSelectionQuery,memberCanteenUrl,type CanteenChoice } from '../../../../lib/member-canteen-contracts';
+import { MEMBER_CANTEEN_PAGE,canteenBounds,canteenQuery,canteenRange,canteenRangeAllowed,canteenSelectionQuery,canteenTodayQuery,memberCanteenUrl,type CanteenChoice } from '../../../../lib/member-canteen-contracts';
 import { openMemberCanteen,sealMemberCanteen } from '../../../../lib/member-canteen-ticket';
 import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
@@ -30,8 +30,9 @@ export default async function MemberCanteen({params,searchParams}:{
   const view=input?await openMemberCanteen(key(),token,school.id,input):null;
   if(input&&!view)notFound();
   const explicit=canteenRange.safeParse(raw);
-  const range=view?.range??(explicit.success?explicit.data:null);
-  const requestList=view?.kind==='list'||explicit.success;
+  const todayRequested=canteenTodayQuery.safeParse(raw).success;
+  const range=view?.range??(todayRequested?{from:today,to:today}:explicit.success?explicit.data:null);
+  const requestList=view?.kind==='list'||explicit.success||todayRequested;
   const validRange=range&&canteenRangeAllowed(range,today);
   if(view?.kind==='detail'&&!canteenRangeAllowed({from:view.servingOn,to:view.servingOn},today))notFound();
 
@@ -77,6 +78,7 @@ export default async function MemberCanteen({params,searchParams}:{
         </form>
         <p>Choose up to 31 school-local days, between <time dateTime={min}>{min}</time> and <time dateTime={max}>{max}</time>.
           School today: <time dateTime={today}>{today}</time>.</p>
+        {!todayRequested&&<p><a className="button secondary" href={root+'?today=1'}>Show today’s menus</a></p>}
         {invalid&&<p role="alert" className="alert">Choose two in-range dates in order, no more than 31 days inclusive.</p>}
       </section>
       {requestList&&validRange&&items!==null&&range&&<section className="panel" aria-labelledby="canteen-results">

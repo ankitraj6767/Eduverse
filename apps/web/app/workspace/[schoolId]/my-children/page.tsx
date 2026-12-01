@@ -14,6 +14,9 @@ import { sealLibraryReservation } from '../../../../lib/member-library-reservati
 import { getMemberRecognitionCaps } from '../../../../lib/member-recognition-api';
 import { memberRecognitionUrl } from '../../../../lib/member-recognition-contracts';
 import { sealMemberRecognition } from '../../../../lib/member-recognition-ticket';
+import { memberTransportEnabled } from '../../../../lib/member-transport-api';
+import { memberTransportUrl } from '../../../../lib/member-transport-contracts';
+import { sealTransportSelection } from '../../../../lib/member-transport-ticket';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import { EduverseMark } from '../../../mark';
@@ -22,6 +25,7 @@ export const metadata: Metadata = { title: 'My children', robots: { index: false
 const recognitionAction = 'View positive recognition';
 const reservationAction = 'View library reservations';
 const conferenceAction = 'View conferences';
+const transportAction = 'View transport stop';
 
 export default async function ChildrenPage({ params, searchParams }: {
   params: Promise<{ schoolId: string }>; searchParams: Promise<{ after?: string }>;
@@ -49,6 +53,10 @@ export default async function ChildrenPage({ params, searchParams }: {
     }
   })();
   const rows = children ?? [];
+  const visibleChildren = rows.slice(0, CHILD_PAGE_SIZE);
+  // The optional transport capability is independent of the other links; start
+  // it alongside those reads, and never before a complete populated roster.
+  const transportEnabled = visibleChildren.length ? memberTransportEnabled(token, school.id).catch(() => false) : false;
   const reservationCapability = rows.length ? await getMemberLibraryReservationCapability(token, school.id).catch(() => null) : null;
   const childReservations = reservationCapability?.canReadLinkedChildren ? await Promise.all(rows.slice(0, CHILD_PAGE_SIZE).map(async ({ studentId }) =>
     libraryReservationUrl(school.id, await sealLibraryReservation(key(), token, school.id,
@@ -57,11 +65,13 @@ export default async function ChildrenPage({ params, searchParams }: {
   const childRecognition = recognitionCaps?.canReadLinkedChildren ? await Promise.all(rows.slice(0, CHILD_PAGE_SIZE).map(async ({studentId}) =>
     memberRecognitionUrl(school.id, await sealMemberRecognition(key(), token, school.id,
       {kind:'list', owner:{kind:'child',child:studentId,childAfter:after}})))) : [];
-  const visibleChildren = rows.slice(0, CHILD_PAGE_SIZE);
   const conferencesEnabled = visibleChildren.length ? await memberConferencesEnabled(token, school.id).catch(() => false) : false;
   const childConferences = conferencesEnabled ? await Promise.all(visibleChildren.map(async ({ studentId }) =>
     memberConferenceUrl(school.id, await sealMemberConference(key(), token, school.id,
       { kind: 'child', child: studentId, childAfter: after?.toLowerCase() })))) : [];
+  const childStops = await transportEnabled ? await Promise.all(visibleChildren.map(async ({ studentId }) =>
+    memberTransportUrl(school.id, 'children', await sealTransportSelection(key(), token, school.id,
+      { kind: 'child', studentId, after: after?.toLowerCase() })))) : [];
   const spokenNames = visibleChildren.map(({displayName}) => displayName.normalize('NFC').trim().replace(/\s+/gu, ' '));
   const nameCounts = new Map<string, number>();
   for (const name of spokenNames) {
@@ -93,6 +103,8 @@ export default async function ChildrenPage({ params, searchParams }: {
               aria-label={reservationAction + ' for ' + label}>{reservationAction}</a>}
             {childConferences[index] && <a className="button secondary" href={childConferences[index]}
               aria-label={conferenceAction + ' for ' + label}>{conferenceAction}</a>}
+            {childStops[index] && <a className="button secondary" href={childStops[index]}
+              aria-label={transportAction + ' for ' + label}>{transportAction}</a>}
           </li>;
         })}</ul> :
           <p className="hint">{after ? 'No additional students are linked on this page.' : 'No students are linked to your account in this school.'}</p>}
