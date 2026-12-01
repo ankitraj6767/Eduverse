@@ -1,4 +1,5 @@
 import 'server-only';
+import { isDeepStrictEqual } from 'node:util';
 import { ApiError, response } from './api';
 import { reportCardScopeSchema, type ReportCardScope } from './report-card-draft-contracts';
 import { reportReviewReceiptMatches, reviewedReportSchema, type ReviewedReport, type ReportReviewInput } from './report-card-review-contracts';
@@ -36,7 +37,13 @@ export async function changeReportReview(token: string, scope: ReportCardScope, 
     throw new Error('Incomplete report review receipt');
   }
   const result = reviewedReportSchema.parse(await receipt.json());
-  if (!reportReviewReceiptMatches(previous, input, result))
+  // Both endpoints read the same immutable stored snapshot for the same
+  // version. Only withdrawal may legitimately return a newer private draft.
+  const sameVersion = result.current.version === previous.current.version;
+  if (result.current.version < previous.current.version ||
+      (sameVersion && (result.current.templateId !== previous.current.templateId ||
+        !isDeepStrictEqual(result.current.content, previous.current.content))) ||
+      !reportReviewReceiptMatches(previous, input, result))
     throw new Error('Unexpected report review status');
   return result;
 }

@@ -362,3 +362,60 @@ test('a well-shaped but incomplete PUT receipt cannot confirm approval, release 
     }
   }
 });
+
+test('same-version immutable report content must agree before confirming approval or release',async()=>{
+  const withChangedRemark=(receipt:Reviewed):Reviewed=>({...receipt,current:{...receipt.current,
+    content:{...receipt.current.content,teacherRemarks:'Different synthetic snapshot'}}});
+  const examReport=reviewContracts.reviewedReportSchema.parse({...approved,current:{...approved.current,content:{
+    ...approved.current.content,sections:[{kind:'EXAM_RESULTS',heading:'Exam results'}],
+    exams:[{examId:id(30),markVersion:1,examTitle:'Synthetic exam',subjectLabel:'Math',status:'SCORED',points:7,
+      maximumPoints:10,gradeLabel:'Pass'}],
+  }}});
+  const examReceipt:Reviewed={...afterRelease,current:{...examReport.current,content:{...examReport.current.content,
+    exams:examReport.current.content.exams.map((item)=>({...item,points:2}))}}};
+  for(const [action,before,receipt] of [
+    ['APPROVE',report,withChangedRemark(afterApprove)],
+    ['RELEASE',approved,withChangedRemark(afterRelease)],
+    ['RELEASE',examReport,examReceipt],
+  ] as const){
+    assert.ok(reviewContracts.reviewedReportSchema.safeParse(receipt).success);
+    const f=wire(before,receipt);
+    f.html();
+    const result=await f.dispatch({kind:'idle'},confirm(action,2));
+    assert.deepEqual(result,unconfirmed);
+    assert.equal(await f.dispatch(result,confirm(action,2)),result);
+    assert.deepEqual(f.requests,[['GET',null],['PUT',{action,version:2,expectedReviewRevision:4}]]);
+    assert.deepEqual(f.revalidations,[]);
+  }
+});
+
+test('unchanged immutable snapshot is independent of JSON property order',async()=>{
+  const reorder=(key:string,value:unknown):unknown=>{
+    if(key==='review'||key==='current'||key==='content'||key==='0'){
+      if(value&&typeof value==='object'&&!Array.isArray(value))return Object.fromEntries(Object.entries(value).reverse());
+    }
+    return value;
+  };
+  const body=JSON.stringify(afterRelease,reorder);
+  assert.notEqual(body,JSON.stringify(afterRelease));
+  const f=wire(approved,afterRelease,{writeEnvelope:new Response(body,{status:200})});
+  assert.equal((await f.actions.saveReportReview(reportScope,confirm('RELEASE',2))).kind,'success');
+  assert.deepEqual(f.revalidations,[webPath]);
+});
+
+test('withdrawal refuses a rollback or rewritten immutable revision but allows an actual newer private draft',async()=>{
+  const v3:Reviewed={...approved,current:{...approved.current,version:3,cardRevision:3}};
+  const rolledBack=wire(v3,afterWithdrawal);
+  assert.deepEqual(await rolledBack.actions.saveReportReview(reportScope,confirm('WITHDRAW',1)),unconfirmed);
+  assert.deepEqual(rolledBack.revalidations,[]);
+  const rewritten:Reviewed={...afterWithdrawal,current:{...approved.current,content:{...approved.current.content,teacherRemarks:'Rewritten'}}};
+  const mismatch=wire(approved,rewritten);
+  assert.deepEqual(await mismatch.actions.saveReportReview(reportScope,confirm('WITHDRAW',1)),unconfirmed);
+  assert.deepEqual(mismatch.revalidations,[]);
+  for(const valid of [afterWithdrawal,{...afterWithdrawal,current:{...v3.current,templateId:id(21),content:rewritten.current.content}}]){
+    const f=wire(approved,valid);
+    assert.equal((await f.actions.saveReportReview(reportScope,confirm('WITHDRAW',1))).kind,'success');
+    assert.deepEqual(f.requests,[['GET',null],['PUT',{action:'WITHDRAW',version:1,expectedReviewRevision:4}]]);
+    assert.deepEqual(f.revalidations,[webPath]);
+  }
+});
