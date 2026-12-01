@@ -42,6 +42,7 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
   historyRows?:HistoryEvent[];allowMove?:boolean;answersResult?:number|object|Error;
 }={}){
   let currentEnrollment = enrollmentResult, currentAnswers = answersResult;
+  let currentHistoryFailure: number | Error | undefined;
   let currentCase=approved?{...second,stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED',revision:paged?24:2}
     :paged?{...second,revision:24}:second;
   const calls:{path:string;query:Record<string,string>}[]=[];
@@ -72,6 +73,8 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
       return typeof currentAnswers==='number'?new Response('Private synthetic answer failure',{status:currentAnswers}):Response.json(currentAnswers);
     }
     if(path===caseApi+'/'+second.id+'/history') {
+      if(currentHistoryFailure instanceof Error)throw currentHistoryFailure;
+      if(currentHistoryFailure!==undefined)return new Response('Private synthetic history failure',{status:currentHistoryFailure});
       const events=historyRows??(paged
         ?Array.from({length:25},(_,revision)=>({revision,previousStage:null,nextStage:second.stageKey,occurredAt:createdAt})) :[]);
       return Response.json(events.filter(event=>event.revision>Number(url.searchParams.get('after'))));
@@ -121,6 +124,7 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
   return {calls,setCase:(record:typeof second)=>{currentCase=record;},
     setEnrollmentResult:(result:number|object)=>{currentEnrollment=result;},
     setAnswers:(result:number|object)=>{currentAnswers=result;},
+    setHistoryFailure:(result?:number|Error)=>{currentHistoryFailure=result;},
     async openPlacement(selection:unknown,actor=token){
       const placement=load(resolve(web,'lib/academic-placement-entry.ts')) as typeof import('../lib/academic-placement-entry.ts');
       return placement.openAcademicPlacement(placementKey,selection,actor,school.id);
@@ -482,4 +486,60 @@ test('answer read degradation is not authority to show an unverified case or lea
   const changed=await uncertain.detail();
   assert.match(changed,/Case status could not be verified/);
   assert.doesNotMatch(changed,/ENR\.901|Continue to class placement|Application form answers could not be checked/);
+});
+
+test('a later history page outage preserves only the verified exact case and queue navigation',async()=>{
+  const item=caseApi+'/'+second.id;
+  for(const failure of [502,503,504,new DOMException('Private synthetic history timeout','TimeoutError')]){
+    const f=fixture({paged:true,allowMove:true,permissions:['admissions.read','admissions.transition','admissions.decide']});
+    const queue=renderedLink(await f.queue(),'Next case page');
+    const opened=renderedLink(await f.queue(queue.query),second.reference);
+    const current=await f.detail(opened.query);
+    assert.match(current,/Synthetic move form/);
+    const next=renderedLink(current,'Next history page');
+    assert.deepEqual(next,{path:root+'/'+second.id,query:{caseListAfter:priorCursor,revisionAfter:'23'}});
+    f.setHistoryFailure(failure);
+    const start=f.calls.length;
+    const unavailable=await f.detail(next.query);
+    assert.match(unavailable,/<h1>Admission case<\/h1>/);
+    assert.match(unavailable,/role="alert">The selected page of stage history could not be checked/);
+    assert.doesNotMatch(unavailable,/Private synthetic history|Synthetic applicant|Current stage|Synthetic move form|Continue to class placement|Application form answers|<h2[^>]*>Stage history|No events|Next history page/);
+    assert.deepEqual(renderedLink(unavailable,'Admissions'),queue);
+    assert.deepEqual(renderedLink(unavailable,'Retry this history page'),next);
+    assert.deepEqual(f.paths().slice(start),[member,item,summaryApi+'/'+pipelineB.id,item+'/history',item+'/form-answers']);
+    assert.deepEqual(f.calls.slice(start).find(({path})=>path===item+'/history')?.query,{limit:'25',after:'23'});
+    f.setHistoryFailure();
+    const recovered=await f.detail(renderedLink(unavailable,'Retry this history page').query);
+    assert.match(recovered,/Stage history/);
+    assert.deepEqual(renderedLink(recovered,'First history page'),opened);
+    assert.doesNotMatch(recovered,/could not be checked/);
+  }
+});
+
+test('history recovery does not override first-page failures, bad inputs, or newly denied authorization',async()=>{
+  const item=caseApi+'/'+second.id;
+  const query={caseListAfter:priorCursor,revisionAfter:'23'};
+  for(const failure of [401,403,404]){
+    const f=fixture({paged:true});
+    f.setHistoryFailure(failure);
+    await assert.rejects(f.detail(query),missing);
+    assert.deepEqual(f.paths(),[member,item,summaryApi+'/'+pipelineB.id,item+'/history',item+'/form-answers']);
+  }
+  const nonrecoverable: Query[] = [{}, {revisionAfter:'24'}, {revisionAfter:'500'}];
+  for(const alternate of nonrecoverable){
+    const f=fixture({paged:true});
+    f.setHistoryFailure(503);
+    await assert.rejects(f.detail(alternate),{status:503});
+  }
+  const denied=fixture({paged:true,caseError:404});
+  denied.setHistoryFailure(503);
+  await assert.rejects(denied.detail(query),missing);
+  assert.deepEqual(denied.paths(),[member,item]);
+  const unexpected=fixture({paged:true});
+  unexpected.setHistoryFailure(500);
+  await assert.rejects(unexpected.detail(query),{status:500});
+  const invalid=fixture({paged:true});
+  invalid.setHistoryFailure(503);
+  await assert.rejects(invalid.detail({...query,revisionAfter:['23','23']}),missing);
+  assert.deepEqual(invalid.paths(),[]);
 });

@@ -33,15 +33,28 @@ export async function attendanceCorrectionOptions(token: string, scope: Correcti
     throw error;
   }
 }
+// Both endpoints page by PostgreSQL's ascending UUID order, exclusive of
+// their independent cursors. A replayed page must not select a mark or next link.
+function orderedCorrectionPage<T>(rows: T[], after: string | undefined, key: (row: T) => string): T[] {
+  let previous = after?.toLowerCase();
+  for (const row of rows) {
+    const current = key(row).toLowerCase();
+    if (previous !== undefined && current <= previous) throw new Error('Unexpected attendance correction page order');
+    previous = current;
+  }
+  return rows;
+}
 export async function attendanceCorrectionSourceMarks(token: string, scope: CorrectionScope, after?: string) {
   const query = new URLSearchParams({ limit: String(CORRECTION_PAGE + 1), ...(after ? { after: z.uuid().parse(after) } : {}) });
-  return z.array(sourceMark).max(CORRECTION_PAGE + 1)
+  const rows = z.array(sourceMark).max(CORRECTION_PAGE + 1)
     .parse(await (await response(path(scope) + '/source-marks?' + query, token)).json());
+  return orderedCorrectionPage(rows, after, ({ studentId }) => studentId);
 }
 export async function attendanceCorrections(token: string, scope: CorrectionScope, after?: string) {
   const query = new URLSearchParams({ limit: String(CORRECTION_PAGE + 1), ...(after ? { after: z.uuid().parse(after) } : {}) });
-  return z.array(correctionView).max(CORRECTION_PAGE + 1)
+  const rows = z.array(correctionView).max(CORRECTION_PAGE + 1)
     .parse(await (await response(path(scope) + '?' + query, token)).json());
+  return orderedCorrectionPage(rows, after, ({ id }) => id);
 }
 export async function proposeCorrection(token: string, scope: CorrectionScope, body: CorrectionRequest) {
   const result = await response(path(scope), token, body, 'POST');

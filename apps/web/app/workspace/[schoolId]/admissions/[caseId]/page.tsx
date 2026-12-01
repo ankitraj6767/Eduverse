@@ -35,8 +35,16 @@ export default async function AdmissionCasePage({params, searchParams}: {
   const record = await loadCase(token, school.id, id.data).catch(onAdmissionError);
   const user = new Set(school.permissions);
   const approved = record.outcome === 'ADMITTED';
-  const [workflow, events, enrollmentRead, answersRead, syntheticDocumentsEnabled] = await Promise.all([
-    pipeline(token, school.id, record.pipelineId), history(token, school.id, record.id, after),
+  const [workflow, historyPage, enrollmentRead, answersRead, syntheticDocumentsEnabled] = await Promise.all([
+    pipeline(token, school.id, record.pipelineId),
+    history(token, school.id, record.id, after).catch((error: unknown) => {
+      // The current case verifies that this noninitial cursor is in range,
+      // but a temporary history failure cannot corroborate its current stage.
+      if (after >= 0 && after < record.revision &&
+          ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+            (error instanceof DOMException && error.name === 'TimeoutError'))) return null;
+      throw error;
+    }),
     approved && user.has('students.read') ? enrollment(token, school.id, record.id)
       .then((enrolled) => ({kind:'loaded' as const,enrolled}))
       .catch((error: unknown) => {
@@ -53,6 +61,8 @@ export default async function AdmissionCasePage({params, searchParams}: {
   ]).catch(onAdmissionError);
   // History is a separate read after the case. An observed newer stage event
   // is evidence against showing the earlier snapshot as the current case.
+  const historyUnavailable = historyPage === null;
+  const events = historyPage ?? [];
   const newerHistory = events.some((event) => event.revision > record.revision);
   // An unavailable receipt cannot be used as proof there is no enrollment.
   const enrolled = enrollmentRead?.kind === 'loaded' ? enrollmentRead.enrolled : null;
@@ -61,7 +71,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
   // Do not turn a missing or inaccessible enrollment into that recovery state.
   if (answersRead.kind === 'unavailable' && !enrolled && enrollmentRead?.kind !== 'unavailable') throw answersRead.error;
   const answers = answersRead.kind === 'loaded' ? answersRead.answers : null;
-  const placementSelection = !newerHistory && enrolled && canOpenAcademicPlacement(school.permissions)
+  const placementSelection = !historyUnavailable && !newerHistory && enrolled && canOpenAcademicPlacement(school.permissions)
     ? await sealAdmissionPlacement(key(), token, school.id, enrolled.studentId, {
       caseId:record.id, caseListAfter:returnCursor.success ? returnCursor.data : undefined,
       ...(after >= 0 ? {revisionAfter:after} : {}),
@@ -91,9 +101,13 @@ export default async function AdmissionCasePage({params, searchParams}: {
     </header>
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={returnToCases}>Admissions</Link></nav>
-      <p className="eyebrow">Case {record.reference}</p>
-      <h1>{record.applicantName}</h1>
-      {newerHistory ? <section className="panel" aria-labelledby="case-changed">
+      <p className="eyebrow">{historyUnavailable ? 'Admissions' : 'Case ' + record.reference}</p>
+      <h1>{historyUnavailable ? 'Admission case' : record.applicantName}</h1>
+      {historyUnavailable ? <section className="panel" aria-labelledby="case-history-unavailable">
+        <h2 id="case-history-unavailable">History page temporarily unavailable</h2>
+        <p role="alert">The selected page of stage history could not be checked. No changes were made.</p>
+        <a className="button secondary" href={historyUrl(after)}>Retry this history page</a>
+      </section> : newerHistory ? <section className="panel" aria-labelledby="case-changed">
         <h2 id="case-changed">Case status could not be verified</h2>
         <p role="alert">The case and its stage history were read at different revisions. Reload this case to see its current stage and available actions.</p>
         <a className="button secondary" href={historyUrl(after >= 0 ? after : undefined)}>Reload this case</a>

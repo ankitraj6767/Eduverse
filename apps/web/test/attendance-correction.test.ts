@@ -211,9 +211,9 @@ test('a visible pending request blocks only the duplicate editor for the same se
 test('terminal, different-learner and invisible lookahead requests do not suppress the exact request form',async()=>{
   const terminal={...view,state:'REJECTED',revision:1,decisionReason:'Checked'};
   const visible=Array.from({length:20},(_,i)=>({...terminal,
-    id:'266ec2d9-d684-49d8-8c9b-'+String(490+i).padStart(12,'0'),studentId:other}));
+    id:'266ec2d9-d684-49d8-8c9b-ab8410aff'+String(490+i),studentId:other}));
   for(const rows of [[],[terminal],[{...view,studentId:other}],
-    [...visible,{...view,reason:'Private fixture lookahead'}]]){
+    [...visible,{...view,id:'266ec2d9-d684-49d8-8c9b-ab8410aff600',reason:'Private fixture lookahead'}]]){
     const html=await correctionPage(rows).render();
     assert.match(html,/Exact request editor/);
     assert.doesNotMatch(html,pendingNotice);
@@ -224,4 +224,28 @@ test('terminal, different-learner and invisible lookahead requests do not suppre
   const page=await decide.render({...chooserQuery,student:undefined,markAfter:undefined});
   assert.doesNotMatch(page,/Exact request editor|A correction for this student/);
   assert.ok(decide.calls.every(url=>!url.includes('/source-marks')));
+});
+
+
+test('a paged correction must be strictly past its own history anchor, including lookahead',async()=>{
+  const terminal={...view,state:'REJECTED',revision:1,decisionReason:'Checked'};
+  const visible=Array.from({length:20},(_,i)=>({...terminal,
+    id:'266ec2d9-d684-49d8-8c9b-ab8410aff'+String(490+i),studentId:other}));
+  const ordered=correctionPage([...visible,{...view,id:other.slice(0,-3)+'600',reason:'Synthetic lookahead'}]);
+  const html=await ordered.render();
+  assert.match(html,/Exact request editor/);
+  assert.match(html,new RegExp('after='+visible[19]!.id+'&amp;markAfter='+markAfter+'&amp;student='+id+'">Next page'));
+  assert.doesNotMatch(html,/Synthetic lookahead/);
+  const invalid=[ [{...view,id:after}], [visible[1]!,visible[0]!], [...visible,visible[19]!], [view,{...view,id:view.id.toUpperCase()}] ];
+  for(const rows of invalid){
+    const f=correctionPage(rows);
+    await assert.rejects(f.render(),/Unexpected attendance correction page order/);
+    assert.deepEqual(f.calls,[path+'/capabilities',path+'?limit=21&after='+after,path+'/source-marks?limit=21&after='+markAfter]);
+  }
+});
+
+test('a selected recorded mark cannot be redisplayed from at or before its source-mark cursor',async()=>{
+  const f=correctionPage([]);
+  await assert.rejects(f.render({...chooserQuery,markAfter:id}),/Unexpected attendance correction page order/);
+  assert.deepEqual(f.calls,[path+'/capabilities',path+'?limit=21&after='+after,path+'/source-marks?limit=21&after='+id]);
 });
