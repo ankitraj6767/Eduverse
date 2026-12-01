@@ -92,7 +92,8 @@ export default async function MemberReservations({ params, searchParams }: {
       </section>}
       {canPage && <section className="panel" aria-labelledby="library-reservation-history">
         <h2 id="library-reservation-history">{view.kind === 'self' ? 'My reservation history' : 'Linked child reservation history'}</h2>
-        {view.kind === 'child' && <p>Read-only. <a href={childrenPath}>Choose another linked child</a>.</p>}
+        {view.kind === 'child' && <p>Read-only. <a href={view.childAfter
+          ? childrenPath + '?' + new URLSearchParams({ after: view.childAfter }) : childrenPath}>Choose another linked child</a>.</p>}
         {rows.length ? <ul className={styles.rows} role="list">{rows.map((row, index) => <li className={styles.row} key={row.id}>
           <h3>{row.title}</h3><ReservationFields row={row} />
           {rowLinks[index] && <a className="button secondary" href={rowLinks[index]!}>Review cancellation</a>}
