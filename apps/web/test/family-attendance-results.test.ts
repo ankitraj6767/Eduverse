@@ -202,3 +202,37 @@ test('disabled attendance, a missing scoped child and invalid result cursor cann
     /Retry this attendance page|Recorded attendance table/);
   assert.deepEqual(invalid.calls,['/api/v1/me/schools']);
 });
+
+test('invalid history bookmark can restart its verified linked child and exact valid dates without an attendance read', async () => {
+  const childAfter = id(10), exact = { ...selection, child: other, childAfter };
+  const f = fixture();
+  const badCursors = ['bad-bookmark', '2025-10-01~' + id(3), [cursor, cursor]];
+  for (const after of badCursors) {
+    const markup = await f.render({ ...exact, after });
+    assert.match(markup, /This attendance page bookmark is no longer usable/);
+    assert.doesNotMatch(markup, /Choose valid dates in order|No attendance marks|Recorded attendance table|bad-bookmark/);
+    const link = markup.match(/<a [^>]*href="([^"]+)"[^>]*>Start at the first attendance page<[/]a>/)?.[1];
+    assert.ok(link);
+    const target = new URL(link.replaceAll('&amp;', '&'), 'https://fixture.example.test');
+    assert.equal(target.pathname, pagePath);
+    assert.deepEqual(Object.fromEntries(target.searchParams), exact);
+    assert.deepEqual(f.calls.splice(0), ['/api/v1/me/schools']);
+    assert.deepEqual(f.linkedReads.splice(0), [{ limit: '25', after: childAfter }]);
+
+    const reopened = await f.render(Object.fromEntries(target.searchParams));
+    assert.match(reopened, /Recorded attendance table/);
+    assert.match(reopened, /Other linked child/);
+    assert.doesNotMatch(reopened, /Synthetic child|Start at the first attendance page/);
+    assert.deepEqual(f.calls.splice(0), ['/api/v1/me/schools', scope.replace(child, other) + '?' + new URLSearchParams({
+      from: exact.from, to: exact.to, limit: '25',
+    })]);
+    assert.deepEqual(f.linkedReads.splice(0), [{ limit: '25', after: childAfter }]);
+  }
+  const invalidDates = await f.render({ ...exact, from: '2025-09-31', after: 'bad-bookmark' });
+  assert.match(invalidDates, /Choose valid dates in order/);
+  assert.doesNotMatch(invalidDates, /Start at the first attendance page/);
+  assert.deepEqual(f.calls.splice(0), ['/api/v1/me/schools']);
+  f.unlink();
+  await assert.rejects(f.render({ ...exact, after: 'bad-bookmark' }), noAccess);
+  assert.deepEqual(f.calls.splice(0), ['/api/v1/me/schools']);
+});

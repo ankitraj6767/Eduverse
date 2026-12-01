@@ -543,3 +543,39 @@ test('history recovery does not override first-page failures, bad inputs, or new
   await assert.rejects(invalid.detail({...query,revisionAfter:['23','23']}),missing);
   assert.deepEqual(invalid.paths(),[]);
 });
+
+test('opening the exact pipeline from a later case history page preserves the original queue page',async()=>{
+  const f=fixture({paged:true});
+  const queue=await f.queue(renderedLink(await f.queue(),'Next case page').query);
+  const caseLink=renderedLink(queue,second.reference);
+  const firstHistory=await f.detail(caseLink.query);
+  const laterLink=renderedLink(firstHistory,'Next history page');
+  assert.deepEqual(laterLink.query,{caseListAfter:priorCursor,revisionAfter:'23'});
+  const later=await f.detail(laterLink.query);
+  const destination=renderedLink(later,pipelineB.label);
+  assert.deepEqual(destination,{path:root+'/pipelines/'+pipelineB.id,query:{caseListAfter:priorCursor}});
+  assert.ok(later.includes('href="'+stagePath(pipelineB.id,second.stageKey).replace('#','?caseListAfter='+priorCursor+'#')+
+    '" data-prefetch="off">'+pipelineB.label+'</a>'));
+
+  const beforeDefinition=f.calls.length;
+  const definition=await f.pipeline(pipelineB.id,destination.query);
+  assert.deepEqual(f.calls.slice(beforeDefinition),[{path:member,query:{}},{path:summaryApi+'/'+pipelineB.id,query:{}}]);
+  const back=renderedLink(definition,'Admissions');
+  assert.deepEqual(back,{path:root,query:{after:priorCursor}});
+  const returned=await f.queue(back.query);
+  assert.equal(renderedLink(returned,second.reference).path,caseLink.path);
+  assert.doesNotMatch(returned,/REF-100/);
+});
+
+test('the case pipeline does not inherit malformed return hints or expose a stage from unverified history',async()=>{
+  const f=fixture({paged:true});
+  const invalid=await f.detail({caseListAfter:[priorCursor,priorCursor],revisionAfter:'23'});
+  assert.deepEqual(renderedLink(invalid,pipelineB.label),{path:root+'/pipelines/'+pipelineB.id,query:{}});
+  f.setHistoryFailure(503);
+  const unavailable=await f.detail({caseListAfter:priorCursor,revisionAfter:'23'});
+  assert.match(unavailable,/History page temporarily unavailable/);
+  assert.doesNotMatch(unavailable,/Synthetic first intake|admission-stage-intake-review|Synthetic applicant/);
+  assert.deepEqual(renderedLink(unavailable,'Retry this history page'),{
+    path:root+'/'+second.id,query:{caseListAfter:priorCursor,revisionAfter:'23'},
+  });
+});

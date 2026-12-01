@@ -6,7 +6,7 @@ import { attendanceStatusLabels } from '../../../../lib/attendance-contracts';
 import { calendarDay } from '../../../../lib/calendar-event-contracts';
 import { familyAttendance } from '../../../../lib/family-attendance-api';
 import {
-  attendanceSelection, FAMILY_ATTENDANCE_PAGE, familyAttendanceOwner, familyAttendanceUrl, type FamilyAttendanceOwner,
+  attendanceSelection, FAMILY_ATTENDANCE_PAGE, familyAttendanceOwner, familyAttendanceRange, familyAttendanceUrl, type FamilyAttendanceOwner,
 } from '../../../../lib/family-attendance-contracts';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
@@ -51,6 +51,9 @@ export default async function MyAttendancePage({ params, searchParams }: {
   if (child && !selectedChild) notFound();
   const confirmed = mode === 'student' || !!selectedChild;
   const range = selection.kind === 'valid' ? selection.range : null;
+  const restartRange = selectedChild && selection.kind === 'invalid' && raw.after !== undefined
+    ? familyAttendanceRange.safeParse({ from: raw.from, to: raw.to })
+    : null;
   const result = confirmed && range ? await academicView(familyAttendance(token, school.id, range, child)
     .then((rows) => ({ kind: 'available', rows } as const))
     .catch((error: unknown) => {
@@ -107,7 +110,12 @@ export default async function MyAttendancePage({ params, searchParams }: {
         <button className="button" type="submit">Show recorded attendance</button>
       </form>
       <p className="hint">Both dates are inclusive. Choose an end date no more than 366 days after the start.</p>
-      {selection.kind === 'invalid' && <p role="alert" className="alert">Choose valid dates in order, no more than 366 days apart.</p>}
+      {selection.kind === 'invalid' && (restartRange?.success ? <>
+        <p role="alert" className="alert">This attendance page bookmark is no longer usable.</p>
+        <p><a className="button secondary" href={familyAttendanceUrl(school.id, owner.data, restartRange.data)}>
+          Start at the first attendance page
+        </a></p>
+      </> : <p role="alert" className="alert">Choose valid dates in order, no more than 366 days apart.</p>)}
     </section>}
     {range && result && <section className={'panel ' + styles.panel + ' ' + styles.results} aria-labelledby="family-attendance-results">
       <h2 id="family-attendance-results">Recorded attendance</h2>

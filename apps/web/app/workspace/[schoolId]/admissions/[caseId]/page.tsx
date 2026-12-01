@@ -93,7 +93,9 @@ export default async function AdmissionCasePage({params, searchParams}: {
     if (revisionAfter !== undefined) params.set('revisionAfter', String(revisionAfter));
     return params.size ? href + '?' + params : href;
   }
-  const workflowHref = url + '/pipelines/' + workflow.id + (labels.has(record.stageKey) ? '#' + admissionStageAnchor(record.stageKey) : '');
+  const workflowHref = url + '/pipelines/' + workflow.id +
+    (returnCursor.success ? '?' + new URLSearchParams({caseListAfter: returnCursor.data}) : '') +
+    (labels.has(record.stageKey) ? '#' + admissionStageAnchor(record.stageKey) : '');
 
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>

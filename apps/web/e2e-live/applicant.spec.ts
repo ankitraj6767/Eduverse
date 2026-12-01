@@ -88,5 +88,15 @@ test('verified applicant submits a configured private application without school
     });
     await expect(program).toHaveCount(1);
     await expect(program.locator('dd')).toHaveText('Day');
+
+    // Verify the existing next step for this exact case without selecting or moving it.
+    const move=staff.getByRole('form',{name:'Move case',exact:true});
+    await expect(move.locator('input[type="hidden"][name="revision"]')).toHaveValue('0');
+    const nextStage=move.getByRole('combobox',{name:'Next stage',exact:true});
+    await expect(nextStage).toBeEnabled();
+    await expect(nextStage).toHaveValue('');
+    await expect(nextStage.locator('option')).toHaveText(['Choose a permitted stage','Family meeting']);
+    await expect(nextStage.locator('option[value="review"]')).toHaveText('Family meeting');
+    await expect(staff.getByRole('form',{name:'Enroll student',exact:true})).toHaveCount(0);
   } finally { await registrar.close(); }
 });
