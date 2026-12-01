@@ -4,7 +4,7 @@ import {academicView,signedSchool} from '../../../../../lib/academic-view';
 import {key} from '../../../../../lib/auth';
 import {WEEKDAYS} from '../../../../../lib/curriculum-contracts';
 import {getExactLessonPlan,getLessonPlanContext} from '../../../../../lib/dated-lesson-plan-api';
-import {canDiscoverLessonPlan,dateIsInLessonPeriod,lessonDateQuery,lessonPlanPath} from '../../../../../lib/dated-lesson-plan-contracts';
+import {canDiscoverLessonPlan,dateIsInLessonPeriod,lessonDateQuery,lessonPlanPath,type LessonPeriodChoice} from '../../../../../lib/dated-lesson-plan-contracts';
 import {openLessonSelection,sealLessonSelection} from '../../../../../lib/dated-lesson-plan-ticket';
 import {HomeworkFrame} from '../../homework/frame';
 import {RevalidatePrivatePage} from '../../my-report-cards/print-controls';
@@ -14,6 +14,16 @@ import styles from './lesson.module.css';
 
 export const metadata:Metadata={title:'Dated private lesson plan',robots:{index:false,follow:false},referrer:'no-referrer'};
 export const dynamic='force-dynamic';
+
+function matchingDates({startsOn,endsOn,weekday}:LessonPeriodChoice){
+  // These are civil dates, not instants in the teacher's local time zone.
+  const dayMs=86_400_000;
+  const start=new Date(startsOn+'T00:00:00Z'),end=new Date(endsOn+'T00:00:00Z');
+  const target=weekday%7;
+  const first=start.getTime()+((target-start.getUTCDay()+7)%7)*dayMs;
+  const last=end.getTime()-((end.getUTCDay()-target+7)%7)*dayMs;
+  return first<=last?{min:new Date(first).toISOString().slice(0,10),max:new Date(last).toISOString().slice(0,10)}:null;
+}
 
 export default async function PrivateLessonPlanPage({params,searchParams}:{
   params:Promise<{schoolId:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>;
@@ -26,8 +36,11 @@ export default async function PrivateLessonPlanPage({params,searchParams}:{
   const proven=await openLessonSelection(key(),token,school.id,selection);
   if(proven?.kind!=='period')notFound();
   const period=proven.period;
+  const availableDates=matchingDates(period);
+  const weekday=WEEKDAYS[period.weekday-1];
   const {year,cls,term}=period;
   const eligible=!!date&&dateIsInLessonPeriod(date,period);
+  const invalidDate=!!date&&!eligible;
   const scope=eligible&&date?{school:school.id,year,cls,term,period:period.period,lessonOn:date}:null;
   const context=scope?await academicView(getLessonPlanContext(token,scope)):null;
   const saved=scope&&context?await academicView(getExactLessonPlan(token,scope)):null;
@@ -43,14 +56,17 @@ export default async function PrivateLessonPlanPage({params,searchParams}:{
     <p>Private draft planning only. This does not record completed teaching, change attendance, or assign teacher cover.</p>
     <section className="panel" aria-labelledby="lesson-date">
       <h2 id="lesson-date">Choose an exact school date</h2>
-      <p>Choose a {WEEKDAYS[period.weekday-1]} in this period’s term, {period.startsOn} through {period.endsOn}.</p>
-      <form action={'/workspace/'+school.id+'/timetable/lesson-plan'} method="get" className={styles.picker}
-        aria-label="Choose exact lesson date">
-        <input name="selection" type="hidden" value={selection}/>
-        <label>School date<input type="date" name="date" min={period.startsOn} max={period.endsOn} defaultValue={date} required/></label>
-        <button className="button secondary" type="submit">Open dated plan</button>
-      </form>
-      {date&&!eligible&&<p role="alert" className="alert">This school date does not match the selected period. Choose another date in its term.</p>}
+      {availableDates?<><p id="lesson-date-window">Choose a {weekday} in this period’s term, {period.startsOn} through {period.endsOn}.</p>
+        <form action={'/workspace/'+school.id+'/timetable/lesson-plan'} method="get" className={styles.picker}
+          aria-label="Choose exact lesson date">
+          <input name="selection" type="hidden" value={selection}/>
+          <label>School date<input type="date" name="date" min={availableDates.min} max={availableDates.max} step={7}
+            defaultValue={eligible?date:undefined} required aria-invalid={invalidDate||undefined}
+            aria-describedby={invalidDate?'lesson-date-window lesson-date-error':'lesson-date-window'}/></label>
+          <button className="button secondary" type="submit">Open dated plan</button>
+        </form>
+        {invalidDate&&<p id="lesson-date-error" role="alert" className="alert">This school date does not match the selected period. Choose another date in its term.</p>}
+      </>:<p>No {weekday} occurs in this period’s term.</p>}
     </section>
     {context&&date&&<section className="panel" aria-labelledby="lesson-period">
       <h2 id="lesson-period">{context.classLabel} · {context.subjectLabel}</h2>

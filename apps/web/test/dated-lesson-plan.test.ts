@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {compileFunction} from 'node:vm';
+import {createElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+import * as contracts from '../lib/dated-lesson-plan-contracts.ts';
+import * as tickets from '../lib/dated-lesson-plan-ticket.ts';
 import test from 'node:test';
 import {canDiscoverLessonPlan,dateIsInLessonPeriod,lessonContext,lessonPlanInput,lessonPlanPath,lessonPlan,lessonSelection,matchesLessonClock,
   type LessonPeriodChoice,type LessonSelection} from '../lib/dated-lesson-plan-contracts.ts';
@@ -55,4 +63,97 @@ test('short sealed exact period links hide identifiers and are tied to school an
   assert.equal(await openLessonSelection(key,'synthetic-a',id(9),ticket),null);
   assert.equal(await openLessonSelection(key,'synthetic-b',school,ticket),null);
   assert.equal(await openLessonSelection(key,'synthetic-a',school,ticket+'changed'),null);
+});
+
+async function pickerFixture(period:LessonPeriodChoice,{permitted=true,wrongActor=false}:{permitted?:boolean;wrongActor?:boolean}={}){
+  const entry=new URL('../app/workspace/[schoolId]/timetable/lesson-plan/page.tsx',import.meta.url);
+  const {outputText,diagnostics}=ts.transpileModule(readFileSync(entry,'utf8'),{fileName:entry.pathname,reportDiagnostics:true,
+    compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true}});
+  assert.deepEqual(diagnostics,[]);
+  const key=randomBytes(32),actor='synthetic-lesson-teacher';
+  const selection=await sealLessonSelection(key,wrongActor?'different-synthetic-teacher':actor,{kind:'period',period});
+  const notFound=new Error('Synthetic denied');
+  const exact:unknown[]=[];
+  const dependencies:Record<string,unknown>={
+    'next/navigation':{notFound:()=>{throw notFound;}},
+    '../../../../../lib/academic-view':{
+      async signedSchool(id:string){
+        assert.equal(id,period.school);
+        return {school:{id,displayName:'Synthetic school',permissions:permitted?['lesson_plans.assigned']:[]},token:actor};
+      },
+      academicView:<T>(value:Promise<T>)=>value,
+    },
+    '../../../../../lib/auth':{key:()=>key},
+    '../../../../../lib/curriculum-contracts':{WEEKDAYS:['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday']},
+    '../../../../../lib/dated-lesson-plan-contracts':contracts,
+    '../../../../../lib/dated-lesson-plan-ticket':tickets,
+    '../../../../../lib/dated-lesson-plan-api':{
+      async getLessonPlanContext(token:string,scope:contracts.LessonDatedScope){
+        assert.equal(token,actor);exact.push(['context',scope]);
+        return {...context,lessonOn:scope.lessonOn,canDraft:false};
+      },
+      async getExactLessonPlan(token:string,scope:contracts.LessonDatedScope){
+        assert.equal(token,actor);exact.push(['plan',scope]);return null;
+      },
+    },
+    '../../homework/frame':{HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',null,children)},
+    '../../my-report-cards/print-controls':{RevalidatePrivatePage:()=>null},
+    './editor':{DatedLessonEditor:()=>assert.fail('A date chooser does not create or open an unverified draft editor')},
+    './text':{LessonPlanText:()=>null},
+    './lesson.module.css':{},
+  };
+  const external=createRequire(import.meta.url);
+  const exports={} as typeof import('../app/workspace/[schoolId]/timetable/lesson-plan/page.tsx');
+  compileFunction(outputText,['require','exports'])((name:string)=>Object.hasOwn(dependencies,name)?dependencies[name]:external(name),exports);
+  return {exact,notFound,async render(day?:string){
+    return renderToStaticMarkup(await exports.default({params:Promise.resolve({schoolId:period.school}),
+      searchParams:Promise.resolve({selection,date:day})}));
+  }};
+}
+
+function dateControl(html:string){
+  const found=html.match(/<input\b[^>]*type="date"[^>]*>/)?.[0];
+  assert.ok(found,'Expected the exact lesson date control');
+  return found;
+}
+
+test('the exact signed lesson picker constrains native selection to recurring civil weekdays',async()=>{
+  const f=await pickerFixture(period),first=await f.render(),field=dateControl(first);
+  assert.match(field,/min="2026-10-02"/);
+  assert.match(field,/max="2026-12-25"/);
+  assert.match(field,/step="7"/);
+  assert.match(field,/aria-describedby="lesson-date-window"/);
+  assert.match(first,/Choose a Friday in this period/);
+  assert.doesNotMatch(first,/role="alert"/);
+  assert.deepEqual(f.exact,[]);
+  const invalid=await f.render('2026-11-26');
+  assert.match(invalid,/This school date does not match the selected period/);
+  assert.match(dateControl(invalid),/aria-describedby="lesson-date-window lesson-date-error"/);
+  assert.doesNotMatch(dateControl(invalid),/value="2026-11-26"/);
+  assert.deepEqual(f.exact,[]);
+  for(const lessonOn of ['2026-10-02','2026-12-25']){
+    const state=await f.render(lessonOn);
+    assert.match(dateControl(state),new RegExp('value="'+lessonOn+'"'));
+    const scope={school,year:period.year,cls:period.cls,term:period.term,period:period.period,lessonOn};
+    assert.deepEqual(f.exact.slice(-2),[['context',scope],['plan',scope]]);
+  }
+  assert.equal(f.exact.length,4);
+});
+
+test('one matching Sunday, no occurrence in a short term and existing denials stay distinct',async()=>{
+  // Calendar arithmetic crosses a leap day and month without using device time.
+  const single=await pickerFixture({...period,startsOn:'2028-02-29',endsOn:'2028-03-07',weekday:7});
+  const field=dateControl(await single.render());
+  assert.match(field,/min="2028-03-05"/);
+  assert.match(field,/max="2028-03-05"/);
+  const empty=await pickerFixture({...period,startsOn:'2028-02-29',endsOn:'2028-03-03',weekday:7});
+  const html=await empty.render();
+  assert.match(html,/No Sunday occurs in this period’s term/);
+  assert.doesNotMatch(html,/type="date"|Open dated plan/);
+  assert.deepEqual(empty.exact,[]);
+  for(const options of [{permitted:false},{wrongActor:true}]){
+    const denied=await pickerFixture(period,options);
+    await assert.rejects(denied.render(date),denied.notFound);
+    assert.deepEqual(denied.exact,[]);
+  }
 });
