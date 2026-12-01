@@ -20,10 +20,13 @@ export type StaffReservationScope=z.output<typeof staffReservationScope>;
 export const reservationStaffGrants=(permissions:readonly string[],caps:StaffReservationCapability)=>({
   canRead:permissions.includes(RESERVATIONS_STAFF_READ)&&caps.canRead,canManage:permissions.includes(RESERVATIONS_STAFF_MANAGE)&&caps.canManage,
 });
-export function staffReservationPath(school:string,book?:string,after?:number){
+export function staffReservationPath(school:string,book?:string,after?:number,copyAfter?:string){
   const root='/workspace/'+reservationId.parse(school)+'/library-reservations';
-  if(!book&&after!==undefined)throw new Error('Reservation cursor requires exact book');
-  return root+(book?'/'+reservationId.parse(book):'')+(after===undefined?'':'?'+new URLSearchParams({after:String(count.parse(after))}));
+  if(!book&&(after!==undefined||copyAfter!==undefined))throw new Error('Reservation cursor requires exact book');
+  const query=new URLSearchParams();
+  if(after!==undefined)query.set('after',String(count.parse(after)));
+  if(copyAfter!==undefined)query.set('copyAfter',reservationId.parse(copyAfter));
+  return root+(book?'/'+reservationId.parse(book):'')+(query.size?'?'+query:'');
 }
 export function sameReviewedReservation(a:StaffQueueReservation,b:StaffQueueReservation){
   return a.id===b.id&&a.studentId===b.studentId&&a.cursor===b.cursor&&a.position===b.position&&

@@ -1,8 +1,13 @@
 import { expect, test } from '@playwright/test';
 
+const cedar = 'ab100000-0000-4000-8000-000000000001';
+const applicantName = 'Synthetic Public Applicant';
+
 test('verified applicant submits a configured private application without school membership', async ({ page, browser, baseURL }) => {
   const password=process.env.EDUVERSE_SMOKE_INVITE_PASSWORD;
   test.skip(!password || process.env.EDUVERSE_SMOKE_ACADEMICS!=='1','Optional synthetic applicant fixture not enabled');
+  // Three independent Keycloak sign-ins share this case; observation timeouts stay unchanged.
+  test.setTimeout(75_000);
   await page.goto('/schools/cedar-school');
   await page.getByRole('link',{name:'Grade 5 synthetic applications'}).click();
   await expect(page.getByRole('heading',{name:'Grade 5 synthetic applications'})).toBeVisible();
@@ -14,7 +19,7 @@ test('verified applicant submits a configured private application without school
   await page.locator('#kc-login').click();
   const name=page.getByLabel('Applicant name',{exact:true});
   await expect(name).toBeEnabled();
-  await name.fill('Synthetic Public Applicant');
+  await name.fill(applicantName);
   await page.getByLabel('Preferred program (required)',{exact:true}).selectOption('Day');
   await page.getByRole('checkbox',{name:/reviewed these details/}).check();
   await page.getByRole('button',{name:'Submit application'}).click();
@@ -22,9 +27,10 @@ test('verified applicant submits a configured private application without school
   const ref=page.getByText(/^APP-[0-9A-F]{32}$/);
   await expect(ref).toBeVisible();
   const reference=await ref.textContent();
+  if (!reference || !/^APP-[0-9A-F]{32}$/.test(reference)) throw new Error('Expected the exact applicant receipt.');
   const refreshed=await page.reload();
   expect(refreshed?.headers()['cache-control']).toContain('no-store');
-  await expect(page.getByText(reference!,{exact:true})).toBeVisible();
+  await expect(page.getByText(reference,{exact:true})).toBeVisible();
   const returned = await browser.newContext({ baseURL });
   try {
     // A new context has neither the first browser session nor its Keycloak cookies.
@@ -44,5 +50,37 @@ test('verified applicant submits a configured private application without school
     await expect(returning.getByRole('button',{name:'Submit application',exact:true})).toHaveCount(0);
     await expect(returning.getByLabel('Applicant name',{exact:true})).toHaveCount(0);
   } finally { await returned.close(); }
-  expect((await page.goto('/workspace/ab100000-0000-4000-8000-000000000001'))?.status()).toBe(404);
+  expect((await page.goto('/workspace/'+cedar))?.status()).toBe(404);
+
+  const registrarPassword=process.env.EDUVERSE_SMOKE_PASSWORD;
+  if (!registrarPassword) throw new Error('Missing EDUVERSE_SMOKE_PASSWORD for the synthetic local registrar');
+  const registrar=await browser.newContext({ baseURL });
+  try {
+    const staff=await registrar.newPage();
+    await staff.goto('/workspace');
+    await staff.getByRole('button',{name:'Continue to school sign-in',exact:true}).click();
+    await staff.locator('#username').fill('synthetic-registrar');
+    await staff.locator('#password').fill(registrarPassword);
+    await staff.locator('#kc-login').click();
+    await expect(staff.getByRole('heading',{name:'Choose a school',exact:true})).toBeVisible({timeout:15_000});
+
+    const queue='/workspace/'+cedar+'/admissions';
+    expect((await staff.goto(queue))?.status()).toBe(200);
+    const cases=staff.getByRole('region',{name:'Admission cases',exact:true});
+    // Normal Live seeds a fresh small queue. Require a complete page rather
+    // than treating a match on a potentially partial page as unique.
+    await expect(cases.getByRole('link',{name:'Next case page',exact:true})).toHaveCount(0);
+    const exactCase=cases.getByRole('link',{name:reference,exact:true});
+    await expect(exactCase).toHaveCount(1);
+    const caseHref=await exactCase.getAttribute('href');
+    const id=caseHref?.slice(queue.length+1)??'';
+    expect(caseHref===queue+'/'+id&&
+      /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)).toBe(true);
+    await exactCase.click();
+    await expect(staff.getByRole('heading',{name:applicantName,level:1,exact:true})).toBeVisible();
+    expect(new URL(staff.url()).pathname===caseHref).toBe(true);
+    await expect(staff.getByText('Case '+reference,{exact:true})).toBeVisible();
+    const currentStage=staff.getByRole('region',{name:'Current stage',exact:true});
+    await expect(currentStage.getByText('Inquiry · In progress',{exact:true})).toBeVisible();
+  } finally { await registrar.close(); }
 });

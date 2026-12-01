@@ -25,8 +25,11 @@ export default async function StaffLibraryBookPage({params, searchParams}: {
   const {token, school, canManage, base} = await libraryAccess(route.schoolId);
   const book = await academicView(staffLibraryBookById(token, school.id, id.data));
   const staffReservationsUrl = book.state === 'PUBLISHED' && RESERVATIONS_STAFF_GRANTS.some((grant) => school.permissions.includes(grant))
-    ? await staffLibraryReservationCapability(token, school.id).then((caps) =>
-      Object.values(reservationStaffGrants(school.permissions, caps)).some(Boolean) ? staffReservationPath(school.id, book.id) : null).catch(() => null)
+    ? await staffLibraryReservationCapability(token, school.id).then((caps) => {
+      const grants=reservationStaffGrants(school.permissions,caps);
+      return grants.canRead||grants.canManage
+        ? staffReservationPath(school.id,book.id,undefined,grants.canRead?view.data.after:undefined) : null;
+    }).catch(() => null)
     : null;
   const records = await academicView(staffLibraryCopies(token, school.id, book.id, view.data.after));
   const copies = records.slice(0, LIBRARY_BATCH);

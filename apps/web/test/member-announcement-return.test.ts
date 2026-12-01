@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { compileFunction } from 'node:vm';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { ReactNode } from 'react';
+import ts from 'typescript';
+import { openAnnouncementSelection, sealAnnouncementSelection } from '../lib/member-announcement-ticket.ts';
+
+type Query=Record<string,string|string[]|undefined>;
+const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
+const id=(n:number)=>'61e9134c-db7c-499e-99fc-'+String(n).padStart(12,'0');
+const origin='http://127.0.0.1:8080', school=id(1), session='synthetic-guardian-notices', key=new Uint8Array(32).fill(33);
+const base='/workspace/'+school+'/my-announcements', schoolApi='/api/v1/schools/'+school;
+const member='/api/v1/me/schools', caps=schoolApi+'/my-announcements/capabilities', childApi=schoolApi+'/my-children';
+const linked=Array.from({length:26},(_,i)=>({studentId:id(i+50),displayName:'Synthetic linked student '+(i+1)}));
+const firstAnchor=linked[23]!.studentId, exact=linked[24]!, sibling=linked[25]!;
+const notices=Array.from({length:25},(_,i)=>({cursor:id(i+110),audience:'CLASS',publishedAt:'2026-11-01T12:00:00Z',
+  title:'Synthetic first child notice '+(i+1),body:'Synthetic first child notice body'}));
+const siblingNotice={...notices[0],title:'Synthetic sibling notice',body:'Synthetic sibling notice body'};
+const noticeAnchor=notices[23]!.cursor;
+const denied=new Error('Synthetic private not found');
+
+function fixture({revoked=false}: {revoked?:boolean}={}) {
+  const calls:{path:string;query:Record<string,string>}[]=[];
+  const modules=new Map<string,Record<string,unknown>>();
+  const fetchFixture:typeof fetch=async(url,request)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,origin);
+    assert.equal(request?.method,'GET');
+    assert.equal(request?.cache,'no-store');
+    assert.equal(request?.body,undefined);
+    assert.equal(new Headers(request?.headers).get('Authorization'),'Bearer '+session);
+    const path=url.pathname,query=Object.fromEntries(url.searchParams);
+    calls.push({path,query});
+    if(path===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions:[]}]);
+    if(path===caps)return Response.json({enabled:true});
+    if(path===childApi){
+      assert.equal(query.limit,'25');
+      assert.ok(query.after===undefined||query.after===firstAnchor);
+      return Response.json(linked.filter(row=>row.studentId>(query.after??'')&&!(revoked&&row.studentId===exact.studentId)).slice(0,25));
+    }
+    assert.equal(query.limit,'25');
+    if(path===schoolApi+'/my-announcements/children/'+exact.studentId){
+      assert.ok(query.after===undefined||query.after===noticeAnchor);
+      return Response.json(notices.filter(row=>row.cursor>(query.after??'')));
+    }
+    if(path===schoolApi+'/my-announcements/children/'+linked[0]!.studentId)return Response.json([notices[0]]);
+    assert.equal(path,schoolApi+'/my-announcements/children/'+sibling.studentId);
+    assert.ok(query.after===undefined);
+    return Response.json([siblingNotice]);
+  };
+  function load(file:string):Record<string,unknown>{
+    const cached=modules.get(file);
+    if(cached)return cached;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,ignoreDeprecations:'6.0'}});
+    assert.deepEqual(diagnostics,[]);
+    const module={exports:{}};
+    modules.set(file,module.exports);
+    const importPath=(name:string):unknown=>{
+      if(name==='server-only'||name.endsWith('.module.css'))return {};
+      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw denied;}};
+      if(name==='next/link')return ({children}: {children?:ReactNode})=>children;
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>session,key:()=>key};
+      if(path===resolve(web,'lib/member-announcement-ticket'))return {openAnnouncementSelection,sealAnnouncementSelection};
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      importPath,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
+    return module.exports;
+  }
+  async function render(query:Query){
+    const page=load(resolve(web,'app/workspace/[schoolId]/my-announcements/page.tsx')) as {
+      default:(request:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
+    };
+    return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(query)}));
+  }
+  return {calls,render};
+}
+
+function readLink(html:string,label:string){
+  const matched=Array.from(html.matchAll(/<a ([^>]*)>([^<]+)<[/]a>/g)).find(([,attrs,text])=>
+    text===label||attrs.includes('aria-label="'+label+'"'));
+  assert.ok(matched,label);
+  const href=matched[1]?.match(/href="([^"]+)"/)?.[1];
+  assert.ok(href);
+  const url=new URL(href.replaceAll('&amp;','&'),origin);
+  assert.equal(url.origin,origin);
+  assert.equal(url.pathname,base);
+  return Object.fromEntries(url.searchParams);
+}
+
+test('a later linked child notice page returns to the originating linked-child chooser rather than page one',async()=>{
+  const f=fixture();
+  const beginning=await f.render({view:'children'});
+  const second=readLink(beginning,'Next page');
+  const picker=await f.render(second);
+  const selection=readLink(picker,'View announcements for '+exact.displayName);
+  const feed=await f.render(selection);
+  const next=readLink(feed,'Next page');
+  const later=await f.render(next);
+  assert.match(later,/Synthetic first child notice 25/);
+  const back=readLink(later,'Choose another linked child');
+  assert.equal(back.view,'children');
+  assert.ok(back.selection,'The exact later chooser uses its existing encrypted selection');
+  assert.deepEqual(await openAnnouncementSelection(key,back.selection,session,school),{kind:'children',childAfter:firstAnchor});
+  assert.ok(!back.selection.includes(exact.studentId)&&!back.selection.includes(noticeAnchor));
+  const before=f.calls.length;
+  const returned=await f.render(back);
+  assert.deepEqual(f.calls.slice(before),[{path:member,query:{}},{path:caps,query:{}},{path:childApi,query:{limit:'25',after:firstAnchor}}]);
+  assert.match(returned,/Synthetic linked student 26/);
+  assert.doesNotMatch(returned,/Synthetic first child notice/);
+  const nextChild=readLink(returned,'View announcements for '+sibling.displayName);
+  const siblingFeed=await f.render(nextChild);
+  assert.match(siblingFeed,/Synthetic sibling notice body/);
+  assert.doesNotMatch(siblingFeed,/Synthetic first child notice/);
+  assert.deepEqual(f.calls.at(-1),{path:schoolApi+'/my-announcements/children/'+sibling.studentId,query:{limit:'25'}});
+});
+
+
+test('first-page chooser remains canonical and revoked or lookahead-only links cannot read announcements',async()=>{
+  const first=fixture();
+  const chooser=await first.render({view:'children'});
+  const selected=readLink(chooser,'View announcements for '+linked[0]!.displayName);
+  assert.deepEqual(readLink(await first.render(selected),'Choose another linked child'),{view:'children'});
+  const revoked=fixture({revoked:true});
+  const later=await sealAnnouncementSelection(key,session,school,{kind:'child',child:exact.studentId,childAfter:firstAnchor});
+  await assert.rejects(revoked.render({view:'children',selection:later}),denied);
+  assert.deepEqual(revoked.calls,[{path:member,query:{}},{path:caps,query:{}},{path:childApi,query:{limit:'25',after:firstAnchor}}]);
+  const lookahead=fixture();
+  const hidden=await sealAnnouncementSelection(key,session,school,{kind:'child',child:exact.studentId});
+  await assert.rejects(lookahead.render({view:'children',selection:hidden}),denied);
+  assert.deepEqual(lookahead.calls,[{path:member,query:{}},{path:caps,query:{}},{path:childApi,query:{limit:'25'}}]);
+});

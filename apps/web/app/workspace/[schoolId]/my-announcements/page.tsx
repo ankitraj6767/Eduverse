@@ -74,6 +74,8 @@ export default async function MemberAnnouncements({ params, searchParams }: {
   const picker = memberAnnouncementsUrl(school.id, true);
   const ticket = async (target: AnnouncementSelection) => memberAnnouncementsUrl(school.id, target.kind !== 'feed',
     await sealAnnouncementSelection(key(), token, school.id, target));
+  const returnToPicker = selected && childAfter && records !== null
+    ? await ticket({ kind: 'children', childAfter }) : picker;
   const options = !showFeed ? await Promise.all(children.map(async ({ studentId, displayName }) => ({
     displayName, href: await ticket({ kind: 'child', child: studentId, childAfter }),
   }))) : [];
@@ -104,7 +106,7 @@ export default async function MemberAnnouncements({ params, searchParams }: {
     {showFeed && records !== null && <section className="panel" aria-labelledby="announcements-feed">
       <h2 id="announcements-feed">{selected ? 'Announcements for ' + selected.displayName : own ? 'School and current class notices' : 'School-wide notices'}</h2>
       {selected ? <nav className={styles.actions} aria-label="Announcement views">
-        <a href={picker}>Choose another linked child</a><a href={root}>Back to my announcements</a>
+        <a href={returnToPicker}>Choose another linked child</a><a href={root}>Back to my announcements</a>
       </nav> : !!links?.length && <p><a href={picker} className="button secondary">Choose a linked child</a></p>}
       {visible.length ? <ul className={styles.notices} role="list">{visible.map((notice, index) =>
         <li className={styles.notice} key={index}>
