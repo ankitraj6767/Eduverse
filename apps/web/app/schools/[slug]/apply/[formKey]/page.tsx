@@ -39,12 +39,18 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
   ]);
   const receipt=receiptRead?.kind==='found'?receiptRead.receipt:null;
   const signInAgain=receiptRead?.kind==='sign-in';
+  const signInAfterPublicOutage=signInAgain&&published.kind==='unavailable'&&(
+    (published.error instanceof ApiError&&[502,503,504].includes(published.error.status))||
+    (published.error instanceof DOMException&&published.error.name==='TimeoutError'));
   const checkFormAgain=published.kind==='unavailable'&&published.error instanceof IncompletePublishedApplicationForm&&
     receiptRead?.kind==='missing';
   // A signed-in receipt outage can show the same exact read-only retry even
   // if the public form is also unavailable. An incomplete form alone is only
   // recoverable here after checking that the signed-in account has no receipt.
-  if (published.kind==='unavailable'&&!receipt&&receiptRead?.kind!=='unavailable'&&!checkFormAgain) throw published.error;
+  // A known expired session can still offer same-form sign-in without
+  // treating an unrelated temporary public failure as a closed form.
+  if (published.kind==='unavailable'&&!receipt&&receiptRead?.kind!=='unavailable'&&!checkFormAgain&&!signInAfterPublicOutage)
+    throw published.error;
   const form=published.kind==='loaded'?published.form:null;
   const cancellation=token&&receipt?.outcome==='OPEN'
     ?await getApplicantCancellation(token,{slug,formKey}).catch(()=>null):null;
@@ -88,7 +94,8 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
         <p role="alert">We couldn’t verify the complete published form. No application details were opened or submitted.</p>
         <a className="button secondary" href={'/schools/'+slug+'/apply/'+formKey}>Check the form again</a>
       </section>:<section className="panel">
-        {form?<p className="lead">{form.guidance}</p>:<p className="lead">This form is not currently accepting applications.{!signInAgain&&' If you already applied, sign in with the same account to check your status.'}</p>}
+        {signInAfterPublicOutage?<p className="lead">We couldn’t check whether this form is accepting applications.</p>
+          :form?<p className="lead">{form.guidance}</p>:<p className="lead">This form is not currently accepting applications.{!signInAgain&&' If you already applied, sign in with the same account to check your status.'}</p>}
         {signInAgain&&<p role="status">We couldn’t check your application status. Sign in again. If you already applied, use the same account.</p>}
         {form&&token&&!signInAgain?<><p>Enter only the information requested. Do not upload or share identity documents on this page.</p>
           <ApplicantForm slug={slug} formKey={formKey} questions={form.questions} /></>:null}

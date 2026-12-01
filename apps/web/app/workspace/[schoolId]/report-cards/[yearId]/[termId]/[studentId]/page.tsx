@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../../../lib/academic-view';
 import { key } from '../../../../../../../lib/auth';
+import { ApiError } from '../../../../../../../lib/api';
 import { reportCardContext, reportCardDraft } from '../../../../../../../lib/report-card-draft-api';
 import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftQuery, reportCardDraftUrl, reportCardScopeSchema } from '../../../../../../../lib/report-card-draft-contracts';
 import { draftRosterSource, reportCardDiscoveryUrl, withDraftRosterSource } from '../../../../../../../lib/report-card-discovery-contracts';
@@ -52,7 +53,13 @@ export default async function ReportCardComposer({ params, searchParams }: {
   const selectedTemplate = version === undefined ? template ?? draft?.templateId : undefined;
   const [options, chosen] = version === undefined ? await Promise.all([
     academicView(reportTemplates(token, school.id, after)),
-    selectedTemplate ? academicView(reportTemplate(token, school.id, selectedTemplate)) : Promise.resolve(undefined),
+    selectedTemplate ? academicView(reportTemplate(token, school.id, selectedTemplate)).catch((error: unknown) => {
+      // The catalog and draft are independently verified. Keep those reads
+      // usable, but never open the editor without the exact template preview.
+      if ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+      throw error;
+    }) : Promise.resolve(undefined),
   ]) : [[], undefined] as const;
   const visible = options.slice(0, REPORT_TEMPLATE_PAGE);
   const last = visible.at(-1);
@@ -64,7 +71,7 @@ export default async function ReportCardComposer({ params, searchParams }: {
     seenChoices.add(identity);
   }
   const canWritePrincipal = school.permissions.includes(REPORT_CARD_APPROVE);
-  const needsFirstTemplate = version === undefined && !draft && !after && !chosen && options.length === 0;
+  const needsFirstTemplate = version === undefined && !draft && !after && !selectedTemplate && options.length === 0;
   const canConfigureTemplates = school.permissions.includes(REPORT_TEMPLATE_CONFIGURE);
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Report card draft">
@@ -115,6 +122,11 @@ export default async function ReportCardComposer({ params, searchParams }: {
               href={draftUrl({ template, after: last.id })} prefetch={false}>Next page</Link>}
           </nav>}
         </section>
+        {chosen === null && <section className={'panel ' + styles.panel} aria-labelledby="template-preview-unavailable">
+          <h2 id="template-preview-unavailable">Selected template preview unavailable</h2>
+          <p id="template-preview-retry-detail" role="status">We could not verify this exact template. The draft editor is closed until the preview is verified.</p>
+          <a className="button secondary" href={draftUrl({ template: selectedTemplate, after })} aria-describedby="template-preview-retry-detail">Retry selected template</a>
+        </section>}
         {chosen && <ReportDraftForm key={chosen.id}
           scope={scope} draft={draft} template={chosen} canWritePrincipal={canWritePrincipal} rosterSource={source} />}
       </div>}

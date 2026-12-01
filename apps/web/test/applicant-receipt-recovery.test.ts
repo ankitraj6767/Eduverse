@@ -112,8 +112,8 @@ test('real public 503 and typed timeout preserve an exact signed receipt without
     assert.deepEqual(target.metadata.robots,{index:false,follow:false});
   }
 });
-test('same failure still fails closed for anonymous, other account and expired session',async()=>{
-  for(const [session,ownReply,expected] of [[null,404,1],['fictional-other',404,2],[token,401,2]] as const){
+test('same failure still fails closed for anonymous and accounts without an exact receipt',async()=>{
+  for(const [session,ownReply,expected] of [[null,404,1],['fictional-other',404,2]] as const){
     const target=fixture({session,publicReply:503,ownReply});
     await assert.rejects(target.render(),{status:503});
     assert.equal(target.received.length,expected);
@@ -121,6 +121,27 @@ test('same failure still fails closed for anonymous, other account and expired s
     if(session) assert.deepEqual(target.received[1],[mine,'Bearer '+session]);
   }
 });
+test('an expired receipt session can renew for the exact form during a temporary public intake outage',async()=>{
+  const signIn='/auth/login?applySchool='+school+'&amp;applyForm='+formKey;
+  for(const publicReply of [502,503,504,new DOMException('Private fixture deadline','TimeoutError')]){
+    const expired=fixture({publicReply,ownReply:401});
+    const html=await expired.render();
+    assert.match(html,/We couldn’t check whether this form is accepting applications/);
+    assert.match(html,/Sign in again to check application status/);
+    assert.match(html,/If you already applied, use the same account/);
+    assert.ok(html.includes('action="'+signIn+'" method="post"'));
+    assert.doesNotMatch(html,/TEST: applicant form|Application reference|Approved|Grade Five Admission|Application status temporarily unavailable|not currently accepting applications|Review application cancellation|Untrusted upstream body|Private fixture deadline/);
+    assert.deepEqual(expired.received,ownReads);
+  }
+  const renewed=fixture({session:'fictional-fresh-owner',publicReply:503,ownReply:receipt});
+  const html=await renewed.render();
+  assert.match(html,new RegExp(reference));
+  assert.doesNotMatch(html,/TEST: applicant form|Sign in again to check application status/);
+  assert.deepEqual(renewed.received,[[formPath,null],[mine,'Bearer fictional-fresh-owner']]);
+  await assert.rejects(fixture({publicReply:500,ownReply:401}).render(),{status:500});
+  await assert.rejects(fixture({publicReply:403,ownReply:401}).render(),{status:403});
+});
+
 test('schema mismatch, authorization errors and non-timeout transport errors still propagate',async()=>{
   const network=new TypeError('Synthetic unexpected fetch failure');
   const notTimeout=new Error('Synthetic unexpected timeout name');

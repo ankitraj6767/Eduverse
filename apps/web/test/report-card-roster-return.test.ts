@@ -38,9 +38,10 @@ const target={classId:classroom,classLabel:'Grade 5',section:'A',studentName:'Sy
 const defaultCohort={cursor:cohort,yearId:year,yearLabel:'2026',termId:term,termLabel:'Term one',
   classId:classroom,classLabel:'Grade 5',section:'A'};
 
-function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,reviewRange=false,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,session=token,reviewOutcome,cohorts=[defaultCohort],templateChoices=templates,templateSectionsById={},hasDraft=true}:{
+function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,reviewRange=false,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,session=token,reviewOutcome,cohorts=[defaultCohort],templateChoices=templates,templateTail=[],readTemplate,templateSectionsById={},hasDraft=true}:{
   permissions?:string[];context?:typeof target;contextStatus?:number;reviewStatus?:number|Error;reviewRange?:boolean;membership?:boolean;released?:boolean;sourceStatus?:number;wrongSnapshot?:boolean;
-  cohorts?:typeof defaultCohort[]; templateChoices?:typeof templates; templateSectionsById?:Record<string,typeof currentTemplate.sections>; hasDraft?:boolean; session?:string; reviewOutcome?:'conflict'|'unconfirmed'; scheduleContext?:{version:number;reviewRevision:number;releasedVersion?:number};
+  cohorts?:typeof defaultCohort[]; templateChoices?:typeof templates; templateTail?:typeof templates;
+  readTemplate?:(item:(typeof templates)[number])=>Response|Error|undefined; templateSectionsById?:Record<string,typeof currentTemplate.sections>; hasDraft?:boolean; session?:string; reviewOutcome?:'conflict'|'unconfirmed'; scheduleContext?:{version:number;reviewRevision:number;releasedVersion?:number};
 }={}) {
   const received:Array<{path:string; query:Record<string,string>}>=[];
   const modules=new Map<string,Record<string,unknown>>();
@@ -77,10 +78,12 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
             {status:reviewStatus,headers:reviewRange?{'Content-Range':'bytes 0-99/1024'}:{}})
         : new Response('Private review error',{status:reviewStatus});
     }
-    if(path===templateApi)return Response.json(query.after?[]:templateChoices);
+    if(path===templateApi)return Response.json(query.after?templateTail:templateChoices);
     if(path.startsWith(templateApi+'/')){
       const found=templateChoices.find(({id:template})=>path.endsWith('/'+template));
-      return found?Response.json({...found,sections:templateSectionsById[found.id]??currentTemplate.sections}):new Response(null,{status:404});
+      const reply=found&&readTemplate?.(found);
+      if(reply instanceof Error)throw reply;
+      return reply??(found?Response.json({...found,sections:templateSectionsById[found.id]??currentTemplate.sections}):new Response(null,{status:404}));
     }
     return assert.fail('Unexpected API path: '+path);
   };
@@ -215,6 +218,67 @@ test('a first-draft chooser exposes the exact template key only for indistinguis
   assert.doesNotMatch(html,/Synthetic draft form/);
   assert.deepEqual(f.paths().slice(0,7),['/api/v1/me/schools',cohortApi,rosterApi,'/api/v1/me/schools',
     draftApi+'/context',draftApi,templateApi]);
+});
+
+test('exact selected template outage keeps draft and roster pages, and a deliberate retry opens the same verified template',async()=>{
+  const picked=templates[24],templateAfter=templates[23].id;
+  let issue:Response|Error|undefined;
+  const f=fixture({hasDraft:false,templateTail:[picked],
+    readTemplate:(item)=>item.id===picked.id?issue:undefined,
+    templateSectionsById:{[picked.id]:[{kind:'ATTENDANCE_SUMMARY',heading:'Later exact template section'}]}});
+  const entry=link(await f.list(),'Open private report draft');
+  const next=link(await f.compose(entry.query),'Next page');
+  assert.deepEqual(next,{path:draft,query:{after:templateAfter,...fromDiscovery}});
+  const selection=link(await f.compose(next.query),'Choose this version');
+  assert.deepEqual(selection,{path:draft,query:{template:picked.id,after:templateAfter,...fromDiscovery}});
+  const reads=['/api/v1/me/schools',draftApi+'/context',draftApi,templateApi,templateApi+'/'+picked.id];
+  let retry:ReturnType<typeof link>|undefined;
+  for(const failure of [new Response('Private upstream detail',{status:502}),new Response('Private upstream detail',{status:503}),
+    new Response('Private upstream detail',{status:504}),new DOMException('Private timeout detail','TimeoutError')]){
+    issue=failure;
+    const offset=f.received.length, html=await f.compose(selection.query);
+    assert.match(html,/Selected template preview unavailable/);
+    assert.doesNotMatch(html,/Synthetic draft form|Private upstream detail|Private timeout detail|No report card templates are set up|Later exact template section/);
+    retry=link(html,'Retry selected template');
+    assert.deepEqual(retry,selection);
+    assert.deepEqual(link(html,'Back to class report roster'),{path:base,query:discovered});
+    assert.deepEqual(f.paths().slice(offset),reads);
+  }
+  assert.ok(retry);
+  issue=undefined;
+  const before=f.received.length, opened=await f.compose(retry.query);
+  assert.match(opened,/data-template-heading="Later exact template section">Synthetic draft form/);
+  assert.doesNotMatch(opened,/Selected template preview unavailable|Retry selected template/);
+  assert.deepEqual(link(opened,'Back to class report roster'),{path:base,query:discovered});
+  assert.deepEqual(f.paths().slice(before),reads);
+});
+
+test('a saved draft stays readable while its default exact template preview is unavailable',async()=>{
+  let failed=true;
+  const f=fixture({readTemplate:(item)=>failed&&item.id===currentTemplate.id?new Response(null,{status:503}):undefined});
+  const html=await f.compose(fromDiscovery);
+  assert.match(html,/Draft version 3/);
+  assert.match(html,/Selected template preview unavailable/);
+  assert.doesNotMatch(html,/Synthetic draft form/);
+  const retry=link(html,'Retry selected template');
+  assert.deepEqual(retry,{path:draft,query:{template:currentTemplate.id,...fromDiscovery}});
+  failed=false;
+  assert.match(await f.compose(retry.query),/data-template-heading="Teacher remarks">Synthetic draft form/);
+  assert.equal(f.paths().filter((path)=>path===templateApi+'/'+currentTemplate.id).length,2);
+});
+
+test('template denial, corrupt shape and mismatched template identity are not treated as a recoverable preview timeout',async()=>{
+  const identifier=templates[1].id;
+  for(const [reply,rejection] of [
+    [new Response(null,{status:401}),redirect],[new Response(null,{status:403}),denied],[new Response(null,{status:404}),denied],
+    [new Response(null,{status:500}),/Eduverse API request failed/],
+    [Response.json({...templates[1],sections:[]}),/Too small|Array/],
+    [Response.json(currentTemplate),/Unexpected report template version/],
+  ] as const){
+    const f=fixture({hasDraft:false,readTemplate:()=>reply});
+    await assert.rejects(f.compose({...fromDiscovery,template:identifier}),rejection);
+    assert.deepEqual(f.paths(),['/api/v1/me/schools',draftApi+'/context',draftApi,templateApi,templateApi+'/'+identifier]);
+  }
 });
 
 test('direct, tampered and stale-class drafts reject raw scoped returns; reviewer still cannot draft',async()=>{

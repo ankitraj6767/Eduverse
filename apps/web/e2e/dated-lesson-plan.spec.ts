@@ -48,7 +48,24 @@ test('exact timetable entry makes no plan query before a matching date, then con
     await page.setViewportSize({width:360,height:800});
     await openPicker(page);
     expect((await state(request)).events).toEqual([]);
-    await choose(page,'2026-11-26');
+    const picker=new URL(page.url());
+    const wrongDay='2026-11-26';
+    const dateInput=page.getByLabel('School date',{exact:true});
+    await dateInput.fill(wrongDay);
+    expect(await dateInput.evaluate((element:HTMLInputElement)=>element.validity.stepMismatch)).toBe(true);
+    await dateInput.evaluate((element:HTMLInputElement)=>{
+      element.addEventListener('invalid',()=>{element.dataset.nativeInvalid='true';},{once:true});
+    });
+    await page.getByRole('button',{name:'Open dated plan'}).click();
+    await expect(dateInput).toHaveAttribute('data-native-invalid','true');
+    await expect(page).toHaveURL(picker.href);
+    expect((await state(request)).events).toEqual([]);
+
+    // Also exercise the server guard independently of native form validation.
+    const rejected=new URL(picker);
+    expect(rejected.searchParams.has('selection')).toBe(true);
+    rejected.searchParams.set('date',wrongDay);
+    await page.goto(rejected.href);
     await expect(page.getByRole('main').getByRole('alert')).toContainText('does not match the selected period');
     expect((await state(request)).events).toEqual([]);
     await choose(page,date);
