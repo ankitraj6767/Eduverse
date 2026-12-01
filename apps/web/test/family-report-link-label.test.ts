@@ -32,7 +32,7 @@ const ownDetailApi=detailApi+'/exact';
 
 
 function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],detail=detailFor(),membership=true,availability=false,rawList,refreshedList,verifiedOwn=true}:{
-  verifiedOwn?:boolean;rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:number|string|Error;refreshedList?:ReturnType<typeof report>[]|number|string;
+  verifiedOwn?:boolean;rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:number|string|Error|Response;refreshedList?:ReturnType<typeof report>[]|number|string;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const exactSelections:Record<string,string|null>[]=[];
@@ -75,6 +75,7 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
     reportLists++;
     const list=reportLists>1&&refreshedList!==undefined?refreshedList:rawList??rows;
     if(list instanceof Error)throw list;
+    if(list instanceof Response)return list;
     if(typeof list==='number')return new Response('Synthetic private refusal',{status:list});
     return typeof list==='string'?new Response(list):Response.json(list.map((row)=>({...row,privateIdentity:canary})));
   };
@@ -557,4 +558,29 @@ test('unchanged report labels are not proof that a newer exact guardian report r
     assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId,
       detailApi+'/children/'+child.studentId,reportsApi+'/children/'+child.studentId]);
   }
+});
+
+test('only a complete linked list can select the exact historical report for detail',async()=>{
+  const previous={...detailFor(),classLabel:'Original class at release'};
+  const listPath=reportsApi+'/children/'+child.studentId;
+  const detailPath=detailApi+'/children/'+child.studentId;
+  for(const rawList of [
+    Response.json([subject,alternative],{status:202}),
+    Response.json([subject,alternative],{status:206}),
+    Response.json([subject,alternative],{headers:{'Content-Range':'bytes 0-255/512'}}),
+  ]){
+    const f=fixture({rawList,detail:previous,availability:true});
+    const html=await f.render(childLink);
+    assert.match(html,/Could not verify this page of released reports/);
+    assert.doesNotMatch(html,/Original class at release|Private student name|Open report card|Download PDF|Check report availability|No released report cards/);
+    const retry=html.match(/href="([^"]+)">Reload released reports<[/]a>/)?.[1];
+    assert.ok(retry);
+    const target=new URL(retry.replaceAll('&amp;','&'),origin);
+    assert.equal(target.pathname,app);
+    assert.deepEqual(Object.fromEntries(target.searchParams),listQuery);
+    assert.deepEqual(f.paths(),[member,linkedApi,listPath]);
+  }
+  const exact=fixture({rows:[subject,alternative],detail:previous});
+  assert.match(await exact.render(childLink),/Original class at release/);
+  assert.deepEqual(exact.paths(),[member,linkedApi,listPath,detailPath]);
 });

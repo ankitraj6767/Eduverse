@@ -23,6 +23,7 @@ export async function reportLinkedChildren(token: string, school: string, after?
 export async function releasedReportSummaries(token: string, school: string, child?: string, after?: string) {
   const options = new URLSearchParams({ limit: String(FAMILY_REPORT_PAGE + 1), ...(after ? { after: z.uuid().parse(after) } : {}) });
   const result = await response(root(school) + '/my-report-cards' + childPath(child) + '?' + options, token);
+  if (result.status !== 200 || result.headers.has('content-range')) throw new InvalidReleasedReportPage();
   const body: unknown = await result.json().catch((error: unknown) => {
     if (error instanceof SyntaxError) throw new InvalidReleasedReportPage();
     throw error;

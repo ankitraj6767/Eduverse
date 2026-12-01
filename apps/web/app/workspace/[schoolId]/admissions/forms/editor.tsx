@@ -32,6 +32,13 @@ export function FormEditor({ schoolId, pipelines }: { schoolId: string; pipeline
   const [pipelineId, setPipeline] = useState('');
   const [guidance, setGuidance] = useState('');
   const [questions, setQuestions] = useState<Question[]>([]);
+  const spokenPipelineLabel = (label: string) => label.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase();
+  const pipelineNames = new Map<string, number>();
+  for (const { label } of pipelines) {
+    const name = spokenPipelineLabel(label);
+    pipelineNames.set(name, (pipelineNames.get(name) ?? 0) + 1);
+  }
+  const hasSharedNames = [...pipelineNames.values()].some((count) => count > 1);
   useLayoutEffect(() => {
     const id = focusAfterEdit.current;
     focusAfterEdit.current = null;
@@ -62,9 +69,12 @@ export function FormEditor({ schoolId, pipelines }: { schoolId: string; pipeline
       <div><label htmlFor="admission-form-key">Form key</label><input id="admission-form-key" value={formKey} maxLength={48} required
         spellCheck={false} autoCapitalize="none" onChange={(e) => setKey(e.target.value)} /><p className="hint">Used in the website address, for example <code>grade-one</code>.</p></div>
       <div><label htmlFor="admission-form-pipeline">Admissions pipeline</label>
-        <select id="admission-form-pipeline" value={pipelineId} required onChange={(e) => setPipeline(e.target.value)}>
-          <option value="">Choose a pipeline</option>{pipelines.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-        </select></div>
+        <select id="admission-form-pipeline" value={pipelineId} required onChange={(e) => setPipeline(e.target.value)}
+          aria-describedby={hasSharedNames ? 'admission-pipeline-disambiguation' : undefined}>
+          <option value="">Choose a pipeline</option>{pipelines.map(({ id, label }) =>
+            <option key={id} value={id}>{(pipelineNames.get(spokenPipelineLabel(label)) ?? 0) > 1 ? label + ' (pipeline ID ' + id + ')' : label}</option>)}
+        </select>
+        {hasSharedNames && <p id="admission-pipeline-disambiguation" className="hint">For matching names, compare the pipeline ID with the one in its address on the Admissions page.</p>}</div>
       <div><label htmlFor="admission-form-guidance">Applicant instructions (optional)</label>
         <textarea id="admission-form-guidance" value={guidance} maxLength={600} rows={3} onChange={(e) => setGuidance(e.target.value)} /></div>
       <section className={styles.fields} aria-label="Multiple-choice questions">

@@ -18,7 +18,7 @@ function flatten(value:ReactNode):Node[]{
   const node=value as Node;
   return [node,...flatten(node.props.children as ReactNode)];
 }
-function fixture(){
+function fixture(pipelines:Parameters<typeof import('../app/workspace/[schoolId]/admissions/forms/editor').FormEditor>[0]['pipelines']=[]){
   const modules=new Map<string,unknown>(),values:unknown[]=[], refs:{current:unknown}[]=[];
   const focus:string[]=[], frames:Array<()=>void>=[];
   let stateIndex=0,refIndex=0,layout:(()=>void)|undefined,committedIds=new Set<string>();
@@ -59,7 +59,7 @@ function fixture(){
   const {FormEditor}=load(resolve(web,source)) as typeof import('../app/workspace/[schoolId]/admissions/forms/editor');
   return {focus,render(){
     stateIndex=0;refIndex=0;layout=undefined;
-    const form=FormEditor({schoolId,pipelines:[]}) as Node;
+    const form=FormEditor({schoolId,pipelines}) as Node;
     const nodes=flatten(form);
     committedIds=new Set(nodes.flatMap(node=>typeof node.props.id==='string'?[node.props.id]:[]));
     const ref=form.props.ref as {current:unknown}|undefined;
@@ -70,6 +70,7 @@ function fixture(){
     return {
       assigns:(id:string)=>Boolean(find(id)),
       value:(id:string)=>find(id)?.props.value,
+      options:(id:string)=>flatten(find(id)?.props.children as ReactNode).map(({props})=>({value:props.value,label:props.children})),
       button:(label:string)=>nodes.find(node=>node.type==='button'&&
         (node.props['aria-label']===label||[node.props.children].flat().join('')===label)),
       click(label:string){
@@ -133,4 +134,24 @@ test('removing a question focuses the next or previous question, or Add question
   none.type('admission-form-title','Other fictional title');
   f.render();
   assert.equal(f.focus.length,6,'an unrelated edit must not pull focus back');
+});
+
+
+test('same authorized pipeline names remain different selectable form destinations',()=>{
+  const base='37c941f3-cc20-4cf1-8031-',createdAt='2026-11-28T09:00:00Z';
+  const first={id:base+'000000000201',label:'Shared name',createdAt};
+  const second={id:base+'000000000202',label:'Shared name',createdAt};
+  const unique={id:base+'000000000203',label:'Different name',createdAt};
+  const f=fixture([first,unique,second]);
+  const editor=f.render();
+  assert.deepEqual(editor.options('admission-form-pipeline'),[
+    {value:'',label:'Choose a pipeline'},
+    {value:first.id,label:first.label+' (pipeline ID '+first.id+')'},
+    {value:unique.id,label:unique.label},
+    {value:second.id,label:second.label+' (pipeline ID '+second.id+')'},
+  ]);
+  editor.type('admission-form-pipeline',second.id);
+  assert.equal(f.render().value('admission-form-pipeline'),second.id);
+  const only=fixture([unique]).render();
+  assert.deepEqual(only.options('admission-form-pipeline'),[{value:'',label:'Choose a pipeline'},{value:unique.id,label:unique.label}]);
 });
