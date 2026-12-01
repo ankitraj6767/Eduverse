@@ -61,7 +61,8 @@ export default async function MemberEventRegistration({params,searchParams}:{
   const [options,own,childrenUrl,nextChild,register,cancel,confirm]=await Promise.all([
     link({kind:'event',...proof}),
     caps.canRegisterSelf?link({kind:'self',...proof}):null,
-    caps.canReadLinkedChildren?link({kind:'children',...proof}):null,
+    // The child detail already rechecked the selected child on this exact chooser page.
+    caps.canReadLinkedChildren?link({kind:'children',...proof,...(choice.kind==='child'&&choice.childAfter?{after:choice.childAfter}:{})}):null,
     choice.kind==='children'&&lastChild&&children.length>eligible.length?link({kind:'children',...proof,after:lastChild.studentId}):null,
     choice.kind==='self'&&status?.canRegister?link({kind:'register',...proof}):null,
     choice.kind==='self'&&status?.canCancel?link({kind:'cancel',...proof}):null,

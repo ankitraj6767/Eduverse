@@ -17,13 +17,15 @@ const school={id:id(1),slug:'synthetic-school',displayName:'Synthetic school'};
 const year={id:id(20),label:'Synthetic year',startsOn:'2026-10-01',endsOn:'2026-12-31'};
 const cls={id:id(30),yearId:year.id,label:'Synthetic class',section:'A'};
 const yearApi='/api/v1/schools/'+school.id+'/academic-years',classApi=yearApi+'/'+year.id+'/classes',agendaApi=classApi+'/'+cls.id+'/agenda';
+const rosterApi=classApi+'/'+cls.id+'/students';
+const rosterView='app/workspace/[schoolId]/academics/page.tsx';
 const member='/api/v1/me/schools',origin='http://127.0.0.1:8080',token='synthetic-only';
 const view='app/workspace/[schoolId]/academics/class-agenda/page.tsx';
 const denied=new Error('Synthetic not found');
 const from='2026-11-25',to='2026-11-30';
 
-async function fixture({permission=true,tokenSchool=school.id,newActor=false}:{
-  permission?:boolean;tokenSchool?:string;newActor?:boolean;
+async function fixture({permission=true,tokenSchool=school.id,newActor=false,canReadRoster=false}:{
+  permission?:boolean;tokenSchool?:string;newActor?:boolean;canReadRoster?:boolean;
 }={}){
   const key=new Uint8Array(32).fill(37),sessionToken=newActor?'other-synthetic-session':token;
   const selection=await sealClassAgenda(key,token,{school:tokenSchool,year:year.id,cls:cls.id});
@@ -38,9 +40,14 @@ async function fixture({permission=true,tokenSchool=school.id,newActor=false}:{
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+sessionToken);
     const path=url.pathname,query=Object.fromEntries(url.searchParams);
     calls.push({path,query});
-    if(path===member)return Response.json([{...school,permissions:permission?['academics.read']:[]}]);
+    if(path===member)return Response.json([{...school,permissions:permission?['academics.read',...(canReadRoster?['students.read']:[])]:[]}]);
     if(path===yearApi)return Response.json([year]);
     if(path===classApi)return Response.json([cls]);
+    if(path===rosterApi){
+      assert.equal(canReadRoster,true);
+      assert.deepEqual(query,{after:'',limit:'25'});
+      return Response.json([{id:id(50),studentNumber:'SYNTHETIC-50',displayName:'Synthetic roster learner'}]);
+    }
     assert.equal(path,agendaApi);
     assert.deepEqual(query,{from,to});
     return Response.json({from,to,timezone:'Asia/Kolkata',calendar:{items:[],truncated:false},exams:null});
@@ -61,7 +68,7 @@ async function fixture({permission=true,tokenSchool=school.id,newActor=false}:{
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>sessionToken,key:()=>key};
-      if(path===resolve(web,'lib/class-agenda-ticket'))return {openClassAgenda};
+      if(path===resolve(web,'lib/class-agenda-ticket'))return {openClassAgenda,sealClassAgenda};
       if(path===resolve(web,'app/workspace/[schoolId]/my-report-cards/print-controls'))return {RevalidatePrivatePage:()=>null};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
@@ -74,7 +81,11 @@ async function fixture({permission=true,tokenSchool=school.id,newActor=false}:{
     return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school.id}),
       searchParams:Promise.resolve({selection,...query})}));
   }
-  return {calls,render,selection};
+  async function renderRoster(query:Query){
+    const page=load(resolve(web,rosterView)) as {default:(props:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>};
+    return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve(query)}));
+  }
+  return {calls,render,renderRoster,selection};
 }
 
 function dateInput(html:string,name:string){
@@ -136,4 +147,33 @@ test('wrong school, actor and absent original permission cannot retain either fi
     await assert.rejects(f.render({from,to:'invalid'}),denied);
     assert.deepEqual(f.calls.map(({path})=>path),[member]);
   }
+});
+
+
+test('after selecting school-local dates the agenda can return directly to the same authorized roster',async()=>{
+  const f=await fixture({canReadRoster:true});
+  const roster=await f.renderRoster({year:year.id,class:cls.id});
+  assert.match(roster,/Synthetic roster learner/);
+  const originScoped='https://eduverse.test';
+  const agenda=new URL(roster.match(/href="([^"]+)"[^>]*>Class agenda/)?.[1]??'',originScoped);
+  assert.match(agenda.pathname,/academics\/class-agenda$/);
+  const selection=agenda.searchParams.get('selection');
+  assert.ok(selection);
+  const preview=await f.render({selection,from,to});
+  assert.match(dateInput(preview,'from'),new RegExp('value="'+from+'"'));
+  assert.match(dateInput(preview,'to'),new RegExp('value="'+to+'"'));
+  const returnHref=preview.match(/href="([^"]+)"[^>]*>Back to this class roster<[/]a>/)?.[1];
+  assert.equal(returnHref,'/workspace/'+school.id+'/academics?year='+year.id+'&amp;class='+cls.id);
+  assert.match(preview,/Back to classes in Synthetic year/);
+  assert.doesNotMatch(preview,/Synthetic roster learner/);
+  const target=new URL(returnHref!.replaceAll('&amp;','&'),originScoped);
+  assert.deepEqual(Object.fromEntries(target.searchParams),{year:year.id,class:cls.id});
+  assert.match(await f.renderRoster(Object.fromEntries(target.searchParams)),/Synthetic roster learner/);
+  assert.deepEqual(f.calls.map(({path})=>path),[...safeReads,rosterApi,...safeReads,agendaApi,...safeReads,rosterApi]);
+  const revoked=await fixture();
+  assert.doesNotMatch(await revoked.render({from,to}),/Back to this class roster/);
+  const noRoster=await revoked.renderRoster(Object.fromEntries(target.searchParams));
+  assert.doesNotMatch(noRoster,/Synthetic roster learner/);
+  assert.match(noRoster,/Your account does not have access to student records/);
+  assert.deepEqual(revoked.calls.map(({path})=>path),[...safeReads,agendaApi,...safeReads]);
 });
