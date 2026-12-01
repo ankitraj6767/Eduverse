@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { academicClasses, academicYears } from '../../../../lib/api';
+import { academicClasses, academicYears, ApiError } from '../../../../lib/api';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { assignedClasses } from '../../../../lib/assigned-class-api';
 import { ACADEMICS_READ, schoolIdSchema } from '../../../../lib/contracts';
@@ -35,10 +35,15 @@ export default async function ClassHomeworkPage({ params, searchParams }: {
   if (query.class && !group) notFound();
   const scope = group ? { schoolId: school.id, yearId: group.yearId, classId: group.classId } : null;
   const [options, records] = scope ? await academicView(Promise.all([
-    homeworkOptions(token, scope), classHomework(token, scope, query.after),
+    homeworkOptions(token, scope),
+    classHomework(token, scope, query.after).catch((error: unknown) => {
+      if ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+      throw error;
+    }),
   ])) : [null, []] as const;
   const mayManage = Boolean(options?.canManage && school.permissions.includes(HOMEWORK_MANAGE));
-  const pageRows = records.slice(0, HOMEWORK_PAGE);
+  const pageRows = records?.slice(0, HOMEWORK_PAGE) ?? [];
   const visibleRecords = mayManage ? pageRows : pageRows.filter(({ published }) => published);
   const last = pageRows.at(-1);
   const base = '/workspace/' + school.id + '/homework';
@@ -61,7 +66,13 @@ export default async function ClassHomeworkPage({ params, searchParams }: {
       </li>)}</ul> : <p className="hint">{broad ? 'No classes are available in this year.' : 'No assigned classes are available. If you manage all classes, ask your school administrator for academic catalog access.'}</p>}
       {year && <p><Link className="text-link" href={base}>Choose another year</Link></p>}
     </section>}
-    {scope && options && <div className={styles.layout + (mayManage ? ' ' + styles.columns : '')}>
+    {scope && options && records === null && <section className="panel" aria-labelledby="class-homework-unavailable-heading">
+      <h2 id="class-homework-unavailable-heading">Homework list unavailable</h2>
+      <p id="class-homework-unavailable" role="alert">We couldn’t check the homework on this page. Reload to verify the current list.</p>
+      <a className="button secondary" aria-describedby="class-homework-unavailable"
+        href={homeworkUrl(scope, query.after)}>Reload this homework page</a>
+    </section>}
+    {scope && options && records && <div className={styles.layout + (mayManage ? ' ' + styles.columns : '')}>
       <section className={'panel ' + styles.panel} aria-labelledby="class-work">
         <h2 id="class-work">Homework for this class</h2>
         {!mayManage && <p className="hint">Your account can view published homework but cannot make changes.</p>}

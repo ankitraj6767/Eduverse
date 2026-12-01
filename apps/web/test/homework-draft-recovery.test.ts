@@ -24,10 +24,10 @@ const subjectRow={id:subject,code:'MATH',label:'Synthetic subject'};
 const requiredOptions={canManage:true,terms:[termRow],subjects:[subjectRow]};
 const member='/api/v1/me/schools',origin='https://eduverse.example';
 
-function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|'browser-loss';optionsStatus?:number;writeStatus?:number}={}){
+function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|'browser-loss';optionsStatus?:number;writeStatus?:number;existingDraft?:boolean;listReplies?:(Response|Error)[];after?:string;optionsAfterPublicationStatus?:number}={}){
   const calls:{path:string;method:string;body?:string}[]=[],invalidations:string[]=[];
   const modules=new Map<string,Record<string,unknown>>();
-  let row:typeof saved|undefined, current:HomeworkState={kind:'idle'},pending=false,stateIndex=0,clientCalls=0;
+  let row:typeof saved|undefined=options.existingDraft?saved:undefined, current:HomeworkState={kind:'idle'},pending=false,stateIndex=0,clientCalls=0;
   type Dispatch = (previous:HomeworkState,data:FormData)=>Promise<HomeworkState>;
   let dispatch:Dispatch|undefined;
   const mode=options.mode??'success';
@@ -42,11 +42,24 @@ function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|
       permissions:['academics.read','academics.assignments.read','academics.assignments.manage']}]);
     if(path===api)return Response.json([{id:year,label:'Synthetic year',startsOn:'2026-01-01',endsOn:'2026-12-31'}]);
     if(path===classApi)return Response.json([{id:cls,yearId:year,label:'Synthetic class',section:'A'}]);
-    if(path===classApi+'/'+cls+'/homework-options')return options.optionsStatus?
-      new Response(null,{status:options.optionsStatus}):Response.json(requiredOptions);
+    if(path===classApi+'/'+cls+'/homework-options'){
+      const status=(row?.published&&options.optionsAfterPublicationStatus)||options.optionsStatus;
+      return status?new Response(null,{status}):Response.json(requiredOptions);
+    }
+    if(path===homeworkApi+'/'+saved.id+'/publication'){
+      assert.equal(method,'PUT');
+      assert.deepEqual(JSON.parse(request!.body as string),{published:true,expectedRevision:0});
+      assert.ok(row&&!row.published&&row.revision===0);
+      row={...row,published:true,revision:1};
+      return Response.json(row);
+    }
     assert.equal(path,homeworkApi);
     if(method==='GET'){
       assert.equal(url.searchParams.get('limit'),'31');
+      assert.equal(url.searchParams.get('after'),options.after??null);
+      const reply=options.listReplies?.shift();
+      if(reply instanceof Error)throw reply;
+      if(reply)return reply;
       return Response.json(row?[row]:[]);
     }
     assert.equal(method,'POST');
@@ -65,7 +78,7 @@ function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|
     assert.deepEqual(diagnostics,[]);
     const importer=(name:string):unknown=>{
       if(name==='server-only'||name.endsWith('.module.css'))return {};
-      if(name==='next/navigation')return {notFound:()=>assert.fail('unexpected not-found')};
+      if(name==='next/navigation')return {notFound:()=>{throw new Error('Synthetic not found');},redirect:()=>{throw new Error('Synthetic needs sign-in');}};
       if(name==='next/headers')return {headers:async()=>new Headers({origin})};
       if(name==='next/cache')return {revalidatePath:(path:string)=>invalidations.push(path)};
       if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
@@ -107,7 +120,15 @@ function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|
     current={kind:'idle'};pending=false;stateIndex=0;
     return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(query)}));
   };
-  return {view,apply,render,calls,invalidations,clientCalls:()=>clientCalls,posts:()=>calls.filter(({method})=>method==='POST')};
+  const publish=()=> {
+    const actions=load(resolve(web,where,'actions.ts')) as typeof import('../app/workspace/[schoolId]/homework/actions.ts');
+    const data=new FormData();
+    data.set('confirm','on');
+    data.set('published','true');
+    data.set('expectedRevision','0');
+    return actions.setHomeworkPublication(scope,saved.id,data);
+  };
+  return {view,apply,publish,render,calls,invalidations,clientCalls:()=>clientCalls,posts:()=>calls.filter(({method})=>method==='POST')};
 }
 
 test('an unconfirmed draft create locks actual submission and queued replay until a fresh exact class read',async()=>{
@@ -165,4 +186,48 @@ test('definite unfinished preflight, known write rejection, pending and confirme
   assert.equal(normal.posts().length,1);
   assert.deepEqual(normal.invalidations,[route]);
   assert.doesNotMatch(normal.view(result).html,/Check class homework list/);
+});
+
+
+test('confirmed publication followed by an unavailable class list offers only GET at the same exact class page',async()=>{
+  for(const failure of [502,503,504,new DOMException('private timeout detail','TimeoutError')]){
+    const after=id(8);
+    const f=fixture({existingDraft:true,after,listReplies:[
+      typeof failure==='number'?new Response('private upstream detail',{status:failure}):failure,
+    ]});
+    const result=await f.publish();
+    assert.equal(result.kind,'success');
+    assert.deepEqual(result.saved,{published:true,revision:1});
+    assert.deepEqual(f.invalidations,[route,'/workspace/'+school+'/my-homework']);
+    const beforeRead=f.calls.length;
+    const fallback=await f.render({year,class:cls,after});
+    assert.match(fallback,/Homework list unavailable/);
+    assert.match(fallback,/id="class-homework-unavailable" role="alert"/);
+    assert.doesNotMatch(fallback,/Synthetic reviewed assignment|Synthetic private draft text|No homework is available|Save draft|Publish homework|Withdraw homework|Review submissions|private (?:upstream|timeout) detail/);
+    const href=fallback.match(/aria-describedby="class-homework-unavailable" href="([^"]+)"/)?.[1];
+    assert.ok(href);
+    const retry=new URL(href.replaceAll('&amp;','&'),origin);
+    assert.equal(retry.pathname,route);
+    assert.deepEqual(Object.fromEntries(retry.searchParams),{year,class:cls,after});
+    const exact=await f.render(Object.fromEntries(retry.searchParams));
+    assert.match(exact,/Synthetic reviewed assignment/);
+    assert.match(exact,/>Published<[/]p>/);
+    assert.doesNotMatch(exact,/Homework list unavailable/);
+    assert.deepEqual(f.calls.slice(beforeRead).map(({method})=>method),Array(10).fill('GET'));
+    assert.equal(f.calls.filter(({method})=>method==='PUT').length,1);
+    assert.equal(f.posts().length,0);
+  }
+});
+
+test('failed publication verification never masks an options denial, list denial, or malformed list',async()=>{
+  const denied=fixture({existingDraft:true,optionsAfterPublicationStatus:403,listReplies:[new Response(null,{status:503})]});
+  assert.equal((await denied.publish()).kind,'success');
+  await assert.rejects(denied.render({year,class:cls}),/Synthetic not found/);
+  for(const status of [401,403,404,500]){
+    const f=fixture({listReplies:[new Response(null,{status})]});
+    await assert.rejects(f.render({year,class:cls}),status===500?{status}:{message:status===401?'Synthetic needs sign-in':'Synthetic not found'});
+    assert.ok(f.calls.every(({method})=>method==='GET'));
+  }
+  const unknown=fixture({listReplies:[Response.json({diagnostic:'not a homework list'})]});
+  await assert.rejects(unknown.render({year,class:cls}),{name:'ZodError'});
 });
