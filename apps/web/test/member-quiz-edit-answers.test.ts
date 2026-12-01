@@ -16,7 +16,9 @@ const school = id(1), course = id(2), quiz = id(3), child = id(4);
 const origin = 'http://127.0.0.1:8080', token = 'synthetic-quiz-verified-learner', key = new Uint8Array(32).fill(78);
 const base = '/workspace/' + school + '/my-learning/quizzes';
 const member = '/api/v1/me/schools', api = '/api/v1/schools/' + school, caps = api + '/my-learning/capabilities', own = api + '/my-student';
-const paperPath = api + '/my-learning/courses/' + course + '/quizzes/' + quiz, attempt = paperPath + '/attempt';
+const coursePath = api + '/my-learning/courses/' + course;
+const paperPath = coursePath + '/quizzes/' + quiz, attempt = paperPath + '/attempt';
+const appCourse='/workspace/'+school+'/my-learning';
 const denied = new Error('Synthetic private refusal');
 const paper = { quiz: { id: quiz, title: 'Fictional practice quiz', state: 'PUBLISHED', revision: 4 },
   questions: Array.from({ length: 2 }, (_, i) => ({
@@ -26,7 +28,7 @@ const paper = { quiz: { id: quiz, title: 'Fictional practice quiz', state: 'PUBL
 
 function fixture() {
   const calls: string[] = [], modules = new Map<string, { exports: Record<string, unknown> }>();
-  let attemptStatus = 404, ownStatus = 200, revision = paper.quiz.revision, editorSelection: string | undefined;
+  let attemptStatus = 404, ownStatus = 200, revision = paper.quiz.revision, courseStatus = 200, editorSelection: string | undefined;
   const fetchFixture: typeof fetch = async (url, options) => {
     assert.ok(url instanceof URL);
     assert.equal(url.origin, origin);
@@ -41,6 +43,12 @@ function fixture() {
       return ownStatus === 200 ? Response.json({ displayName: 'Fictional own learner' }) : new Response(null, { status: ownStatus });
     if (url.pathname === attempt)
       return attemptStatus === 200 ? Response.json({ score: 1, total: 2 }) : new Response(null, { status: attemptStatus });
+    if (url.pathname === coursePath + '/quizzes') return Response.json([paper.quiz]);
+    if (url.pathname === coursePath) return courseStatus === 200 ? Response.json({
+      course:{id:course,subjectLabel:'Fictional subject',title:'Original learner course',summary:'Fictional course summary',state:'PUBLISHED'},
+      lessons:[{id:id(11),position:1,title:'Fictional next lesson',body:'Fictional next lesson body'}],
+    }) : new Response(null,{status:courseStatus});
+    if (url.pathname === coursePath + '/progress') return Response.json({lessonCount:1,completed:[]});
     assert.equal(url.pathname, paperPath);
     return Response.json({ ...paper, quiz: { ...paper.quiz, revision } });
   };
@@ -60,6 +68,7 @@ function fixture() {
       if (!name.startsWith('.')) return external(name);
       const target = resolve(dirname(file), name);
       if (target === resolve(web, 'lib/auth')) return { sessionToken: async () => token, key: () => key, appOrigin: () => origin };
+      if (target.endsWith('/quizzes/entry')) return { MemberQuizEntry: () => null };
       const loaded = load([target, target + '.ts', target + '.tsx'].find(existsSync) ?? target);
       if (target.endsWith('/quizzes/answer-form')) {
         type Answers = typeof import('../app/workspace/[schoolId]/my-learning/quizzes/answer-form').QuizAnswers;
@@ -78,7 +87,12 @@ function fixture() {
   return { calls, setAttemptStatus: (status: number) => { attemptStatus = status; },
     revoke: () => { ownStatus = 403; }, changePaper: () => { revision++; },
     getEditorSelection: () => editorSelection,
-    prepareQuizReview,
+    prepareQuizReview, changeCourseStatus: (status:number)=>{courseStatus=status;},
+    async renderCourse(searchParams: Record<string,string>){
+      const {default: Course}=load(resolve(web,'app/workspace/[schoolId]/my-learning/page.tsx')) as
+        typeof import('../app/workspace/[schoolId]/my-learning/page');
+      return renderToStaticMarkup(await Course({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(searchParams)}));
+    },
     async render(searchParams: Record<string, string | string[]>) {
       editorSelection = undefined;
       return renderToStaticMarkup(await Page({ params: Promise.resolve({ schoolId: school }),
@@ -167,4 +181,43 @@ test('edit flag cannot be repeated, used for a guardian token, or attached to a 
   assert.match(blank, /0 of 2 answered/);
   assert.doesNotMatch(blank, /checked=""|Confirm exact quiz submission/);
   assert.deepEqual(f.calls, pageReads);
+});
+
+test('learner returns from an exact verified quiz result to the original published course and its next lesson', async () => {
+  const f=fixture(), selection=await reviewed(f);
+  f.setAttemptStatus(200);
+  f.calls.length=0;
+  const score=await f.render({selection});
+  assert.match(score,/Score: 1 out of 2/);
+  assert.deepEqual(f.calls.splice(0),pageReads.slice(0,4));
+  const href=score.match(/href="([^"]+)">Back to this course<[/]a>/)?.[1];
+  assert.ok(href,'a verified own result should retain the exact course');
+  const destination=new URL(href.replaceAll('&amp;','&'),origin);
+  assert.equal(destination.origin+destination.pathname,origin+appCourse);
+  const query=Object.fromEntries(destination.searchParams);
+  assert.deepEqual(query,{view:'self',course});
+  assert.ok(!destination.search.includes(selection)&&!destination.search.includes(quiz));
+  const courseView=await f.renderCourse(query);
+  assert.match(courseView,/Original learner course/);
+  assert.match(courseView,/href="#course-lesson-1">Jump to first incomplete lesson/);
+  assert.match(courseView,/Fictional next lesson/);
+  assert.deepEqual(f.calls.splice(0),[member,caps,own,coursePath,coursePath+'/progress']);
+  f.changeCourseStatus(404);
+  await assert.rejects(f.renderCourse(query),denied);
+  assert.deepEqual(f.calls.splice(0),[member,caps,own,coursePath]);
+  f.setAttemptStatus(503);
+  const unavailable=await f.render({selection});
+  assert.match(unavailable,/The quiz result is unavailable/);
+  assert.doesNotMatch(unavailable,/Back to this course|Original learner course/);
+  assert.deepEqual(f.calls,pageReads.slice(0,4));
+});
+
+test('own quiz list and paper already provide the exact course return before submission',async()=>{
+  const f=fixture();
+  const query={selection:await sealMemberQuiz(key,token,school,{kind:'student-list',course})};
+  const target='href="'+appCourse+'?view=self&amp;course='+course+'">Back to this course';
+  assert.ok((await f.render(query)).includes(target));
+  assert.deepEqual(f.calls.splice(0),[member,caps,own,coursePath+'/quizzes?limit=25']);
+  assert.ok((await f.render({selection:await paperticket()})).includes(target));
+  assert.deepEqual(f.calls,pageReads);
 });

@@ -197,3 +197,46 @@ test('an assignment that becomes unavailable leaves the local draft readable but
   assert.deepEqual(f.requests,[{answer:first,expectedRevision:1},{answer:first,expectedRevision:1}]);
   assert.deepEqual(f.invalidations,[studentPath]);
 });
+
+test('a queued identical old submission cannot replace its own already-confirmed homework receipt',async()=>{
+  const draft='Fictional exact first answer.';
+  const revised='Fictional deliberate new version.';
+  let nextStatus=200, nextReceipt=receipt(draft);
+  const f=actionFixture(()=>nextStatus===200?Response.json(nextReceipt):new Response(null,{status:nextStatus}));
+  f.render({kind:'idle'},draft);
+  const confirmed=await f.reduce({kind:'idle'},' '+draft+' ','0');
+  assert.equal(confirmed.kind,'success');
+  assert.deepEqual(confirmed.saved,receipt(draft));
+  assert.deepEqual(f.requests,[{answer:draft,expectedRevision:0}]);
+
+  // This is the normal server response if React dispatches the queued copy
+  // after the first request has already incremented the exact revision.
+  nextStatus=409;
+  assert.equal(await f.reduce(confirmed,' '+draft+' ','0'),confirmed);
+  assert.deepEqual(f.requests,[{answer:draft,expectedRevision:0}]);
+  assert.equal(f.calls(),1);
+  assert.deepEqual(f.invalidations,[studentPath]);
+  assert.match(f.render(confirmed,draft,true),/role="status"[^>]*>Your answer was submitted/);
+
+  nextReceipt=receipt(revised,2);
+  nextStatus=200;
+  const fresh=await f.reduce(confirmed,revised,'1');
+  assert.equal(fresh.kind,'success');
+  assert.deepEqual(fresh.saved,receipt(revised,2));
+  assert.deepEqual(f.requests,[{answer:draft,expectedRevision:0},{answer:revised,expectedRevision:1}]);
+});
+
+test('a different draft from an old revision still receives the ordinary conflict rather than claiming it was saved',async()=>{
+  const first='Fictional original written answer.', other='Fictional changed draft.';
+  let nextStatus=200;
+  const f=actionFixture(()=>nextStatus===200?Response.json(receipt(first)):new Response(null,{status:nextStatus}));
+  f.render({kind:'idle'},first);
+  const saved=await f.reduce({kind:'idle'},first);
+  assert.equal(saved.kind,'success');
+  nextStatus=409;
+  const conflict=await f.reduce(saved,other,'0');
+  assert.equal(conflict.kind,'conflict');
+  assert.deepEqual(f.requests,[{answer:first,expectedRevision:0},{answer:other,expectedRevision:0}]);
+  assert.deepEqual(f.invalidations,[studentPath]);
+  assert.match(f.render(conflict,other,true),/Fictional changed draft/);
+});

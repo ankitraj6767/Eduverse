@@ -70,9 +70,12 @@ export default async function MemberQuizzes({ params, searchParams }: {
     ? await sealMemberQuiz(key(), token, school.id, { kind: 'student-paper', course: editReview.course, quiz: editReview.quiz })
     : selection;
 
+  // Only a successful course-scoped quiz read supplies the learner's return link.
+  // The destination separately checks that this exact course is still available.
+  const ownCourseVerified = !guardian && (listing || paper !== null || prior?.kind === 'saved');
   const courseBack = scope.kind === 'guardian-list' && selected
     ? memberLearningUrl(school.id, { view: 'children', child: selected.studentId, childAfter: scope.childAfter, course: scope.course })
-    : null;
+    : ownCourseVerified ? memberLearningUrl(school.id, { view: 'self', course: scope.course }) : null;
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal"
     title={guardian ? 'Course quiz scores' : 'Course quizzes'}>

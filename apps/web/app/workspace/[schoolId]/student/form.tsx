@@ -2,7 +2,7 @@
 
 import { useActionState, useState } from 'react';
 import { studentFeedbackRoute } from '../../../../lib/student-feedback-contracts';
-import { STUDENT_ANSWER_LIMIT, UNCONFIRMED_STUDENT_ANSWER, type OwnHomeworkAnswer } from '../../../../lib/student-homework-contracts';
+import { STUDENT_ANSWER_LIMIT, UNCONFIRMED_STUDENT_ANSWER, ownHomeworkAnswerInput, type OwnHomeworkAnswer } from '../../../../lib/student-homework-contracts';
 import styles from '../homework/homework.module.css';
 import { submitAnswer, type AnswerState } from './actions';
 
@@ -21,6 +21,13 @@ export function StudentAnswerForm({ schoolId, workId, initial, feedbackBase, ass
   const [saved, setSaved] = useState(initial);
   const [state, action, pending] = useActionState<AnswerState, FormData>(async (previous, form) => {
     if (isLocked(previous)) return previous;
+    if (previous.kind === 'success' && previous.saved) {
+      const queued = ownHomeworkAnswerInput.safeParse({ answer: form.get('answer'), expectedRevision: form.get('expectedRevision') });
+      // A queued duplicate still carries the revision just consumed by this exact receipt.
+      // A fresh revision or different draft must follow the ordinary submission checks.
+      if (queued.success && queued.data.expectedRevision + 1 === previous.saved.revision &&
+          queued.data.answer === previous.saved.answer) return previous;
+    }
     let result: AnswerState;
     try {
       result = await submitAnswer(schoolId, workId, form);

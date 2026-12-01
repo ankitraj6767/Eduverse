@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { Suspense } from 'react';
 import { WORKSPACE_QUICK_LINKS_CONFIGURE, WORKSPACE_QUICK_LINKS_READ, quickLinkConfigPath } from '../../../lib/workspace-quick-links-contracts';
 import { PinnedWorkspaceLinks } from './workspace-quick-links/pinned';
+import { SchoolWorkspaceAccent } from './school-appearance';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { AUDIT_EVENTS_READ } from '../../../lib/school-audit-contracts';
@@ -220,7 +221,7 @@ export default async function Directory({ params, searchParams }: {
       <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link><span aria-hidden="true">/</span><span>{school.displayName}</span></nav>
-      <p className="eyebrow">{school.displayName}</p><h1>{currentRows === undefined ? 'School workspace' : 'Student directory'}</h1>
+      <p className="eyebrow"><Suspense fallback={null}><SchoolWorkspaceAccent token={token} schoolId={school.id}/></Suspense>{school.displayName}</p><h1>{currentRows === undefined ? 'School workspace' : 'Student directory'}</h1>
       {!!currentRows?.length && <p><a className="text-link" href="#student-records-table">Jump to student records</a></p>}
       {school.permissions.includes(WORKSPACE_QUICK_LINKS_READ) && <Suspense fallback={null}>
         <PinnedWorkspaceLinks school={school.id} permissions={school.permissions}/>
