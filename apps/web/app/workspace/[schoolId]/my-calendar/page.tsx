@@ -11,6 +11,16 @@ import { sealMemberEvent } from '../../../../lib/member-event-registration-ticke
 import { HomeworkFrame } from '../homework/frame';
 import styles from './calendar.module.css';
 
+function advancesCalendarPage(rows: readonly { id: string }[], after?: string) {
+  let previous = after?.toLowerCase();
+  for (const row of rows) {
+    const id = row.id.toLowerCase();
+    if (previous && id <= previous) return false;
+    previous = id;
+  }
+  return true;
+}
+
 export const metadata: Metadata = { title: 'My school calendar', robots: { index: false, follow: false } };
 export const dynamic = 'force-dynamic';
 export default async function MyCalendarPage({ params, searchParams }: {
@@ -23,10 +33,14 @@ export default async function MyCalendarPage({ params, searchParams }: {
   const from = calendarDay.safeParse(query.from);
   const to = calendarDay.safeParse(query.to);
   const range = selection.kind === 'valid' ? selection.range : null;
-  const result = range ? await academicView(myCalendarEvents(token, school.id, range).catch((error: unknown) => {
+  const received = range ? await academicView(myCalendarEvents(token, school.id, range).catch((error: unknown) => {
     if (error instanceof ApiError && error.status === 403) return null;
     throw error;
   })) : [];
+  // The API pages by ID. Verify the full bounded page, including lookahead,
+  // before presenting dates or links. Display sorting below is independent.
+  const incomplete = range && received && !advancesCalendarPage(received, range.after);
+  const result = incomplete ? null : received;
   const rows = result?.slice(0, MY_CALENDAR_PAGE) ?? [];
   const registrationCaps = range && rows.some(({kind}) => kind === 'EVENT')
     ? await getMemberEventCaps(token, school.id).catch(() => null) : null;
@@ -55,7 +69,10 @@ export default async function MyCalendarPage({ params, searchParams }: {
     {range && <section className={'panel ' + styles.panel + ' ' + styles.results} aria-labelledby="calendar-events">
       <h2 id="calendar-events">Published calendar dates</h2>
       <p className="hint"><time dateTime={range.from}>{range.from}</time> to <time dateTime={range.to}>{range.to}</time> · School local dates</p>
-      {result === null ? <p role="status">The school calendar is not available for this workspace.</p> : rows.length ?
+      {incomplete ? <>
+        <p role="status">Published calendar dates could not be verified for this page.</p>
+        <p><a className="button secondary" href={personalCalendarUrl(school.id, range)}>Retry this calendar page</a></p>
+      </> : result === null ? <p role="status">The school calendar is not available for this workspace.</p> : rows.length ?
         <ul className={styles.eventList}>{[...rows].sort((a, b) => a.startsOn.localeCompare(b.startsOn) || a.title.localeCompare(b.title)).map((row) =>
           <li key={row.id} className={styles.event + (row.kind === 'CLOSURE' ? ' ' + styles.closure : '')}>
             <p className="eyebrow">{row.kind === 'CLOSURE' ? 'Attendance closure' : 'Event'}</p>

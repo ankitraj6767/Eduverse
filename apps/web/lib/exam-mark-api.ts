@@ -16,8 +16,16 @@ export async function markSessions(token: string, schoolId: string, after?: stri
     .parse(await (await response(school(schoolId) + '/exam-mark-sessions' + page(after), token)).json());
 }
 export async function markRoster(token: string, schoolId: string, examId: string, after?: string) {
-  return z.array(markRosterRowSchema).max(MARK_PAGE + 1)
+  const rows = z.array(markRosterRowSchema).max(MARK_PAGE + 1)
     .parse(await (await response(exam(schoolId, examId) + '/mark-roster' + page(after), token)).json());
+  // PostgreSQL's UUID keyset is ascending and exclusive, including lookahead.
+  let previous = after?.toLowerCase();
+  for (const row of rows) {
+    const current = row.studentId.toLowerCase();
+    if (previous !== undefined && current <= previous) throw new Error('Unexpected examination roster page order');
+    previous = current;
+  }
+  return rows;
 }
 export async function currentExamMark(token: string, schoolId: string, examId: string, studentId: string) {
   try { return staffMarkSchema.parse(await (await response(mark(schoolId, examId, studentId), token)).json()); }

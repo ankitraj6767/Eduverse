@@ -25,8 +25,8 @@ const query={exam:session.id,sessionAfter:id(21),student:learner.studentId,after
 const unavailable=new Error('Synthetic not found');
 const alert=/This mark could not be verified against the exam’s permanent maximum/;
 
-function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approve','exams.marks.publish'],onRoster=true,confirmedRoster=200}:{
-  mark?:typeof validMark;markStatus?:number|Error;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';
+function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approve','exams.marks.publish'],onRoster=true,confirmedRoster=200,rosterRows}:{
+  mark?:typeof validMark;markStatus?:number|Error;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';rosterRows?:typeof learner[];
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -44,7 +44,7 @@ function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approv
     if(path===sessions)return Response.json([session]);
     if(path===roster){
       if(++readRoster>1 && confirmedRoster!==200)return confirmedRoster==='empty'?Response.json([]):new Response(null,{status:confirmedRoster});
-      return Response.json(onRoster?[learner]:[]);
+      return Response.json(rosterRows??(onRoster?[learner]:[]));
     }
     assert.equal(path,exact);
     if(selectedStatus instanceof Error)throw selectedStatus;
@@ -171,4 +171,33 @@ test('an ambiguous empty first-mark response needs a current exact roster before
     await assert.rejects(f.render(),unavailable);
     assert.deepEqual(f.calls,[...normalCalls,{path:roster,query:{limit:'26',after:query.after}}]);
   }
+});
+
+
+test('a roster row at or behind the exclusive selected page anchor cannot open a mark',async()=>{
+  for(const anchor of [learner.studentId.toUpperCase(),id(42)]){
+    const f=fixture();
+    await assert.rejects(f.render({...query,after:anchor}),/Unexpected examination roster page order/);
+    assert.deepEqual(f.paths(),[member,sessions,roster]);
+  }
+});
+
+test('duplicate and out-of-order roster lookahead fail rather than render a mark or create the next link',async()=>{
+  const visible=Array.from({length:25},(_,i)=>({...learner,studentId:id(41+i)}));
+  for(const tail of [visible[24],{...learner,studentId:id(64)}]){
+    const f=fixture({rosterRows:[...visible,tail]});
+    await assert.rejects(f.render(),/Unexpected examination roster page order/);
+    assert.deepEqual(f.paths(),[member,sessions,roster]);
+  }
+  const ordered=fixture({rosterRows:[...visible,{...learner,studentId:id(66)}]});
+  assert.match(await ordered.render(),/Current version 2/);
+  assert.deepEqual(ordered.calls,normalCalls);
+});
+
+test('a confirmed authorized empty roster page stays empty without seeking any individual mark',async()=>{
+  const f=fixture({rosterRows:[]});
+  const html=await f.render({...query,student:undefined});
+  assert.match(html,/No students are available for this exam on this page/);
+  assert.doesNotMatch(html,/Synthetic learner|Existing mark editor|No mark recorded for this student/);
+  assert.deepEqual(f.paths(),[member,sessions,roster]);
 });
