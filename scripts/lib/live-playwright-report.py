@@ -1,5 +1,6 @@
 """Read a private Playwright 1.65 JSON report; output only safe fixed diagnostics."""
 import json
+import os
 import sys
 
 _MAX_REPORT_BYTES = 8 << 20
@@ -180,11 +181,11 @@ def _bad_constant(_):
 
 
 def main(argv):
-    if len(argv) not in (4, 5) or (argv[2], argv[3]) not in (("4", "canonical"), ("1", "library")):
+    if len(argv) != 4 or (argv[2], argv[3]) not in (("4", "canonical"), ("1", "library")):
         return 2
-    strict = len(argv) == 5
-    if strict and (argv[3] != "canonical" or argv[4] != "--require-canonical-identity"):
-        return 2
+    # Only the ordinary hosted browser step selects strict identity; the
+    # shared historical runner and caller arguments remain byte-identical.
+    strict = argv[3] == "canonical" and os.environ.get("EDUVERSE_QA_CANONICAL_REPORT_IDENTITY") == "1"
     try:
         with open(argv[1], "rb") as f:
             data = f.read(_MAX_REPORT_BYTES + 1)

@@ -66,6 +66,8 @@ jobs:
         run: timeout -k 3s 25s node scripts/signed-browser-preflight.ts
       - name: Run synthetic PostgreSQL, Keycloak and browser acceptance
         if: ${{ github.event_name != 'push' || github.repository != 'ankitraj6767/Eduverse' || (github.ref != 'refs/heads/acceptance/signed-admission-lifecycle' && github.ref != 'refs/heads/acceptance/active-class-first-report') }}
+        env:
+          EDUVERSE_QA_CANONICAL_REPORT_IDENTITY: '1'
         run: bash scripts/test-live.sh
       - name: Run ordered synthetic signed admissions on one disposable stack
         if: ${{ github.event_name == 'push' && github.repository == 'ankitraj6767/Eduverse' && github.ref == 'refs/heads/acceptance/signed-admission-lifecycle' }}
