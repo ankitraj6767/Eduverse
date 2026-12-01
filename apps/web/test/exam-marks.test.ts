@@ -51,6 +51,8 @@ const receiptExam = '266ec2d9-d684-49d8-8c9b-ab8410aff409';
 const receiptLearner = '266ec2d9-d684-49d8-8c9b-ab8410aff410';
 const receiptBase = '/api/v1/schools/' + receiptSchool + '/exam-sessions/' + receiptExam + '/students/' + receiptLearner + '/mark';
 const syntheticToken = 'synthetic-mark-review';
+const policyPath = '/api/v1/schools/' + receiptSchool + '/exam-sessions/' + receiptExam + '/mark-policy';
+const workflowScale = {id:'266ec2d9-d684-49d8-8c9b-ab8410aff412',label:'Synthetic reviewed scale',version:1};
 
 function receiptFixture(payload: markContracts.StaffMark) {
   const calls: unknown[][] = [];
@@ -112,7 +114,7 @@ test('mark release confirms only the exact current approved and released version
 });
 
 type Reply = import('../app/workspace/[schoolId]/exam-marks/actions.ts').MarkActionReply;
-type WorkflowKind = 'receipt-mismatch' | 'success' | 'conflict' | 'denial' | 'read-failure' | 'lost-client' | 'lost-record-client' | 'approval-read-denied' | 'approval-read-failed';
+type WorkflowKind = 'receipt-mismatch' | 'success' | 'conflict' | 'denial' | 'read-failure' | 'lost-client' | 'lost-record-client' | 'lost-policy-client' | 'approval-read-denied' | 'approval-read-failed';
 const markPath = '../app/workspace/[schoolId]/exam-marks/';
 const origin = 'https://eduverse.example';
 const workflowMark: markContracts.StaffMark = {
@@ -140,9 +142,10 @@ class WorkflowApiError extends Error {
 }
 function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
   before?:markContracts.StaffMark; after?:markContracts.StaffMark; recordStatus?:number; permissions?:readonly string[]; transitionEnvelope?:Response;
+  policyEnvelope?:Response; policyStatus?:number; policyScopeFailure?:boolean;
 }={}){
   const requests:unknown[][]=[], invalidations:string[]=[];
-  let clientCalls=0,widgetHook=0;
+  let clientCalls=0,widgetHook=0,acceptedPolicy=false;
   const widgetState:unknown[]=[];
   let viewReply=rendered;
   let dispatch:((previous:Reply, form:FormData)=>Promise<Reply>)|undefined;
@@ -159,6 +162,12 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
         if(mode==='approval-read-denied')throw new WorkflowApiError(404);
         if(mode==='approval-read-failed')throw new Error('Synthetic current mark unavailable');
         return Response.json(fixture.before??workflowMark);
+      }
+      if(args[0]===policyPath){
+        if(fixture.policyStatus)throw new WorkflowApiError(fixture.policyStatus);
+        if(acceptedPolicy)throw new WorkflowApiError(409);
+        acceptedPolicy=true;
+        return fixture.policyEnvelope??Response.json({maximumPoints:55.5,gradingScaleId:workflowScale.id},{status:201});
       }
       if(mode==='conflict')throw new WorkflowApiError(409);
       if(mode==='denial')throw new WorkflowApiError(403);
@@ -180,7 +189,11 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
     if(name.endsWith('/contracts'))return commonContracts;
     if(name.endsWith('/exam-contracts'))return examContracts;
     if(name.endsWith('/exam-mark-contracts'))return markContracts;
-    if(name.endsWith('/grading-scale-api'))return {gradingScale:()=>{throw new Error('Not a mark transition');}};
+    if(name.endsWith('/grading-scale-api'))return {gradingScale:async(token:string,school:string,scaleId:string)=>{
+      assert.deepEqual([token,school,scaleId],[syntheticToken,receiptSchool,workflowScale.id]);
+      if(fixture.policyScopeFailure)throw new WorkflowApiError(404);
+      return workflowScale;
+    }};
     if(name.endsWith('.module.css'))return {};
     return external(name);
   };
@@ -204,6 +217,10 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
       clientCalls++;
       if(mode==='lost-record-client')throw new Error('Synthetic browser response lost');
       return actions.recordMark(...args);
+    },defineMarkPolicy:async(...args:Parameters<typeof actions.defineMarkPolicy>)=>{
+      clientCalls++;
+      if(mode==='lost-policy-client')throw new Error('Synthetic browser response lost');
+      return actions.defineMarkPolicy(...args);
     }};
     return shared(name);
   });
@@ -213,11 +230,80 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
     viewReply=state;
     return renderToStaticMarkup(createElement(form.MarkEditor,{schoolId:receiptSchool,exam:workflowExam,studentId,value,permissions}));
   };
-  return {actions,requests,invalidations,clientCalls:()=>clientCalls,html,dispatch:(state:Reply, form:FormData)=>{
+  const policyHtml=(state=rendered,maximumPoints:number|null=null)=>{
+    viewReply=state;
+    return renderToStaticMarkup(createElement(form.PermanentMarkPolicy,{schoolId:receiptSchool,
+      exam:{...workflowExam,maximumPoints},scale:workflowScale}));
+  };
+  return {actions,requests,invalidations,clientCalls:()=>clientCalls,html,policyHtml,dispatch:(state:Reply, form:FormData)=>{
     assert.ok(dispatch);
     return dispatch(state,form);
   }};
 }
+function policyForm(confirm=true){
+  const data=new FormData();
+  data.set('maximumPoints','55.50');
+  if(confirm)data.set('confirm','on');
+  return data;
+}
+const managerPermissions=[examContracts.EXAMS_MANAGE];
+const policyWrite=[policyPath,syntheticToken,{maximumPoints:55.5,gradingScaleId:workflowScale.id},'POST'];
+const expectPolicyLocked=(markup:string)=>{
+  assert.match(markup,/<input\b(?=[^>]*name="maximumPoints")(?=[^>]*disabled="")[^>]*>/);
+  assert.match(markup,/<button[^>]*type="submit"[^>]*disabled=""/);
+  assert.match(markup,/Reload current marks/);
+};
+
+test('an immutable maximum stays confirmed and cannot be posted twice while its catalog read still lags',async()=>{
+  const f=workflow('success',{kind:'idle'},{permissions:managerPermissions});
+  f.policyHtml();
+  const result=await f.dispatch({kind:'idle'},policyForm());
+  assert.equal(result.kind,'success');
+  assert.match(result.message??'',/Synthetic reviewed scale/);
+  const lagged=f.policyHtml(result);
+  assert.deepEqual(await f.dispatch(result,policyForm()),result);
+  expectPolicyLocked(lagged);
+  assert.deepEqual(f.requests,[policyWrite]);
+  assert.equal(f.clientCalls(),1);
+  const fresh=f.policyHtml(result,55.5);
+  assert.doesNotMatch(fresh,/Set permanent mark maximum|Reload current marks/);
+  assert.match(fresh,/maximum was set/);
+});
+
+for(const [mode,policyEnvelope,expected] of [
+  ['success',Response.json({maximumPoints:60,gradingScaleId:workflowScale.id},{status:201}),[policyWrite]],
+  ['lost-policy-client',undefined,[]],
+] as const){
+  test('permanent mark policy requires exact reload after '+(mode==='success'?'an inconsistent receipt':'browser action loss'),async()=>{
+    const f=workflow(mode,{kind:'idle'},{permissions:managerPermissions,policyEnvelope});
+    f.policyHtml();
+    const outcome=await f.dispatch({kind:'idle'},policyForm());
+    assert.equal(outcome.kind,'unconfirmed');
+    expectPolicyLocked(f.policyHtml(outcome));
+    assert.deepEqual(await f.dispatch(outcome,policyForm()),outcome);
+    assert.equal(f.clientCalls(),1);
+    assert.deepEqual(f.requests,expected);
+    assert.deepEqual(f.invalidations,[]);
+  });
+}
+
+test('permanent mark policy keeps known preflight refusals, invalid input and conflicts distinct',async()=>{
+  for(const [options,formData,expected,writes] of [
+    [{permissions:[]},policyForm(),'error',[]],
+    [{permissions:managerPermissions,policyScopeFailure:true},policyForm(),'error',[]],
+    [{permissions:managerPermissions},policyForm(false),'error',[]],
+    [{permissions:managerPermissions,policyStatus:403},policyForm(),'error',[policyWrite]],
+    [{permissions:managerPermissions,policyStatus:409},policyForm(),'conflict',[policyWrite]],
+  ] as const){
+    const f=workflow('success',{kind:'idle'},options);
+    f.policyHtml();
+    const outcome=await f.dispatch({kind:'idle'},formData);
+    assert.equal(outcome.kind,expected);
+    assert.deepEqual(f.requests,writes);
+    assert.deepEqual(f.invalidations,[]);
+  }
+});
+
 function releaseForm(){
   const form=new FormData();
   form.set('intent','transition');form.set('action','RELEASE');form.set('version','2');

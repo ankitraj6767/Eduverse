@@ -9,7 +9,7 @@ import { EXAMS_MANAGE } from '../../../../lib/exam-contracts';
 import { gradingScale } from '../../../../lib/grading-scale-api';
 import { createMarkPolicy, currentExamMark, saveExamMark, transitionExamMark } from '../../../../lib/exam-mark-api';
 import {
-  MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, markInputSchema, markPolicyInput, markTransitionInput, unconfirmedMarkRecording, unconfirmedMarkTransition,
+  MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, markInputSchema, markPolicyInput, markTransitionInput, unconfirmedMarkPolicy, unconfirmedMarkRecording, unconfirmedMarkTransition,
 } from '../../../../lib/exam-mark-contracts';
 
 export type MarkActionReply =
@@ -46,6 +46,7 @@ function refresh(school: string) {
 }
 
 export async function defineMarkPolicy(schoolId: string, examId: string, chosenScale: string | null, form: FormData): Promise<MarkActionReply> {
+  let attempted = false;
   try {
     const auth = await access(schoolId, examId, EXAMS_MANAGE);
     if (auth.error) return auth.error;
@@ -54,12 +55,13 @@ export async function defineMarkPolicy(schoolId: string, examId: string, chosenS
     if (!input.success) return fail('Enter a maximum between 0.01 and 999999.99 with at most two decimal places and choose a valid scale.');
     // Resolve only the exact immutable ID selected and previewed by the user, never a moving key or latest version.
     const scale = input.data.gradingScaleId ? await gradingScale(auth.token, auth.school, input.data.gradingScaleId) : null;
+    attempted = true;
     await createMarkPolicy(auth.token, auth.school, auth.exam, input.data.maximumPoints, scale?.id ?? null);
     refresh(auth.school);
     return { kind: 'success', message: scale ?
       'The permanent mark maximum was set with ' + scale.label + ' · Version ' + scale.version + '.' :
       'The permanent mark maximum was set.' };
-  } catch (cause) { return errors(cause); }
+  } catch (cause) { return errors(cause, attempted ? unconfirmedMarkPolicy : undefined); }
 }
 
 export async function recordMark(schoolId: string, examId: string, rawStudent: string, form: FormData): Promise<MarkActionReply> {

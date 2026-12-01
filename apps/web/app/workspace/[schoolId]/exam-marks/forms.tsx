@@ -2,7 +2,7 @@
 
 import { useActionState, useState, useSyncExternalStore } from 'react';
 import {
-  MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, unconfirmedMarkRecording, unconfirmedMarkTransition, type MarkSession, type StaffMark,
+  MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, unconfirmedMarkPolicy, unconfirmedMarkRecording, unconfirmedMarkTransition, type MarkSession, type StaffMark,
 } from '../../../../lib/exam-mark-contracts';
 import { changeMark, defineMarkPolicy, recordMark, type MarkActionReply } from './actions';
 import styles from '../exams/exam.module.css';
@@ -13,21 +13,25 @@ const client = () => true;
 const server = () => false;
 const needsReload = (kind: MarkActionReply['kind']) => kind === 'conflict' || kind === 'unconfirmed' || kind === 'access-unavailable';
 
-function Feedback({ state }: { state: MarkActionReply }) {
+function Feedback({ state, confirmedRefresh = false }: { state: MarkActionReply; confirmedRefresh?: boolean }) {
   return <>{state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
-    {needsReload(state.kind) && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload current marks</button>}
+    {(needsReload(state.kind) || confirmedRefresh) && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload current marks</button>}
   </>;
 }
 export function PermanentMarkPolicy({ schoolId, exam, scale }: {
   schoolId: string; exam: MarkSession; scale: Pick<GradingScale, 'id' | 'label' | 'version'> | null;
 }) {
   const ready = useSyncExternalStore(subscribe, client, server);
-  const [state, action, pending] = useActionState<MarkActionReply, FormData>(
-    (_previous, data) => defineMarkPolicy(schoolId, exam.id, scale?.id ?? null, data), { kind: 'idle' },
-  );
-  const blocked = !ready || pending || state.kind === 'conflict';
+  const [state, action, pending] = useActionState<MarkActionReply, FormData>(async (previous, data) => {
+    // The policy is write-once. A queued action on this mounted form must
+    // not overwrite a known result or repeat a request whose outcome is unknown.
+    if (exam.maximumPoints !== null || previous.kind === 'success' || needsReload(previous.kind)) return previous;
+    return defineMarkPolicy(schoolId, exam.id, scale?.id ?? null, data).catch(unconfirmedMarkPolicy);
+  }, { kind: 'idle' });
+  const blocked = !ready || pending || state.kind === 'success' || needsReload(state.kind);
   return <div className={styles.form}>
-    {exam.maximumPoints === null && <form className={styles.form} action={action} aria-label="Set permanent mark maximum" onReset={(event) => event.preventDefault()}>
+    {exam.maximumPoints === null && <form className={styles.form} action={action} aria-label="Set permanent mark maximum"
+      onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (blocked) event.preventDefault(); }}>
       <h3>Set the mark maximum</h3>
       <p className="hint">Set one maximum for this exam. The maximum cannot be changed afterward.</p>
       <label>Maximum points<input name="maximumPoints" type="number" inputMode="decimal" min={0.01} max={999999.99} step={0.01}
@@ -38,7 +42,7 @@ export function PermanentMarkPolicy({ schoolId, exam, scale }: {
       </label>
       <div className={styles.actions}><button className="button" type="submit" disabled={blocked}>{pending ? 'Saving…' : 'Set permanent maximum'}</button></div>
     </form>}
-    <Feedback state={state} />
+    <Feedback state={state} confirmedRefresh={state.kind === 'success' && exam.maximumPoints === null} />
   </div>;
 }
 
