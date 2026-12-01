@@ -1,5 +1,6 @@
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
+import {ApiError} from '../../../../../../../../lib/api';
 import {academicView} from '../../../../../../../../lib/academic-view';
 import {getObjectiveContext,getObjectiveDraft,getPublishedObjectives} from '../../../../../../../../lib/curriculum-objective-api';
 import {canWithdrawObjectivePointerOnly,objectiveScope,objectiveWorkspacePath,type ObjectiveScope} from '../../../../../../../../lib/curriculum-objective-contracts';
@@ -14,16 +15,29 @@ export default async function ExactCurriculumObjectives({params}:{params:Promise
   if(!parsed.success)notFound();
   const scope=parsed.data,{school,token,grants}=await schoolObjectiveAccess(scope.schoolId);
   const context=await academicView(getObjectiveContext(token,scope));
+  const readOnly=grants.canRead&&!grants.canDraft&&!grants.canPublish;
+  const chooser=objectiveWorkspacePath(school.id)+'?'+new URLSearchParams({yearId:scope.yearId});
+  const unavailable=Symbol('unavailable published objectives');
   const [draft,published]=await Promise.all([
     grants.canDraft||grants.canPublish?academicView(getObjectiveDraft(token,scope)):null,
-    grants.canRead?academicView(getPublishedObjectives(token,scope)):null,
+    grants.canRead?academicView(getPublishedObjectives(token,scope)).catch<typeof unavailable>((error:unknown)=>{
+      if(readOnly&&((error instanceof ApiError&&[502,503,504].includes(error.status))||
+          (error instanceof DOMException&&error.name==='TimeoutError')))return unavailable;
+      throw error;
+    }):null,
   ]);
+  if(published===unavailable)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
+      caption="Academic planning" title="Exact curriculum objectives">
+    <p role="alert">Could not check published objectives right now.</p>
+    <p><a href={objectiveWorkspacePath(school.id,scope)}>Retry these exact objectives</a></p>
+    <p><a href={chooser}>Choose another academic scope</a></p>
+  </HomeworkFrame>;
   const reviewPublished=draft?.publishedId===draft?.snapshotId?draft:published?.snapshotId===draft?.publishedId?published:null;
   const canAct=draft&&draft.revision<Number.MAX_SAFE_INTEGER;
   const pointerReview=draft?.publishedId&&canWithdrawObjectivePointerOnly(grants,draft)?
     {snapshotId:draft.publishedId,expectedRevision:draft.revision}:null;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Academic planning" title="Exact curriculum objectives">
-    <p><a href={objectiveWorkspacePath(school.id)+'?'+new URLSearchParams({yearId:scope.yearId})}>Choose another academic scope</a></p>
+    <p><a href={chooser}>Choose another academic scope</a></p>
     <section className="panel" aria-labelledby="objective-context">
       <h2 id="objective-context">Verified academic scope</h2>
       <p><ScopeReviewText context={context}/></p>

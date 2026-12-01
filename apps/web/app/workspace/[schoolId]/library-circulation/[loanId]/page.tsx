@@ -12,14 +12,20 @@ import {ReturnLoanForm} from './return-form';
 
 export const metadata:Metadata = {title:'Library loan detail',robots:{index:false,follow:false}};
 export const dynamic = 'force-dynamic';
-export default async function CirculationLoan({params}: {params:Promise<{schoolId:string;loanId:string}>}) {
+export default async function CirculationLoan({params,searchParams}: {
+  params:Promise<{schoolId:string;loanId:string}>;
+  searchParams:Promise<{after?:string|string[]}>;
+}) {
   const ids = await params;
   const id = circulationId.safeParse(ids.loanId);
   if (!id.success) notFound();
   const {token,school,canIssue,base,schoolToday} = await circulationAccess(ids.schoolId);
   const loan = await academicView(schoolLibraryLoan(token,school.id,id.data));
+  const after = circulationId.safeParse((await searchParams).after);
+  // The list is ordered by loan ID. A return hint never selects or authorizes this loan.
+  const back = after.success && after.data < loan.id ? base+'?'+new URLSearchParams({after:after.data}) : base;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={loan.title} caption="Staff circulation">
-    <Link prefetch={false} className="text-link" href={base}>Back to circulation</Link>
+    <Link prefetch={false} className="text-link" href={back}>Back to circulation</Link>
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="loan-record">
       <h2 id="loan-record">Exact loan record</h2>
       <LoanProjection loan={loan} schoolToday={schoolToday}/>

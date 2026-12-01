@@ -19,6 +19,7 @@ export default async function Circulation({params,searchParams}: {
   const {token,school,canIssue,base,schoolToday} = await circulationAccess((await params).schoolId);
   const all = await academicView(schoolLibraryLoans(token,school.id,query.data.after));
   const rows = all.slice(0,CIRCULATION_PAGE);
+  const returnPage = query.data.after ? '?' + new URLSearchParams({after:query.data.after}) : '';
   const more = all.length > CIRCULATION_PAGE && rows.at(-1)?.id;
   const linkLabels = rows.map((loan) => loan.title + ', copy ' + loan.accessionCode +
     ', issued ' + loan.issuedOn + ', ' + (loan.returnedOn ? 'returned ' + loan.returnedOn : staffLoanDueStatus(loan,schoolToday).toLowerCase()));
@@ -31,7 +32,7 @@ export default async function Circulation({params,searchParams}: {
     <section className={'panel '+styles.panel} aria-labelledby="staff-loans">
       <h2 id="staff-loans">Loan records</h2>
       {rows.length ? <ul className={styles.items}>{rows.map((loan,index)=><li key={loan.id} className={styles.item}>
-        <h3><Link prefetch={false} className="text-link" href={base+'/'+loan.id}
+        <h3><Link prefetch={false} className="text-link" href={base+'/'+loan.id+returnPage}
           aria-label={linkLabels[index]! + ((labelCounts.get(comparableLabels[index]!) ?? 0) > 1 ? ', loan ' + (index + 1) + ' on this page' : '')}>
           {loan.title}</Link></h3>
         <LoanProjection loan={loan} schoolToday={schoolToday}/>

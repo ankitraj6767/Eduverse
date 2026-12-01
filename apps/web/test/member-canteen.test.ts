@@ -1,5 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+
 import { canteenBounds,canteenChoice,canteenQuery,canteenRangeAllowed,memberCanteenCaps,memberCanteenMenu,orderedCanteenPage } from '../lib/member-canteen-contracts.ts';
 import { openMemberCanteen,sealMemberCanteen } from '../lib/member-canteen-ticket.ts';
 const school='4b015a56-bceb-48ae-bdcd-536e529ee9e6';
@@ -37,4 +46,127 @@ test('the exact menu and serving day are bound to the same private range, tenant
   assert.equal(await openMemberCanteen(key,'one',other,selection),null);
   assert.equal(canteenQuery.safeParse({menu,from:today,to:today}).success,false);
   assert.equal(canteenChoice.safeParse({...view,servingOn:'2026-11-28'}).success,false);
+});
+
+const web = fileURLToPath(new URL('../', import.meta.url)), external = createRequire(import.meta.url);
+const actor = 'fictional-member-session', key = Buffer.alloc(32, 52);
+const previousDay = '2028-03-30', currentDay = '2028-03-31';
+const oldRange = { from: '2028-02-29', to: '2028-03-10' };
+const servingOn = '2028-03-02', exactRange = { from: servingOn, to: servingOn };
+const after = '8ba7ff52-97db-49dc-abdb-000000000000';
+const fixtureMenu = { ...raw, servingOn, foods: ['Fictional listed food'] };
+const origin = 'http://127.0.0.1:8080', schoolPath = '/workspace/' + school + '/my-canteen';
+const membership = '/api/v1/me/schools', base = '/api/v1/schools/' + school + '/my-canteen', exact = base + '/menus/' + menu;
+const caps = base + '/capabilities', menus = base + '/menus';
+const signIn = new Error('fictional sign in'), noAccess = new Error('fictional not found');
+
+function fixture(schoolToday: string, { enabled = true, exactStatus = 200, available = true }: {
+  enabled?: boolean; exactStatus?: number; available?: boolean;
+} = {}) {
+  const requests: string[] = [];
+  const g = new Map<string, Record<string, unknown>>();
+  const fetchFixture: typeof fetch = async (url, opts) => {
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin, origin);
+    assert.equal(opts?.cache, 'no-store');
+    assert.equal(opts?.method, 'GET');
+    assert.equal(new Headers(opts?.headers).get('Authorization'), 'Bearer ' + actor);
+    requests.push(url.pathname + url.search);
+    if (url.pathname === membership) return Response.json(available
+      ? [{ id: school, slug: 'synthetic-school', displayName: 'Synthetic school' }] : []);
+    if (url.pathname === caps) return Response.json({ enabled, schoolToday: enabled ? schoolToday : null, disclaimer });
+    if (url.pathname === exact) {
+      assert.equal(url.search, '');
+      return exactStatus === 200 ? Response.json(fixtureMenu) : new Response(null, { status: exactStatus });
+    }
+    assert.equal(url.pathname, menus);
+    const from = url.searchParams.get('from'), to = url.searchParams.get('to');
+    assert.ok(from && to);
+    assert.equal(url.searchParams.get('limit'), '25');
+    assert.ok(canteenRangeAllowed({from,to},schoolToday));
+    return Response.json(schoolToday === currentDay ? [] : [fixtureMenu]);
+  };
+  function load(file:string):Record<string,unknown>{
+    const prior=g.get(file);if(prior)return prior;
+    const compiled=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,ignoreDeprecations:'6.0'}});
+    assert.deepEqual(compiled.diagnostics,[]);
+    const mod={exports:{}};g.set(file,mod.exports);
+    const importer=(name:string):unknown=>{
+      if(name==='server-only')return {};
+      if(name==='next/navigation')return {notFound:()=>{throw noAccess;},redirect:(value:string)=>{assert.equal(value,'/workspace');throw signIn;}};
+      if(name==='next/link')return ({children,href,className}:{children?:ReactNode;href:string;className?:string})=>createElement('a',{href,className},children);
+      if(name.endsWith('.module.css'))return {form:'form',panel:'panel',results:'results',table:'table'};
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor,key:()=>key};
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(compiled.outputText,['require','module','exports','fetch','process'],{filename:file})(
+      importer,mod,mod.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:'http://127.0.0.1:8080'}});
+    return mod.exports;
+  }
+
+
+  const {default: Page} = load(resolve(web, 'app/workspace/[schoolId]/my-canteen/page.tsx')) as {
+    default: (props: {params: Promise<{schoolId: string}>; searchParams: Promise<Record<string, string>>}) => Promise<ReactNode>;
+  };
+  return { requests, render: (url: URL) => Page({ params: Promise.resolve({schoolId: school}),
+    searchParams: Promise.resolve(Object.fromEntries(url.searchParams)),
+  }).then(renderToStaticMarkup) };
+}
+
+function follow(html: string, name: RegExp) {
+  const found = [...html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>([^<]+)<[/]a>/g)].find(([, , text]) => name.test(text));
+  assert.ok(found, 'expected link ' + name);
+  const href = new URL(found[1]!.replaceAll('&amp;', '&'), origin);
+  assert.equal(href.pathname, schoolPath);
+  assert.deepEqual([...href.searchParams.keys()], ['selection']);
+  return href;
+}
+
+test('a valid exact menu across school midnight recovers its serving day rather than the expired list range', async () => {
+  const before = fixture(previousDay);
+  const original = new URL(schoolPath + '?selection=' + await sealMemberCanteen(key, actor, school,
+    {kind:'list',range:oldRange,after}), origin);
+  const exactLink = follow(await before.render(original), /^Lunch/);
+  const sameDayView = await before.render(exactLink);
+  const oldBack = follow(sameDayView, /^Back to published menus$/);
+  assert.deepEqual(await openMemberCanteen(key, actor, school, oldBack.searchParams.get('selection')!),
+    {kind:'list',range:oldRange,after});
+  assert.deepEqual(before.requests, [
+    membership,caps,menus+'?'+new URLSearchParams({...oldRange,limit:'25',after}),membership,caps,exact,
+  ]);
+
+  const afterMidnight = fixture(currentDay);
+  const detail = await afterMidnight.render(exactLink);
+  assert.match(detail,/Fictional listed food/);
+  const back = follow(detail, /^Back to (published menus|menus for this serving date)$/);
+  assert.deepEqual(await openMemberCanteen(key, actor, school, back.searchParams.get('selection')!),{kind:'list',range:exactRange});
+  assert.match(detail,/Back to menus for this serving date/);
+  assert.deepEqual(afterMidnight.requests,[membership,caps,exact]);
+  const result = await afterMidnight.render(back);
+  assert.match(result,/Published canteen menus/);
+  assert.match(result,/No menus are published on this page/);
+  assert.doesNotMatch(result,/Choose two in-range dates|Fictional listed food|Next page/);
+  assert.deepEqual(afterMidnight.requests,[membership,caps,exact,membership,caps,menus+'?'+new URLSearchParams({...exactRange,limit:'25'})]);
+});
+
+test('an expired serving day or denied exact menu does not gain a return proof', async () => {
+  const locked = new URL(schoolPath + '?selection=' + await sealMemberCanteen(key,actor,school,
+    {kind:'detail',range:oldRange,menu,servingOn}),origin);
+  const expired = fixture('2028-04-03');
+  await assert.rejects(expired.render(locked),noAccess);
+  assert.deepEqual(expired.requests,[membership,caps]);
+  const disabled = fixture(currentDay,{enabled:false});
+  await assert.rejects(disabled.render(locked),noAccess);
+  assert.deepEqual(disabled.requests,[membership,caps]);
+  const nonmember = fixture(currentDay,{available:false});
+  await assert.rejects(nonmember.render(locked),noAccess);
+  assert.deepEqual(nonmember.requests,[membership]);
+  for(const exactStatus of [401,403,404]){
+    const denied = fixture(currentDay,{exactStatus});
+    await assert.rejects(denied.render(locked),exactStatus===401?signIn:noAccess);
+    assert.deepEqual(denied.requests,[membership,caps,exact]);
+  }
 });

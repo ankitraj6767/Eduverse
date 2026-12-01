@@ -45,12 +45,18 @@ export default async function MemberCanteen({params,searchParams}:{
   const rows=items?.slice(0,MEMBER_CANTEEN_PAGE)??[];
   const after=view?.kind==='list'?view.after:undefined;
   const link=async(choice:CanteenChoice)=>memberCanteenUrl(school.id,await sealMemberCanteen(key(),token,school.id,choice));
+  // The list's oldest date can age out at school midnight while the exact
+  // verified menu remains in range. Its old list cursor does not fit a day-only list.
+  const backChoice:CanteenChoice|null=detail&&view?.kind==='detail'
+    ? validRange ? {kind:'list',range:view.range,after:view.listAfter}
+      : {kind:'list',range:{from:detail.servingOn,to:detail.servingOn}}
+    : null;
   const [entries,first,next,back]=await Promise.all([
     range?Promise.all(rows.map(async({id,categoryLabel,servingOn,startsAt,endsAt,timezone})=>({categoryLabel,servingOn,startsAt,endsAt,timezone,
       href:await link({kind:'detail',range,menu:id,servingOn,listAfter:after})}))):[],
     range&&after?link({kind:'list',range}):null,
     range&&items&&items.length>rows.length?link({kind:'list',range,after:rows.at(-1)!.id}):null,
-    view?.kind==='detail'?link({kind:'list',range:view.range,after:view.listAfter}):null,
+    backChoice?link(backChoice):null,
   ]);
   const invalid=!query.success||(requestList&&!validRange)||items===null;
   const root=memberCanteenUrl(school.id);
@@ -88,7 +94,7 @@ export default async function MemberCanteen({params,searchParams}:{
         <dl><dt>Service date</dt><dd><time dateTime={detail.servingOn}>{detail.servingOn}</time></dd>
           <dt>Original serving times</dt><dd><time dateTime={detail.startsAt}>{detail.startsAt}</time> to <time dateTime={detail.endsAt}>{detail.endsAt}</time> ({detail.timezone})</dd></dl>
         <h3>Listed foods</h3><ul className={styles.foods}>{detail.foods.map((label,index)=><li key={index}>{label}</li>)}</ul>
-        {back&&<p><a href={back}>Back to published menus</a></p>}
+        {back&&<p><a href={back}>{validRange?'Back to published menus':'Back to menus for this serving date'}</a></p>}
       </section>}
     </div>
   </HomeworkFrame>;

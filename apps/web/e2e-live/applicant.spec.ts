@@ -31,6 +31,10 @@ test('verified applicant submits a configured private application without school
   const refreshed=await page.reload();
   expect(refreshed?.headers()['cache-control']).toContain('no-store');
   await expect(page.getByText(reference,{exact:true})).toBeVisible();
+  const receipt=page.getByRole('region',{name:'Application status',exact:true});
+  await expect(receipt.getByText('Under review',{exact:true})).toBeVisible();
+  const submitted=await receipt.locator('time').getAttribute('datetime');
+  if (!submitted || !Number.isFinite(Date.parse(submitted))) throw new Error('Expected the original submission time.');
   const returned = await browser.newContext({ baseURL });
   try {
     // A new context has neither the first browser session nor its Keycloak cookies.
@@ -119,4 +123,23 @@ test('verified applicant submits a configured private application without school
     await expect(program.locator('dd')).toHaveText('Day');
     await expect(staff.getByRole('form',{name:'Enroll student',exact:true})).toHaveCount(0);
   } finally { await registrar.close(); }
+
+  // The original applicant (not the staff context) reads the same form again.
+  // Both nonfinal stages are OPEN. Only the public outcome and original receipt belong here.
+  const postMove=await page.goto(exactForm);
+  expect(postMove?.status()).toBe(200);
+  expect(postMove?.headers()['cache-control']).toContain('no-store');
+  expect(new URL(page.url()).pathname===exactForm).toBe(true);
+  await expect(receipt.getByText('Under review',{exact:true})).toBeVisible();
+  const postMoveRef=receipt.getByText(/^APP-[0-9A-F]{32}$/);
+  await expect(postMoveRef).toBeVisible();
+  expect((await postMoveRef.textContent())===reference).toBe(true);
+  expect((await receipt.locator('time').getAttribute('datetime'))===submitted).toBe(true);
+  for (const heading of ['Current stage','Stage history','Application form answers'])
+    await expect(page.getByRole('heading',{name:heading,exact:true})).toHaveCount(0);
+  const applicantMain=page.getByRole('main');
+  for (const text of ['Inquiry','Family meeting','Family meeting · In progress','Inquiry → Family meeting',applicantName,'Preferred program'])
+    await expect(applicantMain.getByText(text,{exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Submit application',exact:true})).toHaveCount(0);
+  await expect(page.getByLabel('Applicant name',{exact:true})).toHaveCount(0);
 });

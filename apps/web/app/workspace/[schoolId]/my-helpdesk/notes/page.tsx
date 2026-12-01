@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../lib/academic-view';
+import { ApiError } from '../../../../../lib/api';
 import { key } from '../../../../../lib/auth';
 import { memberHelpdeskAvailable, memberHelpdeskTicket } from '../../../../../lib/member-helpdesk-api';
 import { helpdeskStateLabel, helpdeskUrl } from '../../../../../lib/member-helpdesk-contracts';
@@ -31,7 +32,21 @@ export default async function HelpdeskHistory({ params, searchParams }: {
   const selected = await openHelpdeskNote(key(), selection, token, school.id);
   if (selected?.kind !== 'history') notFound();
   const ticket = await academicView(memberHelpdeskTicket(token, school.id, selected.ticket));
-  const rows = await academicView(memberHelpdeskNotes(token, school.id, ticket.id, selected.after));
+  const rows = await academicView(memberHelpdeskNotes(token, school.id, ticket.id, selected.after).catch((error: unknown) => {
+    if ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+        (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+    throw error;
+  }));
+  if (rows === null) return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
+    caption="Private school portal" title="Ticket follow-up">
+    <RevalidatePrivatePage />
+    <section className="panel" aria-labelledby="note-history-unavailable">
+      <h2 id="note-history-unavailable">Follow-up history unavailable</h2>
+      <p id="note-history-retry-status" role="status">Follow-up history could not be checked right now.</p>
+      <p><a className="button secondary" href={helpdeskNoteUrl(school.id, selection)}
+        aria-describedby="note-history-retry-status">Retry this follow-up page</a></p>
+    </section>
+  </HomeworkFrame>;
   const notes = rows.slice(0, MEMBER_HELPDESK_NOTE_PAGE);
   const link = async (after: number) =>
     helpdeskNoteUrl(school.id, await sealHelpdeskNote(key(), token, school.id, { kind: 'history', ticket: ticket.id, after }));

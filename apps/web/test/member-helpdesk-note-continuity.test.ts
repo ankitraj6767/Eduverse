@@ -24,8 +24,8 @@ const key=new Uint8Array(32).fill(77);
 const membership='/api/v1/me/schools',base='/api/v1/schools/'+school.id+'/my-helpdesk';
 const exact=base+'/tickets/'+ticketId,notesApi=exact+'/messages';
 
-function fixture({rows=[],enabled=true,notesStatus=200}:{
-  rows?:ReturnType<typeof row>[];enabled?:boolean;notesStatus?:number;
+function fixture({rows=[],enabled=true,notesStatus=200,ticketStatus=200}:{
+  rows?:ReturnType<typeof row>[];enabled?:boolean;notesStatus?:number|DOMException;ticketStatus?:number;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -40,8 +40,9 @@ function fixture({rows=[],enabled=true,notesStatus=200}:{
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===membership)return Response.json([{...school,permissions:[]}]);
     if(path===base+'/capabilities')return Response.json({enabled});
-    if(path===exact)return Response.json(ticket);
+    if(path===exact)return ticketStatus===200?Response.json(ticket):new Response(null,{status:ticketStatus});
     assert.equal(path,notesApi);
+    if(notesStatus instanceof DOMException)throw notesStatus;
     return notesStatus===200?Response.json(rows):new Response(null,{status:notesStatus});
   };
   function load(file:string):Record<string,unknown>{
@@ -73,10 +74,11 @@ function fixture({rows=[],enabled=true,notesStatus=200}:{
   const entry=load(resolve(web,'app/workspace/[schoolId]/my-helpdesk/notes/page.tsx')) as {
     default:(request:{params:Promise<{schoolId:string}>;searchParams:Promise<{selection:string}>})=>Promise<ReactNode>;
   };
-  return {calls,paths:()=>calls.map(({path})=>path),async render(after?:number,ownerToken=token){
-    const selection=await sealHelpdeskNote(key,ownerToken,school.id,{kind:'history',ticket:ticketId,after});
-    return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id}),
-      searchParams:Promise.resolve({selection})}));
+  const renderSelection=async(selection:string)=>renderToStaticMarkup(await entry.default({
+    params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve({selection}),
+  }));
+  return {calls,paths:()=>calls.map(({path})=>path),renderSelection,async render(after?:number,ownerToken=token){
+    return renderSelection(await sealHelpdeskNote(key,ownerToken,school.id,{kind:'history',ticket:ticketId,after}));
   }};
 }
 const ordinary=[membership,base+'/capabilities',exact,notesApi];
@@ -128,4 +130,38 @@ test('session-bound selection, module setting, and exact message authorization a
   const forbidden=fixture({notesStatus:403});
   await assert.rejects(forbidden.render(),denied);
   assert.deepEqual(forbidden.paths(),ordinary);
+});
+
+test('temporary missing history offers exactly one manual retry for the same verified ticket and sequence',async()=>{
+  const cursor=24;
+  const selection=await sealHelpdeskNote(key,token,school.id,{kind:'history',ticket:ticketId,after:cursor});
+  const expected=helpdeskNoteUrl(school.id,selection);
+  for(const status of [502,503,504,new DOMException('Synthetic deadline','TimeoutError')]){
+    const f=fixture({notesStatus:status});
+    const html=await f.renderSelection(selection);
+    assert.match(html,/Follow-up history could not be checked right now/);
+    assert.doesNotMatch(html,/Synthetic ticket|Synthetic follow-up|Synthetic note|Existing note form|is closed|no follow-up|No more follow-up|First page|Next page/);
+    const hrefs=[...html.matchAll(/href="([^"]+)"[^>]*>Retry this follow-up page<[/]a>/g)];
+    assert.equal(hrefs.length,1);
+    assert.equal(hrefs[0]?.[1],expected);
+    assert.deepEqual(f.paths(),ordinary);
+    assert.deepEqual(f.calls.at(-1),{path:notesApi,query:{after:String(cursor),limit:'25'}});
+    const back=new URL(hrefs[0]![1]!,origin).searchParams.get('selection')!;
+    assert.deepEqual(await openHelpdeskNote(key,back,token,school.id),{kind:'history',ticket:ticketId,after:cursor});
+
+    const restored=fixture({rows:[row(25)]});
+    assert.match(await restored.renderSelection(back),/Synthetic note 25/);
+    assert.deepEqual(restored.paths(),ordinary);
+    assert.deepEqual(restored.calls.at(-1),{path:notesApi,query:{after:String(cursor),limit:'25'}});
+  }
+  for(const status of [401,403,404]){
+    const f=fixture({notesStatus:status});
+    await assert.rejects(f.renderSelection(selection),denied);
+    assert.deepEqual(f.paths(),ordinary);
+  }
+  const ownTicketDenied=fixture({ticketStatus:403,notesStatus:503});
+  await assert.rejects(ownTicketDenied.renderSelection(selection),denied);
+  assert.deepEqual(ownTicketDenied.paths(),ordinary.slice(0,3));
+  const abort=new DOMException('Synthetic abort','AbortError');
+  await assert.rejects(fixture({notesStatus:abort}).renderSelection(selection),abort);
 });
