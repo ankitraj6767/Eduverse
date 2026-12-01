@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
 import { memberLearningCourse, memberLearningCoursePage, memberLearningDetail, memberLearningQuery,
   memberLearningUrl, orderedMemberCourses } from '../lib/member-learning-contracts.ts';
 
@@ -34,4 +42,102 @@ test('only published summaries and ordered, bounded plain-text lesson bodies ent
   }
   const page = memberLearningCoursePage.parse([course(1), course(2)]);
   assert.ok(orderedMemberCourses(page)); assert.ok(!orderedMemberCourses(page, id(1))); assert.ok(!orderedMemberCourses(page.toReversed()));
+});
+
+const web = fileURLToPath(new URL('../', import.meta.url)), external = createRequire(import.meta.url);
+const school=id(50), child=id(30), childAfter=id(29), exactId=id(25), previous=id(24);
+const owner={view:'children',child,childAfter} as const;
+const token='fictional-member-learning-session', selectorDenied=new Error('fictional not found'), signIn=new Error('fictional sign in');
+const membership='/api/v1/me/schools', root='/api/v1/schools/'+school;
+const capability=root+'/my-learning/capabilities', linked=root+'/my-children?limit=25&after='+childAfter;
+const listing=root+'/my-learning/children/'+child+'/courses', exact=listing+'/'+exactId;
+const requestsForDetail=[membership,capability,linked,exact,exact+'/progress'];
+
+function fixture({allowed=true,enabled=true,status=200}: {allowed?:boolean;enabled?:boolean;status?:number}={}) {
+  const reads:string[]=[];
+  const cache=new Map<string,Record<string,unknown>>();
+  const fetchFixture:typeof fetch=async(url,opts)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,'http://127.0.0.1:8080');
+    assert.equal(opts?.method,'GET'); assert.equal(opts?.cache,'no-store');
+    assert.equal(new Headers(opts?.headers).get('authorization'),'Bearer '+token);
+    const request=url.pathname+url.search;
+    reads.push(request);
+    if(request===membership)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school'}]);
+    if(request===capability)return Response.json({enabled});
+    if(request===linked)return Response.json(allowed?[{studentId:child,displayName:'Fictional linked learner'}]:[]);
+    if(request===exact)return status===200?Response.json({course:course(25),lessons:[lesson(1)]}):new Response(null,{status});
+    if(request===exact+'/progress')return Response.json({lessonCount:1,completed:[]});
+    assert.equal(url.pathname,listing);
+    assert.equal(url.searchParams.get('limit'),'25');
+    const after=url.searchParams.get('after');
+    return Response.json(!after||exactId>after?[course(25)]:[]);
+  };
+  function load(file: string): Record<string, unknown> {
+    const prior = cache.get(file);
+    if (prior) return prior;
+    const { outputText, diagnostics } = ts.transpileModule(readFileSync(file, 'utf8'), {
+      fileName: file, reportDiagnostics: true, compilerOptions: { module: ts.ModuleKind.CommonJS,
+        jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true, target: ts.ScriptTarget.ES2022, ignoreDeprecations: '6.0' },
+    });
+    assert.deepEqual(diagnostics, []);
+    const module = { exports: {} };
+    cache.set(file, module.exports);
+    const from = (name: string): unknown => {
+      if (name === 'server-only' || name.endsWith('.module.css')) return {};
+      if (name === 'next/navigation') return { notFound: () => { throw selectorDenied; }, redirect: () => { throw signIn; } };
+      if (name === 'next/link') return ({ children, href }: { children?: ReactNode; href: string }) => createElement('a', { href }, children);
+      if (!name.startsWith('.')) return external(name);
+      const target = resolve(dirname(file), name);
+      if (target === resolve(web, 'lib/auth')) return { sessionToken: async () => token };
+      if (target.endsWith('/quizzes/entry')) return { MemberQuizEntry: () => null };
+      if (target.endsWith('/completion-view')) return {
+        CourseCompletion: ({ children, editable }: { children: ReactNode; editable: boolean }) => {
+          assert.equal(editable, false);
+          return children;
+        },
+        LessonCompletion: () => null,
+      };
+      return load([target, target + '.ts', target + '.tsx'].find(existsSync) ?? target);
+    };
+    compileFunction(outputText, ['require', 'module', 'exports', 'fetch', 'process'], { filename: file })(
+      from, module, module.exports, fetchFixture, { env: { EDUVERSE_API_ORIGIN: 'http://127.0.0.1:8080' } });
+    return module.exports;
+  }
+
+  const {default:Page}=load(resolve(web,'app/workspace/[schoolId]/my-learning/page.tsx')) as {
+    default:(props:{params:Promise<{schoolId:string}>;searchParams:Promise<Record<string,string>>})=>Promise<ReactNode>;
+  };
+  return {reads,render:(query:Record<string,string>)=>Page({
+    params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(query),
+  }).then(renderToStaticMarkup)};
+}
+
+test('an impossible course-list return cursor does not strand an otherwise verified guardian lesson detail',async()=>{
+  for(const after of [exactId,id(26),previous,undefined]){
+    const f=fixture();
+    const detail=await f.render({...owner,course:exactId,...(after?{after}:{})});
+    assert.match(detail,/Synthetic lesson 1/);
+    assert.deepEqual(f.reads.splice(0),requestsForDetail);
+    const href=detail.match(/href="([^"]+)"[^>]*>Back to courses<[/]a>/)![1]!.replaceAll('&amp;','&');
+    const back=new URL(href,'https://fixture.example');
+    assert.equal(back.pathname,'/workspace/'+school+'/my-learning');
+    const expected={...owner,...(after===previous?{after:previous}:{})};
+    assert.deepEqual(Object.fromEntries(back.searchParams),expected);
+    const listingPage=await f.render(Object.fromEntries(back.searchParams));
+    assert.match(listingPage,/Courses for Fictional linked learner/);
+    assert.match(listingPage,/Read course Synthetic Course/);
+    assert.doesNotMatch(listingPage,/No more courses/);
+    assert.deepEqual(f.reads,[membership,capability,linked,listing+'?limit=25'+(after===previous?'&after='+previous:'')]);
+  }
+});
+
+test('an optional course return anchor cannot alter independently guarded reads',async()=>{
+  const input={...owner,course:exactId,after:exactId};
+  for(const opts of [{allowed:false},{enabled:false},{status:401},{status:403},{status:404}]){
+    const f=fixture(opts);
+    await assert.rejects(f.render(input),opts.status===401?signIn:selectorDenied);
+    assert.deepEqual(f.reads,opts.enabled===false?requestsForDetail.slice(0,2):
+      opts.allowed===false?requestsForDetail.slice(0,3):requestsForDetail.slice(0,4));
+  }
 });

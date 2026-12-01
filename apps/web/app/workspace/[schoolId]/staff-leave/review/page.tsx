@@ -23,7 +23,8 @@ export default async function StaffLeaveReviewQueue({params,searchParams}:{
     <section className={'panel '+styles.panel} aria-label="Pending requests from other staff">
       <h2>Requests awaiting review</h2>
       {rows.length?<ul className={styles.items}>{rows.map(row=><li className={styles.item} key={row.id}>
-        <h3><a href={staffLeaveAdminPath(school.id,'review',row.id)}>{row.staffLabel} · {row.categoryLabel}</a></h3>
+        <h3><a href={staffLeaveAdminPath(school.id,'review',row.id)+(after?'?'+new URLSearchParams({queueAfter:after}):'')}>
+          {row.staffLabel} · {row.categoryLabel}</a></h3>
         <p><time dateTime={row.startsOn}>{row.startsOn}</time> to <time dateTime={row.endsOn}>{row.endsOn}</time></p>
       </li>)}</ul>:<p>No pending requests on this page.</p>}
       {(after||next)&&<nav className="pagination" aria-label="Staff leave review pages">

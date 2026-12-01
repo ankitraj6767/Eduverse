@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import {existsSync,readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import test from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {compileFunction} from 'node:vm';
+import {createElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+
+const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
+const id=(n:number)=>'afd248a5-cf00-4df7-a683-'+String(n).padStart(12,'0');
+const school=id(1),categoryId=id(3),after=id(30),menuId=id(31);
+const origin='http://127.0.0.1:8080',token='synthetic-canteen-reader',member='/api/v1/me/schools';
+const api='/api/v1/schools/'+school+'/canteen',category=api+'/categories/'+categoryId;
+const items=category+'/menus',context=category+'/context';
+const root='/workspace/'+school+'/staff-canteen/'+categoryId,detail=root+'/'+menuId;
+const denied=new Error('Synthetic not found');
+type Query=Record<string,string|string[]|undefined>;
+const menu={id:menuId,categoryLabel:'Synthetic meals',servingOn:'2026-12-08',startsAt:'11:00',endsAt:'13:00',
+  timezone:'Asia/Kolkata',foods:['Synthetic hot lunch'],state:'PUBLISHED',revision:1};
+const menus=[...Array.from({length:20},(_,i)=>({...menu,id:id(i+11),servingOn:'2026-12-04'})),menu];
+
+function fixture(){
+  const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[];
+  let canRead=true,exactStatus=200;
+  const fetchFixture:typeof fetch=async(url,options)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,origin);
+    assert.equal(options?.method,'GET');
+    assert.equal(options?.cache,'no-store');
+    assert.equal(options?.body,undefined);
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
+    calls.push(url.pathname+url.search);
+    if(url.pathname===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions:['canteen.read']}]);
+    if(url.pathname===api+'/capabilities')return Response.json({canRead,canConfigureCategories:false,canDraft:false,canPublish:false,
+      schoolToday:'2026-12-01',timezone:'Asia/Kolkata',guidance:'Synthetic food names only'});
+    if(url.pathname===context)return Response.json({id:categoryId,label:'Synthetic meals',enabled:true});
+    if(url.pathname===items){
+      assert.equal(url.searchParams.get('limit'),'21');
+      const cursor=url.searchParams.get('after')??'';
+      return Response.json(menus.filter(row=>row.id>cursor).slice(0,21));
+    }
+    assert.equal(url.pathname,items+'/'+menuId);
+    assert.equal(url.search,'','Queue cursors must never reach the exact record API');
+    return exactStatus===200?Response.json(menu):new Response(null,{status:exactStatus});
+  };
+  function load(file:string):Record<string,unknown>{
+    const prior=modules.get(file); if(prior)return prior;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}});
+    assert.deepEqual(diagnostics,[]);
+    const mod:{exports:Record<string,unknown>}={exports:{}}; modules.set(file,mod.exports);
+    compileFunction(outputText,['require','module','exports','fetch','process'])((name:string)=>{
+      if(name==='server-only')return {};
+      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw denied;}};
+      if(name.endsWith('.module.css'))return {};
+      if(!name.startsWith('.'))return external(name);
+      if(name.endsWith('/homework/frame'))return {HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)};
+      if(name.endsWith('/forms'))return {
+        CanteenMenuDraftForm:()=>assert.fail('A staff reader cannot modify a menu draft'),
+        CanteenTransitionForm:()=>assert.fail('A staff reader cannot transition this menu'),
+      };
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    },mod,mod.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
+    return mod.exports;
+  }
+  type Page=(args:{params:Promise<{schoolId:string;categoryId:string;menuId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
+  const folder=resolve(web,'app/workspace/[schoolId]/staff-canteen/[categoryId]');
+  const list=load(resolve(folder,'page.tsx')).default as Page;
+  const record=load(resolve(folder,'[menuId]/page.tsx')).default as Page;
+  return {calls,dropRead(){canRead=false;},setDetailStatus(status:number){exactStatus=status;},
+    async render(mode:'list'|'detail',search:Query={}){
+      calls.length=0;
+      return renderToStaticMarkup(await (mode==='list'?list:record)({
+        params:Promise.resolve({schoolId:school,categoryId,menuId}),searchParams:Promise.resolve(search),
+      }));
+    }};
+}
+function link(markup:string,label:string){
+  const href=[...markup.matchAll(/<a [^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/g)].find(([, ,text])=>text===label)?.[1];
+  assert.ok(href,'Missing '+label);
+  return new URL(href.replaceAll('&amp;','&'),origin);
+}
+const query=(url:URL)=>Object.fromEntries(url.searchParams);
+const authorised=[member,api+'/capabilities'];
+
+test('an exact staff menu returns to the same authorized category page without changing its read scope',async()=>{
+  const f=fixture(),first=await f.render('list');
+  const next=link(first,'Next page');
+  assert.equal(next.pathname,root);
+  assert.deepEqual(query(next),{after});
+  const later=await f.render('list',query(next));
+  const selection=link(later,'Menu for 2026-12-08 · Published to school members');
+  assert.equal(selection.pathname,detail);
+  const exact=await f.render('detail',query(selection));
+  assert.match(exact,/Published to school members/);
+  assert.deepEqual(f.calls,[...authorised,context,items+'/'+menuId]);
+  const back=link(exact,'Back to this meal category');
+  assert.equal(back.pathname,root);
+  assert.deepEqual(query(back),{after});
+  assert.deepEqual(query(selection),{menuAfter:after});
+  const restored=await f.render('list',query(back));
+  assert.match(restored,/2026-12-08/);
+  assert.doesNotMatch(restored,/2026-12-04/);
+  assert.deepEqual(f.calls,[...authorised,context,items+'?limit=21&after='+after]);
+  const canonical=link(await f.render('detail',{menuAfter:after.toUpperCase()}),'Back to this meal category');
+  // Accepted navigation UUIDs use the same canonical lower-case comparison as the queue.
+  assert.deepEqual(query(canonical),{after});
+  f.dropRead();
+  await assert.rejects(f.render('detail',query(selection)),err=>err===denied);
+  assert.deepEqual(f.calls,authorised);
+  await assert.rejects(f.render('list',query(back)),err=>err===denied);
+  assert.deepEqual(f.calls,authorised);
+});
+
+test('missing, malformed, repeated, equal or later navigation hints do not block an exact menu read',async()=>{
+  const f=fixture();
+  for(const hint of [undefined,'not-a-cursor',[after,after],menuId,id(32)]){
+    const exact=await f.render('detail',{menuAfter:hint});
+    assert.match(exact,/2026-12-08/);
+    const back=link(exact,'Back to this meal category');
+    assert.equal(back.pathname,root);
+    assert.deepEqual(query(back),{});
+    assert.deepEqual(f.calls,[...authorised,context,items+'/'+menuId]);
+  }
+  f.setDetailStatus(404);
+  await assert.rejects(f.render('detail',{menuAfter:after}),err=>err===denied);
+  assert.deepEqual(f.calls,[...authorised,context,items+'/'+menuId]);
+});

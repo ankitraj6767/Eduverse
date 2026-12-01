@@ -10,13 +10,18 @@ import {LeaveDecisionForm} from '../../forms';
 
 export const metadata:Metadata={title:'Exact staff leave review',robots:{index:false,follow:false}};
 export const dynamic='force-dynamic';
-export default async function ExactStaffLeaveReview({params}:{params:Promise<{schoolId:string;leaveId:string}>}){
+export default async function ExactStaffLeaveReview({params,searchParams}:{
+  params:Promise<{schoolId:string;leaveId:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>;
+}){
   const {schoolId,leaveId}=await params,id=leaveAdminId.safeParse(leaveId);
   if(!id.success)notFound();
   const {school,token}=await staffLeaveAdminAccess(schoolId,'canReview');
   const row=await academicView(exactStaffLeaveReview(token,school.id,id.data));
+  // A queue cursor is only a return hint. An exact request is always read unpaged.
+  const hint=leaveAdminId.safeParse((await searchParams).queueAfter);
+  const queueAfter=hint.success&&hint.data<row.id?hint.data:undefined;
   return <HomeworkFrame title="Exact staff leave review" caption="Private staff request" schoolId={school.id} schoolName={school.displayName}>
-    <p><a href={staffLeaveAdminPath(school.id,'review')}>Back to pending requests</a></p>
+    <p><a href={staffLeaveAdminPath(school.id,'review',undefined,queueAfter)}>Back to pending requests</a></p>
     <section className={'panel '+styles.panel} aria-label="Exact request details">
       <h2>{row.staffLabel} · {row.categoryLabel}</h2>
       <p><strong>Status:</strong> {LEAVE_ADMIN_STATES[row.state]} · Revision {row.revision}</p>

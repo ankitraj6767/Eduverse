@@ -55,6 +55,9 @@ export default async function MemberLearning({ params, searchParams }: {
   const visible = rows.slice(0, MEMBER_LEARNING_PAGE);
   const last = visible.at(-1);
   const route = (choice: MemberLearningQuery = {}) => memberLearningUrl(school.id, choice);
+  // Guardian courses are listed after an exclusive ID cursor. An equal or
+  // later cursor cannot be the origin page of this verified exact course.
+  const courseReturnAfter = selected && detail && after && after >= detail.course.id ? undefined : after;
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="School learning">
     <RevalidatePrivatePage />
@@ -91,7 +94,7 @@ export default async function MemberLearning({ params, searchParams }: {
         next={rows.length > MEMBER_LEARNING_PAGE && last ? route({ view, child, childAfter, after: last.id }) : undefined} />
     </section>}
     {detail && <section className="panel" aria-labelledby="learning-detail">
-      <p><a href={route({ view, child, childAfter, after })}>Back to courses</a></p>
+      <p><a href={route({ view, child, childAfter, after: courseReturnAfter })}>Back to courses</a></p>
       <p className="eyebrow">{detail.course.subjectLabel}</p>
       <h2 id="learning-detail">{detail.course.title}</h2>
       <p className={styles.plain}>{detail.course.summary}</p>

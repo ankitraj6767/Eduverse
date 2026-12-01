@@ -30,7 +30,8 @@ export default async function CanteenCategory({params,searchParams}:{
       <p>{category.enabled?'Enabled for new drafts and publication':'Disabled for new drafts and publication'}</p>
       {grants.canRead&&<>
         {visible.length?<ul className={styles.items}>{visible.map(menu=><li className={styles.item} key={menu.id}>
-          <a href={canteenPath(school.id,category.id,menu.id)}>Menu for {menu.servingOn} · {canteenMenuStateLabel[menu.state]}</a>
+          <a href={canteenPath(school.id,category.id,menu.id)+(after.data?'?'+new URLSearchParams({menuAfter:after.data}):'')}>
+            Menu for {menu.servingOn} · {canteenMenuStateLabel[menu.state]}</a>
           <p>{menu.startsAt} to {menu.endsAt} ({menu.timezone}) · {menu.categoryLabel}</p>
         </li>)}</ul>:<p>No menus on this page.</p>}
         {(after.data||(last&&rows.length>CANTEEN_PAGE))&&<nav className="pagination" aria-label="Category menu pages">

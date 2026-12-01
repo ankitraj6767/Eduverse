@@ -9,7 +9,10 @@ import {CanteenMenuDraftForm,CanteenTransitionForm} from '../../forms';
 
 export const metadata:Metadata={title:'Exact canteen menu',robots:{index:false,follow:false}};
 export const dynamic='force-dynamic';
-export default async function CanteenMenuDetail({params}:{params:Promise<{schoolId:string;categoryId:string;menuId:string}>}){
+export default async function CanteenMenuDetail({params,searchParams}:{
+  params:Promise<{schoolId:string;categoryId:string;menuId:string}>;
+  searchParams:Promise<Record<string,string|string[]|undefined>>;
+}){
   const raw=await params,scope=canteenScope.safeParse(raw),menuId=canteenId.safeParse(raw.menuId);
   if(!scope.success||!menuId.success)notFound();
   const {school,token,caps,grants}=await staffCanteenAccess(scope.data.schoolId,'canRead');
@@ -18,12 +21,15 @@ export default async function CanteenMenuDetail({params}:{params:Promise<{school
     academicView(readCanteenMenu(token,scope.data,menuId.data)),
     grants.canDraft||grants.canPublish?academicView(readCanteenMenuActions(token,scope.data,menuId.data)):null,
   ]);
+  // The originating list cursor is navigation only, never an exact menu input.
+  const hint=canteenId.safeParse((await searchParams).menuAfter);
+  const menuAfter=hint.success&&hint.data<menu.id?hint.data:undefined;
   const writable=menu.revision<Number.MAX_SAFE_INTEGER;
   const edit=writable&&menu.state==='DRAFT'&&grants.canDraft&&actions?.canEdit;
   const publish=writable&&menu.state==='DRAFT'&&grants.canPublish&&actions?.canPublish;
   const withdraw=writable&&((menu.state==='DRAFT'&&grants.canDraft&&actions?.canAbandon)||(menu.state==='PUBLISHED'&&grants.canPublish&&actions?.canWithdraw));
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Meal planning" title="Exact canteen menu">
-    <p><a href={canteenPath(school.id,category.id)}>Back to this meal category</a></p>
+    <p><a href={canteenPath(school.id,category.id,undefined,menuAfter)}>Back to this meal category</a></p>
     <section className="panel" aria-labelledby="menu-snapshot">
       <h2 id="menu-snapshot">{menu.categoryLabel} menu for {menu.servingOn}</h2>
       <p>{canteenMenuStateLabel[menu.state]} · Revision {menu.revision}</p>
