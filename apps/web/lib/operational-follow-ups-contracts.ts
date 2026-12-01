@@ -32,10 +32,11 @@ export const followUpCreate=followUpChoice.extend({operationId:followUpId,expect
 export const followUpTransition=z.strictObject({expectedRevision:z.literal(1),state:followUpTerminal});
 export const followUpReceipt=z.strictObject({id:followUpId,state:followUpTerminal,revision:z.literal(2)});
 export const followUpCursor=z.strictObject({afterDueOn:followUpsDate,afterId:followUpId});
+const followUpListOrigin=z.strictObject({state:followUpState,after:followUpCursor.optional()});
 export const followUpSelection=z.discriminatedUnion('screen',[
-  z.strictObject({screen:z.literal('list'),state:followUpState,after:followUpCursor.optional()}),
+  followUpListOrigin.extend({screen:z.literal('list')}),
   z.strictObject({screen:z.literal('new')}),
-  z.strictObject({screen:z.literal('detail'),id:followUpId}),
+  z.strictObject({screen:z.literal('detail'),id:followUpId,fromList:followUpListOrigin.optional()}),
   z.strictObject({screen:z.literal('create-review'),operationId:followUpId,capability:followUpCapability}),
   z.strictObject({screen:z.literal('transition-review'),id:followUpId,change:followUpTransition}),
 ]);

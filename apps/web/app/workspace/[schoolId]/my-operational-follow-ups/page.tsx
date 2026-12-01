@@ -33,11 +33,15 @@ export default async function MyOperationalFollowUps({params,searchParams}:{
   const cursor=picked.screen==='list'?picked.after:undefined;
   const rows=picked.screen==='list'?await academicView(listOwnFollowUps(token,school.id,picked.state,cursor)):null;
   const clipped=rows?.slice(0,FOLLOWUPS_PAGE)??[];
-  const links=await Promise.all(clipped.map(async(item)=>({item,url:await link({screen:'detail',id:item.id})})));
+  const links=picked.screen==='list'?await Promise.all(clipped.map(async(item)=>({
+    item,url:await link({screen:'detail',id:item.id,fromList:{state:picked.state,after:cursor}}),
+  }))):[];
   const tail=clipped.at(-1);
   const next=picked.screen==='list'&&rows&&rows.length>FOLLOWUPS_PAGE&&tail?await link({screen:'list',state:picked.state,
     after:{afterDueOn:tail.dueOn,afterId:tail.id}}):null;
   const exact=picked.screen==='detail'?await academicView(readExactOwnFollowUp(token,school.id,picked.id)):null;
+  const returnToList=exact&&picked.screen==='detail'&&picked.fromList
+    ? await link({screen:'list',...picked.fromList}) : null;
   const draft=picked.screen==='new'?await sign({screen:'create-review',operationId:randomUUID(),capability}):null;
   const controls=exact?.state==='OPEN'&&exact.revision===1?await Promise.all(followUpTerminal.options.map(async(state)=>({
     state,ticket:await sign({screen:'transition-review',id:exact.id,change:{expectedRevision:1,state}}),
@@ -67,6 +71,7 @@ export default async function MyOperationalFollowUps({params,searchParams}:{
     {draft&&<CreateFollowUpReview school={school.id} ticket={draft} capability={capability} back={root}/>}
     {exact&&<section className="panel" aria-labelledby="exact-own-follow-up">
       <h2 id="exact-own-follow-up">Exact follow-up</h2>
+      {returnToList&&<p><a href={returnToList}>Back to this follow-up list</a></p>}
       <dl className={styles.metadata}>
         <div><dt>Kind</dt><dd>{followUpLabels[exact.kind]}</dd></div>
         <div><dt>Priority</dt><dd>{followUpPriorityLabels[exact.priority]}</dd></div>

@@ -51,10 +51,15 @@ test('student explicitly reads exact released plain-text feedback; stale/unrelea
   expect(await runCount()).toBe(beforeStale);
 
   try {
-    for (const mode of ['absent', 'mismatch', 'unpublished']) {
-      await request.post(stats, {data: {mode}});
+    const absent = page.getByText('No feedback has been released for this version of your answer.', {exact: true});
+    const changed = page.getByText('The assignment or answer changed. Return to the assignment to view its current feedback.', {exact: true});
+    for (const mode of ['absent', 'mismatch', 'unpublished'] as const) {
+      expect((await request.post(stats, {data: {mode}})).ok()).toBeTruthy();
       await page.goto(second!);
-      await expect(page.getByText('No feedback has been released for this version of your answer.')).toBeVisible();
+      // The mismatch fixture returns published feedback for a newer revision, not an absence.
+      await expect(mode === 'mismatch' ? changed : absent, mode).toBeVisible();
+      await expect(mode === 'mismatch' ? absent : changed, mode).toHaveCount(0);
+      await expect(page.getByText('Score:', {exact: true})).toHaveCount(0);
       await expect(page.getByText('Fictional teacher feedback', {exact: false})).toHaveCount(0);
     }
     await request.post(stats, {data: {mode: 'denied'}});

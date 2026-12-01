@@ -55,7 +55,9 @@ export default async function MemberReservations({ params, searchParams }: {
   const catalogue = view?.kind === 'reserve' ? { search:view.search, after:view.after } : undefined;
   const book = view?.kind === 'reserve' && catalogue ? (await academicView(memberLibraryCatalog(token, school.id, catalogue)))
     .slice(0, MEMBER_LIBRARY_PAGE).find(({ cursor }) => cursor === view.book) : null;
-  if (view?.kind === 'reserve' && (!book || book.activeCopies < 1)) notFound();
+  if (view?.kind === 'reserve' && !book) notFound();
+  // A still-published title can lose its last active copy after the user opens the catalogue.
+  const canReviewReservation = book && book.activeCopies > 0;
 
   const historyTarget = view?.kind === 'self' || view?.kind === 'child' || view?.kind === 'cancel' ? view : null;
   const history = historyTarget ? await academicView(getMemberLibraryReservations(token, school.id, historyTarget.after,
@@ -67,7 +69,7 @@ export default async function MemberReservations({ params, searchParams }: {
   const [first, next, reserve, cancel, back] = await Promise.all([
     canPage && view.after ? link({ ...view, after:undefined }) : null,
     canPage && history.length > rows.length ? link({ ...view, after:rows.at(-1)!.id }) : null,
-    book ? sign({ kind:'review-reserve', book:book.cursor, operation:randomUUID() }) : null,
+    canReviewReservation ? sign({ kind:'review-reserve', book:book.cursor, operation:randomUUID() }) : null,
     requestedCancel ? sign({ kind:'review-cancel', book:requestedCancel.bookId, reservation:requestedCancel.id, revision:0 }) : null,
     view?.kind === 'cancel' ? link({ kind:'self', after:view.after }) : null,
   ]);
@@ -85,10 +87,13 @@ export default async function MemberReservations({ params, searchParams }: {
           {cap.canReadLinkedChildren && <a className="button secondary" href={childrenPath}>Choose a linked child</a>}
         </p>
       </section>}
-      {book && reserve && <section className="panel" aria-labelledby="library-reserve-exact"><h2 id="library-reserve-exact">Review exact reservation</h2>
+      {book && <section className="panel" aria-labelledby="library-reserve-exact">
+        <h2 id="library-reserve-exact">{reserve ? 'Review exact reservation' : 'This title cannot be reserved right now'}</h2>
         <h3>{book.title}</h3>{book.isbn && <p>ISBN: {book.isbn}</p>}
-        <p>This requests one place in the queue for this edition. The library will show the current status and school-local expiry after it is recorded.</p>
-        <LibraryReservationConfirmation key={reserve} school={school.id} selection={reserve} cancel={false} />
+        {reserve ? <>
+          <p>This requests one place in the queue for this edition. The library will show the current status and school-local expiry after it is recorded.</p>
+          <LibraryReservationConfirmation key={reserve} school={school.id} selection={reserve} cancel={false} />
+        </> : <p role="status">There are no active copies of this title. Return to the catalogue to browse published books.</p>}
       </section>}
       {canPage && <section className="panel" aria-labelledby="library-reservation-history">
         <h2 id="library-reservation-history">{view.kind === 'self' ? 'My reservation history' : 'Linked child reservation history'}</h2>

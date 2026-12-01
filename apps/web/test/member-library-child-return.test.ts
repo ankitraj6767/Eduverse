@@ -18,10 +18,18 @@ const workspace = '/workspace/' + school, api = '/api/v1/schools/' + school;
 const exactHistory = api + '/my-library/reservations/children/' + selected.studentId + '?limit=25';
 const denied = new Error('fixture-not-found');
 
-function fixture() {
+const book = { cursor: id(81), title: 'Fictional exact edition', author: null, isbn: null, activeCopies: 1 };
+const bookSearch = { search: 'Fictional', after: id(80) };
+const catalogueApi = api + '/my-library';
+const catalogueRead = catalogueApi + '?limit=25&search=Fictional&after=' + bookSearch.after;
+const capabilities = catalogueApi + '/reservations/capabilities';
+const membership = '/api/v1/me/schools';
+
+function fixture({ student = false }: { student?: boolean } = {}) {
   const reads: string[] = [];
   const cache = new Map<string, Record<string, unknown>>();
-  let token = 'fictional-family-session', current = true;
+  let token = 'fictional-family-session', current = true, copies = 1, withdrawn = false, enabled = student, catalogAllowed = true;
+  const confirmation: { selection: string; cancel: boolean }[] = [];
   const fetchFixture: typeof fetch = async (url, opts) => {
     assert.ok(url instanceof URL);
     assert.equal(url.origin, 'http://127.0.0.1:8080');
@@ -30,8 +38,15 @@ function fixture() {
     assert.equal(new Headers(opts?.headers).get('authorization'), 'Bearer ' + token);
     reads.push(url.pathname + url.search);
     if (url.pathname === '/api/v1/me/schools') return Response.json([memberSchool]);
-    if (url.pathname === api + '/my-library/reservations/capabilities')
-      return Response.json({ enabled: false, canReadLinkedChildren: true });
+    if (url.pathname === capabilities)
+      return Response.json({ enabled, canReadLinkedChildren: !student });
+    if (url.pathname === catalogueApi + '/capability') return Response.json({ enabled: true });
+    if (url.pathname === catalogueApi) {
+      assert.ok(student);
+      assert.equal(url.pathname + url.search, catalogueRead);
+      if (!catalogAllowed) return new Response(null, { status: 403 });
+      return Response.json(withdrawn ? [] : [{ ...book, activeCopies: copies }]);
+    }
     if (url.pathname === api + '/my-recognition/capabilities') return new Response(null, { status: 404 });
     if (url.pathname === api + '/my-children') {
       assert.equal(url.searchParams.get('limit'), '25');
@@ -59,8 +74,13 @@ function fixture() {
       if (!name.startsWith('.')) return external(name);
       const target = resolve(dirname(file), name);
       if (target === resolve(web, 'lib/auth')) return { sessionToken: async () => token, key: () => Buffer.alloc(32, 19) };
+      if (target.endsWith('/loans/entry')) return { LibraryLoanHistoryEntry: () => null };
       if (target.endsWith('/reservations/confirmation'))
-        return { LibraryReservationConfirmation: () => assert.fail('linked hold is read-only') };
+        return { LibraryReservationConfirmation: (props: { selection: string; cancel: boolean }) => {
+          assert.ok(student);
+          confirmation.push(props);
+          return createElement('p', null, 'Test exact reservation confirmation');
+        } };
       return load([target, target + '.ts', target + '.tsx'].find(existsSync) ?? target);
     };
     compileFunction(outputText, ['require', 'module', 'exports', 'fetch', 'process'], { filename: file })(
@@ -73,7 +93,9 @@ function fixture() {
     };
     return Page({ params: Promise.resolve({ schoolId: school }), searchParams: Promise.resolve(query) }).then(renderToStaticMarkup);
   };
-  return { reads, render, revoke: () => { current = false; }, switchSession: () => { token = 'different-fictional-session'; } };
+  return { reads, render, confirmation, retireLastCopy: () => { copies = 0; }, withdraw: () => { withdrawn = true; },
+    denyCatalogue: () => { catalogAllowed = false; }, disableReservations: () => { enabled = false; },
+    revoke: () => { current = false; }, switchSession: () => { token = 'different-fictional-session'; } };
 }
 
 function link(html: string, name: string) {
@@ -111,4 +133,44 @@ test('linked-child reservation history returns to the authorized child chooser p
   f.switchSession();
   await assert.rejects(f.render(reservations, query(chosen)), denied);
   assert.equal(f.reads.filter((request) => request === exactHistory).length, 1);
+});
+
+test('the existing catalogue review becomes safely read-only if the last copy is retired before selection', async () => {
+  const f = fixture({ student: true });
+  const catalogue = await f.render('my-library', bookSearch);
+  const review = link(catalogue, 'Review reservation for ' + book.title);
+  assert.equal(review.pathname, workspace + '/my-library/reservations');
+  assert.deepEqual([...review.searchParams.keys()], ['selection']);
+  assert.doesNotMatch(review.search, new RegExp(book.cursor));
+  assert.equal(f.confirmation.length, 0);
+  f.retireLastCopy();
+  f.reads.length = 0;
+  const unavailable = await f.render(reservations, query(review));
+  assert.match(unavailable, /This title cannot be reserved right now/);
+  assert.match(unavailable, /Fictional exact edition/);
+  assert.match(unavailable, /There are no active copies of this title/);
+  assert.doesNotMatch(unavailable, /Test exact reservation confirmation|Confirm reservation|Review exact reservation|Reservation recorded/);
+  assert.equal(f.confirmation.length, 0);
+  assert.deepEqual(f.reads, [membership, capabilities, catalogueRead]);
+  const back = link(unavailable, 'Back to library catalogue');
+  assert.equal(back.pathname, workspace + '/my-library');
+  assert.deepEqual(query(back), bookSearch);
+  const returned = await f.render('my-library', query(back));
+  assert.match(returned, /Fictional exact edition/);
+  assert.doesNotMatch(returned, /Review reservation/);
+});
+
+test('fresh active-copy review still confirms only the exact title, while absent or denied targets stay denied', async () => {
+  for (const transition of ['withdraw', 'denyCatalogue', 'disableReservations'] as const) {
+    const f = fixture({ student: true });
+    const review = query(link(await f.render('my-library', bookSearch), 'Review reservation for ' + book.title));
+    assert.match(await f.render(reservations, review), /Review exact reservation/);
+    assert.equal(f.confirmation.length, 1);
+    assert.equal(f.confirmation[0]!.cancel, false);
+    f[transition]();
+    f.reads.length = 0;
+    await assert.rejects(f.render(reservations, review), denied);
+    assert.equal(f.confirmation.length, 1);
+    assert.deepEqual(f.reads, transition === 'disableReservations' ? [membership, capabilities] : [membership, capabilities, catalogueRead]);
+  }
 });

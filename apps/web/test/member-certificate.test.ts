@@ -50,17 +50,19 @@ test('a linked guardian can choose the correct released school-year certificate 
   const older={...row,id:id(100),reference:'FIX-OLD',academicYearLabel:'2025–26',classLabel:'Grade 5',section:'B'};
   const recent={...row,id:id(101),reference:'FIX-NEW',academicYearLabel:'2026–27',classLabel:'Grade 6',section:'A'};
   const calls:string[]=[];
-  let currentLink=true;
+  let currentLink=true, pdfAvailable=false;
+  let exactResponse=()=>Response.json(older);
   const denied=new Error('synthetic not found');
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,'http://127.0.0.1:8080');
     assert.equal(options?.method,'GET');
     assert.equal(options?.cache,'no-store');
+    assert.equal(options?.body,undefined);
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
     calls.push(url.pathname+url.search);
     if(url.pathname===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Fixture school'}]);
-    if(url.pathname===caps)return Response.json({enabled:true,pdfAvailable:false});
+    if(url.pathname===caps)return Response.json({enabled:true,pdfAvailable});
     if(url.pathname===linked){
       assert.deepEqual(Object.fromEntries(url.searchParams),{limit:'25',after:childAfter});
       return Response.json(currentLink?[{studentId:child,displayName:'Current learner label not shown'}]:[]);
@@ -70,7 +72,7 @@ test('a linked guardian can choose the correct released school-year certificate 
       return Response.json([older,recent]);
     }
     assert.equal(url.pathname,list+'/'+older.id);
-    return Response.json(older);
+    return exactResponse();
   };
   const modules=new Map<string,Record<string,unknown>>();
   function load(file:string):Record<string,unknown>{
@@ -128,4 +130,50 @@ test('a linked guardian can choose the correct released school-year certificate 
   currentLink=false;
   await assert.rejects(render(entry),denied);
   assert.deepEqual(calls.slice(8),parents);
+
+  const exactReads=[...parents,list+'/'+older.id];
+  const target=(markup:string,label:string)=>{
+    const href=markup.match(new RegExp('href="([^"]+)">'+label+'<[/]a>'))?.[1];
+    assert.ok(href);
+    const url=new URL(href,'https://fixture.example');
+    assert.equal(url.pathname,app);
+    assert.deepEqual([...url.searchParams.keys()],['selection']);
+    assert.ok(!href.includes(child)&&!href.includes(older.id));
+    return url.searchParams.get('selection')!;
+  };
+  currentLink=true;
+  pdfAvailable=true;
+  for(const status of [502,503,504,'timeout'] as const){
+    calls.length=0;
+    exactResponse=()=>{
+      if(status==='timeout')throw new DOMException('Synthetic private timeout','TimeoutError');
+      return new Response('Synthetic private upstream reason',{status});
+    };
+    const unavailable=await render(openOlder);
+    assert.match(unavailable,/Certificate details are temporarily unavailable/);
+    assert.doesNotMatch(unavailable,/FIX-OLD|FIX-NEW|Fixture learner|Grade 5|Bonafide certificate|Download PDF|private (?:upstream|timeout)/);
+    assert.deepEqual(calls.splice(0),exactReads);
+    const retry=target(unavailable,'Retry this certificate');
+    assert.equal(retry,openOlder);
+    const back=target(unavailable,'Back to released certificates');
+    assert.deepEqual(await openCertificateSelection(key,back,token,school),{kind:'list',owner});
+    assert.match(await render(back),/FIX-OLD/);
+    assert.deepEqual(calls.splice(0),[...parents,list+'?limit=25']);
+  }
+  pdfAvailable=false;
+  exactResponse=()=>Response.json(older);
+  assert.match(await render(openOlder),/FIX-OLD/);
+  assert.deepEqual(calls.splice(0),exactReads);
+  for(const status of [401,403,404]){
+    exactResponse=()=>new Response(null,{status});
+    await assert.rejects(render(openOlder),denied);
+    assert.deepEqual(calls.splice(0),exactReads);
+  }
+  exactResponse=()=>Response.json(recent);
+  await assert.rejects(render(openOlder),/Unexpected private certificate/);
+  assert.deepEqual(calls.splice(0),exactReads);
+  exactResponse=()=>new Response(null,{status:503});
+  currentLink=false;
+  await assert.rejects(render(openOlder),denied);
+  assert.deepEqual(calls,parents);
 });

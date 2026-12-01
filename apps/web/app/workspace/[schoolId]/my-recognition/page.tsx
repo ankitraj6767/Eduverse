@@ -45,7 +45,7 @@ export default async function MemberRecognition({params,searchParams}:{
   ]);
   const rows=list.slice(0,MEMBER_RECOGNITION_PAGE);
   const [entries,first,next,back]=await Promise.all([
-    view?.kind==='list'?Promise.all(rows.map(async({id,title,kind,releasedOn})=>({title,kind,releasedOn,
+    view?.kind==='list'?Promise.all(rows.map(async({id,title,kind,recordedOn,releasedOn})=>({title,kind,recordedOn,releasedOn,
       href:await link({kind:'detail',owner:view.owner,record:id,listAfter:view.after})}))):[],
     view?.kind==='list'&&view.after?link({kind:'list',owner:view.owner}):null,
     view?.kind==='list'&&list.length>rows.length?link({kind:'list',owner:view.owner,after:rows.at(-1)!.id}):null,
@@ -66,8 +66,10 @@ export default async function MemberRecognition({params,searchParams}:{
         {linked&&<a href={children}>Choose another linked child</a>}</p>}
       {view?.kind==='list'&&<section className="panel" aria-labelledby="released-recognition">
         <h2 id="released-recognition">{linked?'Linked child recognition':'My released recognition'}</h2>
-        {entries.length?<ul className="academic-list">{entries.map(({title,kind,releasedOn,href})=><li key={href}>
-          <div><a href={href}>{title}</a><p>{recognitionKindLabel[kind]} · Released <time dateTime={releasedOn}>{releasedOn}</time></p></div>
+        {entries.length?<ul className="academic-list">{entries.map(({title,kind,recordedOn,releasedOn,href},index)=><li key={href}>
+          <div><a href={href} aria-describedby={'recognition-dates-'+index}>{title}</a>
+            <p id={'recognition-dates-'+index}>{recognitionKindLabel[kind]} · Recorded <time dateTime={recordedOn}>{recordedOn}</time>
+              {' · Released '}<time dateTime={releasedOn}>{releasedOn}</time></p></div>
         </li>)}</ul>:<p>No recognition is released for this view.</p>}
         {(first||next)&&<nav aria-label="Recognition pages" className="pagination">
           {first&&<a href={first}>First page</a>}{next&&<a href={next}>Next page</a>}

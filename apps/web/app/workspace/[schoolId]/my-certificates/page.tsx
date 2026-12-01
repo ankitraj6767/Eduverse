@@ -70,7 +70,13 @@ export default async function MyCertificates({ params, searchParams }: {
   }))) : [];
   const first = view?.kind === 'list' && view.after ? await link({ kind: 'list', owner: view.owner }) : null;
   const next = view?.kind === 'list' && last && loaded.length > visible.length ? await link({ ...view, after: last.id }) : null;
-  const detail = view?.kind === 'detail' ? await academicView(readMemberCertificate(token, school.id, view.owner, view.certificate)) : null;
+  // Only the exact certificate read can recover here, after the owner was freshly verified.
+  const detail = view?.kind === 'detail' ? await academicView(readMemberCertificate(token, school.id, view.owner, view.certificate))
+    .catch((cause: unknown) => {
+      if ((cause instanceof ApiError && [502, 503, 504].includes(cause.status)) ||
+          (cause instanceof DOMException && cause.name === 'TimeoutError')) return null;
+      throw cause;
+    }) : null;
   const list = view?.kind === 'detail' ? await link({ kind: 'list', owner: view.owner }) : null;
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="My certificates">
@@ -111,6 +117,14 @@ export default async function MyCertificates({ params, searchParams }: {
         {first && <a className="button secondary" href={first}>First page</a>}
         {next && <a className="button secondary" href={next}>Next page</a>}
       </nav>}
+    </section>}
+    {view?.kind === 'detail' && !detail && list && selection && <section className="panel" aria-labelledby="certificate-unavailable">
+      <h2 id="certificate-unavailable">Certificate details are temporarily unavailable</h2>
+      <p role="status">The certificate could not be loaded. No certificate or download was opened.</p>
+      <p className={styles.actions}>
+        <a className="button secondary" href={memberCertificateUrl(school.id, 'page', selection)}>Retry this certificate</a>
+        <a href={list}>Back to released certificates</a>
+      </p>
     </section>}
     {detail && list && <section className="panel" aria-labelledby="certificate-detail">
       <h2 id="certificate-detail">Bonafide certificate</h2>
