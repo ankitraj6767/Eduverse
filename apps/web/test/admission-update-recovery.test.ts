@@ -84,7 +84,7 @@ function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; m
 }
 
 type ChangeTransition = (state: AdmissionState, fields: FormData) => Promise<AdmissionState>;
-function renderedForm(lane: Lane, state: AdmissionState, options: {ready?: boolean; pending?: boolean;
+function renderedForm(lane: Lane, state: AdmissionState, options: {ready?: boolean; pending?: boolean; revision?:number;
   change?: ReturnType<typeof fixture>['actions']['changeAdmissionCase'];
   stages?: Parameters<typeof import('../app/workspace/[schoolId]/admissions/forms.tsx')['AdmissionUpdateForm']>[0]['stages'];
 } = {}) {
@@ -102,7 +102,7 @@ function renderedForm(lane: Lane, state: AdmissionState, options: {ready?: boole
     },
     './actions': {changeAdmissionCase: options.change ?? (() => { throw new Error('Fixture must not dispatch'); })},
   }, () => reloads++);
-  const tree = forms.AdmissionUpdateForm({school, caseId, revision: 7, operation: lane,
+  const tree = forms.AdmissionUpdateForm({school, caseId, revision: options.revision ?? 7, operation: lane,
     stages: options.stages ?? [{key: 'review', label: 'Review', outcome: 'OPEN'}]});
   const html = renderToStaticMarkup(tree);
   const children = tree.props.children as unknown[];
@@ -267,10 +267,10 @@ test('verified saves, session/validation failures, and pending readiness keep ex
     assert.deepEqual(f.revalidations, ['/workspace/' + school + '/admissions', caseUrl, ...(lane === 'enroll' ? ['/workspace/' + school] : [])]);
     assert.equal(f.writes.length, 1);
     for (const state of [{kind:'idle'}, {kind:'success', message:'Saved'}] as const) {
-      const confirmedEnrollment = lane === 'enroll' && state.kind === 'success';
       const updated = renderedForm(lane, state);
-      assert.equal(updated.button?.props.children, confirmedEnrollment ? 'Check enrolled student' : undefined);
-      assert.equal(disabledWrite.test(updated.html), confirmedEnrollment);
+      assert.equal(updated.button?.props.children, state.kind === 'success' ?
+        (lane === 'enroll' ? 'Check enrolled student' : 'Reload case') : undefined);
+      assert.equal(disabledWrite.test(updated.html), state.kind === 'success');
       assert.match(renderedForm(lane, state, {pending:true}).html, disabledWrite);
       assert.match(renderedForm(lane, state, {ready:false}).html, disabledWrite);
     }
@@ -497,4 +497,39 @@ test('lost browser-to-Next decision response returns neutral exact reload and bl
   assert.equal(attempts,1);
   const corrected = await fixture(() => {throw new ApiError(422);}).update('move');
   assert.equal(renderedForm('move',corrected).prevented,false);
+});
+
+
+test('a confirmed move consumes only its old rendered revision and preserves success against a queued move',async()=>{
+  let current=7;
+  const f=fixture((lane)=>{
+    assert.equal(lane,'move');
+    const input=f.writes.at(-1)?.[2] as {targetStage:string;expectedRevision:number};
+    if(input.expectedRevision!==current)throw new ApiError(409);
+    return {...success(lane),stageKey:input.targetStage,revision:++current};
+  });
+  const original=renderedForm('move',{kind:'idle'},{change:f.actions.changeAdmissionCase});
+  const first=await original.submit({kind:'idle'},decisionFields('review'));
+  assert.deepEqual(first,{kind:'success',message:'Admission case updated.'});
+  assert.equal(await original.submit(first,decisionFields('review')),first);
+  assert.deepEqual(f.writes,[[apiUrl+'/moves','fixture-token',{targetStage:'review',expectedRevision:7},'POST']]);
+  const locked=renderedForm('move',first);
+  assert.match(locked.html,/role="status"[^>]*>Admission case updated\./);
+  assert.match(locked.html,disabledWrite);
+  assert.equal(locked.prevented,true);
+  assert.equal(locked.button?.props.children,'Reload case');
+  locked.button?.props.onClick();
+  assert.equal(locked.reloads(),1);
+  assert.equal(f.writes.length,1,'reload is a verified read, never a mutation');
+
+  // The actual case page keys its move form by record.revision: a verified
+  // replacement has its own idle controller, not the old confirmed state.
+  const next=renderedForm('move',{kind:'idle'},{revision:8,change:f.actions.changeAdmissionCase});
+  assert.match(next.html,/name="revision" value="8"/);
+  assert.equal(next.prevented,false);
+  assert.doesNotMatch(next.html,disabledWrite);
+  const newChoice=decisionFields('accept');newChoice.set('revision','8');
+  assert.deepEqual(await next.submit({kind:'idle'},newChoice),first);
+  assert.deepEqual(f.writes.at(-1),[apiUrl+'/moves','fixture-token',{targetStage:'accept',expectedRevision:8},'POST']);
+  assert.deepEqual(f.revalidations,[queueUrl,caseUrl,queueUrl,caseUrl]);
 });

@@ -6,8 +6,8 @@ import { addAdmissionCase, changeAdmissionCase, type AdmissionState } from './ac
 
 const subscribe = () => () => {};
 function useReady() { return useSyncExternalStore(subscribe, () => true, () => false); }
-function mustReloadCase(state: AdmissionState, enrolling: boolean) {
-  return state.kind === 'conflict' || state.kind === 'unconfirmed' || (enrolling && state.kind === 'success');
+function mustReloadCase(state: AdmissionState) {
+  return state.kind === 'conflict' || state.kind === 'unconfirmed' || state.kind === 'success';
 }
 
 export function AdmissionIntakeForm({school, pipelines}: {school: string; pipelines: readonly {id: string; label: string}[]}) {
@@ -45,8 +45,9 @@ export function AdmissionUpdateForm({school, caseId, revision, operation, stages
   const enrolling = operation === 'enroll';
   const [state, action, pending] = useActionState<AdmissionState, FormData>(async (previous, fields) => {
     // A second submission may already be queued before the first result
-    // disables this form. Neither operation can retry against an unsafe revision.
-    if (mustReloadCase(previous, enrolling)) return previous;
+    // disables this form. A confirmed move also consumes the old revision;
+    // the verified case revision keys a fresh move form on revalidation.
+    if (mustReloadCase(previous)) return previous;
     try {
       return await changeAdmissionCase(school, caseId, operation, previous, fields);
     } catch {
@@ -56,7 +57,7 @@ export function AdmissionUpdateForm({school, caseId, revision, operation, stages
   }, {kind: 'idle'});
   const label = enrolling ? 'Enroll student' : 'Move case';
   const enrollmentConfirmed = enrolling && state.kind === 'success';
-  const needsReload = mustReloadCase(state, enrolling);
+  const needsReload = mustReloadCase(state);
   const locked = !ready || pending || needsReload;
   return <form action={action} className="panel academic-form" aria-labelledby={'heading-' + operation}
     onSubmit={(event) => { if (locked) event.preventDefault(); }}>
