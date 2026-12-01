@@ -73,10 +73,11 @@ class FixtureApiError extends Error {
   readonly status:number;
   constructor(status:number) {super('Synthetic API refusal');this.status=status;}
 }
-function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; readEnvelope?:Response; writeEnvelope?:Response; latest?:Reviewed|Error; permissions?:string[]; renderState?:Reply; lostClient?:boolean}={}){
+function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; readEnvelope?:Response; writeEnvelope?:Response; latest?:Reviewed|Error; permissions?:string[]; renderState?:Reply; lostClient?:boolean; nextOutput?:Reviewed}={}){
   const requests:unknown[][]=[], revalidations:string[]=[], clientUpdates:unknown[]=[];
   let dispatch: ((state:Reply,form:FormData)=>Promise<Reply>)|undefined;
-  let clientCalls=0, reads=0;
+  let clientCalls=0, reads=0, writes=0;
+  let visibleReply:Reply=opts.renderState??{kind:'idle'};
   let hookIndex=0;
   const hookState:unknown[]=[];
   const api = {
@@ -98,7 +99,7 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
       assert.equal(method,'PUT');
       if(opts.writeEnvelope)return opts.writeEnvelope;
       if(output instanceof Error) throw output;
-      return Response.json(output);
+      return Response.json(++writes>1&&opts.nextOutput?opts.nextOutput:output);
     },
   };
   const shared = (name:string):unknown => {
@@ -117,7 +118,7 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
     name=>name.endsWith('/report-card-review-api')?reviewApi:shared(name));
   const forms=load<typeof import('../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/review/form.tsx')>(fileRoot+'form.tsx',name=>{
     if(name==='./actions')return opts.lostClient?{saveReportReview:async()=>{clientCalls++;throw new Error('Synthetic response lost');}}:actions;
-    if(name==='react')return {useActionState:(fn:typeof dispatch)=>{dispatch=fn;return [opts.renderState??{kind:'idle'},()=>{},false];},
+    if(name==='react')return {useActionState:(fn:typeof dispatch)=>{dispatch=fn;return [visibleReply,()=>{},false];},
       useState:(value?:unknown)=>{
         const index=hookIndex++;
         if(!(index in hookState))hookState[index]=value;
@@ -125,8 +126,8 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
       },useSyncExternalStore:()=>true};
     return shared(name);
   });
-  const view=(report=previous,scope=reportScope)=>{
-    hookIndex=0;
+  const view=(report=previous,scope=reportScope,state=opts.renderState??{kind:'idle'} as Reply)=>{
+    hookIndex=0;visibleReply=state;
     return forms.ReportReviewForm({scope,report,canApprove:true,canPublish:true,reloadHref:reviewContracts.reportCardReviewUrl(scope)});
   };
   return {actions,requests,revalidations,clientUpdates,view,clientCalls:()=>clientCalls, dispatch:(state:Reply,f:FormData)=>{
@@ -134,9 +135,9 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
   },html:()=>renderToStaticMarkup(view())};
 }
 
-function confirm(action:reviewContracts.ReportReviewAction,version:number){
+function confirm(action:reviewContracts.ReportReviewAction,version:number,revision=4){
   const f=new FormData();
-  f.set('reviewAction',action);f.set('version',String(version));f.set('expectedReviewRevision','4');f.set('confirm','on');
+  f.set('reviewAction',action);f.set('version',String(version));f.set('expectedReviewRevision',String(revision));f.set('confirm','on');
   return f;
 }
 
@@ -172,6 +173,60 @@ test('withdrawal can preserve a newer private draft, but cannot change its curre
   const contradictory=wire(approved,{...next,review:{...next.review,approvedVersion:1}});
   assert.deepEqual(await contradictory.actions.saveReportReview(reportScope,form),unconfirmed);
   assert.deepEqual(contradictory.revalidations,[]);
+});
+
+for(const [action,version,prior,receipt] of [
+  ['APPROVE',2,report,afterApprove],['RELEASE',2,approved,afterRelease],['WITHDRAW',1,approved,afterWithdrawal],
+] as const){
+  test('verified '+action+' retires the exact stale review revision and preserves its confirmed result',async()=>{
+    const f=wire(prior,receipt,{latest:receipt});
+    f.view();
+    const submission=confirm(action,version);
+    const result=await f.dispatch({kind:'idle'},submission);
+    assert.equal(result.kind,'success');
+    const stillOld=renderToStaticMarkup(f.view(prior,reportScope,result));
+    assert.deepEqual(await f.dispatch(result,submission),result);
+    const sibling=action==='WITHDRAW'?'RELEASE':'WITHDRAW';
+    assert.deepEqual(await f.dispatch(result,confirm(sibling,sibling==='RELEASE'?2:1)),result);
+    assert.match(stillOld,/The review details above have not updated/);
+    assert.match(stillOld,/role="status"/);
+    assert.match(stillOld,/Reload review status/);
+    assert.doesNotMatch(stillOld,/name="reviewAction"|type="submit"/);
+    assert.equal(f.requests.length,2);
+    assert.deepEqual(f.revalidations,[webPath]);
+  });
+}
+
+test('a newly verified review revision restores allowed actions, but stale queued events and cross-scope success do not carry',async()=>{
+  const afterNewWithdrawal={...afterRelease,review:{...afterRelease.review,reviewRevision:6,releasedVersion:null}};
+  const f=wire(approved,afterRelease,{latest:afterRelease,nextOutput:afterNewWithdrawal});
+  f.view();
+  const accepted=await f.dispatch({kind:'idle'},confirm('RELEASE',2));
+  assert.equal(accepted.kind,'success');
+  const fresh=renderToStaticMarkup(f.view(afterRelease,reportScope,accepted));
+  assert.match(fresh,/Withdraw version 2/);
+  assert.doesNotMatch(fresh,/Release version 2|Reload review status/);
+  assert.match(fresh,/role="status"/);
+  const externalUpdate=renderToStaticMarkup(f.view(afterNewWithdrawal,reportScope,accepted));
+  assert.doesNotMatch(externalUpdate,/Version 2 released for verified students|The review details above have not updated/);
+  const contradictory=renderToStaticMarkup(f.view({...afterRelease,review:{...afterRelease.review,releasedVersion:1}},reportScope,accepted));
+  assert.doesNotMatch(contradictory,/Version 2 released for verified students/);
+  for(const scope of [{...reportScope,studentId:id(70)},{...reportScope,termId:id(71)},
+    {...reportScope,schoolId:id(72)},{...reportScope,yearId:id(74)}]){
+    const other=renderToStaticMarkup(f.view(approved,scope,accepted));
+    assert.match(other,/Release version 2/);
+    assert.doesNotMatch(other,/Version 2 released for verified students|The review details above have not updated|Reload review status/);
+  }
+  const otherCard=renderToStaticMarkup(f.view({...approved,current:{...approved.current,id:id(73)}},reportScope,accepted));
+  assert.match(otherCard,/Release version 2/);
+  assert.doesNotMatch(otherCard,/Version 2 released for verified students|The review details above have not updated|Reload review status/);
+  f.view(afterRelease,reportScope,accepted);
+  assert.deepEqual(await f.dispatch(accepted,confirm('RELEASE',2)),accepted);
+  assert.deepEqual(f.requests.map(([method])=>method),['GET','PUT']);
+  const next=await f.dispatch(accepted,confirm('WITHDRAW',2,5));
+  assert.equal(next.kind,'success');
+  assert.match(next.message??'',/withdrawn from student and guardian access/);
+  assert.deepEqual(f.requests.map(([method])=>method),['GET','PUT','GET','PUT']);
 });
 
 test('review uncertainty blocks queued duplicate requests and shows a link to reload the exact review',async()=>{

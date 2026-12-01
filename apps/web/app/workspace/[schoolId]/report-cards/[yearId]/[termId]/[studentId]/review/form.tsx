@@ -2,7 +2,7 @@
 
 import { useActionState, useState, useSyncExternalStore } from 'react';
 import { REPORT_CARD_APPROVE, type ReportCardScope } from '../../../../../../../../lib/report-card-draft-contracts';
-import { availableReviewActions, REPORT_CARD_PUBLISH, reportReviewUnconfirmedMessage, type ReportReviewAction, type ReviewedReport } from '../../../../../../../../lib/report-card-review-contracts';
+import { availableReviewActions, REPORT_CARD_PUBLISH, reportReviewInput, reportReviewUnconfirmedMessage, type ReportReviewAction, type ReviewedReport } from '../../../../../../../../lib/report-card-review-contracts';
 import { saveReportReview, type ReviewSaveState } from './actions';
 import styles from '../draft.module.css';
 
@@ -12,6 +12,9 @@ const serverSnapshot = () => false;
 const titles = { APPROVE: 'Approve', RELEASE: 'Release', WITHDRAW: 'Withdraw' };
 const needsReload = (kind: ReviewSaveState['kind']) => kind === 'conflict' || kind === 'unconfirmed';
 
+type ConfirmedReview = { card: string; revision: number; action: ReportReviewAction; version: number };
+type ReviewFormState = ReviewSaveState & { completion?: ConfirmedReview };
+
 export function ReportReviewForm({ scope, report, canApprove, canPublish, reloadHref }: {
   scope: ReportCardScope; report: ReviewedReport; canApprove: boolean; canPublish: boolean; reloadHref: string;
 }) {
@@ -19,8 +22,18 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish, reload
   const [selected, setSelected] = useState<ReportReviewAction | null>(null);
   const [confirmedTarget, setConfirmedTarget] = useState<string | null>(null);
   const [outdatedVersion, setOutdatedVersion] = useState<number>();
-  const [state, action, pending] = useActionState<ReviewSaveState, FormData>(async (previous, form) => {
+  const card = JSON.stringify([scope.schoolId, scope.yearId, scope.termId, scope.studentId, report.current.id]);
+  const revision = report.review.reviewRevision;
+  const [state, action, pending] = useActionState<ReviewFormState, FormData>(async (previous, form) => {
     if (needsReload(previous.kind)) return previous;
+    const submitted = reportReviewInput.safeParse({
+      action: form.get('reviewAction'), version: form.get('version'), expectedReviewRevision: form.get('expectedReviewRevision'),
+    });
+    const alreadyConfirmed = previous.completion;
+    // A confirmed action consumes the entire old review revision, including
+    // sibling choices. Do not let a queued stale input erase its receipt.
+    if (alreadyConfirmed?.card === card && (revision <= alreadyConfirmed.revision ||
+        (submitted.success && submitted.data.expectedReviewRevision <= alreadyConfirmed.revision))) return previous;
     let result: ReviewSaveState;
     try {
       result = await saveReportReview(scope, form);
@@ -32,11 +45,21 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish, reload
       setSelected(null);
       setConfirmedTarget(null);
     }
+    if (result.kind === 'success' && submitted.success) {
+      const { action, version, expectedReviewRevision } = submitted.data;
+      return { ...result, completion: { card, action, version, revision: expectedReviewRevision } };
+    }
     return result;
   }, { kind: 'idle' });
+  const completion = state.completion?.card === card ? state.completion : undefined;
+  const awaitingLatest = completion !== undefined && revision <= completion.revision;
+  const matchesCompletedAction = completion && revision === completion.revision + 1 &&
+    (completion.action === 'APPROVE' ? report.review.approvedVersion === completion.version :
+      report.review.releasedVersion === (completion.action === 'WITHDRAW' ? null : completion.version));
+  const message = !state.completion || awaitingLatest || matchesCompletedAction ? state.message : undefined;
   const grants = [...(canApprove ? [REPORT_CARD_APPROVE] : []), ...(canPublish ? [REPORT_CARD_PUBLISH] : [])];
   const outdated = outdatedVersion === report.current.version;
-  const options = availableReviewActions(report.review, report.current.version, grants)
+  const options = awaitingLatest ? [] : availableReviewActions(report.review, report.current.version, grants)
     .filter(({ action: value }) => !outdated || value === 'WITHDRAW');
   const current = options.find((item) => item.action === selected);
   // A streamed refresh can keep this client component mounted while replacing the report.
@@ -52,7 +75,8 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish, reload
     <h2 id="report-review-action-title">Review actions</h2>
     <p className="hint">Approval does not reveal a report. Release shares only the selected approved version with the verified student and linked guardians. No notifications are sent.</p>
     {outdated && state.kind !== 'outdated' && <p className="hint">A fresh draft is needed to approve or release.</p>}
-    {!options.length ? <p className="hint">{canApprove || canPublish ? 'No actions are available for this report card right now.' : 'You can view the status but cannot approve, release or withdraw this report card.'}</p> :
+    {awaitingLatest ? <p className="hint">The review details above have not updated. Reload them before taking another action.</p> :
+      !options.length ? <p className="hint">{canApprove || canPublish ? 'No actions are available for this report card right now.' : 'You can view the status but cannot approve, release or withdraw this report card.'}</p> :
       <fieldset className={styles.fields} disabled={locked}>
         <legend>Choose an action</legend>
         {options.map(({ action: value, version }) => <label className={'role-checkbox ' + styles.check} key={value}>
@@ -76,9 +100,9 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish, reload
       {!!options.length && <button type="submit" className="button" disabled={locked || !current || !confirmed}>
         {pending ? 'Applying…' : current ? titles[current.action] + ' version ' + current.version : 'Apply selected action'}
       </button>}
-      {needsReload(state.kind) && <a className="button secondary" href={reloadHref}>Reload review status</a>}
+      {(needsReload(state.kind) || awaitingLatest) && <a className="button secondary" href={reloadHref}>Reload review status</a>}
     </div>
-    {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'}
-      className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
+    {message && <p role={state.kind === 'success' ? 'status' : 'alert'}
+      className={state.kind === 'success' ? 'success' : 'alert'}>{message}</p>}
   </form>;
 }
