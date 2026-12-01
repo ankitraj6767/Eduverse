@@ -19,6 +19,10 @@ import styles from './draft.module.css';
 export const metadata: Metadata = { title: 'Report card draft', robots: { index: false, follow: false }, referrer: 'no-referrer' };
 export const dynamic = 'force-dynamic';
 
+function templateChoiceIdentity(label: string, version: number) {
+  return JSON.stringify([label.normalize('NFC').replace(/\s+/gu, ' ').toLowerCase(), version]);
+}
+
 export default async function ReportCardComposer({ params, searchParams }: {
   params: Promise<{ schoolId: string; yearId: string; termId: string; studentId: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
@@ -52,6 +56,13 @@ export default async function ReportCardComposer({ params, searchParams }: {
   ]) : [[], undefined] as const;
   const visible = options.slice(0, REPORT_TEMPLATE_PAGE);
   const last = visible.at(-1);
+  const duplicateChoices = new Set<string>();
+  const seenChoices = new Set<string>();
+  for (const { label, version } of visible) {
+    const identity = templateChoiceIdentity(label, version);
+    if (seenChoices.has(identity)) duplicateChoices.add(identity);
+    seenChoices.add(identity);
+  }
   const canWritePrincipal = school.permissions.includes(REPORT_CARD_APPROVE);
   const needsFirstTemplate = version === undefined && !draft && !after && !chosen && options.length === 0;
   const canConfigureTemplates = school.permissions.includes(REPORT_TEMPLATE_CONFIGURE);
@@ -87,11 +98,17 @@ export default async function ReportCardComposer({ params, searchParams }: {
             {canConfigureTemplates ?
               <Link className="button secondary" href={reportTemplateUrl(school.id)} prefetch={false}>Set up the first report card template</Link> :
               <p className="hint">Ask staff who manage report card templates to set one up, then reopen this draft.</p>}
-          </> : visible.length ? <ul className={styles.list}>{visible.map((item) => <li key={item.id} className={styles.item}>
-            <strong>{item.label}</strong><p className="hint">Template version {item.version}</p>
-            {chosen?.id === item.id ? <p>Selected</p> : <Link className="text-link" href={draftUrl({ template: item.id, after })} prefetch={false}
-              aria-label={'Choose ' + item.label + ' version ' + item.version}>Choose this version</Link>}
-          </li>)}</ul> : <p className="hint">No templates on this page.</p>}
+          </> : visible.length ? <ul className={styles.list}>{visible.map((item) => {
+            const ambiguous = duplicateChoices.has(templateChoiceIdentity(item.label, item.version));
+            const choiceLabel = 'Choose ' + item.label + ' version ' + item.version +
+              (ambiguous ? ', template key ' + item.key : '');
+            return <li key={item.id} className={styles.item}>
+              <strong>{item.label}</strong><p className="hint">Template version {item.version}</p>
+              {ambiguous && <p className="hint">Template key: <code>{item.key}</code></p>}
+              {chosen?.id === item.id ? <p>Selected</p> : <Link className="text-link" href={draftUrl({ template: item.id, after })} prefetch={false}
+                aria-label={choiceLabel}>Choose this version</Link>}
+            </li>;
+          })}</ul> : <p className="hint">No templates on this page.</p>}
           {(after || (last && options.length > REPORT_TEMPLATE_PAGE)) && <nav className="pagination" aria-label="Template pages">
             {after && <Link className="button secondary" href={draftUrl({ template })} prefetch={false}>First page</Link>}
             {last && options.length > REPORT_TEMPLATE_PAGE && <Link className="button secondary"

@@ -38,9 +38,9 @@ const target={classId:classroom,classLabel:'Grade 5',section:'A',studentName:'Sy
 const defaultCohort={cursor:cohort,yearId:year,yearLabel:'2026',termId:term,termLabel:'Term one',
   classId:classroom,classLabel:'Grade 5',section:'A'};
 
-function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,reviewRange=false,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,session=token,reviewOutcome,cohorts=[defaultCohort]}:{
+function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,reviewRange=false,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,session=token,reviewOutcome,cohorts=[defaultCohort],templateChoices=templates,templateSectionsById={},hasDraft=true}:{
   permissions?:string[];context?:typeof target;contextStatus?:number;reviewStatus?:number|Error;reviewRange?:boolean;membership?:boolean;released?:boolean;sourceStatus?:number;wrongSnapshot?:boolean;
-  cohorts?:typeof defaultCohort[]; session?:string; reviewOutcome?:'conflict'|'unconfirmed'; scheduleContext?:{version:number;reviewRevision:number;releasedVersion?:number};
+  cohorts?:typeof defaultCohort[]; templateChoices?:typeof templates; templateSectionsById?:Record<string,typeof currentTemplate.sections>; hasDraft?:boolean; session?:string; reviewOutcome?:'conflict'|'unconfirmed'; scheduleContext?:{version:number;reviewRevision:number;releasedVersion?:number};
 }={}) {
   const received:Array<{path:string; query:Record<string,string>}>=[];
   const modules=new Map<string,Record<string,unknown>>();
@@ -67,7 +67,7 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
     if(path===draftApi+'/schedule/availability')return scheduleContext?Response.json({enabled:true}):new Response(null,{status:404});
     if(path===draftApi+'/schedule'&&scheduleContext)return Response.json({publishAt:'2027-01-01T00:00:00Z',
       scheduleRevision:4,cardVersion:scheduleContext.version,state:'PENDING',processedAt:null});
-    if(path===draftApi)return Response.json(current);
+    if(path===draftApi)return hasDraft?Response.json(current):new Response(null,{status:404});
     if(path===draftApi+'/review'){
       if(reviewStatus instanceof Error)throw reviewStatus;
       return reviewStatus>=200&&reviewStatus<300
@@ -77,10 +77,10 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
             {status:reviewStatus,headers:reviewRange?{'Content-Range':'bytes 0-99/1024'}:{}})
         : new Response('Private review error',{status:reviewStatus});
     }
-    if(path===templateApi)return Response.json(query.after?[]:templates);
+    if(path===templateApi)return Response.json(query.after?[]:templateChoices);
     if(path.startsWith(templateApi+'/')){
-      const found=templates.find(({id:template})=>path.endsWith('/'+template));
-      return found?Response.json({...found,sections:currentTemplate.sections}):new Response(null,{status:404});
+      const found=templateChoices.find(({id:template})=>path.endsWith('/'+template));
+      return found?Response.json({...found,sections:templateSectionsById[found.id]??currentTemplate.sections}):new Response(null,{status:404});
     }
     return assert.fail('Unexpected API path: '+path);
   };
@@ -113,7 +113,10 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
       if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/review/schedule/forms'))return {ReleaseScheduleForms:()=>null};
       if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/review/form')&&!reviewOutcome)
         return {ReportReviewForm:()=>createElement('span',null,'Synthetic review form')};
-      if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/form'))return {ReportDraftForm:()=>createElement('span',null,'Synthetic draft form')};
+      if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/form'))return {
+        ReportDraftForm:({template}:{template:typeof currentTemplate})=>
+          createElement('span',{'data-template-heading':template.sections[0].heading},'Synthetic draft form'),
+      };
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
     compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
@@ -174,6 +177,46 @@ test('template selection, template next page and exact draft history preserve re
   assert.deepEqual(link(version,'Back to class report roster'),{path:base,query:discovered});
   assert.deepEqual(link(latest,'Review saved report card'),{path:draft+'/review',query:fromDiscovery});
 });
+test('a first-draft chooser exposes the exact template key only for indistinguishable visible label and version options',async()=>{
+  const sameName=[
+    {...templates[0],label:'Café progress',key:'academic-progress'},
+    {...templates[1],label:'Café progress',key:'attendance-progress'},
+    {...templates[2],label:'CAFE\u0301  PROGRESS',key:'pastoral-progress'},
+    {...templates[3],label:'Café progress',version:2,key:'other-version'},
+  ];
+  const choices=[...sameName,...templates.slice(4,24),{...templates[24],label:templates[23].label}];
+  const templateSectionsById={
+    [sameName[0].id]:[{kind:'EXAM_RESULTS',heading:'Verified course results'}],
+    [sameName[1].id]:[{kind:'ATTENDANCE_SUMMARY',heading:'Recorded class days'}],
+    [sameName[2].id]:[{kind:'TEACHER_REMARKS',heading:'Pastoral comments'}],
+  };
+  const f=fixture({templateChoices:choices,templateSectionsById,hasDraft:false});
+  const open=link(await f.list(),'Open private report draft');
+  assert.deepEqual(open,{path:draft,query:fromDiscovery});
+  const html=await f.compose(open.query);
+  assert.match(html,/No private draft yet/);
+  const links=Array.from(html.matchAll(/<a href="([^"]+)" aria-label="([^"]+)" data-prefetch="off">Choose this version<\/a>/g));
+  assert.equal(links.length,24);
+  for(const item of sameName.slice(0,3)){
+    assert.match(html,new RegExp('Template key: <code>'+item.key+'</code>'));
+    const row=links.find(([, ,label])=>label.endsWith(', template key '+item.key));
+    assert.ok(row,'Missing distinguishable template choice: '+item.key);
+    const url=new URL(row[1].replaceAll('&amp;','&'),origin);
+    assert.equal(url.pathname,draft);
+    const chosenQuery=Object.fromEntries(url.searchParams);
+    assert.deepEqual(chosenQuery,{template:item.id,...fromDiscovery});
+    assert.ok((await f.compose(chosenQuery)).includes('data-template-heading="'+templateSectionsById[item.id][0].heading+'">Synthetic draft form'));
+    assert.equal(f.paths().at(-1),templateApi+'/'+item.id);
+  }
+  assert.equal(new Set(links.map(([, ,name])=>name)).size,24);
+  assert.ok(links.some(([, ,name])=>name==='Choose Café progress version 2'));
+  assert.ok(links.some(([, ,name])=>name==='Choose Template 23 version 1'));
+  assert.doesNotMatch(html,/Template key: <code>(?:other-version|template-23|template-24)<\/code>/);
+  assert.doesNotMatch(html,/Synthetic draft form/);
+  assert.deepEqual(f.paths().slice(0,7),['/api/v1/me/schools',cohortApi,rosterApi,'/api/v1/me/schools',
+    draftApi+'/context',draftApi,templateApi]);
+});
+
 test('direct, tampered and stale-class drafts reject raw scoped returns; reviewer still cannot draft',async()=>{
   for(const [f,query] of [
     [fixture(),{}],
