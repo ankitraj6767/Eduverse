@@ -28,7 +28,7 @@ export default async function StudentCertificates({params,searchParams}:{
       <section className={'panel '+styles.panel} aria-labelledby="private-certificate-records">
         <h2 id="private-certificate-records">Records for this exact student</h2>
         {rows.length?<ul className={styles.items}>{rows.map(row=><li className={styles.item} key={row.id}>
-          <h3><a href={certificatePath(path,row.id)}>{row.reference}</a></h3>
+          <h3><a href={certificatePath(path,row.id)+(after?'?'+new URLSearchParams({listAfter:after}):'')}>{row.reference}</a></h3>
           <p>{CERT_STATE_LABELS[row.state]} · {row.academicYearLabel}</p>
         </li>)}</ul>:<p>No certificates on this page.</p>}
         {(after||next)&&<nav className="pagination" aria-label="Certificate pages">

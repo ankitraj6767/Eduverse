@@ -680,3 +680,35 @@ test('linked-child chooser recovery excludes authority failures, malformed scope
     (error:unknown)=>typeof error==='object'&&error!==null&&'status' in error&&error.status===500);
   assert.deepEqual(unexpected.paths(),[member,linkedApi]);
 });
+
+test('a ranged 200 guardian detail cannot certify a matching released report even when its JSON is well formed',async()=>{
+  let decoded=0;
+  const original={...detailFor(),classLabel:'Original class at release'};
+  const reply=Response.json(original,{status:200,headers:{'Content-Range':'bytes 0-255/512'}});
+  const parse=reply.json.bind(reply);
+  reply.json=async()=>{decoded++;return parse();};
+  const f=fixture({rows:[subject],detail:reply,availability:true});
+  const html=await f.render(childLink);
+  assert.match(html,/Could not verify this released report/);
+  assert.doesNotMatch(html,/Original class at release|Private student name|Download PDF|Print report card|Check report availability|A newer report version/);
+  assert.equal(decoded,0);
+  const paths=[member,linkedApi,reportsApi+'/children/'+child.studentId,detailApi+'/children/'+child.studentId];
+  assert.deepEqual(f.paths(),paths);
+  const href=html.match(/href="([^"]+)">Retry this report<[/]a>/)?.[1];
+  assert.ok(href);
+  const retry=new URL(href.replaceAll('&amp;','&'),origin);
+  assert.equal(retry.pathname,app);
+  const retryQuery=Object.fromEntries(retry.searchParams);
+  assert.deepEqual(retryQuery,childLink);
+  const backHref=html.match(/href="([^"]+)">Back to released reports<[/]a>/)?.[1];
+  assert.ok(backHref);
+  assert.deepEqual(Object.fromEntries(new URL(backHref.replaceAll('&amp;','&'),origin).searchParams),listQuery);
+  const fresh=fixture({rows:[subject],detail:original});
+  const exact=await fresh.render(retryQuery);
+  assert.match(exact,/Original class at release/);
+  assert.match(exact,/Download PDF/);
+  assert.deepEqual(fresh.paths(),paths);
+  const revoked=fixture({linked:false});
+  await assert.rejects(revoked.render(retryQuery),denied);
+  assert.deepEqual(revoked.paths(),[member,linkedApi]);
+});

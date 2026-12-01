@@ -43,7 +43,10 @@ export async function releasedReport(token: string, school: string, selected: Fa
       cursor: z.uuid().parse(selected.cursor).toLowerCase(),
       version: String(familyReportSummary.shape.version.parse(selected.version)),
     });
-  if (result.status !== 200) throw new InvalidReleasedReportDetail();
+  if (result.status !== 200 || result.headers.has('content-range')) {
+    void result.body?.cancel().catch(() => {});
+    throw new InvalidReleasedReportDetail();
+  }
   const body: unknown = await result.json().catch((error: unknown) => {
     if (error instanceof SyntaxError) throw new InvalidReleasedReportDetail();
     throw error;

@@ -12,8 +12,9 @@ import {CertificateSnapshot} from '../snapshot';
 
 export const metadata:Metadata={title:'Exact staff certificate review',robots:{index:false,follow:false}};
 export const dynamic='force-dynamic';
-export default async function ReviewCertificate({params}:{
+export default async function ReviewCertificate({params,searchParams}:{
   params:Promise<{schoolId:string;studentId:string;certificateId:string}>;
+  searchParams:Promise<Record<string,string|string[]|undefined>>;
 }){
   const {schoolId,studentId,certificateId}=await params;
   const scope=certScope.safeParse({schoolId,studentId}),id=schoolIdSchema.safeParse(certificateId);
@@ -23,8 +24,12 @@ export default async function ReviewCertificate({params}:{
   const certificate=await academicView(exactStaffCertificate(token,path,id.data));
   const eligibility=await academicView(staffCertificateActions(token,path,id.data));
   const operation=certOperation.options.find(item=>canChangeCertificate(certificate,item,grants,eligibility));
+  // This is only a list position, never an input to the exact certificate or actions reads.
+  const listAfter=schoolIdSchema.safeParse((await searchParams).listAfter);
+  const back=certificatePath(path,undefined,
+    listAfter.success&&listAfter.data.toLowerCase()<certificate.id.toLowerCase()?listAfter.data:undefined);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Bonafide certificate review" caption="Exact private staff record">
-    <p><a href={certificatePath(path)}>Back to student certificates</a></p>
+    <p><a href={back}>Back to student certificates</a></p>
     <p className="lead">Private in-app metadata only. No signature, downloadable document, public link or external delivery is provided.</p>
     <section className={'panel '+styles.panel} aria-labelledby="exact-bonafide">
       <h2 id="exact-bonafide">Reference {certificate.reference}</h2>
