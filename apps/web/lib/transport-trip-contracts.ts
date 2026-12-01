@@ -42,6 +42,12 @@ export const tripDetailQuery=z.strictObject({routeAfter:transportId.optional(),.
   tripAfter:transportId.optional(),riderAfter:transportId.optional()})
   .refine((value)=>windowOk(value)&&(!value.tripAfter||!!value.from));
 export const planTripInput=z.strictObject({serviceOn:localDate,direction});
+export const tripPlanCheckQuery=z.strictObject({day:localDate,direction,routeAfter:transportId.optional()});
+export type TripDirection=z.output<typeof direction>;
+export function tripPlanCheckPath(scope:TripScope,day:string,selected:TripDirection){
+  const params=new URLSearchParams({day,direction:selected,...(scope.routeAfter?{routeAfter:scope.routeAfter}:{})});
+  return staffTripPath(scope.school,scope.route)+'/plan-check?'+params;
+}
 export const transitionTripInput=z.strictObject({state:change,expectedRevision:revisionForm});
 export const markTripInput=z.strictObject({mark,expectedRevision:revisionForm});
 export const tripScopeSchema=z.strictObject({school:transportId,route:transportId,routeAfter:transportId.optional()});

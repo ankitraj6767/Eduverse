@@ -5,11 +5,11 @@ import {ApiError} from '../../../../lib/api';
 import {appOrigin} from '../../../../lib/auth';
 import {transportId} from '../../../../lib/transport-staff-contracts';
 import {markStaffTripRider,planStaffTrip,staffExactTrip,staffTripRiders,transitionStaffTrip} from '../../../../lib/transport-trip-api';
-import {markTripInput,permittedTripActions,planTripInput,staffTripPath,transitionTripInput,tripPlanningDay,tripScopeSchema,
+import {markTripInput,permittedTripActions,planTripInput,staffTripPath,transitionTripInput,tripPlanCheckPath,tripPlanningDay,tripScopeSchema,
   TRIP_PAGE,validTripMarks,type TripScope} from '../../../../lib/transport-trip-contracts';
 import {exactTripRouteAccess} from './access';
 
-export type TripSave={kind:'idle'|'error'|'stale'|'success';message?:string;tripId?:string;day?:string};
+export type TripSave={kind:'idle'|'error'|'stale'|'success';message?:string;tripId?:string;day?:string;checkPlanHref?:string};
 const stale:TripSave={kind:'stale',message:'This trip or rider changed. Reload and review the exact record before trying again.'};
 const denied:TripSave={kind:'error',message:'The selected trip action is not available for this route.'};
 const origin=async()=> (await headers()).get('origin')===appOrigin();
@@ -38,7 +38,11 @@ export async function createReviewedTrip(raw:unknown,form:FormData):Promise<Trip
     const row=await planStaffTrip(access.token,scope.data,input.data);
     refresh(scope.data);
     return {kind:'success',message:'Trip planned. No riders were recorded and no message was sent.',tripId:row.id,day:row.serviceOn};
-  }catch(error){return failed(error,{kind:'stale',message:'A trip may already exist for this route, date and direction. Reload the exact route before trying again.'});}
+  }catch(error){
+    if(error instanceof ApiError&&[400,401,403,404].includes(error.status))return failed(error);
+    return {kind:'stale',message:'This request was not confirmed. Check the exact route, date and direction before trying again.',
+      checkPlanHref:tripPlanCheckPath(scope.data,input.data.serviceOn,input.data.direction)};
+  }
 }
 export async function saveReviewedTripState(raw:unknown,rawTrip:string,form:FormData):Promise<TripSave>{
   if(!await origin()||form.get('confirmed')!=='yes')return {kind:'error',message:'Confirm the exact trip action before continuing.'};

@@ -3,7 +3,7 @@
 import {useActionState,useState,useSyncExternalStore} from 'react';
 import styles from '../homework/homework.module.css';
 import {
-  staffTripPath,tripCalendarShift,tripDirectionLabel,tripMarkLabel,tripPlanningDay,
+  staffTripPath,tripCalendarShift,tripDirectionLabel,tripMarkLabel,tripPlanCheckPath,tripPlanningDay,
   type TripMark,type TripRecord,type TripRider,type TripRoute,type TripScope,type TripTransition,
 } from '../../../../lib/transport-trip-contracts';
 import {createReviewedTrip,saveReviewedRider,saveReviewedTripState,type TripSave} from './actions';
@@ -14,7 +14,8 @@ const clientReady=()=>true;
 const serverReady=()=>false;
 function Feedback({state,url}:{state:TripSave;url:string}){
   return <>{state.message&&<p role={state.kind==='success'?'status':'alert'}>{state.message}</p>}
-    {state.kind==='stale'&&<p><a href={url}>Reload exact trip information</a></p>}</>;
+    {state.checkPlanHref?<p><a href={state.checkPlanHref}>Check the exact trip plan</a></p>:
+      state.kind==='stale'&&<p><a href={url}>Reload exact trip information</a></p>}</>;
 }
 export function PlanTripForm({scope,route,today,url}:{scope:TripScope;route:TripRoute;today:string;url:string}){
   const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
@@ -32,6 +33,7 @@ export function PlanTripForm({scope,route,today,url}:{scope:TripScope;route:Trip
       }}><option value="">Choose a direction</option><option value="PICKUP">Pickup</option><option value="DROP_OFF">Drop-off</option></select></label>
       {picked&&<>
         <p><strong>Review:</strong> {route.label} · {day} · {tripDirectionLabel[direction]}</p>
+        {state.kind!=='stale'&&state.kind!=='success'&&<p><a href={tripPlanCheckPath(scope,day,direction)}>Check existing trip for this date and direction</a></p>}
         <label className="role-checkbox"><input type="checkbox" name="confirmed" value="yes" checked={confirmed} required
           onChange={(e)=>setConfirmed(e.target.checked)}/> I confirm this exact route, date, and direction.</label>
       </>}

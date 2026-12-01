@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {response} from './api';
 import {transportId} from './transport-staff-contracts';
 import {exactTrip,tripCapability,tripRider,tripRoute,TRIP_PAGE,
-  type TripScope,type planTripInput,type transitionTripInput,type markTripInput} from './transport-trip-contracts';
+  type TripDirection,type TripScope,tripPlanCheckQuery,type planTripInput,type transitionTripInput,type markTripInput} from './transport-trip-contracts';
 
 const base=(school:string)=>'/api/v1/schools/'+transportId.parse(school)+'/transport';
 const routePath=(scope:TripScope)=>base(scope.school)+'/routes/'+transportId.parse(scope.route)+'/trips';
@@ -26,6 +26,27 @@ export async function staffTrips(token:string,scope:TripScope,from:string,to:str
   const rows=z.array(exactTrip).max(TRIP_PAGE+1).parse(await(await response(routePath(scope)+page(after,{from,to}),token)).json());
   if(rows.some(({serviceOn})=>serviceOn<from||serviceOn>to))throw new Error('Trip outside exact date window');
   return ordered(rows,({id})=>id,after);
+}
+export class IncompleteTripPlanRead extends Error {
+  constructor(){super('The exact service day is unavailable');}
+}
+export async function readStaffTripPlan(token:string,scope:TripScope,day:string,direction:TripDirection){
+  const input=tripPlanCheckQuery.parse({day,direction});
+  // The native unique key allows at most one pickup and one drop-off on
+  // this exact route/day, including cancelled history. A third row is not proof.
+  const query=new URLSearchParams({from:input.day,to:input.day,limit:'3'});
+  const result=await response(routePath(scope)+'?'+query,token);
+  if(result.status!==200||result.headers.has('Content-Range')){
+    void result.body?.cancel().catch(()=>{});
+    throw new IncompleteTripPlanRead();
+  }
+  const body:unknown=await result.json().catch(()=>{throw new IncompleteTripPlanRead();});
+  const parsed=z.array(exactTrip).max(2).safeParse(body);
+  if(!parsed.success||parsed.data.some(trip=>trip.serviceOn!==input.day)||
+    new Set(parsed.data.map(trip=>trip.direction)).size!==parsed.data.length||
+    new Set(parsed.data.map(trip=>trip.id.toLowerCase())).size!==parsed.data.length)
+    throw new IncompleteTripPlanRead();
+  return parsed.data.find(trip=>trip.direction===input.direction)??null;
 }
 export async function staffExactTrip(token:string,scope:TripScope,id:string){
   const row=exactTrip.parse(await(await response(item(scope,id),token)).json());
