@@ -8,7 +8,7 @@ import { compileFunction } from 'node:vm';
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
-import { openMemberEvent } from '../lib/member-event-registration-ticket.ts';
+import { openMemberEvent, sealMemberEvent } from '../lib/member-event-registration-ticket.ts';
 
 const web = fileURLToPath(new URL('../', import.meta.url));
 const external = createRequire(import.meta.url);
@@ -18,16 +18,19 @@ const range = { from: '2028-02-28', to: '2028-03-01', after: id(101) };
 const token = 'fictional-family-session', key = Buffer.alloc(32, 19);
 const path = '/workspace/' + school + '/my-calendar';
 const root = '/api/v1/schools/' + school;
-const picker = root + '/my-children', seats = root + '/my-calendar/events/' + event + '/registration/children/';
+const member='/api/v1/me/schools', caps=root+'/calendar-event-registration/capabilities';
+const selfSeat=root+'/my-calendar/events/'+event+'/registration';
+const picker = root + '/my-children', seats = selfSeat + '/children/';
 const calendarRequest = root + '/my-calendar?' + new URLSearchParams({ from: range.from, to: range.to, limit: '25', after: range.after });
 const linked = Array.from({ length: 25 }, (_, i) => ({ studentId: id(i + 10), displayName: 'Fictional child ' + (i + 1) }));
 const chooserAfter = linked[23]!.studentId, child = linked[24]!;
 const selectorDenied = new Error('synthetic notFound');
 
-function fixture() {
+function fixture({self = false}: {self?:boolean} = {}) {
   const reads: string[] = [];
   const cache = new Map<string, Record<string, unknown>>();
   let current = token, allowed = true, eventVisible = true, calendarStatus = 200;
+  let canRegisterSelf=self, exactReply:number|DOMException=200;
   const fetchFixture: typeof fetch = async (url, opts) => {
     assert.ok(url instanceof URL);
     assert.equal(url.origin, 'http://127.0.0.1:8080');
@@ -38,7 +41,7 @@ function fixture() {
     if (url.pathname === '/api/v1/me/schools')
       return Response.json([{ id: school, slug: 'fictional-school', displayName: 'Fictional School' }]);
     if (url.pathname === root + '/calendar-event-registration/capabilities')
-      return Response.json({ canReadCapacity: false, canManageCapacity: false, canRegisterSelf: false, canReadLinkedChildren: true,
+      return Response.json({ canReadCapacity: false, canManageCapacity: false, canRegisterSelf, canReadLinkedChildren: true,
         schoolToday: '2028-02-29' });
     if (url.pathname === root + '/my-calendar') {
       assert.equal(url.pathname + url.search, calendarRequest);
@@ -52,9 +55,14 @@ function fixture() {
       const anchor = url.searchParams.get('after');
       return Response.json((allowed ? linked : linked.slice(0, 24)).filter(({ studentId }) => !anchor || studentId > anchor));
     }
-    assert.equal(url.pathname, seats + child.studentId);
+    assert.ok(url.pathname===seats+child.studentId || (self&&url.pathname===selfSeat));
+    assert.equal(url.search,'');
+    if(exactReply instanceof DOMException)throw exactReply;
+    if(exactReply!==200)return new Response('Fictional internal status failure',{status:exactReply});
+    const viewerSelf=url.pathname===selfSeat;
     return Response.json({ enabled: true, accepting: false, seatAvailable: false, canRegister: false, canCancel: false,
-      opensOn: '2028-02-24', closesOn: '2028-02-28', schoolToday: '2028-02-29', registration: null });
+      opensOn: '2028-02-24', closesOn: '2028-02-28', schoolToday: '2028-02-29',
+      registration: viewerSelf?{id:id(185),state:'REGISTERED',revision:0}:null });
   };
   function load(file: string): Record<string, unknown> {
     const prior = cache.get(file);
@@ -68,7 +76,10 @@ function fixture() {
     cache.set(file, module.exports);
     const from = (name: string): unknown => {
       if (name === 'server-only' || name.endsWith('.module.css')) return {};
-      if (name === 'next/navigation') return { notFound: () => { throw selectorDenied; } };
+      if (name === 'next/navigation') return { notFound: () => { throw selectorDenied; }, redirect: (to:string) => {
+        assert.equal(to,'/workspace');
+        throw selectorDenied;
+      } };
       if (name === 'next/link') return ({ children, href }: { children?: ReactNode; href: string }) => createElement('a', { href }, children);
       if (!name.startsWith('.')) return external(name);
       const target = resolve(dirname(file), name);
@@ -89,7 +100,8 @@ function fixture() {
   return { reads, calendar: () => render('page.tsx', range), registration: (url: URL) =>
     render('registration/page.tsx', Object.fromEntries(url.searchParams)),
     changeSession: () => { current = 'different-fictional-session'; }, revoke: () => { allowed = false; },
-    replaceEvent: () => { eventVisible = false; }, denyCalendar: () => { calendarStatus = 403; } };
+    replaceEvent: () => { eventVisible = false; }, denyCalendar: () => { calendarStatus = 403; },
+    setSeatReply: (value:number|DOMException)=>{exactReply=value;}, disableSelf: ()=>{canRegisterSelf=false;} };
 }
 
 function link(html: string, label: string) {
@@ -164,4 +176,50 @@ test('leaving the current calendar page gives a neutral way back from a previous
   f.changeSession();
   await assert.rejects(f.registration(selectedLink), selectorDenied);
   assert.equal(f.reads.at(-1), root + '/calendar-event-registration/capabilities');
+});
+
+test('an authorized learner can check the exact own event seat again after temporary status loss without registering again',async()=>{
+  const f=fixture({self:true});
+  const entry=link(await f.calendar(),'View registration for Fictional leap-day event');
+  const self=link(await f.registration(entry),'View my seat');
+  // This is the exact same route and sealed selection shape the confirmed
+  // register/cancel action hands back; no action is invoked by this fixture.
+  assert.deepEqual(await openMemberEvent(key,token,school,self.searchParams.get('selection')!),{kind:'self',event,range});
+  assert.match(await f.registration(self),/<dt>Seat status<[/]dt><dd>Registered<[/]dd>/);
+  const ownReads=[member,caps,calendarRequest,selfSeat];
+  for(const unavailable of [502,503,504,new DOMException('Fictional upstream timeout','TimeoutError')]){
+    f.reads.length=0;
+    f.setSeatReply(unavailable);
+    const recovering=await f.registration(self);
+    assert.match(recovering,/Your seat status is temporarily unavailable/);
+    assert.doesNotMatch(recovering,/Fictional leap-day event|Registered|Cancelled|No registration recorded|Seats available|Review registration|Review cancellation|Confirm|internal status|upstream timeout/);
+    assert.deepEqual(f.reads.splice(0),ownReads);
+    const retry=link(recovering,'Retry my seat status');
+    assert.equal(retry.href,self.href);
+    assert.deepEqual(Object.fromEntries(link(recovering,'Back to school calendar').searchParams),range);
+    f.setSeatReply(200);
+    assert.match(await f.registration(retry),/<dt>Seat status<[/]dt><dd>Registered<[/]dd>/);
+    assert.deepEqual(f.reads,ownReads);
+  }
+
+  for(const deniedStatus of [401,403,404]){
+    f.setSeatReply(deniedStatus);
+    await assert.rejects(f.registration(self),selectorDenied);
+  }
+  f.setSeatReply(503);
+  f.disableSelf();
+  f.reads.length=0;
+  await assert.rejects(f.registration(self),selectorDenied);
+  assert.deepEqual(f.reads,[member,caps]);
+});
+
+test('temporary status does not open an own-seat retry from a mutation review or linked child path',async()=>{
+  const f=fixture({self:true});
+  const selection=async(kind:'register'|'cancel'|'child')=>new URL(path+'/registration?'+new URLSearchParams({
+    selection:await sealMemberEvent(key,token,school,kind==='child'?{kind,event,range,child:child.studentId,childAfter:chooserAfter}:{kind,event,range}),
+  }),'https://fixture.example.test');
+  f.setSeatReply(503);
+  for(const kind of ['register','cancel','child'] as const){
+    await assert.rejects(f.registration(await selection(kind)),{status:503});
+  }
 });

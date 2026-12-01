@@ -67,7 +67,9 @@ export default async function ConferenceSlotsPage({params,searchParams}:{
         <h2>Plan a slot for yourself</h2>
         <PlanOwnConferenceForm scope={scope} timezone={timezone} audience={audience} url={url} now={now}
           year={{startsOn:exact.startsOn,endsOn:exact.endsOn}}/>
-      </section>:<p>Planning a slot here requires your own exact class assignment. This workspace does not plan slots for another facilitator.</p>}
+      </section>:exact.canSelfPlan===null?
+        <p role="status">Could not check your own class assignment. Reload this class before planning a slot.</p>:
+        <p>Planning a slot here requires your own exact class assignment. This workspace does not plan slots for another facilitator.</p>}
     </div>}
   </HomeworkFrame>;
 }

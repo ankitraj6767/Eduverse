@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView,signedSchool } from '../../../../../lib/academic-view';
+import { ApiError } from '../../../../../lib/api';
 import { key } from '../../../../../lib/auth';
 import { linkedChildren } from '../../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../../lib/guardian-contracts';
@@ -62,7 +63,23 @@ export default async function MemberEventRegistration({params,searchParams}:{
   const sign=(view:MemberEventChoice)=>sealMemberEvent(key(),token,school.id,view);
   const link=async(view:MemberEventChoice)=>memberEventUrl(school.id,await sign(view));
   const status=self||choice.kind==='child'?await academicView(readMemberEventRegistration(token,school.id,event.id,
-    choice.kind==='child'?choice.child:undefined)):null;
+    choice.kind==='child'?choice.child:undefined)).catch((cause:unknown)=>{
+      if(choice.kind==='self'&&((cause instanceof ApiError&&[502,503,504].includes(cause.status))||
+          (cause instanceof DOMException&&cause.name==='TimeoutError')))return null;
+      throw cause;
+    }):null;
+  if(choice.kind==='self'&&!status)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
+    caption="Private school portal" title="Event seat registration">
+    <RevalidatePrivatePage/>
+    <section className="panel" aria-labelledby="own-seat-status-unavailable">
+      <h2 id="own-seat-status-unavailable">Your seat status is temporarily unavailable</h2>
+      <p role="status">Try the same seat check again. This will not register or cancel a seat.</p>
+      <p className={styles.actions}>
+        <a className="button secondary" href={memberEventUrl(school.id,query.data.selection)}>Retry my seat status</a>
+        <a href={personalCalendarUrl(school.id,choice.range)}>Back to school calendar</a>
+      </p>
+    </section>
+  </HomeworkFrame>;
   const lastChild=eligible.at(-1);
   const [options,own,childrenUrl,nextChild,register,cancel,confirm]=await Promise.all([
     link({kind:'event',...proof}),
