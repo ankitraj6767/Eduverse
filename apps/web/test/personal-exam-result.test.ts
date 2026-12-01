@@ -237,6 +237,7 @@ test('reading a released result returns to the exact session heading on the same
     [calendarLib+'academic-view']:{academicView:(r:Promise<unknown>)=>r,signedSchool:async(school:string)=>{
       assert.equal(school,id);return {school:{id,displayName:'Fixture school'},token};
     }},
+    [calendarLib+'api']:{ApiError:FixtureApiError},
     [calendarLib+'guardian-api']:{linkedChildren:async()=>[{studentId:child}]},
     [calendarLib+'personal-exam-api']:{personalExams:async(key:string,school:string,cursor?:string)=>{
       assert.equal(key,token);assert.equal(school,id);calendarReads.push(cursor);return [other,exact];

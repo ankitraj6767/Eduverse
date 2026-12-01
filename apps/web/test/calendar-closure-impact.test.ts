@@ -27,14 +27,31 @@ const rows:CalendarEvent[]=[
   {...common,id:id(25),title:'Ordinary event',classId:null,kind:'EVENT',state:'PUBLISHED'},
 ];
 
-function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200}:{
+type State=import('../app/workspace/[schoolId]/calendar-events/actions.ts').CalendarSaveState;
+type Submit=(previous:State,form:FormData)=>Promise<State>;
+const origin='https://eduverse.example';
+function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,updateResponse}:{
   permissions?:string[]; signedIn?:boolean; calendarStatus?:number;
+  updateResponse?:(event:CalendarEvent)=>Response;
 }={}){
   const modules = new Map<string, Record<string, unknown>>();
   const calls: {path:string; query:Record<string,string>}[] = [];
+  const writes:string[]=[],invalidations:string[]=[];
+  let chosen:CalendarEvent['state']='PUBLISHED', saved:State={kind:'idle'}, submit:Submit|undefined, hook=0;
   const fetchFixture:typeof fetch = async (url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,'http://127.0.0.1:8080');
+    if(options?.method==='PUT'){
+      assert.ok(updateResponse);
+      assert.equal(url.search,'');
+      assert.equal(options.cache,'no-store');
+      assert.equal(new Headers(options.headers).get('Authorization'),'Bearer synthetic-only');
+      const row=rows.find(event=>url.pathname===calendarApi+'/'+event.id+'/state');
+      assert.ok(row);
+      assert.deepEqual(JSON.parse(String(options.body)),{expectedRevision:row.revision,state:chosen});
+      writes.push(url.pathname);
+      return updateResponse({...row,state:chosen,revision:row.revision+1});
+    }
     assert.equal(options?.method,'GET');
     assert.equal(options?.cache,'no-store');
     assert.equal(options?.body,undefined);
@@ -55,11 +72,19 @@ function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200}:
     const importPath=(name:string):unknown=>{
       if(name==='server-only') return {};
       if(name==='next/navigation') return {notFound:()=>{throw unavailable;},redirect:(where:string)=>{assert.equal(where,'/workspace'); throw signIn;}};
+      if(name==='next/cache')return {revalidatePath:(path:string)=>{invalidations.push(path);}};
+      if(name==='next/headers')return {headers:async()=>new Headers({origin})};
+      if(name==='react'&&updateResponse)return {
+        useId:()=>':fixture:',
+        useSyncExternalStore:()=>{hook=0;return true;},
+        useState:()=>[++hook===1?chosen:true,()=>{}],
+        useActionState:(callback:Submit)=>{submit=callback;return [saved,()=>{},false];},
+      };
       if(name==='next/link') return ({children,href,className}:{children?:ReactNode;href:string;className?:string})=>createElement('a',{href,className},children);
       if(name.endsWith('.module.css')) return {panel:'panel',list:'records',item:'record',form:'form',filters:'filters'};
       if(!name.startsWith('.')) return requireExternal(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth')) return {sessionToken:async()=>signedIn?'synthetic-only':null};
+      if(path===resolve(web,'lib/auth')) return {sessionToken:async()=>signedIn?'synthetic-only':null,appOrigin:()=>origin};
       if(path===resolve(web,'app/workspace/[schoolId]/calendar-events/state-form'))
         return {CalendarStateForm:({event}:{event:CalendarEvent})=>createElement('span',{'data-change-control':event.id})};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
@@ -71,7 +96,18 @@ function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200}:
   const route=load(resolve(web,'app/workspace/[schoolId]/calendar-events/page.tsx')) as {
     default:(args:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
   };
-  return {calls,async render(query:Query=range,schoolId=school.id){
+  const form=(event:CalendarEvent,query:typeof range&{after?:string})=>{
+    const {CalendarStateForm}=load(resolve(web,'app/workspace/[schoolId]/calendar-events/state-form.tsx')) as typeof import('../app/workspace/[schoolId]/calendar-events/state-form.tsx');
+    return renderToStaticMarkup(CalendarStateForm({schoolId:school.id,event,view:query}));
+  };
+  return {calls,writes,invalidations,form,async submit(target:CalendarEvent['state'],revision:number){
+    assert.ok(submit);
+    chosen=target;
+    const body=new FormData();
+    body.set('state',target);body.set('expectedRevision',String(revision));body.set('confirm','on');
+    saved=await submit(saved,body);
+    return saved;
+  },async render(query:Query=range,schoolId=school.id){
     return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId}),searchParams:Promise.resolve(query)}));
   }};
 }
@@ -127,4 +163,62 @@ test('unauthorized, unrelated, unready and invalid-schedule entry paths never di
   assert.match(html,/Enter a valid start and end date/);
   assert.doesNotMatch(html,/Closure impact|Published class closure/);
   assert.deepEqual(malformed.calls,[{path:membershipsApi,query:{}}]);
+});
+
+
+const workspace='/workspace/'+school.id+'/calendar-events';
+const draft=rows[2], published=rows[0], ordinary=rows[4];
+for(const [name,updateResponse] of [
+  ['queued 202', (receipt:CalendarEvent)=>Response.json(receipt,{status:202})],
+  ['partial 206', (receipt:CalendarEvent)=>Response.json(receipt,{status:206})],
+  ['ranged 200', (receipt:CalendarEvent)=>Response.json(receipt,{headers:{'Content-Range':'bytes 0-42/300'}})],
+] as const) {
+  test('an apparent '+name+' cannot confirm live closure publication',async()=>{
+    const f=fixture({permissions:[CALENDAR_MANAGE],updateResponse});
+    const view={...range,after:id(20)};
+    assert.match(f.form(draft,view),/confirm publishing this closure/);
+    const result=await f.submit('PUBLISHED',draft.revision);
+    assert.equal(result.kind,'uncertain');
+    const html=f.form(draft,view);
+    assert.doesNotMatch(html,/Event published\./);
+    assert.match(html,/Could not confirm the closure state/);
+    assert.match(html,/<fieldset[^>]+disabled=""/);
+    assert.ok(html.includes('href="'+workspace+'?from='+range.from+'&amp;to='+range.to+'&amp;after='+view.after+'">Reload calendar'));
+    assert.equal(await f.submit('PUBLISHED',draft.revision),result);
+    assert.deepEqual(f.calls,[{path:membershipsApi,query:{}},{path:calendarApi,query:{...view,limit:'25'}}]);
+    assert.deepEqual(f.writes,[calendarApi+'/'+draft.id+'/state']);
+    assert.deepEqual(f.invalidations,[]);
+  });
+}
+
+test('successful exact closure 200 and hard denial retain current transition semantics',async()=>{
+  for(const [event,action,message] of [
+    [draft,'PUBLISHED','Event published.'],
+    [published,'DRAFT','Publication withdrawn. The event is now a draft.'],
+    [draft,'CANCELLED','Event cancelled permanently.'],
+  ] as const) {
+    const f=fixture({permissions:[CALENDAR_MANAGE],updateResponse:(r)=>Response.json(r)});
+    f.form(event,range);
+    assert.deepEqual(await f.submit(action,event.revision),{kind:'success',message});
+    assert.deepEqual(f.writes,[calendarApi+'/'+event.id+'/state']);
+    assert.deepEqual(f.invalidations,[workspace]);
+  }
+  for(const [status,kind] of [[403,'error'],[404,'error'],[409,'conflict']] as const){
+    const f=fixture({permissions:[CALENDAR_MANAGE],updateResponse:()=>new Response(null,{status})});
+    f.form(draft,range);
+    assert.equal((await f.submit('PUBLISHED',draft.revision)).kind,kind);
+    assert.deepEqual(f.invalidations,[]);
+  }
+  const denied=fixture({permissions:[CALENDAR_READ],updateResponse:()=>{throw Error('unexpected update');}});
+  denied.form(draft,range);
+  assert.equal((await denied.submit('PUBLISHED',draft.revision)).kind,'error');
+  assert.deepEqual(denied.calls,[{path:membershipsApi,query:{}}]);
+  assert.deepEqual(denied.writes,[]);
+});
+
+test('unrelated ordinary calendar event still follows original confirmation contract',async()=>{
+  const f=fixture({permissions:[CALENDAR_MANAGE],updateResponse:(r)=>Response.json(r)});
+  f.form(ordinary,range);
+  assert.equal((await f.submit('DRAFT',ordinary.revision)).kind,'success');
+  assert.deepEqual(f.writes,[calendarApi+'/'+ordinary.id+'/state']);
 });

@@ -15,7 +15,8 @@ export function CalendarStateForm({ schoolId, event, view }: { schoolId: string;
   const hydrated = useSyncExternalStore(subscribe, clientSnapshot, serverSnapshot);
   const [selected, setSelected] = useState<CalendarStateInput['state'] | ''>('');
   const [confirmed, setConfirmed] = useState(false);
-  const [state, dispatch, pending] = useActionState<CalendarSaveState, FormData>(async (_previous, form) => {
+  const [state, dispatch, pending] = useActionState<CalendarSaveState, FormData>(async (previous, form) => {
+    if (previous.kind === 'uncertain') return previous;
     const result = await changeEvent(schoolId, event.id, view, form);
     if (result.kind === 'success') {
       setSelected('');
@@ -25,7 +26,8 @@ export function CalendarStateForm({ schoolId, event, view }: { schoolId: string;
   }, { kind: 'idle' });
   const options = calendarTransitions(event);
   const picked = selected && options.includes(selected) ? selected : '';
-  const locked = !hydrated || pending || state.kind === 'conflict';
+  const reload = state.kind === 'conflict' || state.kind === 'uncertain';
+  const locked = !hydrated || pending || reload;
 
   return <form action={dispatch} onReset={(e) => e.preventDefault()} className={styles.form} aria-label={'Change state for ' + event.title}>
     {options.length > 0 && <>
@@ -51,7 +53,7 @@ export function CalendarStateForm({ schoolId, event, view }: { schoolId: string;
       <div className={styles.actions}><button className="button secondary" type="submit" disabled={locked || !picked || !confirmed}>
         {pending ? 'Applying…' : picked ? words[picked] : 'Apply event action'}</button></div>
     </>}
-    {state.kind === 'conflict' && <p><a className="button secondary" href={calendarEventUrl(schoolId, view)}>Reload calendar</a></p>}
+    {reload && <p><a className="button secondary" href={calendarEventUrl(schoolId, view)}>Reload calendar</a></p>}
     {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
   </form>;
 }

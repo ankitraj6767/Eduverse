@@ -18,8 +18,16 @@ export async function createCalendarEvent(token: string, school: string, input: 
     throw new Error('Unexpected calendar draft');
   return event;
 }
+export class IncompleteClosureConfirmation extends Error {
+  constructor() { super('Incomplete closure confirmation'); }
+}
 export async function changeCalendarEvent(token: string, school: string, previous: CalendarEvent, input: CalendarStateInput) {
-  const result = calendarEventSchema.parse(await (await response(path(school) + '/' + previous.id + '/state', token, input, 'PUT')).json());
+  const reply = await response(path(school) + '/' + previous.id + '/state', token, input, 'PUT');
+  if (previous.kind === 'CLOSURE' && (reply.status !== 200 || reply.headers.has('Content-Range'))) {
+    void reply.body?.cancel().catch(() => {});
+    throw new IncompleteClosureConfirmation();
+  }
+  const result = calendarEventSchema.parse(await reply.json());
   if (result.id !== previous.id || result.state !== input.state || result.revision !== input.expectedRevision + 1 ||
       !sameDefinition(result, previous)) throw new Error('Unexpected calendar state');
   return result;

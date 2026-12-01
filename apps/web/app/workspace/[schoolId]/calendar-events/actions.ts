@@ -4,13 +4,13 @@ import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
 import { ApiError, memberships } from '../../../../lib/api';
 import { appOrigin, sessionToken } from '../../../../lib/auth';
-import { calendarEvents, changeCalendarEvent, createCalendarEvent } from '../../../../lib/calendar-event-api';
+import { calendarEvents, changeCalendarEvent, createCalendarEvent, IncompleteClosureConfirmation } from '../../../../lib/calendar-event-api';
 import { CALENDAR_EVENT_PAGE, CALENDAR_MANAGE, calendarEventUrl, calendarStateInput, calendarTransitions, calendarWindowSchema, newCalendarEventSchema } from '../../../../lib/calendar-event-contracts';
 import { calendarEventPicker } from '../../../../lib/calendar-event-picker';
 import { schoolIdSchema } from '../../../../lib/contracts';
 
 export type CalendarSaveState = {
-  kind: 'idle' | 'error' | 'conflict' | 'success';
+  kind: 'idle' | 'error' | 'conflict' | 'success' | 'uncertain';
   message?: string;
   created?: { startsOn: string; endsOn: string };
 };
@@ -71,5 +71,9 @@ export async function changeEvent(rawSchool: string, rawId: string, rawWindow: u
     revalidatePath(calendarEventUrl(school.data));
     return { kind: 'success', message: input.data.state === 'PUBLISHED' ? 'Event published.' :
       input.data.state === 'DRAFT' ? 'Publication withdrawn. The event is now a draft.' : 'Event cancelled permanently.' };
-  } catch (error) { return failure(error); }
+  } catch (error) {
+    if (error instanceof IncompleteClosureConfirmation)
+      return { kind: 'uncertain', message: 'Could not confirm the closure state. Reload this calendar page before trying again.' };
+    return failure(error);
+  }
 }

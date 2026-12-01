@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { ApiError } from '../../../../lib/api';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { personalExams } from '../../../../lib/personal-exam-api';
 import { PERSONAL_EXAM_PAGE, groupExamsOnPage, personalExamCalendarHeadingId, personalExamQuery } from '../../../../lib/personal-exam-contracts';
@@ -12,6 +13,18 @@ import styles from '../homework/homework.module.css';
 
 export const metadata: Metadata = { title: 'Exam calendar', robots: { index: false, follow: false } };
 
+type ExamRoleProof = 'verified' | 'absent' | 'unavailable' | 'unverified';
+
+async function examRoleProof(read: Promise<boolean>): Promise<ExamRoleProof> {
+  try { return await read ? 'verified' : 'absent'; }
+  catch (cause) {
+    if (cause instanceof ApiError && [403, 404].includes(cause.status)) return 'absent';
+    if ((cause instanceof ApiError && [502, 503, 504].includes(cause.status)) ||
+      (cause instanceof DOMException && cause.name === 'TimeoutError')) return 'unavailable';
+    return 'unverified';
+  }
+}
+
 export default async function ExamCalendar({ params, searchParams }: {
   params: Promise<{ schoolId: string }>; searchParams: Promise<{ after?: string | string[] }>;
 }) {
@@ -19,16 +32,28 @@ export default async function ExamCalendar({ params, searchParams }: {
   if (!query.success) notFound();
   const { after } = query.data;
   const { school, token } = await signedSchool((await params).schoolId);
-  const [isStudent, hasChildren] = await Promise.all([
-    ownStudent(token, school.id).then(() => true).catch(() => false),
-    linkedChildren(token, school.id, undefined, 1).then((rows) => rows.length > 0).catch(() => false),
+  const base = '/workspace/' + school.id + '/my-exams';
+  const [own, linked] = await Promise.all([
+    examRoleProof(ownStudent(token, school.id).then(() => true)),
+    examRoleProof(linkedChildren(token, school.id, undefined, 1).then((rows) => rows.length > 0)),
   ]);
-  if (!isStudent && !hasChildren) notFound();
+  const isStudent = own === 'verified', hasChildren = linked === 'verified';
+  if (!isStudent && !hasChildren) {
+    // A temporary role check does not establish visibility for any session.
+    if (![own, linked].includes('unavailable') || [own, linked].includes('unverified')) notFound();
+    const retry = base + (after ? '?' + new URLSearchParams({ after }) : '');
+    return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Published schedule" title="Exam calendar">
+      <section className={'panel ' + styles.panel} aria-labelledby="exam-calendar-unavailable">
+        <h2 id="exam-calendar-unavailable">Exam calendar temporarily unavailable</h2>
+        <p role="status">We couldn’t check who can view this calendar right now. No sessions were shown.</p>
+        <a className="button secondary" href={retry}>Check this exam calendar again</a>
+      </section>
+    </HomeworkFrame>;
+  }
   const records = await academicView(personalExams(token, school.id, after));
   const visible = records.slice(0, PERSONAL_EXAM_PAGE);
   const groups = groupExamsOnPage(visible);
   const last = visible.at(-1);
-  const base = '/workspace/' + school.id + '/my-exams';
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Published schedule" title="Exam calendar">
     <p className="lead">Only published exams for classes linked to this account are shown. All times are in the school’s local time.</p>
