@@ -30,6 +30,7 @@ const opening=event(3,'AVAILABLE','OUT_OF_SERVICE'),retire=event(7,'OUT_OF_SERVI
 function fixture({rows=[],state='AVAILABLE',revision=0,canRead=true,canManage=false}:{
   rows?:ReturnType<typeof event>[];state?:AssetState;revision?:number;canRead?:boolean;canManage?:boolean;
 }={}){
+  let exactReply:(()=>Response)|undefined;
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
@@ -45,7 +46,7 @@ function fixture({rows=[],state='AVAILABLE',revision=0,canRead=true,canManage=fa
     if(path===base+'/capabilities')return Response.json({canRead,canManage});
     const assetRow={id:asset,categoryId:category,tag:'TAG-1',categoryLabel:'Synthetic category',
       label:'Synthetic asset',state,registeredOn:'2026-11-20',revision};
-    if(path===exact)return Response.json(assetRow);
+    if(path===exact)return exactReply?.()??Response.json(assetRow);
     if(path===categoryList||path===items){
       assert.equal(url.searchParams.get('limit'),'25');
       const after=url.searchParams.get('after')??'';
@@ -92,7 +93,7 @@ function fixture({rows=[],state='AVAILABLE',revision=0,canRead=true,canManage=fa
   };
   const renderSelection=async(selection:string)=>renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id}),
     searchParams:Promise.resolve({selection})}));
-  return {calls,paths:()=>calls.map(({path})=>path),renderSelection,revokeRead(){canRead=false;},async render(after?:number,ownerToken=token){
+  return {calls,paths:()=>calls.map(({path})=>path),renderSelection,revokeRead(){canRead=false;},setExactReply(reply?:()=>Response){exactReply=reply;},async render(after?:number,ownerToken=token){
     return renderSelection(await sealAssetRegister(key,ownerToken,school.id,{kind:'history',asset,category,after}));
   }};
 }
@@ -183,4 +184,47 @@ test('legacy, invalid and unrelated catalogue hints do not affect the unchanged 
     assert.doesNotMatch(html,/Back to this asset catalogue page/);
     assert.deepEqual(f.paths(),[member,base+'/capabilities',exact]);
   }
+});
+
+test('temporary exact read-only asset failure offers only a fresh retry of the already selected asset',async()=>{
+  const f=fixture();
+  const choice=await sealAssetRegister(key,token,school.id,{kind:'detail',asset,category});
+  const reads=[member,base+'/capabilities',exact];
+  assert.match(await f.renderSelection(choice),/Synthetic asset/);
+  for(const failure of [502,503,504,'timeout'] as const){
+    f.setExactReply(()=>{
+      if(failure==='timeout')throw new DOMException('Synthetic transport detail','TimeoutError');
+      return new Response('Synthetic transport detail',{status:failure});
+    });
+    const unavailable=await f.renderSelection(choice);
+    assert.match(unavailable,/Could not check this asset right now/);
+    assert.doesNotMatch(unavailable,/Synthetic asset|Synthetic category|TAG-1|Status:|Retired|Out of service|View state history|Manage asset records|Synthetic transport detail/);
+    assert.deepEqual(f.paths().slice(-3),reads);
+    assert.equal(fromLink(unavailable,'Retry this exact asset'),choice);
+  }
+  f.setExactReply();
+  assert.match(await f.renderSelection(choice),/Synthetic asset/);
+  assert.deepEqual(f.paths().slice(-3),reads);
+  f.revokeRead();
+  await assert.rejects(f.renderSelection(choice),err=>err===denied);
+  assert.deepEqual(f.paths().slice(-2),reads.slice(0,2));
+});
+
+test('exact asset retry does not replace hard denials, absence, malformed reads, manager or history behavior',async()=>{
+  const f=fixture();
+  const choice=await sealAssetRegister(key,token,school.id,{kind:'detail',asset,category});
+  for(const status of [403,404,429]){
+    f.setExactReply(()=>new Response(null,{status}));
+    await assert.rejects(f.renderSelection(choice),status===429?{status}:err=>err===denied);
+    assert.deepEqual(f.paths().slice(-3),[member,base+'/capabilities',exact]);
+  }
+  f.setExactReply(()=>Response.json({id:asset}));
+  await assert.rejects(f.renderSelection(choice),{name:'ZodError'});
+  f.setExactReply(()=>new Response(null,{status:503}));
+  await assert.rejects(f.render(),{status:503});
+  assert.deepEqual(f.paths().slice(-3),[member,base+'/capabilities',exact]);
+  const manager=fixture({canManage:true});
+  manager.setExactReply(()=>new Response(null,{status:503}));
+  await assert.rejects(manager.renderSelection(choice),{status:503});
+  assert.deepEqual(manager.paths(),[member,base+'/capabilities',exact]);
 });

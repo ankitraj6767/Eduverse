@@ -11,17 +11,21 @@ import {MaintenanceTriageForm} from '../../../form';
 
 export const metadata:Metadata={title:'Exact facility maintenance request',robots:{index:false,follow:false},referrer:'no-referrer'};
 export const dynamic='force-dynamic';
-export default async function ExactStaffMaintenanceRequest({params}:{
+export default async function ExactStaffMaintenanceRequest({params,searchParams}:{
   params:Promise<{schoolId:string;categoryId:string;facilityId:string;requestId:string}>;
+  searchParams:Promise<Record<string,string|string[]|undefined>>;
 }){
   const {schoolId,categoryId,facilityId,requestId}=await params;
   const input=staffMaintenanceScope.safeParse({school:schoolId,category:categoryId,facility:facilityId}),id=maintenanceId.safeParse(requestId);
   if(!input.success||!id.success)notFound();
   const scope=input.data,{school,token,grants}=await staffMaintenanceAccess(scope.school,'canRead');
   const row=await academicView(readExactStaffMaintenanceRequest(token,scope,id.data));
+  // A historical queue cursor is only a return hint, not an exact record input.
+  const hint=maintenanceId.safeParse((await searchParams).queueAfter);
+  const queueAfter=nextMaintenanceStates(row.state).length===0&&hint.success&&hint.data<row.id?hint.data:undefined;
   const format=new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',dateStyle:'medium',timeStyle:'short'});
   return <HomeworkFrame title="Exact facility maintenance request" caption="Private physical issue" schoolId={school.id} schoolName={school.displayName}>
-    <p><a href={staffMaintenancePath(scope)}>Back to exact facility queue</a></p>
+    <p><a href={staffMaintenancePath(scope,undefined,queueAfter)}>Back to exact facility queue</a></p>
     <section className={'panel '+styles.panel} aria-label="Physical request details">
       <h2>{row.summary}</h2>
       <p>{MAINTENANCE_KIND_LABELS[row.kind]} · {MAINTENANCE_STATE_LABELS[row.state]} · Revision {row.revision}</p>

@@ -45,7 +45,9 @@ class ApiError extends Error{
   readonly status:number;
   constructor(status:number){super('Synthetic private response');this.status=status;}
 }
-function fixture({grants,caps={canRead:true,canManage:true}}:{grants:string[];caps?:campus.CampusCapabilities}){
+function fixture({grants,caps={canRead:true,canManage:true},rangedRows,listStatus=200}:{
+  grants:string[];caps?:campus.CampusCapabilities;rangedRows?:campus.CampusRow[];listStatus?:number;
+}){
   const calls:string[]=[],reviews:string[]=[];
   const api={
     ApiError,
@@ -56,17 +58,22 @@ function fixture({grants,caps={canRead:true,canManage:true}}:{grants:string[];ca
       const url=new URL(path,origin);
       const details=url.pathname.slice(endpoint.length);
       let result:unknown;
+      const headers=new Headers({'cache-control':'private, no-store'});
       if(details==='/capabilities')result=caps;
       else if(details===''){
         const query=Object.fromEntries(url.searchParams);
         assert.ok(Object.keys(query).every(key=>['after','limit'].includes(key)));
         assert.equal(query.limit,String(pageSize+1));
-        result=data.filter(row=>!query.after||row.id>query.after).slice(0,pageSize+1);
+        if(listStatus!==200)throw new ApiError(listStatus);
+        if(rangedRows!==undefined){
+          headers.set('Content-Range','items 0-0/2');
+          result=rangedRows;
+        }else result=data.filter(row=>!query.after||row.id>query.after).slice(0,pageSize+1);
       }else{
         result=data.find(row=>'/'+row.id===details);
         if(!result)throw new ApiError(404);
       }
-      return {status:200,headers:new Headers({'cache-control':'private, no-store'}),json:async()=>result};
+      return {status:200,headers,json:async()=>result};
     },
   };
   const auth={sessionToken:async()=>syntheticToken,cookieName:()=> 'fixture-session',key:()=>key};
@@ -179,4 +186,33 @@ test('malformed or arbitrary route context cannot redirect or widen directory re
   const denied=fixture({grants:reader,caps:{canRead:false,canManage:true}});
   await assert.rejects(denied.page({state:'active'}),/fixture-not-found/);
   assert.deepEqual(denied.calls,[endpoint+'/capabilities']);
+});
+
+test('a successful-looking ranged campus list cannot assert an empty inventory or present partial records',async()=>{
+  for(const {query,rangedRows} of [
+    {query:{},rangedRows:[]},
+    {query:{after:earliestEnd,state:'retired'},rangedRows:[retired]},
+  ] satisfies {query:Query;rangedRows:campus.CampusRow[]}[]){
+    const f=fixture({grants:reader,rangedRows});
+    const html=await f.page(query);
+    assert.match(html,/This campus directory page could not be verified/);
+    assert.doesNotMatch(html,/No campus entries have been recorded|No retired campus entries|Synthetic campus [0-9]|First campus page|Next campus page|Create a campus entry/);
+    const retry=urlByLabel(html,'Retry this campus page');
+    assert.equal(retry.pathname,campus.campusPath(schoolId));
+    assert.deepEqual(filterOf(retry),query);
+    assert.deepEqual(f.calls,[endpoint+'/capabilities',endpoint+'?limit='+String(pageSize+1)+
+      (query.after?'&after='+query.after:'')]);
+    assert.deepEqual(f.reviews,[]);
+    const refreshed=fixture({grants:reader});
+    const restored=await refreshed.page(filterOf(retry));
+    assert.match(restored,/Synthetic campus/);
+    assert.doesNotMatch(restored,/Retry this campus page/);
+  }
+  const dual=fixture({grants:[...reader,...manage],rangedRows:[]});
+  assert.match(await dual.page(),/Create a campus entry/);
+  assert.deepEqual(dual.reviews,['create']);
+  for(const status of [401,403,404]){
+    const f=fixture({grants:reader,listStatus:status});
+    await assert.rejects(f.page({after:earliestEnd,state:'retired'}),status===401?/fixture-redirect/:/fixture-not-found/);
+  }
 });

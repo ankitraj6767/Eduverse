@@ -1,7 +1,7 @@
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../lib/academic-view';
-import {listSchoolCampuses} from '../../../../lib/campus-directory-api';
+import {IncompleteCampusPage,listSchoolCampuses} from '../../../../lib/campus-directory-api';
 import {campusBrowsePath,campusPath,campusRowsForPage,campusSearch,type CampusSearch} from '../../../../lib/campus-directory-contracts';
 import {HomeworkFrame} from '../homework/frame';
 import {campusAccess,campusReviewTicket} from './access';
@@ -22,13 +22,20 @@ export default async function CampusDirectory({params,searchParams}:{params:Prom
   const {after,state}=query.data;
   const href=campusPath(school.id);
   const [page,ticket]=await Promise.all([
-    canRead?academicView(listSchoolCampuses(token,school.id,after)):null,
+    canRead?academicView(listSchoolCampuses(token,school.id,after).catch((error:unknown)=>{
+      if(error instanceof IncompleteCampusPage)return 'incomplete' as const;
+      throw error;
+    })):null,
     canManage?campusReviewTicket(school.id,school.displayName,null):null,
   ]);
-  const rows=page?campusRowsForPage(page.rows,state):[];
+  const rows=page&&page!=='incomplete'?campusRowsForPage(page.rows,state):[];
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school setup" title="Campus directory">
     <p className="lead">This private directory records campus codes and labels. It does not change campus access or assign students, classes or transport routes.</p>
-    {page?<section className="panel" aria-labelledby="campus-entries">
+    {page==='incomplete'?<section className="panel" aria-labelledby="campus-page-unavailable">
+      <h2 id="campus-page-unavailable">This campus directory page could not be verified</h2>
+      <p role="status">No campus entries are shown until the complete page can be checked.</p>
+      <p><a className="button secondary" href={campusBrowsePath(school.id,{after,state})}>Retry this campus page</a></p>
+    </section>:page?<section className="panel" aria-labelledby="campus-entries">
       <h2 id="campus-entries">Campus entries</h2>
       <p id="campus-filter-scope" className="hint">Filter by status on this page only. Other pages may contain more matches.</p>
       <nav className="pagination" aria-label="Filter campus status on this page" aria-describedby="campus-filter-scope">

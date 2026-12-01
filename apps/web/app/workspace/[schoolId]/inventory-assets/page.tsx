@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
 import { getAssetCapabilities, getAssetCategories, getAssetHistory, getCategoryAssets, getExactAsset } from '../../../../lib/asset-register-api';
 import { ASSET_PAGE, assetQuery, assetRegisterUrl, assetStateText, type AssetChoice } from '../../../../lib/asset-register-contracts';
@@ -42,7 +43,25 @@ export default async function InventoryAssets({ params, searchParams }: {
     : undefined;
   if (view?.kind === 'catalog' && !category) notFound();
   const items = view?.kind === 'catalog' && category ? await academicView(getCategoryAssets(token, school.id, category.id, view.after)) : [];
-  const exact = view?.kind === 'detail' || view?.kind === 'history' ? await academicView(getExactAsset(token, school.id, view.category, view.asset)) : null;
+  let exact: Awaited<ReturnType<typeof getExactAsset>> | null = null;
+  if (view?.kind === 'detail' || view?.kind === 'history') {
+    try {
+      exact = await academicView(getExactAsset(token, school.id, view.category, view.asset));
+    } catch (error: unknown) {
+      const temporary = (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+        (error instanceof DOMException && error.name === 'TimeoutError');
+      if (!temporary || view.kind !== 'detail' || capability.canManage || !selection) throw error;
+      // Keep the exact session-bound selection, but render no unverified asset details.
+      return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private staff workspace" title="Physical asset register">
+        <RevalidatePrivatePage />
+        <section className="panel">
+          <h2>Asset details unavailable</h2>
+          <p role="alert">Could not check this asset right now.</p>
+          <p><a href={assetRegisterUrl(school.id, selection)}>Retry this exact asset</a></p>
+        </section>
+      </HomeworkFrame>;
+    }
+  }
   const events = exact && view?.kind === 'history' ? await academicView(getAssetHistory(token, school.id, exact.categoryId, exact.id, view.after)) : [];
   const categoryPage = categories.slice(0, ASSET_PAGE);
   const itemPage = items.slice(0, ASSET_PAGE);

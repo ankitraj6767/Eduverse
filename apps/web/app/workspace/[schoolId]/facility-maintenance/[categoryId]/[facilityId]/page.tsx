@@ -2,7 +2,7 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../lib/academic-view';
 import {readStaffFacilityMaintenanceQueue} from '../../../../../../lib/staff-maintenance-api';
-import {MAINTENANCE_KIND_LABELS,MAINTENANCE_PAGE,MAINTENANCE_STATE_LABELS,staffMaintenanceHome,staffMaintenancePath,staffMaintenanceQueueQuery,
+import {MAINTENANCE_KIND_LABELS,MAINTENANCE_PAGE,MAINTENANCE_STATE_LABELS,nextMaintenanceStates,staffMaintenanceHome,staffMaintenancePath,staffMaintenanceQueueQuery,
   staffMaintenanceScope} from '../../../../../../lib/staff-maintenance-contracts';
 import {HomeworkFrame} from '../../../homework/frame';
 import styles from '../../../homework/homework.module.css';
@@ -31,7 +31,8 @@ export default async function ExactFacilityMaintenanceQueue({params,searchParams
       <h2>Maintenance reports for this facility</h2>
       <p>Reports describe physical issues only. No reporter names or contact information are shown.</p>
       {rows.length?<ul className={styles.items}>{rows.map(row=><li className={styles.item} key={row.id}>
-        <h3><a href={staffMaintenancePath(scope,row.id)}>{row.summary}</a></h3>
+        <h3><a href={staffMaintenancePath(scope,row.id)+
+          (after&&nextMaintenanceStates(row.state).length===0?'?'+new URLSearchParams({queueAfter:after}):'')}>{row.summary}</a></h3>
         <p>{MAINTENANCE_KIND_LABELS[row.kind]} · {MAINTENANCE_STATE_LABELS[row.state]}</p>
       </li>)}</ul>:<p>No reports were found for this facility on this page.</p>}
       {(after||next)&&<nav className="pagination" aria-label="Exact facility maintenance pages">

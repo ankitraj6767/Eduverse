@@ -28,7 +28,7 @@ export default async function TransportRouteList({params,searchParams}:{
         <h2 id="route-records">Route records</h2>
         {!canManage&&<p className="hint">{scope==='assigned'?'Your account can view only published routes assigned to you.':'Your account can view published routes only.'}</p>}
         {visible.length?<ul className={styles.items}>{visible.map((route)=><li className={styles.item} key={route.id}>
-          <h3><a href={transportStaffReadPath(school.id,scope,route.id)}>{route.label}</a></h3>
+          <h3><a href={transportStaffReadPath(school.id,scope,route.id,scope==='assigned'?query.data.after:undefined)}>{route.label}</a></h3>
           <p>{route.code} · {states[route.state]}</p>
         </li>)}</ul>:<p>No transport routes are visible on this page.</p>}
         {(query.data.after||next)&&<nav className="pagination" aria-label="Route inventory pages">

@@ -5,11 +5,17 @@ import {CAMPUS_PAGE_SIZE,campusCapabilities,campusCreateInput,campusId,campusRec
 
 const base=(school:string)=>'/api/v1/schools/'+campusId.parse(school)+'/campuses';
 const exact=(school:string,id:string)=>base(school)+'/'+campusId.parse(id);
-async function wire(status:number,...args:Parameters<typeof response>){
-  const result=await response(...args);
+function requireCampusWire(status:number,result:Response){
   if(result.status!==status||!result.headers.get('cache-control')?.split(',').some(token=>token.trim().toLowerCase()==='no-store'))
     throw Error('Campus directory confirmation unavailable');
+}
+async function wire(status:number,...args:Parameters<typeof response>){
+  const result=await response(...args);
+  requireCampusWire(status,result);
   return result.json() as Promise<unknown>;
+}
+export class IncompleteCampusPage extends Error {
+  constructor(){super('Incomplete campus directory page');}
 }
 export async function getCampusDirectoryCapabilities(token:string,school:string){
   return campusCapabilities.parse(await wire(200,base(school)+'/capabilities',token));
@@ -17,7 +23,13 @@ export async function getCampusDirectoryCapabilities(token:string,school:string)
 export async function listSchoolCampuses(token:string,school:string,after?:string){
   const query=new URLSearchParams({limit:String(CAMPUS_PAGE_SIZE+1)});
   if(after!==undefined)query.set('after',campusId.parse(after));
-  return parseCampusPage(await wire(200,base(school)+'?'+query,token),after);
+  const result=await response(base(school)+'?'+query,token);
+  requireCampusWire(200,result);
+  if(result.headers.has('Content-Range')){
+    await result.body?.cancel().catch(()=>{});
+    throw new IncompleteCampusPage();
+  }
+  return parseCampusPage(await result.json(),after);
 }
 export async function getSchoolCampus(token:string,school:string,id:string){
   const row=campusRow.parse(await wire(200,exact(school,id),token));
