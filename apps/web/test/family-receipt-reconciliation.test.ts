@@ -117,7 +117,7 @@ function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoi
 test('authorized first-page receipt screen renders exactly matching active minor units; reversals stay visible but do not count',async()=>{
   const f=fixture({recordedMinor:500,payments:[receipt(11,500),receipt(12,200,true)]});
   const html=await f.render();
-  assert.match(html,/<dt>Recorded payments<\/dt><dd>KWD 0\.500<\/dd>/);
+  assert.match(html,/<dt>Payments counted toward this balance<\/dt><dd>KWD 0\.500<\/dd>/);
   assert.match(html,/<dt>Remaining on this invoice<\/dt><dd>KWD 0\.734<\/dd>/);
   assert.match(html,/<dd>Reversed<\/dd>/);
   assert.match(html,/does not collect payments or issue refunds/);
@@ -134,7 +134,11 @@ test('the real screen rejects both smaller and larger recorded totals on a compl
 
 test('on a later page the invoice-wide total may exceed the page subtotal, but cannot be below it',async()=>{
   const after=id(10),ok=fixture({recordedMinor:500,payments:[receipt(11,300)]});
-  assert.match(await ok.render(after),/First receipt page/);
+  const later=await ok.render(after);
+  assert.match(later,/First receipt page/);
+  assert.match(later,/<dt>Payments counted toward this balance<\/dt><dd>KWD 0\.500<\/dd>/);
+  assert.match(later,/<dt>Amount<\/dt><dd>KWD 0\.300<\/dd>/);
+  assert.match(later,/These totals cover the entire invoice, not just the receipts on this page\./);
   assert.deepEqual(ok.calls.at(-1),{path:receiptApi,query:{limit:'25',after}});
   const incorrect=fixture({recordedMinor:299,payments:[receipt(11,300)]});
   await assert.rejects(incorrect.render(after),/Unexpected receipts for this invoice or page/);
@@ -264,4 +268,19 @@ test('browser restoration of authorized invoice views triggers exactly one fresh
       assert.deepEqual(f.calls.slice(verifiedReads.length).map(({path})=>path),[memberApi,invoiceApi]);
     }
   }
+});
+
+
+test('zero counted payments does not imply that reversed receipts do not exist',async()=>{
+  const reversed=receipt(11,200,true);
+  const f=fixture({recordedMinor:0,payments:[reversed]});
+  const html=await f.render();
+  assert.match(html,/<dt>Payments counted toward this balance<\/dt><dd>KWD 0\.000<\/dd>/);
+  assert.match(html,/<dt>Remaining on this invoice<\/dt><dd>KWD 1\.234<\/dd>/);
+  assert.match(html,new RegExp('<dd>'+reversed.receiptReference+'</dd>'));
+  assert.match(html,/<dt>Status<\/dt><dd>Reversed<\/dd>/);
+  assert.match(html,/Reversed receipts are not included in the payments counted toward this balance\./);
+  assert.match(html,/A reversal does not indicate that a refund was issued/);
+  assert.doesNotMatch(html,/<dt>Recorded payments<|No receipts have been recorded/);
+  assert.deepEqual(f.calls,[{path:memberApi,query:{}},{path:invoiceApi,query:{}},{path:receiptApi,query:{limit:'25'}}]);
 });

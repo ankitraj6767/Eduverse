@@ -415,7 +415,11 @@ function recordingForm(){
 
 test('an ambiguous private mark recording requires a fresh exact read before either workflow action',async()=>{
   const expected=[receiptBase,syntheticToken,{status:'SCORED',points:6.25,expectedRevision:4},'PUT'];
+  const releasedCorrection=markContracts.staffMarkSchema.parse({
+    ...workflowMark,revision:5,version:3,points:6.25,approvedVersion:null,releasedVersion:3,
+  });
   for(const uncertain of [
+    {after:releasedCorrection},
     {recordStatus:503},
     {after:{...workflowMark,revision:5,version:3,points:7.25,approvedVersion:null}},
   ]){

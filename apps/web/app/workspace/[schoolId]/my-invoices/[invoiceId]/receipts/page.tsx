@@ -63,15 +63,17 @@ export default async function FamilyReceiptsPage({ params, searchParams }: {
       <h2 id="recorded-balance">Invoice balance</h2>
       <dl className={styles.totals}>
         <div><dt>Invoice total</dt><dd>{amount(balance.invoiceMinor)}</dd></div>
-        <div><dt>Recorded payments</dt><dd>{amount(balance.recordedMinor)}</dd></div>
+        <div><dt>Payments counted toward this balance</dt><dd>{amount(balance.recordedMinor)}</dd></div>
         <div><dt>Remaining on this invoice</dt><dd>{amount(balance.remainingMinor)}</dd></div>
       </dl>
+      <p className="hint">These totals cover the entire invoice, not just the receipts on this page.
+        {' '}Reversed receipts are not included in the payments counted toward this balance.</p>
       {balance.remainingMinor > 0 && <p className="hint">This may include installments that are not yet due. Check the dates on the issued invoice.</p>}
       <p className="hint">This page shows payments recorded by the school. It does not collect payments or issue refunds.</p>
     </section>
     <section className="panel" aria-labelledby="receipts">
       <h2 id="receipts">Receipt history</h2>
-      <p className="hint">Received dates use the school’s local calendar. Reversed receipts no longer count toward the balance; a reversal does not indicate that a refund was issued.</p>
+      <p className="hint">Received dates use the school’s local calendar. A reversal does not indicate that a refund was issued.</p>
       {!visible.length && <p>{cursor.data ? 'No more receipts on this page.' : 'No receipts have been recorded for this invoice.'}</p>}
       {!!visible.length && <ul className={styles.list} role="list">
         {visible.map((receipt) => <li key={receipt.id}>

@@ -36,7 +36,8 @@ export async function createMarkPolicy(token: string, schoolId: string, examId: 
 export async function saveExamMark(token: string, schoolId: string, examId: string, studentId: string, input: MarkInput) {
   const result = staffMarkSchema.parse(await (await response(mark(schoolId, examId, studentId), token, input, 'PUT')).json());
   if (result.revision !== input.expectedRevision + 1 || result.status !== input.status || result.points !== input.points ||
-      result.approvedVersion !== null || (input.expectedRevision === 0 && result.releasedVersion !== null))
+      result.approvedVersion !== null || result.releasedVersion === result.version ||
+      (input.expectedRevision === 0 && result.releasedVersion !== null))
     throw new Error('Unexpected saved examination mark');
   return result;
 }
