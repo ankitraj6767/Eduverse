@@ -53,7 +53,17 @@ export default async function MyHelpdesk({ params, searchParams }: {
   const pageCategories = categories.slice(0, MEMBER_HELPDESK_PAGE);
   const pageTickets = tickets.slice(0, MEMBER_HELPDESK_PAGE);
   const chosenCategory = view?.kind === 'category' ? pageCategories.find(({ id }) => id === view.category) : null;
-  if (view?.kind === 'category' && !chosenCategory) notFound();
+  if (view?.kind === 'category' && !chosenCategory) {
+    const back = view.after ? await link({ kind: 'categories', after: view.after }) : categoriesUrl;
+    return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="My helpdesk">
+      <RevalidatePrivatePage />
+      <section className="panel" aria-labelledby="support-category-unavailable">
+        <h2 id="support-category-unavailable">Selected support category unavailable</h2>
+        <p>No ticket draft was opened. Return to the support categories to choose an available one.</p>
+        <a className="button secondary" href={back}>Back to support categories</a>
+      </section>
+    </HomeworkFrame>;
+  }
   const categoryLinks = view?.kind === 'categories' ? await Promise.all(pageCategories.map(async ({ id, label }) => ({
     label, url: await link({ kind: 'category', category: id, after: view.after }),
   }))) : [];

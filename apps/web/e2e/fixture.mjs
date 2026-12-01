@@ -37,6 +37,7 @@ import { createStaffCanteenFixture } from './staff-canteen-fixture.mjs';
 import { createStaffSubstitutionFixture } from './staff-substitution-fixture.mjs';
 import { createAcademicRolloverFixture } from './academic-rollover-fixture.mjs';
 import { createHomepageCmsFixture } from './homepage-cms-fixture.mjs';
+import { createAcademicProgramsDraftFixture } from './academic-programs-draft-fixture.mjs';
 import { createChecklistAdminFixture } from './operational-checklist-admin-fixture.mjs';
 import { createCurriculumObjectiveFixture } from './curriculum-objective-fixture.mjs';
 import { createInvoiceIntegrityFixture } from './invoice-integrity-fixture.mjs';
@@ -249,6 +250,7 @@ const staffCanteenFixture=createStaffCanteenFixture();
 const staffSubstitutionFixture=createStaffSubstitutionFixture();
 const academicRolloverFixture=createAcademicRolloverFixture();
 const homepageCmsFixture=createHomepageCmsFixture();
+const academicProgramsDraftFixture=createAcademicProgramsDraftFixture();
 const checklistAdminFixture=createChecklistAdminFixture();
 const curriculumObjectiveFixture=createCurriculumObjectiveFixture();
 const invoiceIntegrityFixture=createInvoiceIntegrityFixture();
@@ -1870,9 +1872,11 @@ const requestHandler = async (request, response) => {
     const correctionReviewer = (request.headers.cookie || '').split(/;\s*/).includes('fixture-correction-reviewer=enabled');
     const certificateActor=(request.headers.cookie||'').match(/(?:^|;\s*)fixture-certificate-staff=(drafter|reviewer|publisher)(?:;|$)/)?.[1];
     const guardianSwitch = (request.headers.cookie || '').split(/;\s*/).includes(guardianSwitchCookie);
-    if (guardianSwitch && (platform || family || student || correctionReviewer || certificateActor))
+    const programsAuthor = academicProgramsDraftFixture.selected(request);
+    if ((guardianSwitch && programsAuthor) ||
+        ((guardianSwitch || programsAuthor) && (platform || family || student || correctionReviewer || certificateActor)))
       return json(400, { error: 'invalid_request' });
-    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student, correctionReviewer, certificateActor, guardianSwitch });
+    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student, correctionReviewer, certificateActor, guardianSwitch, programsAuthor });
     return go(callback + '?' + new URLSearchParams({ code, state: q.get('state') }));
   }
   if (path.pathname === '/token') {
@@ -1891,10 +1895,11 @@ const requestHandler = async (request, response) => {
     }
     const idToken = await new SignJWT({ nonce: details.nonce })
       .setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).setAudience('fixture').setIssuer(issuer)
-      .setSubject(details.guardianSwitch ? 'synthetic-guardian-switch' : details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : details.correctionReviewer ? 'synthetic-correction-reviewer' : details.certificateActor ? 'synthetic-certificate-'+details.certificateActor : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
-    return json(200, { access_token: details.guardianSwitch ? guardianSwitchToken : details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : details.correctionReviewer ? correctionReviewerToken : details.certificateActor ? fixtureCertificateStaffTokens[details.certificateActor] : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
+      .setSubject(details.programsAuthor ? academicProgramsDraftFixture.subject : details.guardianSwitch ? 'synthetic-guardian-switch' : details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : details.correctionReviewer ? 'synthetic-correction-reviewer' : details.certificateActor ? 'synthetic-certificate-'+details.certificateActor : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    return json(200, { access_token: details.programsAuthor ? academicProgramsDraftFixture.accessToken : details.guardianSwitch ? guardianSwitchToken : details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : details.correctionReviewer ? correctionReviewerToken : details.certificateActor ? fixtureCertificateStaffTokens[details.certificateActor] : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
   }
   if (path.pathname === '/end-session') return go(origin + '/workspace');
+  if (await academicProgramsDraftFixture.api(path,request,response,read,json)) return;
   if (path.pathname === '/health/public-school-homepage') return publicSchoolHomepageFixture.health(request,read,json);
   if (path.pathname === '/health/applicant-cancellation') return applicantCancellationFixture.health(request,read,json);
   if (await applicantCancellationFixture.handle({path,request,json,read,accessToken})) return;

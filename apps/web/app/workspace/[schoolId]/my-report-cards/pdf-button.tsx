@@ -9,17 +9,20 @@ const server = () => false;
 const fallback = 'The report PDF is unavailable right now. You can print the report instead.';
 const downloadTimeout = 60_000;
 const timeoutMessage = 'The download timed out. Try again or print the report instead.';
-type DownloadState = { url: string; state: 'idle' | 'pending' | 'error' | 'started'; message?: string };
+type DownloadState = { url: string; state: 'idle' | 'pending' | 'error' | 'stale' | 'started'; message?: string };
 
-export function ReportPdfButton({ url }: { url: string }) {
+export function ReportPdfButton({ url, listUrl }: { url: string; listUrl: string }) {
   const ready = useSyncExternalStore(subscribe, client, server);
   const [download, setDownload] = useState<DownloadState>({ url, state: 'idle' });
   const result: DownloadState = download.url === url ? download : { url, state: 'idle' };
   const pending = result.state === 'pending';
+  const stale = result.state === 'stale';
+  const blockedUrl = useRef<string | null>(null);
   const active = useRef<AbortController | null>(null);
   const visibleUrl = useRef<string | null>(null);
   useLayoutEffect(() => {
     visibleUrl.current = url;
+    blockedUrl.current = null;
     return () => {
       visibleUrl.current = null;
       const controller = active.current;
@@ -29,7 +32,7 @@ export function ReportPdfButton({ url }: { url: string }) {
   }, [url]);
 
   async function start() {
-    if (!ready || pending || active.current || visibleUrl.current !== url) return;
+    if (!ready || pending || stale || blockedUrl.current === url || active.current || visibleUrl.current !== url) return;
     const controller = new AbortController();
     active.current = controller;
     const current = () => visibleUrl.current === url && active.current === controller && !controller.signal.aborted;
@@ -54,7 +57,11 @@ export function ReportPdfButton({ url }: { url: string }) {
       });
       if (!current()) return;
       if (response.status === 401) return update('error', 'Sign in again before downloading the report.');
-      if (response.status === 403 || response.status === 404)
+      if (response.status === 404) {
+        blockedUrl.current = url;
+        return update('stale', 'That released report is no longer available.');
+      }
+      if (response.status === 403)
         return update('error', 'That released report is no longer available. Reopen the report list to check access.');
       if (response.status !== 200 || response.headers.get('content-type') !== 'application/pdf')
         return update('error', fallback);
@@ -112,10 +119,11 @@ export function ReportPdfButton({ url }: { url: string }) {
 
   return <>
     {/* Keep the activated control focusable while the pending attempt is guarded above. */}
-    <button type="button" className="button" disabled={!ready} aria-disabled={pending || undefined} onClick={start}>
+    <button type="button" className="button" disabled={!ready} aria-disabled={pending || stale || undefined} onClick={start}>
       {pending ? 'Preparing PDF…' : 'Download PDF'}
     </button>
-    {result.message && <p role={result.state === 'error' ? 'alert' : 'status'}
-      className={result.state === 'error' ? 'alert' : 'hint'}>{result.message}</p>}
+    {result.message && <p role={result.state === 'error' || stale ? 'alert' : 'status'}
+      className={result.state === 'error' || stale ? 'alert' : 'hint'}>{result.message}
+      {stale && <> <a href={listUrl}>Check the released reports list</a></>}</p>}
   </>;
 }

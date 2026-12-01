@@ -17,8 +17,9 @@ const rows=[{key:'calendar_events',enabled:true,revision:4},{key:'family_notices
 const noSchool=new Error('Exact school unavailable'), signIn=new Error('Sign-in needed');
 type Query=Record<string,string|string[]|undefined>;
 
-function fixture({granted=true, signedIn=true, status=200, data=rows, settingsReplies, memberships}: {
+function fixture({granted=true, signedIn=true, status=200, data=rows, settingsReplies, memberships, additionalSchools=[]}: {
   granted?:boolean;signedIn?:boolean;status?:number;data?:typeof rows;settingsReplies?:(Response|Error)[];memberships?:boolean[];
+  additionalSchools?:{membership:typeof school&{permissions:string[]};settings?:typeof rows}[];
 }={}) {
   const calls:string[]=[];
   const modules=new Map<string,Record<string,unknown>>();
@@ -27,8 +28,17 @@ function fixture({granted=true, signedIn=true, status=200, data=rows, settingsRe
     assert.equal(options?.method,'GET');assert.equal(options?.cache,'no-store');
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer synthetic-only');
     calls.push(url.pathname);
-    if(url.pathname==='/api/v1/me/schools')return Response.json([{...school,permissions:(memberships?.shift()??granted)?['schools.modules.manage']:[]}]);
-    assert.equal(url.pathname,modulePath);assert.equal(url.search,'');
+    if(url.pathname==='/api/v1/me/schools')return Response.json([
+      {...school,permissions:(memberships?.shift()??granted)?['schools.modules.manage']:[]},
+      ...additionalSchools.map(({membership})=>membership),
+    ]);
+    assert.equal(url.search,'');
+    const exactOther=additionalSchools.find(({membership})=>url.pathname==='/api/v1/schools/'+membership.id+'/modules');
+    if(exactOther){
+      assert.ok(exactOther.settings,'a role without settings read must not reach this handler');
+      return Response.json(exactOther.settings);
+    }
+    assert.equal(url.pathname,modulePath);
     const reply=settingsReplies?.shift();
     if(reply instanceof Error)throw reply;
     return reply??(status===200?Response.json(data):new Response(null,{status}));
@@ -195,4 +205,34 @@ test('manual module check reauthorizes current manager and does not catch corrup
   assert.deepEqual(f.calls,['/api/v1/me/schools',modulePath,'/api/v1/me/schools']);
   await assert.rejects(fixture({status:500}).render(),{status:500});
   await assert.rejects(fixture({settingsReplies:[Response.json({diagnostic:'opaque failure'})]}).render(),{name:'ZodError'});
+});
+
+
+test('same administrator session keeps each school’s configured/default status and permission independent on return',async()=>{
+  const second={id:'96e0be19-f7e2-4bf8-bbb3-0a546a100008',slug:'synthetic-second-school',
+    displayName:'Synthetic second school',permissions:['schools.modules.manage']};
+  const otherRole={id:'96e0be19-f7e2-4bf8-bbb3-0a546a100009',slug:'synthetic-class-admin',
+    displayName:'Synthetic class administration',permissions:['academics.manage']};
+  const f=fixture({data:[{key:'calendar',enabled:true,revision:4}],
+    additionalSchools:[{membership:second,settings:[{key:'calendar',enabled:false,revision:0}]},{membership:otherRole}]});
+  const query={q:'calendar',state:'all'};
+  for(const [which,state,notSeen] of [
+    [school,'Enabled by this school','Disabled by default'],
+    [second,'Disabled by default','Enabled by this school'],
+  ] as const){
+    const html=await f.render(query,which.id);
+    assert.ok(html.includes(which.displayName));
+    assert.match(html,/<h3>Calendar<[/]h3>/);
+    assert.ok(html.includes(state));
+    assert.ok(!html.includes(notSeen));
+    assert.ok(html.includes('href="/workspace/'+which.id+'/modules">Back to manage modules</a>'));
+    assert.match(html,/does not give anyone permission to use it/);
+    assert.doesNotMatch(html,/Save module|expectedRevision/);
+  }
+  await assert.rejects(f.render(query,otherRole.id),noSchool);
+  const returned=await f.render(query,school.id);
+  assert.match(returned,/Enabled by this school/);
+  assert.doesNotMatch(returned,/Disabled by default|Synthetic second school/);
+  const member='/api/v1/me/schools';
+  assert.deepEqual(f.calls,[member,modulePath,member,'/api/v1/schools/'+second.id+'/modules',member,member,modulePath]);
 });

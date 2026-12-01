@@ -245,7 +245,7 @@ export default async function MyReportCardsPage({ params, searchParams }: {
       {details && selected && mode && <>
         <div className={styles.controls}>
           <a className="button secondary" href={route(reportPage)}>Back to released reports</a>
-          <ReportPdfButton url={base + '/pdf?' + new URLSearchParams({
+          <ReportPdfButton listUrl={route(reportPage)} url={base + '/pdf?' + new URLSearchParams({
             mode, report: selected.cursor, version: String(selected.version),
             ...(child ? { child } : {}), ...(childAfter ? { childAfter } : {}), ...(after ? { after } : {}),
           })} />

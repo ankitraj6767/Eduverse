@@ -123,7 +123,8 @@ function browser(reply:()=>Promise<ReturnType<typeof pdfReply>>, brokenClick=fal
   });
   return {requests,changes,fired,opened,revoked,removed,timers,deadlines,
     expireAttempt(){const attempt=[...deadlines.entries()];assert.equal(attempt.length,1);deadlines.delete(attempt[0][0]);attempt[0][1]();},
-    render(url:string){nextRef=0;return renderToStaticMarkup(createElement(exports.ReportPdfButton,{url}));},
+    render(url:string,listUrl='/workspace/'+id+'/my-report-cards?mode=student'){
+      nextRef=0;return renderToStaticMarkup(createElement(exports.ReportPdfButton,{url,listUrl}));},
     currentHandler(){assert.ok(handler);return handler;},
     unmount(){cleanup?.();cleanup=undefined;},
   };
@@ -364,4 +365,43 @@ test('the unhydrated guardian download control remains natively disabled',()=>{
   const f=browser(async()=>pdfReply(async()=>pdfBlob()),false,false);
   assert.match(f.render(pdfPath),/<button[^>]* disabled=""/);
   assert.deepEqual(f.requests,[]);
+});
+
+test('a definite stale report stops repeat download and opens the exact released list without reading a body',async()=>{
+  const reportListUrl='/workspace/'+id+'/my-report-cards?mode=children&after='+id;
+  const failure=(status:number)=>({...pdfReply(async()=>assert.fail('this status must not read any document body')),status});
+  let status=404;
+  const f=browser(async()=>failure(status));
+  f.render(pdfPath,reportListUrl);
+  const queued=f.currentHandler();
+  await queued();
+  await queued();
+  assert.equal(f.requests.length,1,'a queued old activation for the definite stale result must not retry');
+  const stale=f.render(pdfPath,reportListUrl);
+  assert.match(stale, /That released report is no longer available/);
+  assert.match(stale,/<button[^>]*aria-disabled="true"/);
+  assert.doesNotMatch(stale.match(/<button[^>]*>/)?.[0]??'',/ disabled=|tabindex="-1"/i);
+  assert.ok(stale.includes('href="'+reportListUrl.replaceAll('&','&amp;')+'">Check the released reports list'));
+  await f.currentHandler()();
+  assert.equal(f.requests.length,1);
+  assert.deepEqual(f.fired,[]);
+  assert.equal(f.opened.length,0);
+
+  for(const transient of [403,503]){
+    status=transient;
+    const retry=browser(async()=>failure(status));
+    retry.render(pdfPath,reportListUrl);
+    await retry.currentHandler()();
+    const retryMarkup=retry.render(pdfPath,reportListUrl);
+    assert.doesNotMatch(retryMarkup,/Check the released reports list|aria-disabled="true"/);
+    await retry.currentHandler()();
+    assert.equal(retry.requests.length,2);
+  }
+
+  status=503;
+  const changed=f.render(newerPath,reportListUrl);
+  assert.doesNotMatch(changed,/Check the released reports list|aria-disabled="true"/);
+  await f.currentHandler()();
+  assert.deepEqual(f.requests.map(({path})=>path),[pdfPath,newerPath]);
+  assert.deepEqual(f.fired,[]);
 });
