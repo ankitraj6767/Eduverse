@@ -30,8 +30,22 @@ export async function issueInvoice(token: string, schoolId: string, invoiceId: s
     throw new Error('Unexpected issued invoice');
   return value;
 }
+export class NonAdvancingFamilyInvoicePage extends Error {
+  constructor() { super('Family invoice page is not strictly advancing'); }
+}
+
 export async function familyInvoices(token: string, schoolId: string, after?: string) {
-  return z.array(familyInvoiceSummarySchema).max(INVOICE_PAGE_SIZE + 1).parse(await (await response(familyBase(schoolId) + page(after), token)).json());
+  const rows = z.array(familyInvoiceSummarySchema).max(INVOICE_PAGE_SIZE + 1)
+    .parse(await (await response(familyBase(schoolId) + page(after), token)).json());
+  // PostgreSQL orders UUID bytes. Check the whole bounded page, including
+  // the lookahead that controls whether the next-page link is offered.
+  let previous = after?.toLowerCase();
+  for (const row of rows) {
+    const id = row.id.toLowerCase();
+    if (previous !== undefined && id <= previous) throw new NonAdvancingFamilyInvoicePage();
+    previous = id;
+  }
+  return rows;
 }
 export async function familyInvoice(token: string, schoolId: string, invoiceId: string) {
   const value = familyInvoiceSchema.parse(await (await response(item(familyBase(schoolId), invoiceId), token)).json());

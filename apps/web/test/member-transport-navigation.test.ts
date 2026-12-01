@@ -49,7 +49,7 @@ class ApiError extends Error {
   constructor(status: number) {super('Synthetic upstream error'); this.status = status;}
 }
 type Options = {session?: string | null; school?: string; enabled?: boolean; linked?: boolean; self?: boolean;
-  absentCurrent?: boolean; tripStatus?: 403|404};
+  absentCurrent?: boolean; assignmentFailure?: number|Error; tripStatus?: 403|404};
 function fixture(options: Options={}) {
   const calls: unknown[][]=[];
   const userSession = options.session === undefined ? session : options.session;
@@ -66,6 +66,8 @@ function fixture(options: Options={}) {
       if (path.endsWith('/capabilities')) body={enabled:options.enabled ?? true};
       else if (path.endsWith('/assignment')) {
         if (options.absentCurrent) throw new ApiError(404);
+        if (options.assignmentFailure instanceof Error) throw options.assignmentFailure;
+        if (options.assignmentFailure !== undefined) throw new ApiError(options.assignmentFailure);
         body={routeLabel:'Current route',stopLabel:'Current stop',pickup:'08:00',dropOff:null,timezone:'Asia/Kolkata'};
       } else if (path.endsWith('/trip-window')) body={schoolToday:'2024-03-02',earliestDay:'2024-01-31',timezone:'Asia/Kolkata'};
       else if (path.endsWith('/trips?day='+day)) {
@@ -206,5 +208,57 @@ test('navigation tickets fail closed on session, tenant, expiration, stale linka
     const denied=fixture(options);
     await assert.rejects(denied.page('stop',returned),/fixture-not-found/);
     assert.deepEqual(apiChoice(denied,'/assignment'),[]);
+  }
+});
+
+
+test('a temporary current-stop read failure reloads only the exact reverified guardian selection',async()=>{
+  const prior='9eca3aac-9850-4a0f-a905-623427775c4b';
+  const bounded={...exact,after:prior};
+  const selection=await stopTicket.sealTransportSelection(key,session,schoolId,bounded);
+  const assignment='/api/v1/schools/'+schoolId+'/my-transport/children/'+selectedId+'/assignment';
+  for(const assignmentFailure of [502,503,504,new DOMException('private transport timeout','TimeoutError')]){
+    const f=fixture({assignmentFailure});
+    const html=await f.page('stop',{view:'children',selection});
+    assert.match(html,/Current transport stop unavailable/);
+    assert.match(html,/id="transport-stop-unavailable-detail" role="alert"/);
+    assert.doesNotMatch(html,/Synthetic linked child|Current route|Current stop|Scheduled pickup|Scheduled drop-off|Recorded transport trips|No current transport stop|private transport timeout/);
+    const retry=fromHtml(html,'Reload this transport stop');
+    assert.equal(retry.pathname,stop.memberTransportUrl(schoolId));
+    assert.deepEqual(queryOf(retry),{view:'children',selection});
+    assert.deepEqual(await stopTicket.openTransportSelection(key,retry.searchParams.get('selection')!,session,schoolId),bounded);
+    assert.doesNotMatch(retry.href,new RegExp([selectedId,prior,session].join('|')));
+    assert.deepEqual(f.calls,[
+      ['membership',session],['api','/api/v1/schools/'+schoolId+'/my-transport/capabilities',session],
+      ['links',session,schoolId,prior,CHILD_PAGE_SIZE+1],['api',assignment,session],
+    ]);
+    const restored=fixture();
+    assert.match(await restored.page('stop',queryOf(retry)),/Assigned stop for Synthetic linked child/);
+    assert.deepEqual(restored.calls,f.calls);
+    const revoked=fixture({linked:false});
+    await assert.rejects(revoked.page('stop',queryOf(retry)),/fixture-not-found/);
+    assert.deepEqual(apiChoice(revoked,'/assignment'),[]);
+  }
+});
+
+
+test('only the transport stop transient response uses recovery; ordinary absence and denial stay distinct',async()=>{
+  const self=fixture({self:true,assignmentFailure:503});
+  const unavailable=await self.page('stop',{view:'self'});
+  assert.deepEqual(queryOf(fromHtml(unavailable,'Reload this transport stop')),{view:'self'});
+  assert.doesNotMatch(unavailable,/Scheduled pickup|Recorded transport trips|No current transport stop/);
+  const selection=await stopTicket.sealTransportSelection(key,session,schoolId,exact);
+  const scoped={view:'children',selection};
+  const absent=await fixture({absentCurrent:true}).page('stop',scoped);
+  assert.match(absent,/No current transport stop/);
+  assert.match(absent,/Recorded transport trips/);
+  assert.doesNotMatch(absent,/Reload this transport stop/);
+  for(const [assignmentFailure,reason] of [
+    [401,/fixture-redirect \/workspace/],[403,/fixture-not-found/],[500,{status:500}],
+    [new TypeError('Synthetic strict shape or programming failure'),/strict shape or programming failure/],
+  ] as const){
+    const f=fixture({assignmentFailure});
+    await assert.rejects(f.page('stop',scoped),reason);
+    assert.equal(apiChoice(f,'/assignment').length,1);
   }
 });

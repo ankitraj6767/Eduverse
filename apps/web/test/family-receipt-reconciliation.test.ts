@@ -27,8 +27,8 @@ const receiptApi=invoiceApi+'/recorded-payments';
 const token='synthetic-guardian',origin='http://127.0.0.1:8080';
 const denied=new Error('Synthetic not found');
 
-function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoice,receiptTimeout=false}:{
-  recordedMinor:number;payments:ReturnType<typeof receipt>[];invoiceStatus?:number;invoiceOverride?:typeof invoice;receiptTimeout?:boolean;
+function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoice,receiptTimeout=false,invoiceListReplies}:{
+  recordedMinor:number;payments:ReturnType<typeof receipt>[];invoiceStatus?:number;invoiceOverride?:typeof invoice;receiptTimeout?:boolean;invoiceListReplies?:Response[];
 }){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -58,7 +58,7 @@ function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoi
     const path=url.pathname;
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===memberApi)return Response.json([{...school,permissions:[]}]);
-    if(path===invoicesApi)return Response.json(linked?[invoice]:[]);
+    if(path===invoicesApi)return linked?(invoiceListReplies?.shift()??Response.json([invoice])):Response.json([]);
     if(path===invoiceApi){
       if (linked && nextInvoiceError!==undefined) {
         const failure=nextInvoiceError;
@@ -363,4 +363,50 @@ test('receipt invoice precheck does not recover hard or unclassified invoice fai
       invoiceStatus===500?{status:500}:denied);
     assert.deepEqual(f.calls,expected);
   }
+});
+
+
+test('family invoice list requires strictly advancing visible rows and lookahead before exposing invoice links',async()=>{
+  const after=id(20);
+  const rows=Array.from({length:25},(_,i)=>({...invoice,id:id(i+21),reference:'INV-LIST-'+(i+1)}));
+  for(const nonadvancing of [
+    [{...rows[0],id:after},...rows.slice(1)],
+    [rows[1],rows[0],...rows.slice(2)],
+    [...rows.slice(0,24),{...rows[23],id:rows[23]!.id.toUpperCase()}],
+    [...rows.slice(0,24),{...rows[24],id:rows[22]!.id}],
+  ]){
+    const f=fixture({recordedMinor:0,payments:[],invoiceListReplies:[Response.json(nonadvancing),Response.json(rows)]});
+    const recovery=await f.renderTarget(invoicesPath,{after});
+    assert.match(recovery,/Issued invoice list could not be verified/);
+    assert.doesNotMatch(recovery,/INV-LIST|Synthetic student|KWD 1.234|Next page|View invoice|No issued invoices/);
+    const retry=navigation(recovery,'Reload this invoice page');
+    expectNavigation(retry,invoicesPath,{after});
+    assert.deepEqual(f.calls,[{path:memberApi,query:{}},{path:invoicesApi,query:{limit:'25',after}}]);
+    const verified=await f.renderTarget(retry.pathname,Object.fromEntries(retry.searchParams));
+    assert.match(verified,/INV-LIST-24/);
+    assert.doesNotMatch(verified,/INV-LIST-25/);
+    expectNavigation(navigation(verified,'Next page'),invoicesPath,{after:rows[23]!.id});
+    expectNavigation(navigation(verified,'View invoice'),invoicesPath+'/'+rows[0]!.id,{invoiceAfter:after});
+    assert.deepEqual(f.calls.slice(-2),[{path:memberApi,query:{}},{path:invoicesApi,query:{limit:'25',after}}]);
+  }
+});
+
+
+test('on family invoice listing, authorization and genuinely empty pages remain distinct from bad ordering',async()=>{
+  const after=id(20);
+  const empty=fixture({recordedMinor:0,payments:[],invoiceListReplies:[Response.json([])]});
+  const html=await empty.renderTarget(invoicesPath,{after});
+  assert.match(html,/No issued invoices are available/);
+  assert.doesNotMatch(html,/Reload this invoice page/);
+  expectNavigation(navigation(html,'First page'),invoicesPath);
+  const invalidQuery=fixture({recordedMinor:0,payments:[]});
+  await assert.rejects(invalidQuery.renderTarget(invoicesPath,{after:[after,after]}),denied);
+  assert.deepEqual(invalidQuery.calls,[]);
+  for(const status of [401,403,404,503]){
+    const f=fixture({recordedMinor:0,payments:[],invoiceListReplies:[new Response(null,{status})]});
+    await assert.rejects(f.renderTarget(invoicesPath,{after}),status===503?{status}:denied);
+    assert.deepEqual(f.calls,[{path:memberApi,query:{}},{path:invoicesApi,query:{limit:'25',after}}]);
+  }
+  const malformed=fixture({recordedMinor:0,payments:[],invoiceListReplies:[Response.json({diagnostic:'invalid family list'})]});
+  await assert.rejects(malformed.renderTarget(invoicesPath,{after}),{name:'ZodError'});
 });

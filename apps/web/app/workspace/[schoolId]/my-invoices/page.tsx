@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { schoolIdSchema } from '../../../../lib/contracts';
 import { INVOICE_PAGE_SIZE } from '../../../../lib/fee-invoice-contracts';
-import { familyInvoices } from '../../../../lib/fee-invoices';
+import { familyInvoices, NonAdvancingFamilyInvoicePage } from '../../../../lib/fee-invoices';
 import { showMinorAmount } from '../../../../lib/fee-plan-contracts';
 import { FamilyInvoiceFrame } from './frame';
 
@@ -17,8 +17,21 @@ export default async function FamilyInvoicesPage({ params, searchParams }: {
   if (!cursor.success) notFound();
   const after = cursor.data;
   const { school, token } = await signedSchool((await params).schoolId);
-  const rows = await academicView(familyInvoices(token, school.id, after));
+  const rows = await academicView(familyInvoices(token, school.id, after)).catch((error: unknown) => {
+    if (error instanceof NonAdvancingFamilyInvoicePage) return null;
+    throw error;
+  });
   const base = '/workspace/' + school.id + '/my-invoices';
+  if (rows === null) {
+    const retry = base + (after ? '?' + new URLSearchParams({ after }) : '');
+    return <FamilyInvoiceFrame schoolId={school.id} schoolName={school.displayName} title="My invoices">
+      <section className="panel" aria-labelledby="family-invoice-list-unverified">
+        <h2 id="family-invoice-list-unverified">Issued invoice list could not be verified</h2>
+        <p id="family-invoice-list-unverified-help" role="alert">No invoices were shown. Reload to check this page again.</p>
+        <a className="button secondary" aria-describedby="family-invoice-list-unverified-help" href={retry}>Reload this invoice page</a>
+      </section>
+    </FamilyInvoiceFrame>;
+  }
   return <FamilyInvoiceFrame schoolId={school.id} schoolName={school.displayName} title="My invoices">
     <p className="lead">Only issued invoices for students linked to your account appear here. Eduverse does not collect payments from this page.</p>
     <section className="panel" aria-labelledby="family-invoice-list"><h2 id="family-invoice-list">Issued invoices</h2>

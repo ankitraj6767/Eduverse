@@ -82,5 +82,11 @@ test('verified applicant submits a configured private application without school
     await expect(staff.getByText('Case '+reference,{exact:true})).toBeVisible();
     const currentStage=staff.getByRole('region',{name:'Current stage',exact:true});
     await expect(currentStage.getByText('Inquiry · In progress',{exact:true})).toBeVisible();
+    const answers=staff.getByRole('region',{name:'Application form answers',exact:true});
+    const program=answers.locator('dl > div').filter({
+      has:staff.locator('dt').filter({hasText:/^Preferred program$/}),
+    });
+    await expect(program).toHaveCount(1);
+    await expect(program.locator('dd')).toHaveText('Day');
   } finally { await registrar.close(); }
 });

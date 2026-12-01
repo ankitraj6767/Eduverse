@@ -47,7 +47,11 @@ export default async function MyTransportStop({ params, searchParams }: {
   const selected = requested?.kind === 'child' ? children.find(({ studentId }) => studentId === requested.studentId) : undefined;
   if (requested?.kind === 'child' && !selected) notFound();
   const canRead = view === 'self' || Boolean(selected);
-  const assignment = canRead ? await academicView(currentMemberStop(token, school.id, selected?.studentId)) : null;
+  const assignment = canRead ? await academicView(currentMemberStop(token, school.id, selected?.studentId)).catch((error: unknown) => {
+    if ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+        (error instanceof DOMException && error.name === 'TimeoutError')) return undefined;
+    throw error;
+  }) : null;
   const picker = view === 'children' && !selected;
   const childOptions = picker ? await Promise.all(children.map(async ({ studentId, displayName }) => ({
     displayName, href: memberTransportUrl(school.id, 'children', await sealTransportSelection(key(), token, school.id,
@@ -59,14 +63,14 @@ export default async function MyTransportStop({ params, searchParams }: {
   const root = memberTransportUrl(school.id);
   const chooser = memberTransportUrl(school.id, 'children');
   // Re-select only the child confirmed in this request, using the history audience.
-  const tripsPath = selected
+  const tripsPath = assignment === undefined ? null : selected
     ? memberTransportTripUrl(school.id, 'children', await sealTransportTripSelection(key(), token, school.id,
       { kind: 'child', studentId: selected.studentId, after: requested?.after }))
     : memberTransportTripUrl(school.id, view === 'self' ? 'self' : undefined);
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="My transport stop">
     <RevalidatePrivatePage />
-    <p><a className="button secondary" href={tripsPath}>Recorded transport trips</a></p>
+    {tripsPath && <p><a className="button secondary" href={tripsPath}>Recorded transport trips</a></p>}
     <p className="lead">See the school’s scheduled pickup and drop-off for one assigned stop. This page does not show vehicle location or delays.</p>
     {!view && <section className="panel" aria-labelledby="transport-owner">
       <h2 id="transport-owner">Choose whose stop to view</h2>
@@ -86,7 +90,13 @@ export default async function MyTransportStop({ params, searchParams }: {
         {next && <a className="button secondary" href={next}>Next page</a>}
       </nav>}
     </section>}
-    {canRead && <section className="panel" aria-labelledby="transport-assignment">
+    {assignment === undefined && <section className="panel" aria-labelledby="transport-stop-unavailable">
+      <h2 id="transport-stop-unavailable">Current transport stop unavailable</h2>
+      <p id="transport-stop-unavailable-detail" role="alert">We couldn’t check the current stop. Reload to verify this selection.</p>
+      <a className="button secondary" aria-describedby="transport-stop-unavailable-detail"
+        href={memberTransportUrl(school.id, view, selection)}>Reload this transport stop</a>
+    </section>}
+    {canRead && assignment !== undefined && <section className="panel" aria-labelledby="transport-assignment">
       <h2 id="transport-assignment">{assignment && selected ? 'Assigned stop for ' + selected.displayName : 'Assigned stop'}</h2>
       <p><a href={selected ? chooser : root}>{selected ? 'Choose another linked child' : 'Back to transport choices'}</a></p>
       {assignment ? <>

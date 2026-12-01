@@ -1,6 +1,7 @@
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView,signedSchool} from '../../../../../lib/academic-view';
+import {ApiError} from '../../../../../lib/api';
 import {key} from '../../../../../lib/auth';
 import {WEEKDAYS} from '../../../../../lib/curriculum-contracts';
 import {getExactLessonPlan,getLessonPlanContext} from '../../../../../lib/dated-lesson-plan-api';
@@ -43,9 +44,16 @@ export default async function PrivateLessonPlanPage({params,searchParams}:{
   const invalidDate=!!date&&!eligible;
   const scope=eligible&&date?{school:school.id,year,cls,term,period:period.period,lessonOn:date}:null;
   const context=scope?await academicView(getLessonPlanContext(token,scope)):null;
-  const saved=scope&&context?await academicView(getExactLessonPlan(token,scope)):null;
+  const savedRead=scope&&context?await academicView(getExactLessonPlan(token,scope))
+    .then((saved)=>({kind:'loaded' as const,saved}))
+    .catch((error:unknown)=>{
+      if((error instanceof ApiError&&[502,503,504].includes(error.status))||
+        (error instanceof DOMException&&error.name==='TimeoutError'))return {kind:'unavailable' as const};
+      throw error;
+    }):null;
+  const saved=savedRead?.kind==='loaded'?savedRead.saved:null;
   const revision=saved?.revision??0;
-  const reviewed=scope&&context?.canDraft&&!context.closed&&revision<Number.MAX_SAFE_INTEGER
+  const reviewed=scope&&savedRead?.kind==='loaded'&&context?.canDraft&&!context.closed&&revision<Number.MAX_SAFE_INTEGER
     ? await sealLessonSelection(key(),token,{kind:'review',scope,clock:{
       expectedRevision:revision,expectedSchoolDay:context.schoolToday,expectedTimezone:context.timezone,
     }}) : null;
@@ -68,7 +76,12 @@ export default async function PrivateLessonPlanPage({params,searchParams}:{
         {invalidDate&&<p id="lesson-date-error" role="alert" className="alert">This school date does not match the selected period. Choose another date in its term.</p>}
       </>:<p>No {weekday} occurs in this period’s term.</p>}
     </section>
-    {context&&date&&<section className="panel" aria-labelledby="lesson-period">
+    {date&&savedRead?.kind==='unavailable'&&<section className="panel" aria-labelledby="lesson-plan-unavailable">
+      <h2 id="lesson-plan-unavailable">Could not check the saved draft for this date</h2>
+      <p role="status">No plan is shown. Retry to check the selected date again.</p>
+      <a className="button secondary" href={lessonPlanPath(school.id,selection,date)}>Retry this dated plan</a>
+    </section>}
+    {context&&date&&savedRead?.kind==='loaded'&&<section className="panel" aria-labelledby="lesson-period">
       <h2 id="lesson-period">{context.classLabel} · {context.subjectLabel}</h2>
       <p><time dateTime={date}>{date}</time> · {context.startsAt}–{context.endsAt} ({context.timezone}).</p>
       {context.closed ? <p className="alert" role="status">The school calendar closes this period. The plan is read-only.</p>
