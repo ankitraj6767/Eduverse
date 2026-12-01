@@ -210,3 +210,37 @@ test('the explicit today shortcut uses the fresh school day and requests no menu
     assert.deepEqual(f.requests, []);
   }
 });
+
+test('an invalid canteen date pair retains only independently valid school-bounded inputs, with no menu request', async () => {
+  const f = fixture(currentDay);
+  const values = (html: string, name: 'from' | 'to') => {
+    const input = html.match(new RegExp('<input[^>]+name="' + name + '"[^>]*>'))?.[0];
+    assert.ok(input);
+    return input.match(/ value="([^"]*)"/)?.[1] ?? '';
+  };
+  for (const [query, from, to] of [
+    ['from=2028-03-05&to=2028-03-04', '2028-03-05', '2028-03-04'],
+    ['from=2028-03-01&to=2028-04-05', '2028-03-01', '2028-04-05'],
+    ['from=2028-03-01', '2028-03-01', ''],
+    ['from=2028-02-29&to=2028-03-04', '', '2028-03-04'],
+    ['from=2028-03-05&to=2028-06-30', '2028-03-05', ''],
+    ['from=2028-02-30&to=2028-06-29', '', '2028-06-29'],
+    ['from=2028-03-05&from=2028-03-06&to=2028-03-06', '', '2028-03-06'],
+    ['from=2028-03-05&to=%3Cbad%3E', '2028-03-05', ''],
+  ]) {
+    const html = await f.render(new URL(schoolPath + '?' + query, origin));
+    assert.match(html, /Choose two in-range dates in order/);
+    assert.doesNotMatch(html, /Published canteen menus|Fictional listed food|&lt;bad&gt;/);
+    assert.equal(values(html, 'from'), from, query);
+    assert.equal(values(html, 'to'), to, query);
+    assert.deepEqual(f.requests.splice(0), [membership, caps]);
+  }
+
+  const corrected = { from: '2028-03-01', to: '2028-03-04' };
+  const opened = await f.render(new URL(schoolPath + '?' + new URLSearchParams(corrected), origin));
+  assert.match(opened, /Published canteen menus/);
+  assert.doesNotMatch(opened, /Choose two in-range dates in order/);
+  assert.equal(values(opened, 'from'), corrected.from);
+  assert.equal(values(opened, 'to'), corrected.to);
+  assert.deepEqual(f.requests, [membership, caps, menus + '?' + new URLSearchParams({ ...corrected, limit: '25' })]);
+});

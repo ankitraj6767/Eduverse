@@ -97,10 +97,13 @@ export async function createAcademicClass(token: string, schoolId: string, yearI
   return academicClassSchema.parse(await request(academicClassesPath(schoolId, yearId), token, body, 'POST'));
 }
 export async function placeStudent(token: string, schoolId: string, yearId: string, studentId: string, classId: string) {
-  return studentPlacementSchema.parse(await request(
-    academicPath(schoolId) + '/' + yearId + '/students/' + studentId + '/placement',
-    token, { classId }, 'PUT',
-  ));
+  const result = await response(academicPath(schoolId) + '/' + yearId + '/students/' + studentId + '/placement',
+    token, { classId }, 'PUT');
+  if (result.status !== 200 || result.headers.has('content-range')) {
+    void result.body?.cancel().catch(() => {});
+    throw new Error('Incomplete placement confirmation');
+  }
+  return studentPlacementSchema.parse(await result.json());
 }
 export async function classRoster(token: string, schoolId: string, yearId: string, classId: string, cursor: string) {
   return z.array(studentSchema).max(DIRECTORY_LIMIT + 1).parse(await request(

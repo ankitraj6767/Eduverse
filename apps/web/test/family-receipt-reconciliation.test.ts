@@ -410,3 +410,41 @@ test('on family invoice listing, authorization and genuinely empty pages remain 
   const malformed=fixture({recordedMinor:0,payments:[],invoiceListReplies:[Response.json({diagnostic:'invalid family list'})]});
   await assert.rejects(malformed.renderTarget(invoicesPath,{after}),{name:'ZodError'});
 });
+
+test('a guardian comparing installments can return from the issued invoice to the same receipt page',async()=>{
+  const invoiceAfter=id(0), after=id(10);
+  const f=fixture({recordedMinor:25,payments:[receipt(11,25)]});
+  const visit=(target:URL)=>f.renderTarget(target.pathname,Object.fromEntries(target.searchParams));
+  const ledger=await f.renderTarget(receiptsPath,{invoiceAfter,after});
+  const back=navigation(ledger,'Back to invoice '+invoice.reference);
+  expectNavigation(back,invoicePath,{invoiceAfter,receiptAfter:after});
+  const detail=await visit(back);
+  assert.match(detail,/Synthetic fee/);
+  assert.doesNotMatch(detail,/RCPT-|Receipt history/);
+  expectNavigation(navigation(detail,'My invoices'),invoicesPath,{after:invoiceAfter});
+  const reopen=navigation(detail,'View recorded fee receipts');
+  expectNavigation(reopen,receiptsPath,{invoiceAfter,after});
+  assert.match(await visit(reopen),new RegExp(receipt(11,25).receiptReference));
+  assert.deepEqual(f.calls,[
+    {path:memberApi,query:{}},{path:invoiceApi,query:{}},{path:receiptApi,query:{limit:'25',after}},
+    {path:memberApi,query:{}},{path:invoiceApi,query:{}},
+    {path:memberApi,query:{}},{path:invoiceApi,query:{}},{path:receiptApi,query:{limit:'25',after}},
+  ]);
+
+  f.unlink();
+  await assert.rejects(visit(back),denied);
+  await assert.rejects(visit(reopen),denied);
+  assert.deepEqual(f.calls.slice(-4),[{path:memberApi,query:{}},{path:invoiceApi,query:{}},
+    {path:memberApi,query:{}},{path:invoiceApi,query:{}}]);
+});
+
+test('an unusable optional receipt return hint keeps the authorized invoice and first receipt page',async()=>{
+  const f=fixture({recordedMinor:0,payments:[]});
+  const invoiceAfter=id(0);
+  for(const receiptAfter of ['//example.test','',id(10).toUpperCase(),[id(10),id(10)]]){
+    const detail=await f.renderTarget(invoicePath,{invoiceAfter,receiptAfter});
+    assert.match(detail,/Synthetic fee/);
+    expectNavigation(navigation(detail,'View recorded fee receipts'),receiptsPath,{invoiceAfter});
+    assert.deepEqual(f.calls.splice(0),[{path:memberApi,query:{}},{path:invoiceApi,query:{}}]);
+  }
+});

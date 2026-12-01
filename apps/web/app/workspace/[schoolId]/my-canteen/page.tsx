@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import { academicView,signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
+import { calendarDay } from '../../../../lib/calendar-event-contracts';
 import { getMemberCanteenCaps,getPublishedCanteenMenu,getPublishedCanteenMenus } from '../../../../lib/member-canteen-api';
 import { MEMBER_CANTEEN_PAGE,canteenBounds,canteenQuery,canteenRange,canteenRangeAllowed,canteenSelectionQuery,canteenTodayQuery,memberCanteenUrl,type CanteenChoice } from '../../../../lib/member-canteen-contracts';
 import { openMemberCanteen,sealMemberCanteen } from '../../../../lib/member-canteen-ticket';
@@ -62,6 +63,14 @@ export default async function MemberCanteen({params,searchParams}:{
   const invalid=!query.success||(requestList&&!validRange)||items===null;
   const root=memberCanteenUrl(school.id);
   const {min,max}=canteenBounds(today);
+  // Keep individually valid form inputs when the pair needs correction,
+  // without treating either input as authority for a menu read.
+  const correctedInput=(value:unknown)=>{
+    const parsed=calendarDay.safeParse(value);
+    return parsed.success&&parsed.data>=min&&parsed.data<=max?parsed.data:undefined;
+  };
+  const formDates=!query.success||(!view&&range&&!validRange)
+    ? {from:correctedInput(raw.from),to:correctedInput(raw.to)} : range;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="School canteen menus">
     <RevalidatePrivatePage/>
     <div className={styles.canteen}>
@@ -72,8 +81,8 @@ export default async function MemberCanteen({params,searchParams}:{
       </section>
       <section className="panel" aria-labelledby="canteen-range"><h2 id="canteen-range">Choose serving dates</h2>
         <form action={root} method="get" className={styles.dates} aria-label="Choose canteen serving dates">
-          <label>First serving date<input type="date" name="from" min={min} max={max} defaultValue={range?.from} required/></label>
-          <label>Last serving date<input type="date" name="to" min={min} max={max} defaultValue={range?.to} required/></label>
+          <label>First serving date<input type="date" name="from" min={min} max={max} defaultValue={formDates?.from} required/></label>
+          <label>Last serving date<input type="date" name="to" min={min} max={max} defaultValue={formDates?.to} required/></label>
           <button type="submit" className="button">Show published menus</button>
         </form>
         <p>Choose up to 31 school-local days, between <time dateTime={min}>{min}</time> and <time dateTime={max}>{max}</time>.

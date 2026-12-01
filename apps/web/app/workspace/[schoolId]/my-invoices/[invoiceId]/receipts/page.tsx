@@ -73,11 +73,13 @@ export default async function FamilyReceiptsPage({ params, searchParams }: {
     </FamilyInvoiceFrame>;
   }
   const { balance, payments } = ledger;
+  const invoiceReturnContext = new URLSearchParams({ ...listContext, ...(cursor.data ? { receiptAfter: cursor.data } : {}) });
+  const invoiceReturnUrl = detailPath(invoice.id) + (invoiceReturnContext.size ? '?' + invoiceReturnContext : '');
   const visible = payments.slice(0, FAMILY_RECEIPT_PAGE);
   const next = payments.length > FAMILY_RECEIPT_PAGE ? visible.at(-1)?.id : undefined;
   const amount = (minor: number) => showMinorAmount(minor, balance.currencyMinorDigits, balance.currency);
   return <FamilyInvoiceFrame schoolId={school.id} schoolName={school.displayName} title="Recorded fee receipts" detail invoiceAfter={listCursor.data}>
-    <p><a className="button secondary" href={invoiceUrl}>Back to invoice {invoice.reference}</a></p>
+    <p><a className="button secondary" href={invoiceReturnUrl}>Back to invoice {invoice.reference}</a></p>
     <section className="panel" aria-labelledby="recorded-balance">
       <h2 id="recorded-balance">Invoice balance</h2>
       <dl className={styles.totals}>

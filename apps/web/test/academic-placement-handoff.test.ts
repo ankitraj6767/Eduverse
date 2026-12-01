@@ -53,7 +53,7 @@ const full=['academics.read','academics.manage','students.read','attendance.read
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
 function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
-  classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error|(() => Response);writeStatus?:number;
+  classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error|(() => Response);writeStatus?:number|Response;
   enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;attendanceRosterFailures?:readonly (number|Error)[];academicPaging?:boolean;provenanceRoster?:boolean;stageEventCount?:number;caseRevision?:number;
 }={}){
   const calls:{path:string;query:Record<string,string>;method:string;body?:string}[]=[],revalidated:string[]=[],prepared:Change[]=[];
@@ -71,6 +71,7 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
     if(options?.method==='PUT'){
       assert.equal(path,apply,'Only the exact enrolled student can be written in the synthetic reviewed test');
       if(commitOnPut)existingPlacements.push(placed(classroom));
+      if(writeStatus instanceof Response)return writeStatus;
       return writeStatus===200?Response.json({studentId:student.id,yearId:year.id,classId:receiptClass}):new Response(null,{status:writeStatus});
     }
     assert.equal(options?.method,'GET');
@@ -1142,4 +1143,46 @@ test('unavailable classroom recovery does not override denials, malformed data o
     await assert.rejects(unexpected.academics(trusted));
     assert.deepEqual(unexpected.paths(),[member,detail,years,classes,placements]);
   }
+});
+
+
+test('an incomplete reviewed placement reply cannot establish a saved placement or retry the write',async context=>{
+  const pick=fixture({permissions:admissionGrants});
+  const caseListAfter=id(88);
+  const link=extract(await pick.admission({caseListAfter}),'Continue to class placement');
+  const selection={...link.query,year:year.id,class:classroom.id};
+  await pick.academics(selection);
+  const review=pick.prepared.at(-1);
+  assert.ok(review?.placement);
+  const body={studentId:student.id,yearId:year.id,classId:classroom.id};
+  const fields=new FormData();fields.set('studentId',student.id);
+  for(const [name,envelope] of [
+    ['queued receipt', {status:202}],
+    ['partial receipt',{status:206}],
+    ['partial receipt with range',{status:206,headers:{'Content-Range':'bytes 0-10/100'}}],
+    ['range-marked 200 receipt',{status:200,headers:{'Content-Range':'bytes 0-10/100'}}],
+  ] as const){
+    await context.test(name,async()=>{
+      const f=fixture({permissions:admissionGrants,writeStatus:Response.json(body,envelope),commitOnPut:true});
+      const initial=f.renderPlacementForm(review);
+      const pending=await initial.action({kind:'idle'},fields);
+      assert.equal(pending.kind,'unconfirmed');
+      assert.match(pending.message??'',/Check the existing placement/);
+      assert.deepEqual(f.revalidated,[]);
+      const locked=f.renderPlacementForm(review,pending);
+      assert.ok(locked.prevented);
+      assert.match(locked.html,/Check placement/);
+      assert.equal(await initial.action(pending,fields),pending);
+      const readback=await f.academics(selection);
+      assert.match(readback,/Placement already recorded/);
+      assert.doesNotMatch(readback,/data-kind="placement"/);
+      assert.deepEqual(extract(readback,'Back to this admission case'),
+        {path:directory+'/admissions/'+admission.id,query:{caseListAfter}});
+      assert.deepEqual(f.calls.filter(({method})=>method==='PUT'),
+        [{path:apply,query:{},method:'PUT',body:JSON.stringify({classId:classroom.id})}]);
+    });
+  }
+  const complete=fixture({permissions:admissionGrants,writeStatus:Response.json(body)});
+  assert.equal((await complete.submit(review)).kind,'success');
+  assert.deepEqual(complete.revalidated,[academics]);
 });
