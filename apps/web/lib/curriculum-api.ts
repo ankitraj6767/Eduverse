@@ -31,5 +31,10 @@ export async function timetablePeriods(token: string, school: string, year: stri
   return z.array(periodSchema).max(500).parse(await (await response(timetablePath(school, year, cls, term), token)).json());
 }
 export async function createTimetablePeriod(token: string, school: string, year: string, cls: string, term: string, fields: z.output<typeof newPeriodSchema>) {
-  return periodSchema.parse(await post(timetablePath(school, year, cls, term), token, fields));
+  const period = periodSchema.parse(await post(timetablePath(school, year, cls, term), token, fields));
+  if (period.subjectId.toLowerCase() !== fields.subjectId.toLowerCase() || period.weekday !== fields.weekday ||
+      period.startsAt !== fields.startsAt || period.endsAt !== fields.endsAt) {
+    throw new Error('Unconfirmed timetable period');
+  }
+  return period;
 }

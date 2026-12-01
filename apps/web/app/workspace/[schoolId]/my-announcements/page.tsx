@@ -24,9 +24,11 @@ export const dynamic = 'force-dynamic';
 const publication = new Intl.DateTimeFormat('en-GB', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC',
 });
-function optional<T>(request: Promise<T>) {
+function optional<T>(request: Promise<T>, tolerateTemporaryPreviewFailure = false) {
   return request.catch((cause: unknown) => {
     if (cause instanceof ApiError && [403, 404].includes(cause.status)) return null;
+    if (tolerateTemporaryPreviewFailure && ((cause instanceof ApiError && [502, 503, 504].includes(cause.status)) ||
+        (cause instanceof DOMException && cause.name === 'TimeoutError'))) return undefined;
     throw cause;
   });
 }
@@ -51,7 +53,8 @@ export default async function MemberAnnouncements({ params, searchParams }: {
   const childAfter = open?.kind === 'children' || open?.kind === 'child' ? open.childAfter : undefined;
   const [own, links] = await academicView(Promise.all([
     showingChildren ? null : optional(ownStudent(token, school.id)),
-    optional(linkedChildren(token, school.id, childAfter, showingChildren ? CHILD_PAGE_SIZE + 1 : 1)),
+    // The unselected feed needs no linked-child preview, but its chooser and exact child do.
+    optional(linkedChildren(token, school.id, childAfter, showingChildren ? CHILD_PAGE_SIZE + 1 : 1), !showingChildren),
   ]));
   if (showingChildren && links === null) notFound();
   const children = links?.slice(0, CHILD_PAGE_SIZE) ?? [];
@@ -116,6 +119,10 @@ export default async function MemberAnnouncements({ params, searchParams }: {
       {selected ? <nav className={styles.actions} aria-label="Announcement views">
         <a href={returnToPicker}>Choose another linked child</a><a href={root}>Back to my announcements</a>
       </nav> : !!links?.length && <p><a href={picker} className="button secondary">Choose a linked child</a></p>}
+      {!showingChildren && links === undefined && <>
+        <p role="status">Linked child choices are temporarily unavailable.</p>
+        <p><a href={memberAnnouncementsUrl(school.id, false, selection)}>Check linked child choices again</a></p>
+      </>}
       {indexed && <nav aria-label="Notices on this page">
         <details>
           <summary>Find a notice on this page</summary>

@@ -26,7 +26,7 @@ const denied=new Error('Synthetic private not found');
 
 function fixture({revoked=false,anyLinked=true,ownFeedStatus=200,duplicateTitles=false}:
   {revoked?:boolean;anyLinked?:boolean;ownFeedStatus?:number;duplicateTitles?:boolean}={}) {
-  let exactStatus=200;
+  let exactStatus=200, childPreviewFailure:number|Error|undefined, childChooserFailure:number|undefined;
   const calls:{path:string;query:Record<string,string>}[]=[];
   const modules=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,request)=>{
@@ -41,8 +41,13 @@ function fixture({revoked=false,anyLinked=true,ownFeedStatus=200,duplicateTitles
     if(path===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions:[]}]);
     if(path===caps)return Response.json({enabled:true});
     if(path===childApi){
-      if(query.limit==='1')return Response.json(anyLinked?[linked[0]]:[]);
+      if(query.limit==='1'){
+        if(childPreviewFailure instanceof Error)throw childPreviewFailure;
+        if(childPreviewFailure!==undefined)return new Response(null,{status:childPreviewFailure});
+        return Response.json(anyLinked?[linked[0]]:[]);
+      }
       assert.equal(query.limit,'25');
+      if(childChooserFailure!==undefined)return new Response(null,{status:childChooserFailure});
       assert.ok(query.after===undefined||query.after===firstAnchor);
       return Response.json(linked.filter(row=>row.studentId>(query.after??'')&&!(revoked&&row.studentId===exact.studentId)).slice(0,25));
     }
@@ -97,7 +102,9 @@ function fixture({revoked=false,anyLinked=true,ownFeedStatus=200,duplicateTitles
     verifyKeys(tree);
     return renderToStaticMarkup(tree);
   }
-  return {calls,render,setExactStatus:(status:number)=>{exactStatus=status;}};
+  return {calls,render,setExactStatus:(status:number)=>{exactStatus=status;},
+    setChildPreviewFailure:(failure?:number|Error)=>{childPreviewFailure=failure;},
+    setChooserFailure:(status:number)=>{childChooserFailure=status;}};
 }
 
 function readLink(html:string,label:string){
@@ -230,4 +237,46 @@ test('a verified family can find a notice directly in the current page without a
   assert.doesNotMatch(await f.render(input),/Find a notice on this page|Synthetic duplicate notice/);
   f.setExactStatus(403);
   await assert.rejects(f.render(input),denied);
+});
+
+
+test('a temporary optional child preview failure does not block already-published school notices',async()=>{
+  const f=fixture();
+  const after=id(100);
+  const selection=await sealAnnouncementSelection(key,session,school,{kind:'feed',after});
+  const reads=[{path:member,query:{}},{path:caps,query:{}},{path:schoolApi+'/my-student',query:{}},
+    {path:childApi,query:{limit:'1'}},{path:feedApi,query:{limit:'25',after}}];
+
+  for(const failure of [503,new DOMException('Synthetic roster timeout','TimeoutError')]){
+    f.setChildPreviewFailure(failure);
+    const schoolOnly=await f.render({selection});
+    assert.match(schoolOnly,/Synthetic school notice/);
+    assert.match(schoolOnly,/Linked child choices are temporarily unavailable/);
+    assert.doesNotMatch(schoolOnly,/Choose a linked child|Synthetic linked student|Announcements are temporarily unavailable/);
+    assert.deepEqual(readLink(schoolOnly,'Check linked child choices again'),{selection});
+    assert.deepEqual(f.calls.splice(0),reads);
+
+    f.setChildPreviewFailure();
+    const restored=await f.render(readLink(schoolOnly,'Check linked child choices again'));
+    assert.doesNotMatch(restored,/Linked child choices are temporarily unavailable/);
+    assert.deepEqual(readLink(restored,'Choose a linked child'),{view:'children'});
+    assert.deepEqual(f.calls.splice(0),reads);
+  }
+});
+
+test('hard authorization and exact child chooser failures do not enter the preview fallback',async()=>{
+  const f=fixture();
+  f.setChildPreviewFailure(401);
+  await assert.rejects(f.render({}),denied);
+  assert.ok(!f.calls.some(({path})=>path===feedApi));
+  f.calls.length=0;
+
+  f.setChooserFailure(503);
+  await assert.rejects(f.render({view:'children'}),{status:503});
+  assert.deepEqual(f.calls.splice(0),[{path:member,query:{}},{path:caps,query:{}},{path:childApi,query:{limit:'25'}}]);
+
+  f.setChildPreviewFailure(403);
+  const ordinary=await f.render({});
+  assert.match(ordinary,/Synthetic school notice/);
+  assert.doesNotMatch(ordinary,/Linked child choices are temporarily unavailable|Choose a linked child/);
 });
