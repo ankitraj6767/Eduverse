@@ -26,6 +26,27 @@ export const staffTimeRecord=z.strictObject({
 }).refine((row)=>(row.state==='OPEN')===(row.checkedOutAt===null)&&
   staffTimeLocalDate(row.checkedInAt,row.timezone)===row.day&&
   (!row.checkedOutAt||(Date.parse(row.checkedOutAt)>=Date.parse(row.checkedInAt)&&staffTimeLocalDate(row.checkedOutAt,row.timezone)===row.day)));
+// Parse whole seconds with their explicit offsets, then preserve the recorded
+// fraction so a sub-millisecond boundary cannot add a full minute.
+const recordedFraction=/\.(\d+)(?=(?:Z|[+-]\d{2}:\d{2})$)/;
+function staffTimeEpochNanoseconds(value:string) {
+  const fraction=recordedFraction.exec(value)?.[1]??'';
+  if(fraction.length>9)return null;
+  return BigInt(Date.parse(value.replace(recordedFraction,'')))*1_000_000n+BigInt(fraction.padEnd(9,'0'));
+}
+
+export function staffTimeRecordedInterval(record:Pick<z.output<typeof staffTimeRecord>,'checkedInAt'|'checkedOutAt'>) {
+  if(record.checkedOutAt===null)return null;
+  const start=staffTimeEpochNanoseconds(record.checkedInAt), end=staffTimeEpochNanoseconds(record.checkedOutAt);
+  if(start===null||end===null||end<start)return null;
+  const elapsed=end-start;
+  const minutes=Number(elapsed/60_000_000_000n);
+  if(minutes===0)return 'Less than 1 minute';
+  const hours=Math.floor(minutes/60), remainder=minutes%60;
+  return [hours?hours+(hours===1?' hour':' hours'):null,
+    remainder?remainder+(remainder===1?' minute':' minutes'):null].filter(Boolean).join(' ');
+}
+
 export const staffTimeReceipt=z.strictObject({id:z.uuid(),operationId:z.uuid(),day:staffTimeDate,action:staffTimeAction,occurredAt:instant});
 export const staffTimeQuery=z.strictObject({day:staffTimeDate.optional()});
 export const staffTimeAttempt=z.strictObject({

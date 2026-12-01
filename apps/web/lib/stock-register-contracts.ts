@@ -57,6 +57,12 @@ export type StockRegisterChoice = z.output<typeof stockRegisterSelection>;
 export type StockReceipt = z.output<typeof stockItemReceipt> | z.output<typeof stockMovementReceipt>;
 export type StockItem = z.output<typeof stockItem>;
 export type StockMovement = z.output<typeof stockMovement>;
+export type StockMovementBalance = { before: number; after: number; unitLabel: string };
+
+export function projectStockMovement(item: Pick<StockItem, 'quantity' | 'unitLabel'>, draft: Extract<StockDraft, { kind: 'movement' }>): StockMovementBalance | null {
+  const after = quantity.safeParse(item.quantity + (draft.direction === 'RECEIPT' ? draft.amount : -draft.amount));
+  return after.success ? { before: item.quantity, after: after.data, unitLabel: item.unitLabel } : null;
+}
 
 export function stockRegisterUrl(school: string, selection?: string) {
   const base = '/workspace/' + school + '/inventory-stock';

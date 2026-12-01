@@ -5,7 +5,7 @@ import {academicView} from '../../../../lib/academic-view';
 import {memberships} from '../../../../lib/api';
 import {key} from '../../../../lib/auth';
 import {ownStaffTimeCapability,ownStaffTimeDay} from '../../../../lib/my-staff-time-api';
-import {STAFF_TIME_SELF,oldestStaffTimeDay,staffTimeDateAllowed,staffTimeLocalClock,staffTimePath,staffTimeQuery,staffTimeSchool,type StaffTimeAction} from '../../../../lib/my-staff-time-contracts';
+import {STAFF_TIME_SELF,oldestStaffTimeDay,staffTimeDateAllowed,staffTimeLocalClock,staffTimePath,staffTimeRecordedInterval,staffTimeQuery,staffTimeSchool,type StaffTimeAction} from '../../../../lib/my-staff-time-contracts';
 import {ownStaffTimeSession} from '../../../../lib/my-staff-time-session';
 import {sealOwnStaffTime} from '../../../../lib/my-staff-time-ticket';
 import {HomeworkFrame} from '../homework/frame';
@@ -31,6 +31,7 @@ export default async function MyStaffTimePage({params,searchParams}:{
   const allowed=!!day&&staffTimeDateAllowed(day,caps.schoolToday);
   const current=day===caps.schoolToday;
   const record=allowed&&day?await academicView(ownStaffTimeDay(session.token,school.id,day)):null;
+  const interval=record?.state==='CLOSED'?staffTimeRecordedInterval(record):null;
   const action:StaffTimeAction|null=allowed&&current?
     !record?'CHECK_IN':record.state==='OPEN'&&record.timezone===caps.timezone?'CHECK_OUT':null : null;
   const ticket=action&&day?await sealOwnStaffTime(key(),session.binding,{
@@ -61,7 +62,9 @@ export default async function MyStaffTimePage({params,searchParams}:{
           <div><dt>Check-in</dt><dd><time dateTime={record.checkedInAt}>{staffTimeLocalClock(record.checkedInAt,record.timezone)}</time></dd></div>
           <div><dt>Check-out</dt><dd>{record.checkedOutAt
             ? <time dateTime={record.checkedOutAt}>{staffTimeLocalClock(record.checkedOutAt,record.timezone)}</time>:'Not recorded'}</dd></div>
+          {interval&&<div><dt>Between check-in and check-out</dt><dd>{interval}</dd></div>}
         </dl>
+        {interval&&<p className="hint">Rounded down to whole minutes. This is not a calculation of hours worked.</p>}
         {current&&record.state==='OPEN'&&record.timezone!==caps.timezone&&
           <p className="hint">The school timezone changed after check-in. Check-out is unavailable for this record.</p>}
       </>}

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, useSyncExternalStore, useTransition } from 'react';
-import { exactInteger, stockChangeLabels, stockDirectionLabels, type StockDraft } from '../../../../lib/stock-register-contracts';
+import { exactInteger, stockChangeLabels, stockDirectionLabels, type StockDraft, type StockMovementBalance } from '../../../../lib/stock-register-contracts';
 import { confirmStockChange, prepareStockChange, type ReviewedStockChange, type StockChangeOutcome } from './actions';
 import styles from './stock-register.module.css';
 
@@ -10,14 +10,20 @@ const subscribe = () => () => {};
 const client = () => true;
 const server = () => false;
 type ActionKind = '' | 'rename' | 'retire' | 'movement';
-function Detail({ draft }: { draft: StockDraft }) {
+function Detail({ draft, movementBalance }: { draft: StockDraft; movementBalance?: StockMovementBalance }) {
   if (draft.kind === 'create') return <dl>
     <dt>Item code</dt><dd>{draft.code}</dd><dt>Label</dt><dd>{draft.label}</dd><dt>Unit label</dt><dd>{draft.unitLabel}</dd>
   </dl>;
   return <dl>
     <dt>Item reference</dt><dd><code>{draft.item}</code></dd><dt>Expected revision</dt><dd>{draft.expectedRevision}</dd>
     {draft.kind === 'rename' && <><dt>New label</dt><dd>{draft.label}</dd></>}
-    {draft.kind === 'movement' && <><dt>Direction</dt><dd>{stockDirectionLabels[draft.direction]}</dd><dt>Whole units</dt><dd>{draft.amount}</dd></>}
+    {draft.kind === 'movement' && <>
+      <dt>Direction</dt><dd>{stockDirectionLabels[draft.direction]}</dd><dt>Whole units</dt><dd>{draft.amount}</dd>
+      {movementBalance && <>
+        <dt>Balance at reviewed revision</dt><dd>{movementBalance.before} {movementBalance.unitLabel}</dd>
+        <dt>Balance if this movement is recorded</dt><dd>{movementBalance.after} {movementBalance.unitLabel}</dd>
+      </>}
+    </>}
   </dl>;
 }
 
@@ -43,7 +49,7 @@ export function StockWriteForm({ school, mode, target }: { school: string; mode:
     const movement = prepared.draft.kind === 'movement';
     return <section aria-labelledby="stock-change-review">
       <h3 id="stock-change-review" tabIndex={-1} ref={heading}>{stockChangeLabels[prepared.draft.kind]}</h3>
-      <Detail draft={prepared.draft} />
+      <Detail draft={prepared.draft} movementBalance={prepared.movementBalance} />
       {prepared.draft.kind === 'retire' && <p>Retirement is permanent and only succeeds at zero stock. Existing history is retained.</p>}
       {movement && <p>The register records the school-local date at acceptance. This does not place an order or contact anyone.</p>}
       <form onSubmit={(event) => {

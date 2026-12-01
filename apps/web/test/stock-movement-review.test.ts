@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import {existsSync,readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import test from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {compileFunction} from 'node:vm';
+import * as react from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+import {openStockRegister,sealStockRegister} from '../lib/stock-register-ticket.ts';
+
+const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
+const folder=resolve(web,'app/workspace/[schoolId]/inventory-stock');
+const id=(n:number)=>'8f281ac4-89c7-4daf-9e85-0000000000'+String(n).padStart(2,'0');
+const school=id(1),item=id(2),otherSchool=id(3),movement=id(4);
+const origin='http://127.0.0.1:8080',token='synthetic-stock-staff',key=new Uint8Array(32).fill(44);
+const membership='/api/v1/me/schools',api='/api/v1/schools/'+school+'/inventory/stock';
+const exact=api+'/items/'+item,revision=6;
+const denied=new Error('Synthetic not found');
+type Props=Record<string,unknown>;
+function elements(node:unknown):react.ReactElement<Props>[]{
+  if(Array.isArray(node))return node.flatMap(elements);
+  if(!react.isValidElement<Props>(node))return [];
+  return [node,...elements(node.props.children)];
+}
+function fixture({quantity=4,canRead=true,canManage=true,exactStatus=200}:{
+  quantity?:number;canRead?:boolean;canManage?:boolean;exactStatus?:number;
+}={}){
+  const calls:{method:string;path:string;body?:unknown}[]=[],modules=new Map<string,Record<string,unknown>>();
+  const values:unknown[]=[],refs:{current:unknown}[]=[];
+  let itemRevision=revision,readAllowed=canRead,stateIndex=0,refIndex=0,transition:Promise<void>=Promise.resolve();
+  const hooks={...react,useSyncExternalStore:()=>true,useEffect:()=>{},
+    useRef:(current:unknown)=>{const i=refIndex++;return refs[i]??={current};},
+    useState:(initial:unknown)=>{
+      const i=stateIndex++;
+      if(!(i in values))values[i]=initial;
+      return [values[i],(next:unknown)=>{values[i]=next;}];
+    },
+    useTransition:()=>[false,(go:()=>Promise<void>)=>{transition=go();}],
+  };
+  const fetchFixture:typeof fetch=async(url,options)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,origin);
+    assert.equal(options?.cache,'no-store');
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
+    assert.equal(url.search,'');
+    const body=typeof options?.body==='string'?JSON.parse(options.body) as Record<string,unknown>:undefined;
+    const path=url.pathname,method=options?.method??'';
+    calls.push({method,path,body});
+    if(method==='GET'){
+      if(path===membership)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic stock school',
+        permissions:[...(readAllowed?['inventory.stock.read']:[]),...(canManage?['inventory.stock.manage']:[])]}]);
+      if(path===api+'/capabilities')return Response.json({canRead:readAllowed,canManage});
+      assert.equal(path,exact);
+      assert.ok(readAllowed,'a manager-only actor never reads a balance');
+      return exactStatus===200?Response.json({id:item,code:'PAPER',label:'Synthetic paper',unitLabel:'boxes',
+        quantity,active:true,revision:itemRevision}):new Response(null,{status:exactStatus});
+    }
+    assert.equal(method,'POST');
+    assert.equal(path,exact+'/movements');
+    if(body?.expectedRevision!==itemRevision)return new Response(null,{status:409});
+    const delta=body.direction==='USED'?-Number(body.amount):Number(body.amount),after=quantity+delta;
+    if(after<0||after>1_000_000_000)return new Response(null,{status:409});
+    return Response.json({id:movement,itemRevision:itemRevision+1},{status:201});
+  };
+  function load(file:string):Record<string,unknown>{
+    const prior=modules.get(file);if(prior)return prior;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,ignoreDeprecations:'6.0'}});
+    assert.deepEqual(diagnostics,[]);
+    const mod={exports:{}};modules.set(file,mod.exports);
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})((name:string)=>{
+      if(name==='server-only'||name.endsWith('.module.css'))return {};
+      if(name==='react')return hooks;
+      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw denied;}};
+      if(name==='next/headers')return {headers:async()=>new Headers({origin})};
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {key:()=>key,sessionToken:async()=>token,appOrigin:()=>origin};
+      if(name.endsWith('/print-controls'))return {RevalidatePrivatePage:()=>null};
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    },mod,mod.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
+    return mod.exports;
+  }
+  const actions=load(resolve(folder,'actions.ts')) as typeof import('../app/workspace/[schoolId]/inventory-stock/actions.ts');
+  async function open(){
+    const page=load(resolve(folder,'page.tsx')) as typeof import('../app/workspace/[schoolId]/inventory-stock/page.tsx');
+    const client=load(resolve(folder,'write-form.tsx'));
+    const selection=await sealStockRegister(key,token,school,{kind:'item',item});
+    const tree=await page.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve({selection})});
+    const form=elements(tree).find(node=>node.type===client.StockWriteForm);
+    assert.ok(form);
+    return form.props;
+  }
+  function render(props:Props){
+    stateIndex=0;refIndex=0;
+    const Component=load(resolve(folder,'write-form.tsx')).StockWriteForm as (args:Props)=>react.ReactNode;
+    const tree=Component(props);
+    return {tree,html:renderToStaticMarkup(tree)};
+  }
+  async function interact({tree}:{tree:react.ReactNode}){
+    const submit=elements(tree).find(node=>node.type==='form')?.props.onSubmit;
+    assert.equal(typeof submit,'function');
+    (submit as (event:{preventDefault:()=>void})=>void)({preventDefault(){}});
+    await transition;
+  }
+  return {calls,actions,open,render,interact,posts:()=>calls.filter(({method})=>method==='POST'),
+    editRevision:(value:number)=>{itemRevision=value;},
+    revokeRead:()=>{readAllowed=false;},draft:(direction:'USED'|'RECEIPT',amount:number)=>{
+      values[0]='movement';values[1]=direction;values[4]=String(amount);
+    },confirm:()=>{values[10]=true;}};
+}
+const reads=[membership,api+'/capabilities',exact].map(path=>({method:'GET',path,body:undefined}));
+
+test('exact stock movement unable to fit the current balance stays in the editable draft and cannot be confirmed',async()=>{
+  const f=fixture(),props=await f.open();
+  f.draft('USED',5);
+  await f.interact(f.render(props));
+  const html=f.render(props).html;
+  assert.match(html,/The reviewed use exceeds stock at this item revision/);
+  assert.match(html,/name="stock-amount"|id="stock-amount"/);
+  assert.doesNotMatch(html,/Confirm change|Confirm this exact change/);
+  assert.deepEqual(f.calls,[...reads,...reads]);
+});
+
+test('an exact authorized balance review shows before and conditional after, then dispatches the unchanged sealed movement',async()=>{
+  const f=fixture(),props=await f.open();
+  f.draft('USED',4);
+  await f.interact(f.render(props));
+  let view=f.render(props);
+  assert.match(view.html,/<dt>Balance at reviewed revision<\/dt><dd>4 boxes<\/dd>/);
+  assert.match(view.html,/<dt>Balance if this movement is recorded<\/dt><dd>0 boxes<\/dd>/);
+  assert.doesNotMatch(view.html,/Stock movement recorded/);
+  assert.deepEqual(f.calls,[...reads,...reads]);
+  f.confirm();
+  await f.interact(f.render(props));
+  view=f.render(props);
+  assert.match(view.html,/Stock movement recorded/);
+  assert.match(view.html,/<dt>Confirmed revision<\/dt><dd>7<\/dd>/);
+  const posts=f.posts();
+  assert.equal(posts.length,1);
+  const [sent]=posts;
+  assert.ok(sent);
+  const body=sent.body;
+  assert.ok(body && typeof body==='object' && 'operationId' in body);
+  const operationId=body.operationId;
+  assert.ok(typeof operationId==='string');
+  assert.match(operationId,/^[0-9a-f-]{36}$/);
+  assert.deepEqual(sent,{method:'POST',path:exact+'/movements',body:{operationId,
+    expectedRevision:revision,direction:'USED',amount:4}});
+});
+
+test('native upper balance bound keeps an impossible receipt editable and accepts the exact endpoint',async()=>{
+  const f=fixture({quantity:999_999_999}),props=await f.open();
+  f.draft('RECEIPT',2);
+  await f.interact(f.render(props));
+  const invalid=f.render(props).html;
+  assert.match(invalid,/The reviewed receipt exceeds the stock limit/);
+  assert.doesNotMatch(invalid,/Confirm change|Balance if this movement is recorded/);
+  f.draft('RECEIPT',1);
+  await f.interact(f.render(props));
+  const valid=f.render(props).html;
+  assert.match(valid,/<dt>Balance if this movement is recorded<\/dt><dd>1000000000 boxes<\/dd>/);
+  assert.deepEqual(f.calls,[...reads,...reads,...reads]);
+});
+
+test('the new projection does not widen manage-only, denied, mismatched, or stale exact scope',async()=>{
+  const draft={kind:'movement',item,expectedRevision:revision,direction:'USED',amount:1};
+  const exactSelection=await sealStockRegister(key,token,school,{kind:'exact',item,expectedRevision:revision});
+  const manager=fixture({canRead:false});
+  const known=await manager.actions.prepareStockChange({school,draft});
+  assert.equal(known.kind,'ready');
+  assert.equal('movementBalance' in known,false);
+  if(known.kind==='ready'){
+    assert.equal((await manager.actions.confirmStockChange({school,selection:known.selection,confirmed:true})).kind,'success');
+    assert.equal('movementBalance' in (await openStockRegister(key,known.selection,token,school))!,false);
+  }
+  assert.equal((await manager.actions.prepareStockChange({school,draft,exact:exactSelection})).kind,'denied');
+  assert.ok(manager.calls.every(({path})=>path!==exact));
+  const reader=fixture({canManage:false});
+  assert.equal((await reader.actions.prepareStockChange({school,draft,exact:exactSelection})).kind,'denied');
+  assert.deepEqual(reader.calls,reads.slice(0,2));
+  const mismatch=fixture();
+  const foreign=await sealStockRegister(key,token,otherSchool,{kind:'exact',item,expectedRevision:revision});
+  assert.equal((await mismatch.actions.prepareStockChange({school,draft,exact:foreign})).kind,'denied');
+  assert.deepEqual(mismatch.calls,reads.slice(0,2));
+  const exactDenied=fixture({exactStatus:403});
+  assert.equal((await exactDenied.actions.prepareStockChange({school,draft,exact:exactSelection})).kind,'denied');
+  assert.deepEqual(exactDenied.calls,reads);
+  const stale=fixture();
+  stale.editRevision(revision+1);
+  assert.equal((await stale.actions.prepareStockChange({school,draft,exact:exactSelection})).kind,'denied');
+  assert.deepEqual(stale.calls,reads);
+});
+
+test('a mounted item loses the balance preview when its active read capability is revoked',async()=>{
+  const f=fixture(),props=await f.open();
+  f.revokeRead();
+  f.draft('USED',2);
+  await f.interact(f.render(props));
+  const html=f.render(props).html;
+  assert.doesNotMatch(html,/Confirm change|Balance at reviewed revision|Balance if this movement is recorded/);
+  assert.deepEqual(f.calls,[...reads,...reads.slice(0,2)]);
+  assert.equal(f.posts().length,0);
+});
+
+test('a valid projection stays conditional; a later changed revision is not claimed committed or retried',async()=>{
+  const f=fixture(),props=await f.open();
+  f.draft('USED',2);
+  await f.interact(f.render(props));
+  assert.match(f.render(props).html,/Balance if this movement is recorded<\/dt><dd>2 boxes/);
+  f.editRevision(revision+1);
+  f.confirm();
+  await f.interact(f.render(props));
+  const html=f.render(props).html;
+  assert.match(html,/rejected this exact revision or change/);
+  assert.doesNotMatch(html,/Stock movement recorded|Confirmed revision|Retry same movement/);
+  assert.equal(f.calls.filter(({method})=>method==='POST').length,1);
+});

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
 import test from 'node:test';
 import {oldestStaffTimeDay,staffTimeCapability,staffTimeDateAllowed,staffTimeLocalClock,staffTimeLocalDate,
-  staffTimeReceipt,staffTimeReceiptMatches,staffTimeRecord,type StaffTimeAttempt} from '../lib/my-staff-time-contracts.ts';
+  staffTimeReceipt,staffTimeReceiptMatches,staffTimeRecord,staffTimeRecordedInterval,type StaffTimeAttempt} from '../lib/my-staff-time-contracts.ts';
 import {openOwnStaffTime,sealOwnStaffTime} from '../lib/my-staff-time-ticket.ts';
 
 const school='f410e65c-ac9c-47a8-b6b2-000000000001';
@@ -56,4 +56,15 @@ test('review stays sealed to the exact valid browser session, school, date, zone
   assert.equal(await openOwnStaffTime(key,b,ticket),null);
   assert.equal(await openOwnStaffTime(randomBytes(32),a,ticket),null);
   assert.equal(await openOwnStaffTime(key,a,ticket+'tamper'),null);
+});
+
+test('elapsed span floors the exact pair without guessing the school clock or rounding across a minute',()=>{
+  const interval=(start:string,end:string|null)=>staffTimeRecordedInterval({checkedInAt:start,checkedOutAt:end});
+  assert.equal(interval('2026-11-01T01:30:00-04:00','2026-11-01T01:30:00-05:00'),'1 hour');
+  assert.equal(interval('2026-03-08T01:45:00-05:00','2026-03-08T03:15:00-04:00'),'30 minutes');
+  assert.equal(interval('2026-11-27T09:00:00.000002Z','2026-11-27T09:01:00.000001Z'),'Less than 1 minute');
+  assert.equal(interval('2026-11-27T09:00:00.000002Z','2026-11-27T10:01:00.000002Z'),'1 hour 1 minute');
+  assert.equal(interval('2026-11-27T09:00:00.000002Z','2026-11-27T12:35:00.000002Z'),'3 hours 35 minutes');
+  assert.equal(interval('2026-11-27T09:00:00.000002Z','2026-11-27T09:00:00.000001Z'),null);
+  assert.equal(interval('2026-11-27T09:00:00Z',null),null);
 });

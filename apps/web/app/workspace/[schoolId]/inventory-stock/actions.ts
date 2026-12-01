@@ -5,11 +5,11 @@ import { headers } from 'next/headers';
 import { ApiError, memberships } from '../../../../lib/api';
 import { appOrigin, key, sessionToken } from '../../../../lib/auth';
 import { getStockCapability, getStockItem, submitStockReview } from '../../../../lib/stock-register-api';
-import { stockConfirmation, stockRegisterUrl, stockReviewInput, type StockDraft } from '../../../../lib/stock-register-contracts';
+import { projectStockMovement, stockConfirmation, stockRegisterUrl, stockReviewInput, type StockDraft, type StockMovementBalance } from '../../../../lib/stock-register-contracts';
 import { openStockRegister, sealStockRegister } from '../../../../lib/stock-register-ticket';
 
 type Failure = { kind: 'error' | 'denied'; message: string };
-export type ReviewedStockChange = Failure | { kind: 'ready'; selection: string; draft: StockDraft };
+export type ReviewedStockChange = Failure | { kind: 'ready'; selection: string; draft: StockDraft; movementBalance?: StockMovementBalance };
 export type StockChangeOutcome = Failure | { kind: 'success'; message: string; item: string; revision: number; url?: string };
 const denied = (message: string): Failure => ({ kind: 'denied', message });
 const failure = (message: string): Failure => ({ kind: 'error', message });
@@ -37,6 +37,7 @@ export async function prepareStockChange(raw: unknown): Promise<ReviewedStockCha
   try {
     const capabilities = await manager(token, school);
     if (!capabilities) return unavailable();
+    let movementBalance: StockMovementBalance | undefined;
     if (exact) {
       if (!capabilities.canRead || draft.kind === 'create') return unavailable();
       const bound = await openStockRegister(key(), exact, token, school);
@@ -44,9 +45,17 @@ export async function prepareStockChange(raw: unknown): Promise<ReviewedStockCha
       const item = await getStockItem(token, school, bound.item);
       if (!item.active || item.revision !== bound.expectedRevision) return denied('This item changed before review. Reopen its current details.');
       if (draft.kind === 'retire' && item.quantity !== 0) return denied('Only an active item with zero stock can be retired.');
+      if (draft.kind === 'movement') {
+        const projection = projectStockMovement(item, draft);
+        if (!projection) return failure(draft.direction === 'USED'
+          ? 'The reviewed use exceeds stock at this item revision. Enter a smaller amount.'
+          : 'The reviewed receipt exceeds the stock limit at this item revision. Enter a smaller amount.');
+        movementBalance = projection;
+      }
     }
     const value = draft.kind === 'movement' ? { ...draft, operationId: randomUUID() } : draft;
-    return { kind: 'ready', draft, selection: await sealStockRegister(key(), token, school, { kind: 'review', value }) };
+    return { kind: 'ready', draft, ...(movementBalance ? { movementBalance } : {}),
+      selection: await sealStockRegister(key(), token, school, { kind: 'review', value }) };
   } catch (cause) {
     return accessDenial(cause) ?? failure('We could not prepare a review. No change was submitted.');
   }

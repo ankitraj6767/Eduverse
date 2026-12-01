@@ -110,3 +110,28 @@ test('today, date validation, denied reads and temporary errors keep their old b
   await assert.rejects(unavailable.render(oldest),{status:503});
   for(const f of [rejected,unavailable])assert.deepEqual(f.calls,dayRead(oldest));
 });
+
+test('one verified fall-back day shows actual elapsed time between otherwise identical local clocks',async()=>{
+  const fallback='2026-11-01';
+  const f=await fixture(day=>Response.json({id:entry,day,timezone:'America/New_York',state:'CLOSED',
+    checkedInAt:day+'T01:30:00-04:00',checkedOutAt:day+'T01:30:00-05:00'}));
+  const html=await f.render(fallback);
+  assert.match(html,/01:30:00 GMT-4/);
+  assert.match(html,/01:30:00 GMT-5/);
+  assert.match(html,/<dt>Between check-in and check-out<\/dt><dd>1 hour<\/dd>/);
+  assert.doesNotMatch(html,/Synthetic review|overtime/i);
+  assert.match(html,/This is not a calculation of hours worked/);
+  assert.deepEqual(f.calls,dayRead(fallback));
+});
+
+test('only an authorized complete pair shows an interval; open records do not imply zero time worked',async()=>{
+  const f=await fixture(day=>Response.json({id:entry,day,timezone,state:'OPEN',checkedInAt:day+'T08:30:00Z',checkedOutAt:null}));
+  const html=await f.render(today);
+  assert.match(html,/Not recorded/);
+  assert.match(html,/Synthetic review: CHECK_OUT/);
+  assert.doesNotMatch(html,/Between check-in and check-out|Less than 1 minute|hours worked/);
+  assert.deepEqual(f.calls,dayRead(today));
+  const wrongDate=await fixture(()=>Response.json({id:entry,day:today,timezone,state:'CLOSED',
+    checkedInAt:today+'T08:30:00Z',checkedOutAt:today+'T09:30:00Z'}));
+  await assert.rejects(wrongDate.render(oldest),/Unexpected own time date/);
+});
