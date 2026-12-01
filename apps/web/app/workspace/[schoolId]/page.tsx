@@ -11,6 +11,7 @@ import { memberHostelEnabled } from '../../../lib/member-hostel-api';
 import { memberConferencesEnabled } from '../../../lib/member-conference-api';
 import { memberCertificateCapability } from '../../../lib/member-certificate-api';
 import { memberHelpdeskAvailable } from '../../../lib/member-helpdesk-api';
+import { sportsTeamsAvailable, sportsTeamsUrl } from '../../../lib/sports-team-api';
 import { getStockCapability } from '../../../lib/stock-register-api';
 import { getAssetCapabilities } from '../../../lib/asset-register-api';
 import { getFacilityCapabilities } from '../../../lib/facility-api';
@@ -130,7 +131,10 @@ export default async function Directory({ params, searchParams }: {
   const hasOwnFollowUps = school.permissions.includes(STAFF_FOLLOWUPS_OWN) &&
     await getOwnFollowUpCapability(token,school.id).then(() => true, () => false);
 
-  const hasStockRegister = await getStockCapability(token, school.id).then(({ canRead, canManage }) => canRead || canManage).catch(() => false);
+  const [hasSportsTeams, hasStockRegister] = await Promise.all([
+    sportsTeamsAvailable(token, school.id, school.permissions),
+    getStockCapability(token, school.id).then(({ canRead, canManage }) => canRead || canManage).catch(() => false),
+  ]);
 
   const hasAssetRegister = await getAssetCapabilities(token, school.id).then(({ canRead, canManage }) => canRead || canManage).catch(() => false);
   const hasFacilityWorkspace = await getFacilityCapabilities(token, school.id).then(hasFacilities).catch(() => false);
@@ -239,6 +243,7 @@ export default async function Directory({ params, searchParams }: {
         {hasOwnStaffLeave && <a className="button secondary" href={base + '/my-staff-leave'}>My staff leave <span aria-hidden="true">→</span></a>}
         {hasOwnStaffTime && <a className="button secondary" href={staffTimePath(school.id)}>My staff time <span aria-hidden="true">→</span></a>}
         {hasOwnFollowUps && <a className="button secondary" href={ownFollowUpsPath(school.id)}>My operational follow-ups <span aria-hidden="true">→</span></a>}
+        {hasSportsTeams && <a className="button secondary" href={sportsTeamsUrl(school.id)}>Sports teams <span aria-hidden="true">→</span></a>}
         {hasStockRegister && <a className="button secondary" href={base + '/inventory-stock'}>Inventory stock register <span aria-hidden="true">→</span></a>}
         {hasAssetRegister && <a className="button secondary" href={base + '/inventory-assets'}>Physical asset register <span aria-hidden="true">→</span></a>}
         {hasFacilityWorkspace && <a className="button secondary" href={base + '/facilities'}>School facilities <span aria-hidden="true">→</span></a>}

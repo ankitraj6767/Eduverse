@@ -33,6 +33,7 @@ function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoi
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
   let linked=true, reloads=0, timeOutNextReceipt=receiptTimeout;
+  let nextInvoiceError: number | Error | undefined;
   const effects:Array<()=>void|(()=>void)>=[];
   const listeners=new Set<(event:{persisted:boolean})=>void>();
   const browser={
@@ -58,8 +59,16 @@ function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoi
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===memberApi)return Response.json([{...school,permissions:[]}]);
     if(path===invoicesApi)return Response.json(linked?[invoice]:[]);
-    if(path===invoiceApi)return !linked||invoiceStatus!==200?new Response(null,{status:linked?invoiceStatus:404}):
-      Response.json({invoice:invoiceOverride,lines:[{label:'Synthetic fee',dueOn:'2026-12-01',amountMinor:1234}]});
+    if(path===invoiceApi){
+      if (linked && nextInvoiceError!==undefined) {
+        const failure=nextInvoiceError;
+        nextInvoiceError=undefined;
+        if (failure instanceof Error) throw failure;
+        return new Response('Private invoice precheck failed',{status:failure});
+      }
+      return !linked||invoiceStatus!==200?new Response(null,{status:linked?invoiceStatus:404}):
+        Response.json({invoice:invoiceOverride,lines:[{label:'Synthetic fee',dueOn:'2026-12-01',amountMinor:1234}]});
+    }
     assert.equal(path,receiptApi);
     if(timeOutNextReceipt){
       timeOutNextReceipt=false;
@@ -114,6 +123,7 @@ function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoi
       return effects.shift()!();
     },
     unlink:()=>{linked=false;},
+    failNextInvoice:(error:number|Error)=>{nextInvoiceError=error;},
     restore:(persisted:boolean)=>{for(const listener of listeners)listener({persisted});},
     reloads:()=>reloads,
   };
@@ -316,4 +326,41 @@ test('zero counted payments does not imply that reversed receipts do not exist',
   assert.match(html,/A reversal does not indicate that a refund was issued/);
   assert.doesNotMatch(html,/<dt>Recorded payments<|No receipts have been recorded/);
   assert.deepEqual(f.calls,[{path:memberApi,query:{}},{path:invoiceApi,query:{}},{path:receiptApi,query:{limit:'25'}}]);
+});
+
+test('receipt navigation can retry a temporarily unavailable exact invoice precheck without claiming invoice access',async()=>{
+  const after=receipt(34,1).id,invoiceAfter=id(0),query={invoiceAfter,after};
+  const options={recordedMinor:25,payments:[receipt(35,1)]};
+  const expected=[{path:memberApi,query:{}},{path:invoiceApi,query:{}}];
+  for(const error of [502,503,504,new DOMException('Private invoice precheck timeout','TimeoutError')]){
+    const f=fixture(options);
+    const detail=await f.renderTarget(invoicePath,{invoiceAfter});
+    expectNavigation(navigation(detail,'View recorded fee receipts'),receiptsPath,{invoiceAfter});
+    f.failNextInvoice(error);
+    const unavailable=await f.renderTarget(receiptsPath,query);
+    assert.match(unavailable,/role="alert">The invoice could not be checked/);
+    assert.doesNotMatch(unavailable,/Receipt history|Issued invoice|Invoice balance|Synthetic student|INV-SYNTHETIC|RCPT-|KWD|Private invoice|Back to invoice /);
+    const retry=navigation(unavailable,'Retry this receipt page');
+    expectNavigation(retry,receiptsPath,query);
+    expectNavigation(navigation(unavailable,'My invoices'),invoicesPath,{after:invoiceAfter});
+    assert.deepEqual(f.calls,[...expected,...expected]);
+    const loaded=await f.renderTarget(retry.pathname,Object.fromEntries(retry.searchParams));
+    assert.match(loaded,/Receipt history/);
+    assert.match(loaded,new RegExp(options.payments[0]!.receiptReference));
+    assert.deepEqual(f.calls,[...expected,...expected,...expected,{path:receiptApi,query:{limit:'25',after}}]);
+    f.unlink();
+    await assert.rejects(f.renderTarget(retry.pathname,Object.fromEntries(retry.searchParams)),denied);
+    assert.deepEqual(f.calls.slice(-2),expected);
+  }
+});
+
+test('receipt invoice precheck does not recover hard or unclassified invoice failures',async()=>{
+  const options={recordedMinor:0,payments:[]};
+  const expected=[{path:memberApi,query:{}},{path:invoiceApi,query:{}}];
+  for(const invoiceStatus of [401,403,404,500]){
+    const f=fixture({...options,invoiceStatus});
+    await assert.rejects(f.renderTarget(receiptsPath,{invoiceAfter:id(0),after:id(34)}),
+      invoiceStatus===500?{status:500}:denied);
+    assert.deepEqual(f.calls,expected);
+  }
 });

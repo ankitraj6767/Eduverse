@@ -164,7 +164,7 @@ test('authorization and invalid response failures still fail closed instead of o
     await assert.rejects(renderFixture(0,undefined,{receiptStatus}),error);
   }
   const calls:string[]=[];
-  await assert.rejects(renderFixture(0,undefined,{invoiceStatus:503,calls}),FixtureApiError);
+  await assert.rejects(renderFixture(0,undefined,{invoiceStatus:500,calls}),FixtureApiError);
   assert.deepEqual(calls,['school','invoice']);
   await assert.rejects(renderFixture(0,undefined,{receiptStatus:500}),FixtureApiError);
   await assert.rejects(renderFixture(0,undefined,{invalidLedger:true}),/fixture inconsistent ledger/);

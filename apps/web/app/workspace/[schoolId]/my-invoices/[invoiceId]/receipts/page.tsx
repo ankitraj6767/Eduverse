@@ -15,6 +15,11 @@ export const dynamic = 'force-dynamic';
 
 const methods = { CASH: 'Cash', BANK_TRANSFER: 'Bank transfer', CHEQUE: 'Cheque', OTHER: 'Other' };
 
+function temporarilyUnavailable(error: unknown) {
+  return (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+    (error instanceof DOMException && error.name === 'TimeoutError');
+}
+
 export default async function FamilyReceiptsPage({ params, searchParams }: {
   params: Promise<{ schoolId: string; invoiceId: string }>;
   searchParams: Promise<{ after?: string | string[]; invoiceAfter?: string | string[] }>;
@@ -26,23 +31,36 @@ export default async function FamilyReceiptsPage({ params, searchParams }: {
   const cursor = familyReceiptCursor.optional().safeParse(query.after);
   if (!id.success || !cursor.success || !listCursor.success) notFound();
   const { school, token } = await signedSchool(schoolId);
-  const { invoice } = await academicView(familyInvoice(token, school.id, id.data));
-  const detail = '/workspace/' + school.id + '/my-invoices/' + invoice.id;
-  const path = detail + '/receipts';
+  const detailPath = (invoiceId: string) => '/workspace/' + school.id + '/my-invoices/' + invoiceId;
   const listContext = listCursor.data ? { invoiceAfter: listCursor.data } : undefined;
-  const invoiceUrl = detail + (listContext ? '?' + new URLSearchParams(listContext) : '');
-  const receiptUrl = (after?: string) => {
+  const receiptPagePath = (invoiceId: string, after?: string) => {
     const params = new URLSearchParams({ ...listContext, ...(after ? { after } : {}) });
-    return path + (params.size ? '?' + params : '');
+    return detailPath(invoiceId) + '/receipts' + (params.size ? '?' + params : '');
   };
+  const verified = await academicView(familyInvoice(token, school.id, id.data)).catch((error: unknown) => {
+    if (temporarilyUnavailable(error)) return null;
+    throw error;
+  });
+  if (!verified) {
+    // School membership isn't proof that this invoice may still be read.
+    return <FamilyInvoiceFrame schoolId={school.id} schoolName={school.displayName} title="Recorded fee receipts" detail invoiceAfter={listCursor.data}>
+      <section className="panel" aria-labelledby="receipt-invoice-unavailable">
+        <h2 id="receipt-invoice-unavailable">Receipt page temporarily unavailable</h2>
+        <p role="alert">The invoice could not be checked. Try this receipt page again or return to My invoices.</p>
+        <a className="button secondary" href={receiptPagePath(id.data, cursor.data)}>Retry this receipt page</a>
+      </section>
+    </FamilyInvoiceFrame>;
+  }
+  const { invoice } = verified;
+  const invoiceUrl = detailPath(invoice.id) + (listContext ? '?' + new URLSearchParams(listContext) : '');
+  const receiptUrl = (after?: string) => receiptPagePath(invoice.id, after);
   let ledger: Awaited<ReturnType<typeof familyReceipts>>;
   try {
     ledger = await academicView(familyReceipts(token, school.id, invoice, cursor.data));
   } catch (cause) {
     // The exact invoice has already been authorized. Recover only from an
     // upstream availability failure, not a denial or inconsistent ledger.
-    if (!((cause instanceof ApiError && [502, 503, 504].includes(cause.status)) ||
-        (cause instanceof DOMException && cause.name === 'TimeoutError'))) throw cause;
+    if (!temporarilyUnavailable(cause)) throw cause;
     return <FamilyInvoiceFrame schoolId={school.id} schoolName={school.displayName} title="Recorded fee receipts" detail invoiceAfter={listCursor.data}>
       <section className="panel" aria-labelledby="receipt-unavailable">
         <h2 id="receipt-unavailable">Receipts are temporarily unavailable</h2>

@@ -46,8 +46,11 @@ import { createTransportSupervisorRevokeFixture } from './transport-supervisor-r
 import { createCampusDirectoryFixture } from './campus-directory-fixture.mjs';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { guardianSchoolSwitchFixture, guardianSwitchCookie, guardianSwitchHealth } from './guardian-school-switch-fixture.mjs';
+import { createSportsTeamFixture, sportsTeamCookie, sportsTeamHealth } from './sports-team-fixture.mjs';
 
 const guardianSchoolSwitch = guardianSchoolSwitchFixture();
+const sportsTeam = createSportsTeamFixture();
+const sportsTeamToken = 'synthetic-sports-team-' + crypto.randomUUID();
 const guardianSwitchToken = 'synthetic-guardian-switch-' + crypto.randomUUID();
 const publicSchoolHomepageFixture = createPublicSchoolHomepageFixture();
 const reviewedAttendanceFixture = createReviewedAttendanceFixture();
@@ -936,6 +939,10 @@ const requestHandler = async (request, response) => {
   const path = new URL(request.url, issuer);
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
+  if (request.headers.authorization === 'Bearer ' + sportsTeamToken)
+    return sportsTeam.route(path, request, response, read, json);
+  if (path.pathname === sportsTeamHealth)
+    return request.method === 'GET' ? json(200, sportsTeam.readCalls()) : json(405, {});
   if (request.headers.authorization === 'Bearer ' + guardianSwitchToken)
     return guardianSchoolSwitch.route(path, request.method, json);
   if (path.pathname === guardianSwitchHealth)
@@ -1870,9 +1877,10 @@ const requestHandler = async (request, response) => {
     const correctionReviewer = (request.headers.cookie || '').split(/;\s*/).includes('fixture-correction-reviewer=enabled');
     const certificateActor=(request.headers.cookie||'').match(/(?:^|;\s*)fixture-certificate-staff=(drafter|reviewer|publisher)(?:;|$)/)?.[1];
     const guardianSwitch = (request.headers.cookie || '').split(/;\s*/).includes(guardianSwitchCookie);
-    if (guardianSwitch && (platform || family || student || correctionReviewer || certificateActor))
+    const sports = (request.headers.cookie || '').split(/;\s*/).includes(sportsTeamCookie);
+    if ((guardianSwitch || sports) && (platform || family || student || correctionReviewer || certificateActor || (guardianSwitch && sports)))
       return json(400, { error: 'invalid_request' });
-    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student, correctionReviewer, certificateActor, guardianSwitch });
+    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student, correctionReviewer, certificateActor, guardianSwitch, sports });
     return go(callback + '?' + new URLSearchParams({ code, state: q.get('state') }));
   }
   if (path.pathname === '/token') {
@@ -1891,8 +1899,8 @@ const requestHandler = async (request, response) => {
     }
     const idToken = await new SignJWT({ nonce: details.nonce })
       .setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).setAudience('fixture').setIssuer(issuer)
-      .setSubject(details.guardianSwitch ? 'synthetic-guardian-switch' : details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : details.correctionReviewer ? 'synthetic-correction-reviewer' : details.certificateActor ? 'synthetic-certificate-'+details.certificateActor : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
-    return json(200, { access_token: details.guardianSwitch ? guardianSwitchToken : details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : details.correctionReviewer ? correctionReviewerToken : details.certificateActor ? fixtureCertificateStaffTokens[details.certificateActor] : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
+      .setSubject(details.sports ? 'synthetic-sports-team' : details.guardianSwitch ? 'synthetic-guardian-switch' : details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : details.correctionReviewer ? 'synthetic-correction-reviewer' : details.certificateActor ? 'synthetic-certificate-'+details.certificateActor : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    return json(200, { access_token: details.sports ? sportsTeamToken : details.guardianSwitch ? guardianSwitchToken : details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : details.correctionReviewer ? correctionReviewerToken : details.certificateActor ? fixtureCertificateStaffTokens[details.certificateActor] : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
   }
   if (path.pathname === '/end-session') return go(origin + '/workspace');
   if (path.pathname === '/health/public-school-homepage') return publicSchoolHomepageFixture.health(request,read,json);
