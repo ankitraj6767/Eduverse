@@ -108,6 +108,7 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
       if(name.endsWith('.module.css'))return {};
       if(reviewOutcome&&file.endsWith('/review/form.tsx')){
         if(name==='react')return {
+          ...external('react'),
           useActionState:()=>[{kind:reviewOutcome,message:'Safe terminal review result'},()=>assert.fail('No submission during reload'),false],
           useState:(initial?:unknown)=>[initial,()=>assert.fail('No edit during reload')],
           useSyncExternalStore:()=>true,

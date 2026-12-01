@@ -78,8 +78,13 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
   let dispatch: ((state:Reply,form:FormData)=>Promise<Reply>)|undefined;
   let clientCalls=0, reads=0, writes=0;
   let visibleReply:Reply=opts.renderState??{kind:'idle'};
-  let hookIndex=0;
+  let hookIndex=0, refIndex=0, focuses=0, pending=false;
   const hookState:unknown[]=[];
+  const refs:{current:unknown}[]=[], effects:(()=>void)[]=[];
+  const body={}, inside={}, outside={};
+  const document={body,activeElement:inside};
+  const recover={focus(){focuses++;document.activeElement=recover;}};
+  const domForm={ownerDocument:document,contains:(node:unknown)=>node===inside||node===recover};
   const api = {
     ApiError:FixtureApiError,
     memberships:async (active:string)=>{
@@ -118,7 +123,12 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
     name=>name.endsWith('/report-card-review-api')?reviewApi:shared(name));
   const forms=load<typeof import('../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/review/form.tsx')>(fileRoot+'form.tsx',name=>{
     if(name==='./actions')return opts.lostClient?{saveReportReview:async()=>{clientCalls++;throw new Error('Synthetic response lost');}}:actions;
-    if(name==='react')return {useActionState:(fn:typeof dispatch)=>{dispatch=fn;return [visibleReply,()=>{},false];},
+    if(name==='react')return {useActionState:(fn:typeof dispatch)=>{dispatch=fn;return [visibleReply,()=>{},pending];},
+      useEffect:(effect:()=>void)=>effects.push(effect),
+      useRef:(initial:unknown)=>{
+        const index=refIndex++;
+        return refs[index]??(refs[index]={current:initial});
+      },
       useState:(value?:unknown)=>{
         const index=hookIndex++;
         if(!(index in hookState))hookState[index]=value;
@@ -126,11 +136,16 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
       },useSyncExternalStore:()=>true};
     return shared(name);
   });
-  const view=(report=previous,scope=reportScope,state=opts.renderState??{kind:'idle'} as Reply)=>{
-    hookIndex=0;visibleReply=state;
+  const view=(report=previous,scope=reportScope,state=opts.renderState??{kind:'idle'} as Reply,isPending=false)=>{
+    hookIndex=0;refIndex=0;effects.length=0;visibleReply=state;pending=isPending;
     return forms.ReportReviewForm({scope,report,canApprove:true,canPublish:true,reloadHref:reviewContracts.reportCardReviewUrl(scope)});
   };
-  return {actions,requests,revalidations,clientUpdates,view,clientCalls:()=>clientCalls, dispatch:(state:Reply,f:FormData)=>{
+  return {actions,requests,revalidations,clientUpdates,view,clientCalls:()=>clientCalls,
+    focus:{body,inside,outside,document,recover,domForm,focuses:()=>focuses,commit:(link?:ReactElement<FormElementProps>)=>{
+      if(link?.props.ref)link.props.ref.current=recover;
+      effects.forEach(effect=>effect());
+    }},
+    dispatch:(state:Reply,f:FormData)=>{
     assert.ok(dispatch);return dispatch(state,f);
   },html:()=>renderToStaticMarkup(view())};
 }
@@ -258,7 +273,8 @@ test('report review retains a definite error before a write and source-outdated 
 });
 
 type FormElementProps = {name?:string;value?:unknown;checked?:boolean;disabled?:boolean;children?:ReactNode;
-  onChange?:(event:{target:{checked:boolean}})=>void;onSubmit?:(event:{preventDefault:()=>void})=>void};
+  ref?:{current:unknown};onChange?:(event:{target:{checked:boolean}})=>void;
+  onSubmit?:(event:{preventDefault:()=>void;currentTarget:{ownerDocument:{activeElement:unknown};contains:(node:unknown)=>boolean}})=>void};
 function element(tree:ReactNode, type:string, predicate:(props:FormElementProps)=>boolean=()=>true):ReactElement<FormElementProps> {
   function search(node:ReactNode):ReactElement<FormElementProps>|undefined {
     if(Array.isArray(node))return node.map(search).find(Boolean);
@@ -272,13 +288,13 @@ function element(tree:ReactNode, type:string, predicate:(props:FormElementProps)
 
 test('a server refresh cannot carry exact review confirmation onto another target',()=>{
   const next={...approved,current:{...approved.current,version:3,cardRevision:3},review:{...state,reviewRevision:5,approvedVersion:3}};
-  const controls=(tree:ReactNode,version:number,revision:number,confirmed:boolean)=>{
+  const controls=(tree:ReactNode,version:number,revision:number,confirmed:boolean,currentTarget:ReturnType<typeof wire>['focus']['domForm'])=>{
     assert.equal(element(tree,'input',(p)=>p.name==='version').props.value,version);
     assert.equal(element(tree,'input',(p)=>p.name==='expectedReviewRevision').props.value,revision);
     assert.equal(element(tree,'input',(p)=>p.name==='confirm').props.checked,confirmed);
     assert.equal(element(tree,'button').props.disabled,!confirmed);
     let blocked=false;
-    element(tree,'form').props.onSubmit?.({preventDefault:()=>{blocked=true;}});
+    element(tree,'form').props.onSubmit?.({preventDefault:()=>{blocked=true;},currentTarget});
     assert.equal(blocked,!confirmed);
   };
   for(const [changed,scope,version,revision] of [
@@ -290,10 +306,10 @@ test('a server refresh cannot carry exact review confirmation onto another targe
     const fixture=wire(approved,afterRelease);
     element(fixture.view(),'input',(p)=>p.name==='reviewAction'&&p.value==='RELEASE').props.onChange?.({target:{checked:true}});
     element(fixture.view(),'input',(p)=>p.name==='confirm').props.onChange?.({target:{checked:true}});
-    controls(fixture.view(),2,4,true);
-    controls(fixture.view(changed,scope),version,revision,false);
+    controls(fixture.view(),2,4,true,fixture.focus.domForm);
+    controls(fixture.view(changed,scope),version,revision,false,fixture.focus.domForm);
     element(fixture.view(changed,scope),'input',(p)=>p.name==='confirm').props.onChange?.({target:{checked:true}});
-    controls(fixture.view(changed,scope),version,revision,true);
+    controls(fixture.view(changed,scope),version,revision,true,fixture.focus.domForm);
     assert.deepEqual(fixture.requests,[]);
   }
 });
@@ -473,4 +489,51 @@ test('withdrawal refuses a rollback or rewritten immutable revision but allows a
     assert.deepEqual(f.requests,[['GET',null],['PUT',{action:'WITHDRAW',version:1,expectedReviewRevision:4}]]);
     assert.deepEqual(f.revalidations,[webPath]);
   }
+});
+
+test('an ambiguous exact release returns focus to the associated safe review reload without replay',async()=>{
+  const f=wire(approved,new FixtureApiError(503));
+  const idle={kind:'idle'} as const;
+  element(f.view(),'input',p=>p.name==='reviewAction'&&p.value==='RELEASE').props.onChange?.({target:{checked:true}});
+  element(f.view(),'input',p=>p.name==='confirm').props.onChange?.({target:{checked:true}});
+  element(f.view(),'form').props.onSubmit?.({currentTarget:f.focus.domForm,preventDefault:()=>assert.fail('Confirmed release blocked')});
+  f.view(approved,reportScope,idle,true);
+  f.focus.document.activeElement=f.focus.body;
+  f.focus.commit();
+  assert.equal(f.focus.focuses(),0);
+  const result=await f.dispatch(idle,confirm('RELEASE',2));
+  assert.deepEqual(result,unconfirmed);
+  const settled=f.view(approved,reportScope,result);
+  f.focus.commit(element(settled,'a',p=>p.children==='Reload review status'));
+  assert.equal(f.focus.document.activeElement,f.focus.recover);
+  assert.equal(f.focus.focuses(),1);
+  const html=renderToStaticMarkup(settled);
+  assert.match(html,/<a(?=[^>]*aria-describedby="report-review-unconfirmed")[^>]*>Reload review status/);
+  assert.match(html,/<p(?=[^>]*id="report-review-unconfirmed")(?=[^>]*role="alert")[^>]*>/);
+  assert.ok(html.includes('href="'+webPath+'">Reload review status</a>'));
+  assert.equal(await f.dispatch(result,confirm('RELEASE',2)),result);
+  assert.deepEqual(f.requests,[['GET',null],['PUT',{action:'RELEASE',version:2,expectedReviewRevision:4}]]);
+  assert.deepEqual(f.revalidations,[]);
+});
+
+test('ambiguous release focus preserves outside intent and does not run for known refusal or pre-existing state',async()=>{
+  for(const [start,finish,reply] of [['inside','outside',503],['outside','body',503],['inside','body',403]] as const){
+    const f=wire(approved,new FixtureApiError(reply));
+    f.focus.document.activeElement=f.focus[start];
+    element(f.view(),'input',p=>p.name==='reviewAction'&&p.value==='RELEASE').props.onChange?.({target:{checked:true}});
+    element(f.view(),'input',p=>p.name==='confirm').props.onChange?.({target:{checked:true}});
+    element(f.view(),'form').props.onSubmit?.({currentTarget:f.focus.domForm,preventDefault:()=>assert.fail('Confirmation blocked')});
+    const state=await f.dispatch({kind:'idle'},confirm('RELEASE',2));
+    const view=f.view(approved,reportScope,state);
+    f.focus.document.activeElement=f.focus[finish];
+    f.focus.commit(state.kind==='unconfirmed'?element(view,'a',p=>p.children==='Reload review status'):undefined);
+    assert.equal(f.focus.document.activeElement,f.focus[finish]);
+    assert.equal(f.focus.focuses(),0);
+    if(reply===403)assert.doesNotMatch(renderToStaticMarkup(view),/report-review-unconfirmed/);
+  }
+  const detached=wire(approved,afterRelease,{renderState:unconfirmed});
+  const view=detached.view();
+  detached.focus.document.activeElement=detached.focus.body;
+  detached.focus.commit(element(view,'a',p=>p.children==='Reload review status'));
+  assert.equal(detached.focus.focuses(),0);
 });

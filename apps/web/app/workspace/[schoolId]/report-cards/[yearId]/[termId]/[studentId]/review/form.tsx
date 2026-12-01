@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useState, useSyncExternalStore } from 'react';
+import { useActionState, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { REPORT_CARD_APPROVE, type ReportCardScope } from '../../../../../../../../lib/report-card-draft-contracts';
 import { availableReviewActions, REPORT_CARD_PUBLISH, reportReviewInput, reportReviewUnconfirmedMessage, type ReportReviewAction, type ReviewedReport } from '../../../../../../../../lib/report-card-review-contracts';
 import { saveReportReview, type ReviewSaveState } from './actions';
@@ -24,6 +24,8 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish, reload
   const [outdatedVersion, setOutdatedVersion] = useState<number>();
   const card = JSON.stringify([scope.schoolId, scope.yearId, scope.termId, scope.studentId, report.current.id]);
   const revision = report.review.reviewRevision;
+  const submittedRelease = useRef<{ form: HTMLFormElement; card: string } | null>(null);
+  const reloadReview = useRef<HTMLAnchorElement | null>(null);
   const [state, action, pending] = useActionState<ReviewFormState, FormData>(async (previous, form) => {
     if (needsReload(previous.kind)) return previous;
     const submitted = reportReviewInput.safeParse({
@@ -68,9 +70,24 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish, reload
     report.current.id, report.review.reviewRevision, current.action, current.version]) : null;
   const confirmed = target !== null && confirmedTarget === target;
   const locked = !hydrated || pending || needsReload(state.kind);
+  const unconfirmed = state.kind === 'unconfirmed';
+  const reloadDescription = unconfirmed && message ? 'report-review-unconfirmed' : undefined;
+  useEffect(() => {
+    if (pending) return;
+    const submission = submittedRelease.current;
+    submittedRelease.current = null;
+    const link = reloadReview.current;
+    if (!unconfirmed || !submission || submission.card !== card || !link || !submission.form.contains(link)) return;
+    const { activeElement, body } = submission.form.ownerDocument;
+    if (activeElement === body || submission.form.contains(activeElement)) link.focus();
+  }, [card, pending, state, unconfirmed]);
 
   return <form className={'panel ' + styles.panel + ' ' + styles.form} action={action}
-    onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (locked || !confirmed) event.preventDefault(); }}
+    onReset={(event) => event.preventDefault()} onSubmit={(event) => {
+      if (locked || !confirmed) { event.preventDefault(); return; }
+      const form = event.currentTarget;
+      submittedRelease.current = current?.action === 'RELEASE' && form.contains(form.ownerDocument.activeElement) ? { form, card } : null;
+    }}
     aria-labelledby="report-review-action-title">
     <h2 id="report-review-action-title">Review actions</h2>
     <p className="hint">Approval does not reveal a report. Release shares only the selected approved version with the verified student and linked guardians. No notifications are sent.</p>
@@ -100,9 +117,10 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish, reload
       {!!options.length && <button type="submit" className="button" disabled={locked || !current || !confirmed}>
         {pending ? 'Applying…' : current ? titles[current.action] + ' version ' + current.version : 'Apply selected action'}
       </button>}
-      {(needsReload(state.kind) || awaitingLatest) && <a className="button secondary" href={reloadHref}>Reload review status</a>}
+      {(needsReload(state.kind) || awaitingLatest) && <a ref={unconfirmed ? reloadReview : undefined} aria-describedby={reloadDescription}
+        className="button secondary" href={reloadHref}>Reload review status</a>}
     </div>
-    {message && <p role={state.kind === 'success' ? 'status' : 'alert'}
+    {message && <p id={reloadDescription} role={state.kind === 'success' ? 'status' : 'alert'}
       className={state.kind === 'success' ? 'success' : 'alert'}>{message}</p>}
   </form>;
 }
