@@ -112,7 +112,11 @@ export default async function MyAttendancePage({ params, searchParams }: {
       <h2 id="family-attendance-results">Recorded attendance</h2>
       {ownerContext && <p className="hint" id="family-attendance-result-owner">{ownerContext}</p>}
       <p className="hint"><time dateTime={range.from}>{range.from}</time> to <time dateTime={range.to}>{range.to}</time> · School local dates</p>
-      {result.kind === 'temporary' ? <p role="status">Recorded attendance for these dates could not be loaded right now. You can try these dates again.</p> :
+      {result.kind === 'temporary' ? <>
+        <p role="status" id="family-attendance-retry-status">Recorded attendance for these dates could not be loaded right now.</p>
+        <a className="button secondary" href={familyAttendanceUrl(school.id, owner.data, range)}
+          aria-describedby="family-attendance-retry-status">Retry this attendance page</a>
+      </> :
         result.kind === 'unavailable' ? <p role="status">Attendance is not available for this workspace.</p> : page.length ?
         <div className={'table-scroll ' + styles.table} tabIndex={0} role="region" aria-label="Recorded attendance table" aria-describedby="family-attendance-result-owner">
           <table><thead><tr><th scope="col">Date</th><th scope="col">Attendance</th><th scope="col">Class</th><th scope="col">Academic year</th></tr></thead>

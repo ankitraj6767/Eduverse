@@ -17,6 +17,7 @@ const selection={mode:'children',child,from:'2025-09-01',to:'2025-09-30'};
 const cursor='2025-09-05~'+id(3);
 const next={...selection,after:cursor};
 const scope='/api/v1/schools/'+school+'/my-attendance/children/'+child;
+const linkedScope='/api/v1/schools/'+school+'/my-children';
 const pagePath='/workspace/'+school+'/my-attendance';
 const noAccess=new Error('Synthetic not-found'), signIn=new Error('Synthetic sign-in');
 const historic={cursor:'2025-09-04~'+id(4),date:'2025-09-04',status:'PRESENT',classLabel:'Grade 4',section:'A',yearLabel:'2025–26'};
@@ -25,16 +26,23 @@ type Query=Record<string,string|string[]|undefined>;
 function fixture({status=200,rows=[historic] as unknown[],linked=true,own=false}: {
   status?:number;rows?:unknown[];linked?:boolean;own?:boolean;
 }={}){
-  const calls:string[]=[];
+  const calls:string[]=[],linkedReads:Record<string,string>[]=[];
+  let resultStatus=status,hasLinks=linked;
   const g=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(input,init)=>{
     assert.ok(input instanceof URL);assert.equal(input.origin,'http://127.0.0.1:8080');
     assert.equal(init?.cache,'no-store');assert.equal(init?.method,'GET');
     assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+actor);
+    if(input.pathname===linkedScope){
+      const options=Object.fromEntries(input.searchParams);
+      linkedReads.push(options);
+      const rows=hasLinks?[{studentId:child,displayName:childName},{studentId:other,displayName:otherName}]:[];
+      return Response.json(rows.filter(({studentId})=>!options.after||studentId>options.after).slice(0,Number(options.limit)));
+    }
     calls.push(input.pathname+input.search);
     if(input.pathname==='/api/v1/me/schools')return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions:[]}]);
     assert.ok([scope,scope.replace(child,other),'/api/v1/schools/'+school+'/my-attendance'].includes(input.pathname));
-    return status===200?Response.json(rows):new Response(null,{status});
+    return resultStatus===200?Response.json(rows):new Response(null,{status:resultStatus});
   };
   function load(file:string):Record<string,unknown>{
     const prior=g.get(file);if(prior)return prior;
@@ -50,10 +58,6 @@ function fixture({status=200,rows=[historic] as unknown[],linked=true,own=false}
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor};
-      if(path===resolve(web,'lib/guardian-api'))return {linkedChildren:async(token:string,selected:string)=>{
-        assert.deepEqual([token,selected],[actor,school]);
-        return linked?[{studentId:child,displayName:childName},{studentId:other,displayName:otherName}]:[];
-      }};
       if(path===resolve(web,'lib/student-homework-api'))return {ownStudent:async()=>{
         if(!own)throw Error('Guardian path must not query self records');
         return {displayName:'Own student profile'};
@@ -68,15 +72,15 @@ function fixture({status=200,rows=[historic] as unknown[],linked=true,own=false}
   const screen=load(resolve(web,'app/workspace/[schoolId]/my-attendance/page.tsx')) as {
     default:(props:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
   };
-  return {calls,async render(query:Query=selection,schoolId=school){
+  return {calls,linkedReads,restore:()=>{resultStatus=200;},unlink:()=>{hasLinks=false;},async render(query:Query=selection,schoolId=school){
     return renderToStaticMarkup(await screen.default({params:Promise.resolve({schoolId}),searchParams:Promise.resolve(query)}));
   }};
 }
 
-test('typed attendance service 5xx preserves the exact linked-child date selection, without false empty history or retries',async()=>{
+test('typed attendance service 5xx preserves the exact linked-child date selection, without false empty history or automatic retries',async()=>{
   const f=fixture({status:503});
   const html=await f.render(next);
-  assert.match(html,/role="status">Recorded attendance for these dates could not be loaded right now/);
+  assert.match(html,/role="status"[^>]*>Recorded attendance for these dates could not be loaded right now/);
   assert.match(html,/name="child" value="/);
   assert.match(html,/value="2025-09-01"/);assert.match(html,/value="2025-09-30"/);
   assert.match(html,/Choose another linked child/);
@@ -152,4 +156,44 @@ test('a past chooser name is not repeated on an unavailable exact attendance rea
     assert.match(html,new RegExp('name="childAfter" value="'+id(10)+'"'));
     assert.match(html,/name="from"[^>]*value="2025-09-01"/);
   }
+});
+
+
+test('exact later linked-child attendance retry keeps both previously validated cursors and reauthorizes on click',async()=>{
+  const f=fixture({status:503}),childAfter=id(10),queried={...next,child:other,childAfter};
+  const html=await f.render(queried);
+  assert.doesNotMatch(html,/Synthetic child|Other linked child|Grade 4|No attendance marks/);
+  const anchor=html.match(/<a [^>]*href="([^"]+)"[^>]*>Retry this attendance page<[/]a>/)?.[1];
+  assert.ok(anchor,'temporary results need a same-page retry link');
+  const retry=new URL(anchor.replaceAll('&amp;','&'),'http://127.0.0.1:8080');
+  assert.equal(retry.pathname,pagePath);
+  assert.deepEqual(Object.fromEntries(retry.searchParams),queried);
+  assert.deepEqual(f.linkedReads,[{limit:'25',after:childAfter}]);
+  const request=scope.replace(child,other)+'?'+new URLSearchParams({from:selection.from,to:selection.to,limit:'25',after:cursor});
+  assert.deepEqual(f.calls,['/api/v1/me/schools',request]);
+  f.restore();
+  const restored=await f.render(Object.fromEntries(retry.searchParams));
+  assert.match(restored,/Recorded attendance table/);
+  assert.match(restored,/Other linked child/);
+  assert.doesNotMatch(restored,/Synthetic child|Retry this attendance page/);
+  assert.deepEqual(f.linkedReads,[{limit:'25',after:childAfter},{limit:'25',after:childAfter}]);
+  assert.deepEqual(f.calls,['/api/v1/me/schools',request,'/api/v1/me/schools',request]);
+  f.unlink();
+  await assert.rejects(f.render(Object.fromEntries(retry.searchParams)),noAccess);
+  assert.deepEqual(f.linkedReads.at(-1),{limit:'25',after:childAfter});
+  assert.equal(f.calls.length,5,'revoked link must stop before the exact attendance request');
+  assert.equal(f.calls.at(-1),'/api/v1/me/schools');
+});
+
+test('disabled attendance, a missing scoped child and invalid result cursor cannot produce a retry link',async()=>{
+  const childAfter=id(10),denied=fixture({status:403});
+  assert.doesNotMatch(await denied.render({...next,child:other,childAfter}),/Retry this attendance page|Other linked child/);
+  const wrong=fixture({status:503});
+  await assert.rejects(wrong.render({...next,childAfter}),noAccess);
+  assert.deepEqual(wrong.linkedReads,[{limit:'25',after:childAfter}]);
+  assert.deepEqual(wrong.calls,['/api/v1/me/schools']);
+  const invalid=fixture({status:503});
+  assert.doesNotMatch(await invalid.render({...next,after:'malformed',child:other,childAfter}),
+    /Retry this attendance page|Recorded attendance table/);
+  assert.deepEqual(invalid.calls,['/api/v1/me/schools']);
 });
