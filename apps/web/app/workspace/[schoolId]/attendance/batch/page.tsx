@@ -36,7 +36,9 @@ export default async function BatchAttendancePage({ params, searchParams }: {
   const snapshot = await checked(loadBatchPage(token, scope.data));
   const receiptsEnabled = await requireReviewedAttendance(token, scope.data).then(() => true, () => false);
   const root = '/workspace/' + scope.data.schoolId;
-  const back = root + (view === 'assigned' ? '/my-classes' : '/attendance') + '?' + new URLSearchParams({ year, class: classId, date });
+  const back = root + (view === 'assigned' ? '/my-classes' : '/attendance') + '?' + new URLSearchParams({
+    year, class: classId, date, ...(view === 'assigned' && after ? { after } : {}),
+  });
 
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>

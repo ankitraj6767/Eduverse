@@ -57,7 +57,7 @@ const capability = (requiresApprovalForExisting: boolean) =>
 type Options = { writeCapabilities?: unknown; writeError?: Error; policy?: unknown; policyError?: Error; rosterError?: Error; eligible?: boolean; mark?: boolean; session?: boolean; assigned?: boolean;
   markBody?: marks.AttendanceMark; markError?: Error; membershipError?: Error; rosterResponse?: unknown;
   editorState?: marks.AttendanceMarkState; clientTransportError?: Error;
-  otherAssigned?: typeof group; writePolicyForPath?: (path: string) => unknown; };
+  canonicalRoster?: typeof roster; otherAssigned?: typeof group; writePolicyForPath?: (path: string) => unknown; };
 
 function fixture(route: Route, options: Options = {}) {
   const calls: unknown[][] = [], writes: unknown[][] = [], revalidations: string[] = [], updates: unknown[] = [];
@@ -67,6 +67,9 @@ function fixture(route: Route, options: Options = {}) {
     ...(options.mark === false ? [] : ['attendance.manage']),
     ...(options.eligible === false ? [] : [corrections.CORRECTIONS_REQUEST])];
   const assigned = {...group, canMarkAttendance: options.mark !== false};
+  const assignedApi = {assignedClasses: async () => options.assigned === false ? [] : [assigned, ...(options.otherAssigned ? [options.otherAssigned] : [])]};
+  const canonical = (after:string,limit:number) =>
+    (options.canonicalRoster??roster).filter((item)=>item.studentNumber>after).slice(0,limit);
   const api = {
     ApiError, DIRECTORY_LIMIT: 24,
     memberships: async (key: string) => {
@@ -78,6 +81,7 @@ function fixture(route: Route, options: Options = {}) {
     attendanceRoster: async (...args: unknown[]) => {
       calls.push(['roster', ...args]);
       if (options.rosterError) throw options.rosterError;
+      if(options.canonicalRoster)return canonical(String(args[5]),25);
       return options.rosterResponse !== undefined ? marks.verifiedAttendanceRoster(options.rosterResponse, String(args[5]), 25) : roster;
     },
     markAttendance: async (...args: unknown[]) => {
@@ -88,6 +92,11 @@ function fixture(route: Route, options: Options = {}) {
     },
     classRoster: async () => assert.fail('Unexpected non-attendance roster'),
     response: async (path: string, key: string) => {
+      if(path.includes('/roster?')){
+        calls.push(['batch roster',path,key]);
+        const url=new URL(path,origin);
+        return Response.json(canonical(url.searchParams.get('after')??'',Number(url.searchParams.get('limit'))));
+      }
       if(path.endsWith('/batch/capabilities')){
         calls.push(['write policy',path,key]);
         if(options.writeError) throw options.writeError;
@@ -102,7 +111,7 @@ function fixture(route: Route, options: Options = {}) {
     'server-only': {}, zod: external('zod'), './api': api, './attendance-correction-contracts': corrections,
   });
   const batchApi=load('../lib/attendance-batch-api.ts',{
-    'server-only':{},'./api':api,'./assigned-class-api':{},'./attendance-contracts':marks,
+    'server-only':{},'./api':api,'./assigned-class-api':assignedApi,'./attendance-contracts':marks,
     './attendance-correction-contracts':corrections,'./attendance-batch-contracts':batch,
   });
   const deps: Record<string, unknown> = {
@@ -123,7 +132,7 @@ function fixture(route: Route, options: Options = {}) {
       attendancePlacementReturnToken: {safeParse: (value: unknown) => {assert.equal(value,undefined); return {success:false};}},
       openAttendancePlacementReturn: () => assert.fail('No placement return token in this fixture'),
     },
-    '../../../../lib/assigned-class-api': {assignedClasses: async () => options.assigned === false ? [] : [assigned, ...(options.otherAssigned ? [options.otherAssigned] : [])]},
+    '../../../../lib/assigned-class-api': assignedApi,
     '../../../../lib/homework-contracts': homework,
     '../homework/homework.module.css': {},
     '../../../mark': {EduverseMark: () => null},
@@ -159,6 +168,20 @@ function fixture(route: Route, options: Options = {}) {
     dispatch(prior: marks.AttendanceMarkState, form: FormData) {
       assert.ok(dispatch, 'Render the actual editor before calling its captured action');
       return dispatch(prior, form);
+    },
+    async batch(paramsIn:Record<string,string>){
+      const batchPage=load<{default:(input:{params:typeof params;searchParams:Promise<Record<string,string>>})=>Promise<ReactNode>}>(
+        root+'attendance/batch/page.tsx',{
+          'next/navigation':deps['next/navigation'],'next/link':deps['next/link'],'react/jsx-runtime':deps['react/jsx-runtime'],
+          '../../../../../lib/api':api,'../../../../../lib/attendance-batch-contracts':batch,
+          '../../../../../lib/attendance-batch-api':batchApi,'../../../../../lib/auth':deps['../../../../lib/auth'],
+          '../../../../../lib/reviewed-attendance-api':{requireReviewedAttendance:async()=>{throw new ApiError(404);}},
+          '../../../../../lib/reviewed-attendance-contracts':{reviewedAttendanceUrl:()=>assert.fail('Do not open receipt mode')},
+          '../../../../mark':deps['../../../mark'],
+          './editor':{BatchEditor:({initial}:{initial:{rows:typeof roster}})=>createElement('p',null,
+            initial.rows.at(0)?.displayName??'No fixture rows')},
+        });
+      return renderToStaticMarkup(await batchPage.default({params,searchParams:Promise.resolve(paramsIn)}));
     },
     async page(changes: Partial<typeof query> = {}) {
       return renderToStaticMarkup(await page.default({params, searchParams: Promise.resolve({...query, ...changes})}));
@@ -580,3 +603,58 @@ test(route+' verified roster advance before any save requires a fresh review and
   assert.doesNotMatch(html,/Attendance saved/);
 });
 }
+
+function routeLink(html:string,text:string){
+  const hit=Array.from(html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/g)).find((row)=>row[2]===text);
+  assert.ok(hit,'Missing '+text);
+  const url=new URL(hit[1].replaceAll('&amp;','&'),origin);
+  return {path:url.pathname,query:Object.fromEntries(url.searchParams)};
+}
+
+test('assigned roster → ordinary batch → assigned roster preserves the exact exclusive row anchor and date',async()=>{
+  const existing=Array.from({length:55},(_,i)=>({
+    ...roster[0],studentId:'c742ecdb-4fc8-4ebd-b7cb-'+String(i+1).padStart(12,'0'),
+    studentNumber:'PAGE-'+String(i+1).padStart(3,'0'),displayName:'Synthetic numbered learner '+(i+1),
+  }));
+  const f=fixture('my-classes',{canonicalRoster:existing,eligible:false});
+  const first=await f.page({after:''});
+  const batchBase='/workspace/'+schoolId+'/attendance/batch',assignedBase='/workspace/'+schoolId+'/my-classes';
+  const coordinates={year:yearId,class:classId,date};
+  assert.deepEqual(routeLink(first,'Batch attendance'),{path:batchBase,query:{...coordinates,view:'assigned'}});
+  const second=routeLink(first,'Next page');
+  assert.deepEqual(second,{path:assignedBase,query:{...coordinates,after:'PAGE-024'}});
+  const visible=await f.page(second.query);
+  assert.match(visible,/Synthetic numbered learner 25/);
+  assert.doesNotMatch(visible,/Synthetic numbered learner 24/);
+  const batchLink=routeLink(visible,'Batch attendance');
+  assert.deepEqual(batchLink,{path:batchBase,query:{...coordinates,view:'assigned',after:'PAGE-024'}});
+  const batchHtml=await f.batch(batchLink.query);
+  assert.match(batchHtml,/Synthetic numbered learner 25/);
+  const back=routeLink(batchHtml,'Class attendance');
+  assert.deepEqual(back,second);
+  assert.match(await f.page(back.query),/Synthetic numbered learner 25/);
+  const exact=policyRequest.replace('/corrections/capabilities','/roster');
+  assert.deepEqual(f.calls.filter(([kind])=>kind==='batch roster'),[
+    ['batch roster',exact+'?after=PAGE-024&limit=51',token],
+  ]);
+  assert.deepEqual(f.calls.filter(([kind])=>kind==='roster').map((call)=>call.at(-1)),['','PAGE-024','PAGE-024']);
+  assert.deepEqual(f.writes,[]);
+
+  const denied=fixture('my-classes',{canonicalRoster:existing,assigned:false});
+  await assert.rejects(denied.batch(batchLink.query),/fixture-not-found/);
+  await assert.rejects(denied.page(back.query),/fixture-not-found/);
+  await assert.rejects(f.batch({...batchLink.query,class:newId}),/fixture-not-found/);
+  await assert.rejects(f.page({...back.query,class:newId}),/fixture-not-found/);
+  assert.ok(denied.calls.every(([kind])=>kind!=='batch roster'&&kind!=='roster'));
+  assert.equal(f.calls.filter(([kind])=>kind==='batch roster').length,1);
+  assert.equal(f.calls.filter(([kind])=>kind==='roster').length,3);
+  assert.deepEqual(f.writes,[]);
+});
+
+test('school-wide batch retains its existing unanchored class-attendance breadcrumb',async()=>{
+  const f=fixture('attendance',{eligible:false});
+  const input={year:yearId,class:classId,date,after:cursor,view:'school'};
+  const back=routeLink(await f.batch(input),'Class attendance');
+  assert.deepEqual(back,{path:'/workspace/'+schoolId+'/attendance',query:{year:yearId,class:classId,date}});
+  assert.deepEqual(f.writes,[]);
+});

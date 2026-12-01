@@ -124,7 +124,7 @@ export default async function MyClasses({ params, searchParams }: {
       </section>}
       {group && date && marks && <section className="panel attendance-roster" aria-labelledby="assigned-attendance">
         <h2 id="assigned-attendance">Attendance for <time dateTime={date}>{date}</time></h2>
-        {scope && canMarkDate && !correctionPolicyUnavailable && <p><a className="button secondary" href={attendanceBatchUrl(scope, 'assigned')}>Batch attendance</a></p>}
+        {scope && canMarkDate && !correctionPolicyUnavailable && <p><a className="button secondary" href={attendanceBatchUrl(scope, 'assigned', cursor.data)}>Batch attendance</a></p>}
         {scope && correctionOptions && <p><a className="button secondary" href={correctionsUrl(scope)}>Attendance corrections</a></p>}
         {correctionPolicyUnavailable && <p className="hint" role="status">
           The correction policy could not be loaded. Recorded marks are read-only here until it is available.{' '}
