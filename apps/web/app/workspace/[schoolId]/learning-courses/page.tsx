@@ -55,7 +55,7 @@ export default async function StaffLearningPage({params,searchParams}:{
         <h2 id="class-courses">Courses for this class</h2>
         {!mayManage&&<p className="hint">You may view published courses only.</p>}
         {rows.length?<ul className={styles.items}>{rows.map((item)=><li key={item.id} className={styles.item}>
-          <h3><Link prefetch={false} className="text-link" href={classLearningHref(scope,undefined,item.id)}>{item.title}</Link></h3>
+          <h3><Link prefetch={false} className="text-link" href={classLearningHref(scope,after,item.id)}>{item.title}</Link></h3>
           <p>{item.subjectLabel} · {item.state==='DRAFT'?'Private draft':item.state==='PUBLISHED'?'Published':'Archived'}</p>
           <p className={styles.instructions}>{item.summary}</p>
         </li>)}</ul>:<p>No courses are visible on this page.</p>}

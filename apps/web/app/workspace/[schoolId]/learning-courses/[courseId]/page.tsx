@@ -20,13 +20,18 @@ export default async function StaffCourse({params,searchParams}: {
 }){
   const route=await params;
   const id=learningId.safeParse(route.courseId),schoolId=learningId.safeParse(route.schoolId);
-  const query=learningDetailQuery.safeParse(await searchParams);
+  const {fromAfter,...selection}=await searchParams;
+  const query=learningDetailQuery.safeParse(selection);
   if(!id.success||!query.success||!schoolId.success)notFound();
   const scope:LearningScope={schoolId:schoolId.data,yearId:query.data.year,classId:query.data.class};
   const {school,token,options,canManage}=await scopedLearningAccess(scope);
   const detail=await academicView(staffLearningDetail(token,scope,id.data));
   const {course,lessons}=detail;
   if(!canManage&&course.state!=='PUBLISHED')notFound();
+  // A list cursor is navigation only. The exact course and permissions
+  // are verified independently, and its authorized list sorts by UUID.
+  const origin=learningId.safeParse(fromAfter);
+  const backAfter=origin.success&&origin.data===fromAfter&&origin.data<course.id?origin.data:undefined;
   const quizScope={...scope,courseId:course.id};
   const quizAccess=course.state!=='ARCHIVED'&&school.permissions.includes(QUIZZES_MANAGE)
     ? await staffQuizCourseContext(token,quizScope).then(()=>'confirmed' as const).catch((error:unknown)=>
@@ -37,11 +42,11 @@ export default async function StaffCourse({params,searchParams}: {
   const target=allowedLearningTransition(detail);
   const mayEdit=canManage&&course.state==='DRAFT';
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={course.title} caption={audience}>
-    <Link href={classLearningHref(scope)} prefetch={false} className="text-link">Back to class courses</Link>
+    <Link href={classLearningHref(scope,backAfter)} prefetch={false} className="text-link">Back to class courses</Link>
     {quizAccess==='confirmed'&&<p><a className="button secondary" href={staffQuizPath(quizScope)}>Author course quizzes</a></p>}
     {quizAccess==='unavailable'&&<section className={'panel '+styles.panel} aria-label="Course quiz access">
       <p role="status">Could not check quiz-authoring access for this course.</p>
-      <p><a href={classLearningHref(scope,undefined,course.id)}>Check quiz access again</a></p>
+      <p><a href={classLearningHref(scope,backAfter,course.id)}>Check quiz access again</a></p>
     </section>}
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="course-review">
       <h2 id="course-review">Exact course content</h2>

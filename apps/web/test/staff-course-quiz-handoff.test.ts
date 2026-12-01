@@ -11,10 +11,11 @@ import ts from 'typescript';
 
 const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
 const id=(n:number)=>'d07f506d-cdd8-4364-8ee2-'+String(n).padStart(12,'0');
-const school=id(1),year=id(2),cls=id(3),courseId=id(4),subject=id(5);
+const school=id(1),year=id(2),cls=id(3),courseId=id(4),subject=id(5),after=id(0);
 const origin='http://127.0.0.1:8080',token='synthetic-exact-course-reader',me='/api/v1/me/schools';
 const api='/api/v1/schools/'+school,exactRoot=api+'/academic-years/'+year+'/classes/'+cls,exact=exactRoot+'/learning-courses/'+courseId;
-const coursePath='/workspace/'+school+'/learning-courses/'+courseId,query='?year='+year+'&amp;class='+cls;
+const classPath='/workspace/'+school+'/learning-courses',coursePath=classPath+'/'+courseId,query='?year='+year+'&amp;class='+cls;
+const list=exactRoot+'/learning-courses';
 const cap=exact+'/quizzes/capabilities',checks=[me,api+'/learning-capabilities',exactRoot+'/learning-options',exact];
 const course={id:courseId,subjectId:subject,subjectLabel:'Synthetic subject',title:'Synthetic staff course',
   summary:'Synthetic exact course content',state:'PUBLISHED',revision:1};
@@ -28,7 +29,7 @@ function fixture({quizGrant=true,archived=false}:{quizGrant?:boolean;archived?:b
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
-    assert.equal(url.search,'');
+    assert.equal(url.search,url.pathname===list?'?limit=25&after='+after:'');
     assert.equal(options?.method,'GET');
     assert.equal(options?.cache,'no-store');
     assert.equal(options?.body,undefined);
@@ -38,6 +39,7 @@ function fixture({quizGrant=true,archived=false}:{quizGrant?:boolean;archived?:b
       permissions:[archived?'learning.courses.manage':'learning.courses.read',...(quizGrant?['learning.quizzes.manage']:[])]}]);
     if(url.pathname===api+'/learning-capabilities')return Response.json({canRead:true,canManage:archived});
     if(url.pathname===exactRoot+'/learning-options')return Response.json({...audience,subjects:[],canManage:archived});
+    if(url.pathname===list)return Response.json([course]);
     if(url.pathname===exact)return courseStatus===200?Response.json({
       course:archived?{...course,state:'ARCHIVED',revision:2}:course,
       lessons:[{id:id(6),position:1,title:'Synthetic lesson',body:'Synthetic paragraph.'}],
@@ -58,7 +60,7 @@ function fixture({quizGrant=true,archived=false}:{quizGrant?:boolean;archived?:b
       if(name.endsWith('.module.css'))return {};
       if(!name.startsWith('.'))return external(name);
       if(name.endsWith('/homework/frame'))return {HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)};
-      if(name==='../forms'||name==='./edit-forms')return Object.fromEntries(['CourseLessonForm','CoursePublicationForm','DraftEditForm']
+      if(name==='../forms'||name==='./edit-forms'||name==='./forms')return Object.fromEntries(['CourseLessonForm','CoursePublicationForm','DraftEditForm','CourseDraftForm']
         .map(field=>[field,()=>assert.fail('No authoring actions for the selected published reader or archived course')]));
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
@@ -68,9 +70,14 @@ function fixture({quizGrant=true,archived=false}:{quizGrant?:boolean;archived?:b
   }
   const route=load(resolve(web,'app/workspace/[schoolId]/learning-courses/[courseId]/page.tsx')) as
     typeof import('../app/workspace/[schoolId]/learning-courses/[courseId]/page.tsx');
-  return {calls,setQuizReply(result:()=>Response){reply=result;},denyCourse(){courseStatus=403;},async render(){
+  return {calls,setQuizReply(result:()=>Response){reply=result;},denyCourse(){courseStatus=403;},async render(hints:Record<string,string|string[]|undefined>={}){
     calls.length=0;
-    return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school,courseId}),searchParams:Promise.resolve({year,class:cls})}));
+    return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school,courseId}),searchParams:Promise.resolve({year,class:cls,...hints})}));
+  },async renderList(search:Record<string,string>={year,class:cls,after}){
+    calls.length=0;
+    const listPage=load(resolve(web,'app/workspace/[schoolId]/learning-courses/page.tsx')) as
+      typeof import('../app/workspace/[schoolId]/learning-courses/page.tsx');
+    return renderToStaticMarkup(await listPage.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(search)}));
   }};
 }
 
@@ -110,5 +117,40 @@ test('denied, malformed, archived or unauthorized quiz access never offers a han
   }
   f.denyCourse();
   await assert.rejects(f.render(),error=>error===denied);
+  assert.deepEqual(f.calls,checks);
+});
+
+
+test('an exact authorized course opens from and returns to its same class course-list page',async()=>{
+  const f=fixture({quizGrant:false}),page=await f.renderList();
+  const anchor=(html:string,name:string)=>{
+    const href=[...html.matchAll(/<a[^>]*href="([^"]+)"[^>]*>([^<]+)<[/]a>/g)].find(link=>link[2]===name)?.[1];
+    assert.ok(href,name);
+    return new URL(href.replaceAll('&amp;','&'),origin);
+  };
+  const next=anchor(page,course.title);
+  assert.equal(next.pathname,coursePath);
+  assert.deepEqual([...next.searchParams],[['year',year],['class',cls],['fromAfter',after]]);
+  assert.deepEqual(f.calls,[...checks.slice(0,3),list]);
+  const detail=await f.render(Object.fromEntries(next.searchParams));
+  assert.match(detail,/Synthetic exact course content/);
+  assert.deepEqual(f.calls,checks,'navigation hint does not flow into exact course or role reads');
+  const back=anchor(detail,'Back to class courses');
+  assert.equal(back.pathname,classPath);
+  assert.deepEqual([...back.searchParams],[['year',year],['class',cls],['after',after]]);
+  assert.match(await f.renderList(Object.fromEntries(back.searchParams)),/Synthetic staff course/);
+  assert.deepEqual(f.calls,[...checks.slice(0,3),list]);
+});
+
+test('legacy, malformed, duplicate or beyond-course origin cursors never block or widen the exact course',async()=>{
+  const f=fixture({quizGrant:false});
+  for(const fromAfter of [undefined,'malformed',[after,after],after.toUpperCase(),courseId,id(97)]){
+    const html=await f.render({fromAfter});
+    assert.match(html,/Synthetic exact course content/);
+    assert.ok(html.includes('href="'+classPath+query+'">Back to class courses</a>'));
+    assert.deepEqual(f.calls,checks);
+  }
+  f.denyCourse();
+  await assert.rejects(f.render({fromAfter:after}),denied);
   assert.deepEqual(f.calls,checks);
 });

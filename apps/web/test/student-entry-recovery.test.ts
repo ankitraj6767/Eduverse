@@ -19,7 +19,11 @@ const url=(school:string)=>'/workspace/'+school+'/student';
 const denied=new Error('Neutral unavailable'), redirect=new Error('Sign-in redirect');
 const label='Fictional linked identity', title='Fictional assignment', form='TEST: existing assignment form';
 
-function fixture() {
+const baseWork={id:work,title,instructions:'Fictional assignment instructions',classLabel:'Historical source class',section:'A',
+  subjectLabel:'English',dueOn:'2027-01-01'};
+type FixtureWork=typeof baseWork & {submissionRevision:number|null};
+
+function fixture(ledger?:FixtureWork[]) {
   const calls:{path:string;query:Record<string,string>}[]=[];
   const state=new Map<string,number|Error>();
   const modules=new Map<string,Record<string,unknown>>();
@@ -44,10 +48,11 @@ function fixture() {
           new Response('Private upstream diagnostic',{status:reply});
       }
       if(path===assignments(school)){
-        return Response.json(school===willow?[]:[{
-          id:work,title,instructions:'Fictional assignment instructions',classLabel:'Historical source class',section:'A',
-          subjectLabel:'English',dueOn:'2027-01-01',submissionRevision:null,
-        }]);
+        if(ledger&&school===cedar){
+          const after=input.searchParams.get('after');
+          return Response.json(ledger.filter(({id})=>!after||id>after).slice(0,Number(input.searchParams.get('limit'))));
+        }
+        return Response.json(school===willow?[]:[{...baseWork,submissionRevision:null}]);
       }
     }
     return assert.fail('Unexpected exact read '+path);
@@ -141,4 +146,56 @@ test('session, scope, malformed navigation and non-transient transport failures 
   assert.deepEqual(f.calls,[]);
   await assert.rejects(f.render(cedar),unexpected);
   assert.deepEqual(paths(f.calls),[member,student(cedar)]);
+});
+
+
+test('student assignments prioritize unsubmitted work and school-local due dates within each exact keyset page',async()=>{
+  const ledger=Array.from({length:32},(_,index)=>({...baseWork,id:id(index+5),
+    title:'Fixture assignment '+String(index+5),dueOn:'2027-02-10',submissionRevision:index===0?2:null}));
+  ledger[1]!.dueOn='2027-02-08';
+  ledger[2]!.title='Earlier unsubmitted assignment';
+  ledger[2]!.dueOn='2027-02-02';
+  ledger[0]!.title='Already submitted assignment';
+  ledger[0]!.dueOn='2027-01-30';
+  ledger[29]!.title='Earliest visible unsubmitted assignment';
+  ledger[29]!.dueOn='2027-01-01';
+  ledger[30]!.title='Later page lookahead only';
+  ledger[30]!.dueOn='2026-12-01';
+  const f=fixture(ledger);
+  const list=await f.render(cedar,{after:cursor});
+  const headings=[...list.matchAll(/<h3>([^<]+)<[/]h3>/g)].map(([,name])=>name);
+  assert.deepEqual(headings.slice(0,3),[
+    'Earliest visible unsubmitted assignment','Earlier unsubmitted assignment','Fixture assignment 6',
+  ]);
+  assert.equal(headings.length,30);
+  assert.equal(headings.at(-1),'Already submitted assignment');
+  assert.doesNotMatch(list,/Later page lookahead only|overdue|still open/i);
+  assert.match(list,/On this page/);
+  assert.deepEqual(f.calls.splice(0),[{path:member,query:{}},{path:student(cedar),query:{}},{path:assignments(cedar),query:{limit:'31',after:cursor}}]);
+
+  const route=(name:string)=>{
+    const candidate=[...list.matchAll(/<a [^>]*href="([^"]+)"[^>]*>([^<]+)/g)].find(([, ,text])=>text===name)?.[1];
+    assert.ok(candidate);
+    const target=new URL(candidate.replaceAll('&amp;','&'),origin);
+    assert.equal(target.pathname,url(cedar));
+    return target;
+  };
+  assert.equal(route('First page').search,'');
+  const nextPage=route('Next page ');
+  assert.deepEqual(Object.fromEntries(nextPage.searchParams),{after:id(34)});
+  const remainder=await f.render(cedar,Object.fromEntries(nextPage.searchParams));
+  assert.match(remainder,/Later page lookahead only/);
+  assert.doesNotMatch(remainder,/Earliest visible unsubmitted assignment/);
+  assert.equal(f.calls.at(-1)?.query.after,id(34));
+  f.calls.splice(0);
+
+  const open=route('Open assignment');
+  assert.deepEqual(Object.fromEntries(open.searchParams),{after:cursor,work:id(34)});
+  assert.equal(open.hash,'#written-answer');
+  const exact=await f.render(cedar,Object.fromEntries(open.searchParams));
+  assert.match(exact,/Earliest visible unsubmitted assignment/);
+  assert.match(exact,/TEST: existing assignment form/);
+  assert.doesNotMatch(exact,/Homework pages/);
+  assert.ok(exact.includes('href="'+url(cedar)+'?after='+cursor+'">Back to assignments'));
+  assert.deepEqual(paths(f.calls),[member,student(cedar),assignments(cedar)]);
 });

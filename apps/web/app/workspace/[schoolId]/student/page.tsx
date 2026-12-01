@@ -42,6 +42,10 @@ export default async function StudentWorkspace({ params, searchParams }: {
   const last = visible.at(-1);
   const selected = work ? visible.find((row) => row.id === work) : undefined;
   if (work && !selected) notFound();
+  // Presentation order applies only after slicing the verified keyset page.
+  // Continue paging from the last raw row, never from the reordered list.
+  const displayed = selected ? [] : visible.toSorted((a, b) =>
+    Number(a.submissionRevision !== null) - Number(b.submissionRevision !== null) || a.dueOn.localeCompare(b.dueOn));
   const saved = selected?.submissionRevision != null
     ? await academicView(ownHomeworkAnswer(token, school.id, selected.id)).catch((error: unknown) => {
       if ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
@@ -68,13 +72,16 @@ export default async function StudentWorkspace({ params, searchParams }: {
     </section>}
     {!selected && <section className={'panel ' + styles.panel} aria-labelledby="student-homework-label">
       <h2 id="student-homework-label">Published assignments</h2>
-      {visible.length ? <ul className={styles.items}>{visible.map((row) => <li key={row.id} className={styles.item}>
+      {displayed.length ? <>
+        <p className="hint">On this page, assignments without a submission appear first, then by school-local due date.</p>
+        <ul className={styles.items}>{displayed.map((row) => <li key={row.id} className={styles.item}>
         <h3>{row.title}</h3>
         <p className="hint">{row.classLabel} · Section {row.section} · {row.subjectLabel}</p>
         <p>Due <time dateTime={row.dueOn}>{row.dueOn}</time> (school local date)</p>
         <p className={styles.status}>{row.submissionRevision === null ? 'Not submitted' : 'Submitted'}</p>
         <div><Link className="button secondary" prefetch={false} aria-label={'Open ' + row.title} href={open(row.id)}>Open assignment</Link></div>
-      </li>)}</ul> : <p className="hint">No published homework is available for your classes on this page.</p>}
+        </li>)}</ul>
+      </> : <p className="hint">No published homework is available for your classes on this page.</p>}
       <HomeworkPager first={after && base} next={records.length > HOMEWORK_PAGE && last ?
         base + '?' + new URLSearchParams({ after: last.id }) : undefined} />
     </section>}

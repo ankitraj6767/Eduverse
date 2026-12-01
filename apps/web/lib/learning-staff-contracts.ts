@@ -40,6 +40,6 @@ export function allowedLearningTransition({course,lessons}:LearningDetail) {
 export function classLearningBase(school:string) {return '/workspace/'+school+'/learning-courses';}
 export function classLearningHref(scope:LearningScope,after?:string,course?:string) {
   return classLearningBase(scope.schoolId)+(course?'/'+course:'')+'?'+new URLSearchParams({
-    year:scope.yearId,class:scope.classId,...(after?{after}:{}),
+    year:scope.yearId,class:scope.classId,...(after?{[course?'fromAfter':'after']:after}:{}),
   });
 }
