@@ -329,11 +329,12 @@ const setupUrl='/workspace/'+id+'/report-card-templates';
 const deniedComposer=new Error('Synthetic report scope unavailable');
 
 function firstDraftFixture(options:{configure?:boolean;canDraft?:boolean;draft?:draftContracts.ReportCardDraft;
-  historical?:draftContracts.ReportCardDraft;template?:boolean;contextDenied?:boolean;catalogDenied?:boolean}={}){
+  historical?:draftContracts.ReportCardDraft;template?:boolean;contextDenied?:boolean;catalogDenied?:boolean;
+  editorTemplate?:templateContracts.ReportTemplate}={}){
   const calls:string[]=[];
   const grants=[...(options.canDraft===false?[]:[draftContracts.REPORT_CARD_DRAFT]),
     ...(options.configure?[templateContracts.REPORT_TEMPLATE_CONFIGURE]:[])];
-  const exactTemplate={...selectedTemplate,key:'fictional-template'};
+  const exactTemplate=options.editorTemplate??{...selectedTemplate,key:'fictional-template'};
   const get=async(url:string,token:string,body?:unknown,method?:string)=>{
     assert.equal(token,author);
     assert.equal(body,undefined);
@@ -349,7 +350,7 @@ function firstDraftFixture(options:{configure?:boolean;canDraft?:boolean;draft?:
       if(!selected)throw new FixtureApiError(404);
       return Response.json(selected);
     }
-    if(url===templateCatalog+'/'+id){
+    if(url===templateCatalog+'/'+exactTemplate.id){
       assert.ok(options.template||options.draft);
       return Response.json(exactTemplate);
     }
@@ -391,6 +392,8 @@ function firstDraftFixture(options:{configure?:boolean;canDraft?:boolean;draft?:
     };
     if(name.endsWith('/homework/frame'))return {HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)};
     if(name.endsWith('.module.css'))return {};
+    if(name==='./form'&&options.editorTemplate)return compile(draftRoot+'form.tsx',(dependency)=>dependency==='./actions'?
+      {appendDraft:()=>assert.fail('Rendering the authorized template preview never saves a draft')}:deps(dependency));
     if(name==='./form')return {ReportDraftForm:()=>createElement('form',{},'Existing exact draft form'),
       ReportTemplateEditor:()=>createElement('form',{},'Existing template setup form')};
     if(name==='./snapshot')return snapshot;
@@ -478,4 +481,36 @@ test('a versioned draft displays saved learner and term labels, never live conte
   assert.match(now,/Term dates: <time dateTime="2026-01-01">/);
   assert.match(now,/Existing exact draft form/);
   assert.doesNotMatch(now,/Read-only saved draft/);
+});
+
+test('the actual selected template composer associates only present data-omission warnings with exact confirmation',async()=>{
+  const captured=reportCardDraftSchema.parse({...draftBefore,content:{...content,
+    sections:[...content.sections,{kind:'ATTENDANCE_SUMMARY',heading:'Recorded days'}],
+    attendance:[{status:'PRESENT',recordedDays:3}],
+  }});
+  const evidenceIds=['omitted-draft-evidence-detail','omitted-draft-evidence-counts'];
+  const remarksId='omitted-draft-remarks';
+  const keepEvidence=captured.content.sections.filter(({kind})=>kind!=='TEACHER_REMARKS');
+  const keepRemarks=captured.content.sections.filter(({kind})=>kind==='TEACHER_REMARKS');
+  for(const {sections,expected} of [
+    {sections:[{kind:'PRINCIPAL_REMARKS',heading:'Principal remarks'}],expected:[...evidenceIds,remarksId]},
+    {sections:keepRemarks,expected:evidenceIds},
+    {sections:keepEvidence,expected:[remarksId]},
+    {sections:captured.content.sections,expected:[]},
+  ]){
+    const editorTemplate=templateContracts.reportTemplateSchema.parse({...selectedTemplate,id:'34f5f2c8-2150-4499-ac5d-13715ae96e31',
+      key:'selected-replacement',sections});
+    const f=firstDraftFixture({draft:captured,editorTemplate,template:true});
+    const html=await f.render({template:editorTemplate.id});
+    const confirm=html.match(/<input\b(?=[^>]*name="confirm")[^>]*>/)?.[0];
+    assert.ok(confirm);
+    const associated=confirm.match(/aria-describedby="([^"]+)"/)?.[1].split(' ')??[];
+    assert.deepEqual(associated,expected);
+    for(const value of [...evidenceIds,remarksId]){
+      assert.equal(html.split('id="'+value+'"').length-1,expected.includes(value)?1:0);
+    }
+    assert.equal(/Earlier drafts and school records stay unchanged/.test(html),expected.includes(evidenceIds[0]));
+    assert.equal(/Existing remarks in omitted sections/.test(html),expected.includes(remarksId));
+    assert.deepEqual(f.calls,[path+'/context',path,templateCatalog+'?limit=25',templateCatalog+'/'+editorTemplate.id]);
+  }
 });

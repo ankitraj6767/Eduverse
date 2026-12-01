@@ -48,6 +48,11 @@ export function ReportDraftForm({ scope, draft, template, canWritePrincipal, ros
   const omittedExams = template.sections.some(({ kind }) => kind === 'EXAM_RESULTS') ? 0 : draft?.content.exams.length ?? 0;
   const omittedAttendanceDays = template.sections.some(({ kind }) => kind === 'ATTENDANCE_SUMMARY') ? 0 :
     draft?.content.attendance.reduce((days, entry) => days + entry.recordedDays, 0) ?? 0;
+  const omittedEvidence = omittedExams > 0 || omittedAttendanceDays > 0;
+  const omissionDescription = [
+    ...(omittedEvidence ? ['omitted-draft-evidence-detail', 'omitted-draft-evidence-counts'] : []),
+    ...(omittedRemarks ? ['omitted-draft-remarks'] : []),
+  ].join(' ') || undefined;
 
   return <form className={'panel ' + styles.form + ' ' + styles.panel} action={action}
     onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (locked) event.preventDefault(); }}
@@ -57,17 +62,17 @@ export function ReportDraftForm({ scope, draft, template, canWritePrincipal, ros
     <ol className={styles.list} aria-label="Selected template section order">{template.sections.map((item, index) =>
       <li key={item.kind}>{index + 1}. {item.heading}{item.heading !== reportSections[item.kind] &&
         <span className="hint"> · {reportSections[item.kind]}</span>}</li>)}</ol>
-    {draft && (omittedExams > 0 || omittedAttendanceDays > 0) && <section className={styles.item} aria-labelledby="omitted-draft-evidence">
+    {draft && omittedEvidence && <section className={styles.item} aria-labelledby="omitted-draft-evidence">
       <h3 id="omitted-draft-evidence">Evidence this template would omit</h3>
-      <p>These entries are in draft version {draft.version} but won’t appear in the new private draft. Earlier drafts and school records stay unchanged.</p>
-      <ul>
+      <p id="omitted-draft-evidence-detail">These entries are in draft version {draft.version} but won’t appear in the new private draft. Earlier drafts and school records stay unchanged.</p>
+      <ul id="omitted-draft-evidence-counts">
         {omittedExams > 0 && <li>{omittedExams} captured exam {omittedExams === 1 ? 'result' : 'results'}</li>}
         {omittedAttendanceDays > 0 && <li>{omittedAttendanceDays} recorded attendance {omittedAttendanceDays === 1 ? 'day' : 'days'}</li>}
       </ul>
     </section>}
     {protectedPrincipal && <p className="hint">This report card already contains principal remarks. An authorized approver must save its next draft.</p>}
     {maxVersion && <p className="hint">This report card has reached the maximum supported version.</p>}
-    {omittedRemarks && <p className="hint">Existing remarks in omitted sections will not appear in the new draft. Earlier drafts stay unchanged.</p>}
+    {omittedRemarks && <p className="hint" id="omitted-draft-remarks">Existing remarks in omitted sections will not appear in the new draft. Earlier drafts stay unchanged.</p>}
     <fieldset className={styles.fields} disabled={disabled} aria-label="Private draft fields">
       <input type="hidden" name="templateId" value={template.id} />
       <input type="hidden" name="expectedRevision" value={editing.revision} />
@@ -78,7 +83,7 @@ export function ReportDraftForm({ scope, draft, template, canWritePrincipal, ros
         <textarea name="principalRemarks" rows={5} readOnly={needsLatest || state.kind === 'unconfirmed'} maxLength={REPORT_REMARK_LIMIT} value={principal} onChange={(event) => setPrincipal(event.target.value)} />
       </label> : <p className="hint">Only an authorized approver can add principal remarks.</p>)}
       <label className={'role-checkbox ' + styles.check}>
-        <input type="checkbox" name="confirm" checked={confirmed && !needsLatest} disabled={needsLatest} onChange={(event) => setConfirmed(event.target.checked)} required />
+        <input type="checkbox" name="confirm" aria-describedby={omissionDescription} checked={confirmed && !needsLatest} disabled={needsLatest} onChange={(event) => setConfirmed(event.target.checked)} required />
         I confirm that this saves a private snapshot using this exact template.
       </label>
     </fieldset>
