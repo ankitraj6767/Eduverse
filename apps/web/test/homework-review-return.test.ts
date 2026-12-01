@@ -26,8 +26,8 @@ const selectedRead=submits+'/'+selected.studentId+'/feedback';
 const denied=new Error('Synthetic not found');
 type Query=Record<string,string|string[]>;
 
-function fixture(canReview=true){
-  let assigned=true;
+function fixture(canReview=true, published?: { advanceOnFeedback: boolean }){
+  let assigned=true, submissionAdvanced=false;
   const calls:{path:string;query:Record<string,string>}[]=[];
   const modules=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
@@ -51,9 +51,16 @@ function fixture(canReview=true){
     if(path===submits){
       assert.equal(query.limit,'21');
       if(!assigned)return new Response(null,{status:403});
-      return Response.json(students.filter(row=>row.studentId>(query.after??'')));
+      return Response.json(students.filter(row=>row.studentId>(query.after??'')).map(row=>
+        submissionAdvanced&&row.studentId===selected.studentId?{...row,revision:3,answer:'Fictional updated answer'}:row));
     }
     assert.equal(path,selectedRead);
+    if(published){
+      // The exact staff feedback GET can still succeed for the saved revision after a learner submits a later revision.
+      if(published.advanceOnFeedback)submissionAdvanced=true;
+      return Response.json({submissionRevision:2,score:2,maxScore:5,comment:'Fictional released comment',
+        revision:3,published:true,gradedAt:'2026-11-28T07:30:00Z'});
+    }
     return Response.json({submissionRevision:3,score:2,maxScore:5,comment:'Future grade canary',
       revision:3,published:false,gradedAt:'2026-11-28T07:30:00Z'});
   };
@@ -159,4 +166,26 @@ test('a homework return hint cannot authorize review or become a submission curs
   const ordinary=await direct.forPath(reviewPath,base);
   assert.deepEqual(link(ordinary,'Back to class homework'),{path:listing,query:base});
   assert.deepEqual(direct.calls,[{path:member,query:{}},{path:submits,query:{limit:'21'}}]);
+});
+
+
+test('staff release text names the observed answer version without promising current student visibility',async()=>{
+  const query={year,class:cls,after,student:selected.studentId,homeworkAfter};
+  const expected=[{path:member,query:{}},{path:submits,query:{limit:'21',after}},{path:selectedRead,query:{}}];
+  for(const advanceOnFeedback of [true,false]){
+    const f=fixture(true,{advanceOnFeedback});
+    const html=await f.forPath(reviewPath,query);
+    assert.match(html,/Released for answer version 2\./);
+    assert.doesNotMatch(html,/Released to this student/);
+    assert.match(html,/Fictional released comment/);
+    assert.match(html,/You have read-only review access/);
+    assert.deepEqual(f.calls,expected);
+    if(advanceOnFeedback){
+      const current=await f.forPath(reviewPath,query);
+      assert.match(current,/Fictional updated answer/);
+      assert.match(current,/This feedback refers to an older answer version/);
+      assert.doesNotMatch(current,/Released for answer version 2\./);
+      assert.deepEqual(f.calls,[...expected,...expected]);
+    }
+  }
 });

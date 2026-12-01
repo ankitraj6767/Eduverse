@@ -85,11 +85,11 @@ test('grade draft, explicit release, stale feedback, and withdrawal remain separ
   await visibility.getByRole('checkbox').check();
   await visibility.getByRole('button', { name: 'Release feedback' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Feedback released to this student.' })).toBeVisible();
-  await expect(page.getByText('Released to this student.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Released for answer version 1.', { exact: true })).toBeVisible();
 
   await grade.getByLabel('Score', { exact: true }).fill('9');
   await grade.getByRole('button', { name: 'Save draft feedback' }).click();
-  await expect(page.getByText('Released to this student.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Released for answer version 1.', { exact: true })).toBeVisible();
   await expect(grade.getByRole('checkbox')).toBeVisible();
   await visibility.getByRole('checkbox').check();
   await visibility.getByRole('button', { name: 'Withdraw feedback' }).click();

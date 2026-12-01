@@ -414,7 +414,7 @@ test('released source review can open exactly the captured draft version rather 
   assert.match(current,/Draft version 3/);
   const selected=link(current,'Review sources for released version 2');
   assert.equal(selected.path,draft+'/review/released-sources');
-  assert.deepEqual(Object.keys(selected.query),['review']);
+  assert.deepEqual({...selected.query,review:'selection'},{review:'selection',...fromDiscovery});
   const before=f.received.length;
   const html=await f.sources(selected.query);
   assert.match(html,/Released version 2/);
@@ -835,4 +835,49 @@ test('same class label and term in distinct sections have distinct accessible ex
     {path:base,query:{cohort:other.cursor,cohortAfter}},
   ]);
   assert.deepEqual(f.received,[{path:'/api/v1/me/schools',query:{}},{path:cohortApi,query:{limit:'25',after:cohortAfter}}]);
+});
+
+test('a drafter can read released sources and return through exact review and draft to the originating class roster page',async()=>{
+  const f=fixture({permissions:[...sourceGrants,'reports.cards.draft'],released:true});
+  const direct=link(await f.review(fromDiscovery),'Review sources for released version 2');
+  assert.equal(direct.path,draft+'/review/released-sources');
+  assert.deepEqual({...direct.query,review:'selection'},{review:'selection',...fromDiscovery});
+  const before=f.received.length;
+  const source=await f.sources(direct.query);
+  assert.match(source,/Released version 2/);
+  assert.deepEqual(f.received.slice(before),[{path:'/api/v1/me/schools',query:{}},
+    {path:draftApi+'/source-review',query:{version:'2'}}]);
+  const back=link(source,'Back to exact report review');
+  assert.deepEqual(back,{path:draft+'/review',query:fromDiscovery});
+  const backDraft=link(await f.review(back.query),'Back to report card draft');
+  assert.deepEqual(backDraft,{path:draft,query:fromDiscovery});
+  assert.deepEqual(link(await f.compose(backDraft.query),'Back to class report roster'),{path:base,query:discovered});
+});
+
+
+test('draft source Back relays no malformed or wrong-term hints and the draft still verifies current class',async()=>{
+  const f=fixture({permissions:[...sourceGrants,'attendance.read','reports.cards.draft'],released:true});
+  const source=link(await f.review(fromDiscovery),'Review sources for released version 2');
+  const reviewOnly={path:draft+'/review',query:{}};
+  for(const hint of [{rosterAfter:after},{...fromDiscovery,rosterAfter:[after,after]},
+    {...fromDiscovery,roster:id(99)+'~'+classroom},{...fromDiscovery,rosterCohortAfter:'bad'}]){
+    const html=await f.sources({review:source.query.review,...hint});
+    assert.match(html,/Released version 2/);
+    assert.deepEqual(link(html,'Back to exact report review'),reviewOnly);
+  }
+  const withoutDraft=fixture({permissions:[...sourceGrants,'attendance.read'],released:true});
+  assert.deepEqual(link(await withoutDraft.sources(source.query),'Back to exact report review'),reviewOnly);
+  const otherClass={...fromDiscovery,roster:term+'~'+id(99)};
+  const back=link(await f.sources({review:source.query.review,...otherClass}),'Back to exact report review');
+  assert.deepEqual(back.query,otherClass);
+  const composer=link(await f.review(back.query),'Back to report card draft');
+  const draftView=await f.compose(composer.query);
+  assert.deepEqual(link(draftView,'Back to report card drafts'),{path:base,query:{}});
+  const direct=await f.sources(source.query);
+  assert.doesNotMatch(direct,/name="roster(?:After|CohortAfter)?"/);
+  const saved=link(direct,'Open saved draft version 2');
+  assert.deepEqual(saved.query,{version:'2',fromReleasedSource:source.query.review});
+  const active=await f.sources({...source.query,compareAttendance:'true'});
+  assert.deepEqual(link(active,'Back to exact report review'),reviewOnly);
+  assert.deepEqual(link(active,'Back to source review without comparing').query,{review:source.query.review});
 });

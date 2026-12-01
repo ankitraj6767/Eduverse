@@ -62,7 +62,7 @@ export default async function ReviewPage({ params, searchParams }: {
         <div><h3>Saved feedback</h3>
           {feedback ? <>
             <p>Score: <strong>{feedback.score} / {feedback.maxScore}</strong></p>
-            <p className="hint">{isCurrent ? (feedback.published ? 'Released to this student.' : 'Draft, not visible to the student.') :
+            <p className="hint">{isCurrent ? (feedback.published ? 'Released for answer version ' + feedback.submissionRevision + '.' : 'Draft, not visible to the student.') :
               'This feedback refers to an older answer version and is not visible on the current submission. Review the latest answer before saving a new draft.'}</p>
             {!!feedback.comment && <p className={review.answer}>{feedback.comment}</p>}
           </> : <p className="hint">No feedback saved.</p>}

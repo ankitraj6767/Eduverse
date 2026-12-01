@@ -33,7 +33,7 @@ export default async function StudentRecognition({params,searchParams}:{
     {grants.canRead&&<section className="panel" aria-labelledby="student-honours">
       <h2 id="student-honours">Recognition for this exact student</h2>
       {visible.length?<ul className={styles.items}>{visible.map(row=><li className={styles.item} key={row.id}>
-        <a href={staffRecognitionPath(scope.data,row.id)}>{row.title}</a>
+        <a href={staffRecognitionPath(scope.data,row.id,after.data)}>{row.title}</a>
         <p>{recognitionKindLabel[row.kind]} · {recognitionStateLabel[row.state]} · {row.recordedOn}</p>
       </li>)}</ul>:<p>No recognition records on this page.</p>}
       {(after.data||(last&&list.length>RECOGNITION_PAGE))&&<nav className="pagination" aria-label="Recognition pages">

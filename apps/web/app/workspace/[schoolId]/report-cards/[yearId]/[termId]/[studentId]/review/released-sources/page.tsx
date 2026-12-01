@@ -3,6 +3,7 @@ import {notFound} from 'next/navigation';
 import {academicView,signedSchool} from '../../../../../../../../../lib/academic-view';
 import {ApiError} from '../../../../../../../../../lib/api';
 import {key} from '../../../../../../../../../lib/auth';
+import {draftRosterSourceForTerm,withDraftRosterSource} from '../../../../../../../../../lib/report-card-discovery-contracts';
 import {REPORT_CARD_DRAFT,reportCardDraftUrl} from '../../../../../../../../../lib/report-card-draft-contracts';
 import {openReportReviewReturn,withReportReviewReturn} from '../../../../../../../../../lib/report-card-review-return-ticket';
 import {getReleasedReportSources} from '../../../../../../../../../lib/report-card-source-review-api';
@@ -21,7 +22,7 @@ export default async function ReleasedSourceReviewPage({params,searchParams}:{
   params:Promise<{schoolId:string;yearId:string;termId:string;studentId:string}>;
   searchParams:Promise<Record<string,string|string[]|undefined>>;
 }){
-  const {reviewRoster,...sourceQuery}=await searchParams;
+  const {reviewRoster,roster,rosterAfter,rosterCohortAfter,...sourceQuery}=await searchParams;
   const scope=releasedReportScope.safeParse(await params), query=reportSourceQuery.safeParse(sourceQuery);
   if(!scope.success||!query.success)notFound();
   const {school,token}=await signedSchool(scope.data.schoolId);
@@ -40,7 +41,9 @@ export default async function ReleasedSourceReviewPage({params,searchParams}:{
   // This value is navigation only, separate from the exact source selector and comparison opt-in.
   const verifiedReturn=!canDraft && typeof reviewRoster==='string' && await openReportReviewReturn(key(),token,scope.data,reviewRoster)
     ? reviewRoster : undefined;
-  const back=withReportReviewReturn(releasedReportReviewPath(scope.data),verifiedReturn);
+  // Drafters can return through exact review; the draft itself still checks the class.
+  const draftReturn=canDraft&&!compareAttendance?draftRosterSourceForTerm({roster,rosterAfter,rosterCohortAfter},scope.data.termId):undefined;
+  const back=withReportReviewReturn(withDraftRosterSource(releasedReportReviewPath(scope.data),draftReturn),verifiedReturn);
   const passivePath=withReportReviewReturn(releasedReportReviewPath(scope.data,query.data.review),verifiedReturn);
   if(!sources)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Released report source review">
     <RevalidatePrivatePage/>

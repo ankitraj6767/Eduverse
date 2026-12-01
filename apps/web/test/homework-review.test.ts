@@ -97,7 +97,7 @@ test('an ahead-of-answer feedback revision shows exact recovery, not mixed conte
 });
 test('equal and historical feedback keep their existing distinct copy and editor',async()=>{
   const current=await renderReview(2),older=await renderReview(1);
-  assert.match(current,/Released to this student/);
+  assert.match(current,/Released for answer version 2/);
   assert.match(older,/This feedback refers to an older answer version/);
   for(const html of [current,older]){
     assert.match(html,/Synthetic selected answer content/);
