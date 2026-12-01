@@ -71,6 +71,8 @@ export default async function StudentProfile({ params, searchParams }: {
   const placementPath = canPlace
     ? academicPlacementPath(school.id, (admissionReturn && receivedSelection) || await sealAcademicPlacement(key(), token, school.id, record.id)) : null;
   const directoryPath = '/workspace/' + school.id + (from.data ? '?' + new URLSearchParams({ after: from.data }) : '');
+  const guardianPath = '/workspace/' + school.id + '/students/' + record.id + '/guardians' +
+    (from.data ? '?' + new URLSearchParams({ from: from.data }) : '');
 
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
@@ -84,7 +86,7 @@ export default async function StudentProfile({ params, searchParams }: {
         prefetch={false}>Back to this admission case</Link></p>}
       {(placementPath || canOpenGraduation || canOpenRecognition || canOpenCertificates || canAllocateHostel || canAssignTransport || [GUARDIAN_MANAGE, STUDENT_ACCOUNT_MANAGE].some((key) => school.permissions.includes(key))) && <nav className="workspace-tools" aria-label="Student record tools">
         {placementPath && <Link className="button secondary" href={placementPath} prefetch={false}>Place this student <span aria-hidden="true">→</span></Link>}
-        {school.permissions.includes(GUARDIAN_MANAGE) && <Link className="button secondary" href={'/workspace/' + school.id + '/students/' + record.id + '/guardians'}>Guardian access <span aria-hidden="true">→</span></Link>}
+        {school.permissions.includes(GUARDIAN_MANAGE) && <Link className="button secondary" href={guardianPath}>Guardian access <span aria-hidden="true">→</span></Link>}
         {canAssignTransport && <a className="button secondary" href={staffAssignmentPath(school.id, record.id)}>Transport assignment <span aria-hidden="true">→</span></a>}
         {canAllocateHostel && <a className="button secondary" href={staffHostelAllocationPath(school.id, record.id)}>Hostel allocation <span aria-hidden="true">→</span></a>}
         {canOpenRecognition && <a className="button secondary" href={staffRecognitionPath({schoolId:school.id,studentId:record.id})}>Private recognition <span aria-hidden="true">→</span></a>}

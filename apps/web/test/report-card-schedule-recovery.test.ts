@@ -257,6 +257,7 @@ async function renderSchedulePage(exact: review.ReviewedReport, record: schedule
         return {school:{id,displayName:'Synthetic school',permissions:grants},token:'fixture-session'};
       },
     },
+    [actionLib+'api']:{ApiError},
     [actionLib+'report-card-draft-contracts']:draft,
     [actionLib+'report-card-review-contracts']:review,
     [actionLib+'report-card-review-api']:{reviewedReport:async(token:string,requested:unknown)=>{

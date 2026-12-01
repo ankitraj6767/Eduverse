@@ -38,14 +38,14 @@ const target={classId:classroom,classLabel:'Grade 5',section:'A',studentName:'Sy
 const defaultCohort={cursor:cohort,yearId:year,yearLabel:'2026',termId:term,termLabel:'Term one',
   classId:classroom,classLabel:'Grade 5',section:'A'};
 
-function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,reviewRange=false,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,session=token,reviewOutcome,cohorts=[defaultCohort],templateChoices=templates,templateTail=[],readTemplate,templateSectionsById={},hasDraft=true}:{
+function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,reviewRange=false,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,scheduleStatus=200,session=token,reviewOutcome,cohorts=[defaultCohort],templateChoices=templates,templateTail=[],readTemplate,templateSectionsById={},hasDraft=true}:{
   permissions?:string[];context?:typeof target;contextStatus?:number;reviewStatus?:number|Error;reviewRange?:boolean;membership?:boolean;released?:boolean;sourceStatus?:number|Error;wrongSnapshot?:boolean;
   cohorts?:typeof defaultCohort[]; templateChoices?:typeof templates; templateTail?:typeof templates;
-  readTemplate?:(item:(typeof templates)[number])=>Response|Error|undefined; templateSectionsById?:Record<string,typeof currentTemplate.sections>; hasDraft?:boolean; session?:string; reviewOutcome?:'conflict'|'unconfirmed'; scheduleContext?:{version:number;reviewRevision:number;releasedVersion?:number};
+  readTemplate?:(item:(typeof templates)[number])=>Response|Error|undefined; templateSectionsById?:Record<string,typeof currentTemplate.sections>; hasDraft?:boolean; session?:string; reviewOutcome?:'conflict'|'unconfirmed'; scheduleContext?:{version:number;reviewRevision:number;releasedVersion?:number}; scheduleStatus?:number|Error;
 }={}) {
   const received:Array<{path:string; query:Record<string,string>}>=[];
   const modules=new Map<string,Record<string,unknown>>();
-  let sourceReply=sourceStatus;
+  let sourceReply=sourceStatus, scheduleReply=scheduleStatus;
   const fetchFixture:typeof fetch=async(input, init)=>{
     assert.ok(input instanceof URL);
     assert.equal(input.origin,origin);
@@ -70,8 +70,12 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
         : new Response('Private source error',{status:sourceReply});
     }
     if(path===draftApi+'/schedule/availability')return scheduleContext?Response.json({enabled:true}):new Response(null,{status:404});
-    if(path===draftApi+'/schedule'&&scheduleContext)return Response.json({publishAt:'2027-01-01T00:00:00Z',
-      scheduleRevision:4,cardVersion:scheduleContext.version,state:'PENDING',processedAt:null});
+    if(path===draftApi+'/schedule'&&scheduleContext){
+      if(scheduleReply instanceof Error)throw scheduleReply;
+      if(scheduleReply!==200)return new Response(null,{status:scheduleReply});
+      return Response.json({publishAt:'2027-01-01T00:00:00Z',
+        scheduleRevision:4,cardVersion:scheduleContext.version,state:'PENDING',processedAt:null});
+    }
     if(path===draftApi)return hasDraft?Response.json(current):new Response(null,{status:404});
     if(path===draftApi+'/review'){
       if(reviewStatus instanceof Error)throw reviewStatus;
@@ -118,7 +122,7 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>session,key:()=>new Uint8Array(32).fill(21)};
-      if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/review/schedule/forms'))return {ReleaseScheduleForms:()=>null};
+      if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/review/schedule/forms'))return {ReleaseScheduleForms:()=>createElement('p',null,'Synthetic schedule controls')};
       if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/review/form')&&!reviewOutcome)
         return {ReportReviewForm:()=>createElement('span',null,'Synthetic review form')};
       if(path.endsWith('/report-cards/[yearId]/[termId]/[studentId]/form'))return {
@@ -144,7 +148,7 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
     };
     return proof.openReportReviewReturn(new Uint8Array(32).fill(21),session,scope,ticket);
   };
-  return {received,inspectReturn,setSourceStatus:(status:number)=>{sourceReply=status;},paths:()=>received.map(({path})=>path),list:(query:Query=discovered)=>render('',query),
+  return {received,inspectReturn,setScheduleStatus:(status:number)=>{scheduleReply=status;},setSourceStatus:(status:number)=>{sourceReply=status;},paths:()=>received.map(({path})=>path),list:(query:Query=discovered)=>render('',query),
     compose:(query:Query)=>render('[yearId]/[termId]/[studentId]',query),review:(query:Query)=>render('[yearId]/[termId]/[studentId]/review',query),
     sources:(query:Query)=>render('[yearId]/[termId]/[studentId]/review/released-sources',query),
     schedule:(query:Query={})=>render('[yearId]/[termId]/[studentId]/review/schedule',query)};
@@ -539,6 +543,32 @@ test('a publish-only reviewer keeps the original paged roster on schedule Back a
   const latest=link(stale,'Open latest report review');
   assert.deepEqual(latest,opened);
   assert.deepEqual(link(await reloaded.review(latest.query),'Back to class report roster'),{path:base,query:discovered});
+});
+
+test('a temporarily unreadable schedule offers only exact read-only reload, without losing a verified roster return',async()=>{
+  const opts={permissions:['reports.cards.publish'],scheduleContext:{version:2,reviewRevision:4}};
+  const paths=['/api/v1/me/schools',draftApi+'/schedule/availability',draftApi+'/review',draftApi+'/schedule'];
+  for(const scheduleStatus of [502,503,504,new DOMException('Synthetic deadline','TimeoutError')]){
+    const f=fixture({...opts,scheduleStatus});
+    const exact=link(await f.list(),'Review report card');
+    const scheduled=link(await f.review(exact.query),'Manage release schedule');
+    const before=f.received.length;
+    const unavailable=await f.schedule(scheduled.query);
+    assert.match(unavailable,/Could not check the release schedule/);
+    assert.doesNotMatch(unavailable,/There is no release schedule|Schedule status|Open manual release review|Synthetic schedule controls/);
+    assert.deepEqual(link(unavailable,'Back to report card review'),exact);
+    const retry=link(unavailable,'Reload schedule');
+    assert.deepEqual(retry,scheduled);
+    assert.deepEqual(f.paths().slice(before),paths);
+    f.setScheduleStatus(200);
+    const resumed=await f.schedule(retry.query);
+    assert.match(resumed,/Schedule status/);
+    assert.match(resumed,/Synthetic schedule controls/);
+    assert.deepEqual(f.paths().slice(before+paths.length),paths);
+  }
+  for(const [scheduleStatus,error] of [[401,redirect],[403,denied],[429,/Eduverse API request failed/]] as const)
+    await assert.rejects(fixture({...opts,scheduleStatus}).schedule(),error);
+  await assert.rejects(fixture({...opts,scheduleStatus:503,reviewStatus:503}).schedule(),/Eduverse API request failed/);
 });
 
 test('schedule does not relay navigation from a direct visit, different session or draft-capable caller',async()=>{

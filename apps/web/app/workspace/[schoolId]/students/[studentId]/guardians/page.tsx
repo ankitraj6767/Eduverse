@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { ApiError, memberships } from '../../../../../../lib/api';
 import { sessionToken } from '../../../../../../lib/auth';
-import { schoolIdSchema } from '../../../../../../lib/contracts';
+import { cursorSchema, schoolIdSchema } from '../../../../../../lib/contracts';
 import { studentGuardians } from '../../../../../../lib/guardian-api';
 import { GUARDIAN_MANAGE, GUARDIAN_PAGE_SIZE, guardianSubjectSchema } from '../../../../../../lib/guardian-contracts';
 import { studentRecord } from '../../../../../../lib/student-record-api';
@@ -14,13 +14,15 @@ import { GuardianInviteForm, GuardianRevokeForm } from './forms';
 export const metadata: Metadata = { title: 'Guardian access', robots: { index: false, follow: false } };
 
 export default async function GuardianAccess({ params, searchParams }: {
-  params: Promise<{ schoolId: string; studentId: string }>; searchParams: Promise<{ after?: string }>;
+  params: Promise<{ schoolId: string; studentId: string }>; searchParams: Promise<{ after?: string; from?: string | string[] }>;
 }) {
   const path = await params;
   const school = schoolIdSchema.safeParse(path.schoolId);
   const student = schoolIdSchema.safeParse(path.studentId);
-  const { after } = await searchParams;
-  if (!school.success || !student.success || (after !== undefined && !guardianSubjectSchema.safeParse(after).success)) notFound();
+  const { after, from } = await searchParams;
+  const directoryCursor = cursorSchema.safeParse(from ?? '');
+  if (!school.success || !student.success || !directoryCursor.success ||
+      (after !== undefined && !guardianSubjectSchema.safeParse(after).success)) notFound();
   const token = await sessionToken();
   if (!token) redirect('/workspace');
   const { record, links } = await (async () => {
@@ -39,12 +41,21 @@ export default async function GuardianAccess({ params, searchParams }: {
   })();
   const studentPath = '/workspace/' + school.data + '/students/' + student.data;
   const base = studentPath + '/guardians';
+  const directoryPath = '/workspace/' + school.data +
+    (directoryCursor.data ? '?' + new URLSearchParams({ after: directoryCursor.data }) : '');
+  const studentReturn = studentPath + (directoryCursor.data ? '?' + new URLSearchParams({ from: directoryCursor.data }) : '');
+  const guardianPage = (guardianAfter?: string) => {
+    const query = new URLSearchParams();
+    if (directoryCursor.data) query.set('from', directoryCursor.data);
+    if (guardianAfter) query.set('after', guardianAfter);
+    return base + (query.size ? '?' + query : '');
+  };
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
       <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
     <main id="content" tabIndex={-1} className="workspace-main">
-      <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={'/workspace/' + school.data}>Student directory</Link>
-        <span aria-hidden="true">/</span><Link href={studentPath}>Student record</Link></nav>
+      <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={directoryPath}>Student directory</Link>
+        <span aria-hidden="true">/</span><Link href={studentReturn}>Student record</Link></nav>
       <p className="eyebrow">{record.displayName}</p><h1>Guardian access</h1>
       <div className="academic-layout">
         <section className="panel" aria-labelledby="active-guardian-heading">
@@ -56,8 +67,8 @@ export default async function GuardianAccess({ params, searchParams }: {
               <GuardianRevokeForm schoolId={school.data} studentId={student.data} subject={link.subject} /></div></li>)}</ul> :
             <p className="hint">No active guardian accounts are listed on this page.</p>}
           {(after || links.length > GUARDIAN_PAGE_SIZE) && <nav className="workspace-tools academic-pages" aria-label="Guardian account pages">
-            {after && <Link className="button secondary" href={base}>First page</Link>}
-            {links.length > GUARDIAN_PAGE_SIZE && <Link className="button secondary" href={base + '?' + new URLSearchParams({ after: links[GUARDIAN_PAGE_SIZE - 1].subject })}>Next page</Link>}
+            {after && <Link className="button secondary" href={guardianPage()}>First page</Link>}
+            {links.length > GUARDIAN_PAGE_SIZE && <Link className="button secondary" href={guardianPage(links[GUARDIAN_PAGE_SIZE - 1].subject)}>Next page</Link>}
           </nav>}
         </section>
         <GuardianInviteForm schoolId={school.data} studentId={student.data} />

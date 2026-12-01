@@ -2,12 +2,13 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../../../../../lib/academic-view';
+import { ApiError } from '../../../../../../../../../lib/api';
 import { key } from '../../../../../../../../../lib/auth';
 import { REPORT_CARD_DRAFT, reportCardScopeSchema } from '../../../../../../../../../lib/report-card-draft-contracts';
 import { reviewedReport } from '../../../../../../../../../lib/report-card-review-api';
 import { availableReviewActions, REPORT_CARD_PUBLISH, reportCardReviewUrl } from '../../../../../../../../../lib/report-card-review-contracts';
 import { openReportReviewReturn, withReportReviewReturn } from '../../../../../../../../../lib/report-card-review-return-ticket';
-import { manualScheduleReleaseUrl } from '../../../../../../../../../lib/report-card-schedule-contracts';
+import { manualScheduleReleaseUrl, reportScheduleUrl } from '../../../../../../../../../lib/report-card-schedule-contracts';
 import { reportSchedule, reportScheduleAvailable } from '../../../../../../../../../lib/report-card-schedule-api';
 import { HomeworkFrame } from '../../../../../../homework/frame';
 import styles from '../../draft.module.css';
@@ -27,13 +28,29 @@ export default async function ReportReleaseSchedule({ params, searchParams }: {
   const { school, token } = await signedSchool(scope.data.schoolId);
   if (!school.permissions.includes(REPORT_CARD_PUBLISH) || !await academicView(reportScheduleAvailable(token, scope.data))) notFound();
   const [reviewed, schedule] = await Promise.all([
-    academicView(reviewedReport(token, scope.data)), academicView(reportSchedule(token, scope.data)),
+    academicView(reviewedReport(token, scope.data)),
+    academicView(reportSchedule(token, scope.data)).catch((error: unknown) => {
+      if ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')) return undefined;
+      throw error;
+    }),
   ]);
 
   const query = await searchParams;
   const ticket = !school.permissions.includes(REPORT_CARD_DRAFT) && typeof query.reviewRoster === 'string' ? query.reviewRoster : undefined;
   const verifiedReturn = ticket && await openReportReviewReturn(key(), token, scope.data, ticket) ? ticket : undefined;
   const reviewUrl = withReportReviewReturn(reportCardReviewUrl(scope.data), verifiedReturn);
+  if (schedule === undefined) {
+    const retryUrl = withReportReviewReturn(reportScheduleUrl(scope.data), verifiedReturn);
+    return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Report release schedule">
+      <p><Link className="text-link" href={reviewUrl} prefetch={false}>Back to report card review</Link></p>
+      <section className={'panel ' + styles.panel} aria-labelledby="schedule-unavailable">
+        <h2 id="schedule-unavailable">Could not check the release schedule</h2>
+        <p role="status">Reload to check its current state before making changes.</p>
+        <p><a className="button secondary" href={retryUrl}>Reload schedule</a></p>
+      </section>
+    </HomeworkFrame>;
+  }
   const pendingVersion = schedule?.state === 'PENDING' ? schedule.cardVersion : null;
   const alreadyReleased = pendingVersion !== null && reviewed.review.releasedVersion === pendingVersion;
   const canReleaseNow = pendingVersion !== null && availableReviewActions(reviewed.review, reviewed.current.version, school.permissions)
