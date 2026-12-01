@@ -1,6 +1,7 @@
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../lib/academic-view';
+import {ApiError} from '../../../../../../lib/api';
 import {transportId} from '../../../../../../lib/transport-staff-contracts';
 import {staffExactTrip,staffTripRiders} from '../../../../../../lib/transport-trip-api';
 import {permittedTripActions,staffTripPath,tripDetailQuery,tripDirectionLabel,tripMarkLabel,tripStateLabel,TRIP_PAGE,
@@ -24,14 +25,27 @@ export default async function TripDetail({params,searchParams}:{
   const scope:TripScope={school:schoolId.data,route:routeId.data,routeAfter};
   const {school,token,route,canPlan,schoolToday,timezone}=await exactTripRouteAccess(scope);
   const trip=await academicView(staffExactTrip(token,scope,tripId.data));
-  const all=trip.state==='READY'?[]:await academicView(staffTripRiders(token,scope,trip.id,riderAfter));
-  const riders=all.slice(0,TRIP_PAGE),next=all.length>TRIP_PAGE&&riders.at(-1)?.studentId;
   const detailContext={...listContext,tripAfter};
   const url=staffTripPath(school.id,route.id,trip.id,{...detailContext,riderAfter});
+  const backUrl=staffTripPath(school.id,route.id,undefined,{...listContext,after:tripAfter});
+  const all=trip.state==='READY'?[]:await academicView(staffTripRiders(token,scope,trip.id,riderAfter)).catch((cause:unknown)=>{
+    if((cause instanceof ApiError&&cause.status>=500&&cause.status<=599)||
+      (cause instanceof DOMException&&cause.name==='TimeoutError'))return null;
+    throw cause;
+  });
+  if(all===null)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Transport trip" caption="Exact staff transport trip">
+    <a className="text-link" href={backUrl}>Back to trips for this route</a>
+    <section className={'panel attendance-roster '+styles.panel} aria-labelledby="frozen-roster-unavailable">
+      <h2 id="frozen-roster-unavailable">Frozen rider roster unavailable</h2>
+      <p>Riders and trip controls are hidden until this page can be checked.</p>
+      <a className="text-link" href={url}>Retry this frozen rider page</a>
+    </section>
+  </HomeworkFrame>;
+  const riders=all.slice(0,TRIP_PAGE),next=all.length>TRIP_PAGE&&riders.at(-1)?.studentId;
   const actions=permittedTripActions(trip,route,canPlan,schoolToday);
   const marks=validTripMarks(trip);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={tripDirectionLabel[trip.direction]+' trip'} caption="Exact staff transport trip">
-    <a className="text-link" href={staffTripPath(school.id,route.id,undefined,{...listContext,after:tripAfter})}>Back to trips for this route</a>
+    <a className="text-link" href={backUrl}>Back to trips for this route</a>
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="exact-transport-trip">
       <h2 id="exact-transport-trip">Trip record</h2>
       <p><strong>Route:</strong> {route.label} ({route.code})</p>

@@ -96,24 +96,31 @@ tests pass. Do not retry through a relay or weaken runner isolation.
 
 ## Local logical-restore rehearsal
 
-On an approved disposable development machine with a full PostgreSQL 17
-toolchain, run `bash scripts/test-recovery.sh`. Preview is the default.
+Use an approved disposable development machine with one trusted, direct
+PostgreSQL 17 tool bundle. All seven tools must have the same patch version.
 
-1. Run `bash scripts/test-recovery.sh --preflight-only` to record the exact
-   synthetic SQL inventory SHA-256 without starting PostgreSQL.
+1. For a no-start check, use only `bash scripts/test-recovery.sh --preflight-only`.
+   It records the exact synthetic SQL inventory SHA-256 without running SQL or
+   starting PostgreSQL. It does not produce a backup or verify recovery.
 2. Review the exact expected tuple in `infra/postgres/recovery/preview.sql`
-   and the matching scope in `infra/postgres/recovery/apply.sql`. Run the
-   default preview in an isolated disposable cluster and check that its
-   printed SQL inventory matches preflight. Require the
+   and the matching scope in `infra/postgres/recovery/apply.sql`. When the
+   disposable rehearsal is approved, run `bash scripts/test-recovery.sh` with
+   no flags. This default preview starts private PostgreSQL, seeds fixtures,
+   creates and restores a fresh synthetic backup, and simulates changes in a
+   disposable current-state copy. Only the subsequent single-row export is
+   read-only. No repair is applied, and no existing tenant database is used.
+   Match the printed SQL inventory to
+   preflight and require the
    `Verified synthetic preview: Cedar report-card history, revision 1 only.`
-   phase receipt. The runner checks the tuple in a read-only snapshot and removes
-   the private CSV on clean teardown; there is no CSV to inspect after success.
-3. On a separate disposable rehearsal, supply the reviewed digest using
-   `--apply-reviewed-synthetic SHA256`. The previously unpinned flag is
-   rejected. Keep the checkout read-only and review a fresh preview whenever
+   phase receipt. The runner removes the private CSV on clean teardown.
+3. For a separately approved repair rehearsal, use a fresh disposable run with
+   `bash scripts/test-recovery.sh --apply-reviewed-synthetic SHA256` and the
+   independently reviewed digest from the matching successful preview. The
+   digest binds the SQL bytes; it does not authorize the operation or prove a
+   preview ran. Keep the checkout read-only and review a fresh preview whenever
    an inventoried file changes.
 
-For either run, require exit status 0 and the final
+For the preview and apply rehearsals, require exit status 0 and the final
 `Recovery rehearsal completed and private workspace removed.` receipt. Phase receipts can
 appear before cleanup; a failed stop leaves the workspace for isolated operator
 cleanup and is not a successful rehearsal.

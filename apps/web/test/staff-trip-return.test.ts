@@ -24,7 +24,9 @@ const origin='http://127.0.0.1:8080',unavailable=new Error('Synthetic unavailabl
 const detailPage='app/workspace/[schoolId]/transport-trips/[routeId]/[tripId]/page.tsx';
 const listPage='app/workspace/[schoolId]/transport-trips/[routeId]/page.tsx';
 
-function fixture({missingRoute=false,canRead=true,permission='transport.trips.assigned'}={}){
+function fixture({missingRoute=false,canRead=true,permission='transport.trips.assigned',rosterFailures=[],membershipReads=[]}:{
+  missingRoute?:boolean;canRead?:boolean;permission?:string;rosterFailures?:Array<number|'timeout'|'invalid'>;membershipReads?:boolean[];
+}={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const modules=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
@@ -36,12 +38,16 @@ function fixture({missingRoute=false,canRead=true,permission='transport.trips.as
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer synthetic-only');
     const path=url.pathname,query=Object.fromEntries(url.searchParams);
     calls.push({path,query});
-    if(path===member)return Response.json([{...school,permissions:[permission]}]);
+    if(path===member)return Response.json(membershipReads.shift()===false?[]:[{...school,permissions:[permission]}]);
     if(path===base+'/trip-capabilities')return Response.json({canRead,canPlan:false,schoolToday:exact.serviceOn,timezone:'Asia/Kolkata'});
     if(path===base+'/trip-routes')return Response.json(missingRoute?[]:[route]);
     if(path===list)return Response.json([exact]);
     if(path===detail)return Response.json(exact);
     assert.equal(path,riders);
+    const failure=rosterFailures.shift();
+    if(failure==='timeout')throw new DOMException('Synthetic timeout','TimeoutError');
+    if(failure==='invalid')return Response.json({unexpected:true});
+    if(failure!==undefined)return new Response(null,{status:failure});
     return Response.json(Array.from({length:21},(_,index)=>({
       studentId:id(802+index),studentName:'Synthetic rider '+index,stopLabel:'Synthetic stop',mark:'UNMARKED',revision:0,
     })));
@@ -149,4 +155,48 @@ test('return context supplies no new authorization when school capability, membe
     await assert.rejects(f.detail({routeAfter,...dateWindow,tripAfter,riderAfter}),unavailable);
     assert.ok(!f.calls.some(({path})=>[list,detail,riders].includes(path)));
   }
+});
+
+
+for(const failure of [503,'timeout'] as const){
+  test('frozen roster '+failure+' keeps exact manual retry and route-window return without actions or stale data',async()=>{
+    const f=fixture({rosterFailures:[failure]});
+    const query={routeAfter,...dateWindow,tripAfter,riderAfter};
+    const reads=[
+      {path:member,query:{}},
+      {path:base+'/trip-capabilities',query:{}},
+      {path:base+'/trip-routes',query:{limit:'21',after:routeAfter}},
+      {path:detail,query:{}},
+      {path:riders,query:{limit:'21',after:riderAfter}},
+    ];
+    const page=await f.detail(query);
+    assert.deepEqual(f.calls,reads);
+    assert.match(page,/<h2[^>]*>Frozen rider roster unavailable<\/h2>/);
+    assert.doesNotMatch(page,/No frozen riders|Synthetic rider|Synthetic stop|Trip record|Synthetic route|data-action-return|Frozen rider pages/);
+    assert.deepEqual(extractUrl(page,backLink),{path:routeUrl,query:{routeAfter,...dateWindow,after:tripAfter}});
+    const retry=extractUrl(page,/<a [^>]*href="([^"]+)"[^>]*>Retry this frozen rider page<\/a>/);
+    assert.deepEqual(retry,{path:detailUrl,query});
+    assert.match(await f.detail(retry.query),/Synthetic rider 0/);
+    assert.deepEqual(f.calls,[...reads,...reads]);
+  });
+}
+
+test('manual frozen roster retry stops at fresh membership loss',async()=>{
+  const f=fixture({rosterFailures:[503],membershipReads:[true,false]});
+  const page=await f.detail({routeAfter,...dateWindow,tripAfter,riderAfter});
+  const retry=extractUrl(page,/<a [^>]*href="([^"]+)"[^>]*>Retry this frozen rider page<\/a>/);
+  await assert.rejects(f.detail(retry.query),unavailable);
+  assert.equal(f.calls.length,6);
+  assert.deepEqual(f.calls.at(-1),{path:member,query:{}});
+});
+
+test('frozen roster hard denial and malformed data do not render a recoverable trip record',async()=>{
+  for(const failure of [401,403,404] as const){
+    const f=fixture({rosterFailures:[failure]});
+    await assert.rejects(f.detail({routeAfter,...dateWindow,tripAfter,riderAfter}),unavailable);
+    assert.equal(f.calls.at(-1)?.path,riders);
+  }
+  const malformed=fixture({rosterFailures:['invalid']});
+  await assert.rejects(malformed.detail({routeAfter,...dateWindow,tripAfter,riderAfter}),
+    (failure:unknown)=>failure instanceof Error&&failure.name==='ZodError');
 });
