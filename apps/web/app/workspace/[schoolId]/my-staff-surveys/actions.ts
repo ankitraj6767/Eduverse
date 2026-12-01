@@ -6,12 +6,13 @@ import { ApiError,memberships } from '../../../../lib/api';
 import { appOrigin,key,sessionToken } from '../../../../lib/auth';
 import { getStaffSurveyCapabilities } from '../../../../lib/staff-survey-capability-api';
 import { getMySurveyBallot,submitMySurvey } from '../../../../lib/my-staff-survey-api';
-import { ballotContainsPicks,confirmMySurvey,mySurveyUrl,prepareMySurvey } from '../../../../lib/my-staff-survey-contracts';
+import { ballotContainsPicks,confirmMySurvey,mySurveyStatusRequest,mySurveyUrl,prepareMySurvey } from '../../../../lib/my-staff-survey-contracts';
 import { openMySurvey,sealMySurvey,staffBallotDigest } from '../../../../lib/my-staff-survey-ticket';
 
 type Failure={kind:'denied'|'error';message:string};
-export type PreparedStaffBallot=Failure|{kind:'ready';selection:string;selected:{prompt:string;choice:string}[]};
+export type PreparedStaffBallot=Failure|{kind:'ready';selection:string;statusSelection:string;selected:{prompt:string;choice:string}[]};
 export type StaffBallotOutcome=Failure|{kind:'saved';statusUrl:string};
+export type StaffBallotStatus='recorded'|'open'|'closed'|'denied'|'unknown';
 const deny=(message:string):Failure=>({kind:'denied',message});
 const fail=(message:string):Failure=>({kind:'error',message});
 const unavailable=()=>deny('This ballot or review is not available to the current staff account.');
@@ -41,8 +42,11 @@ export async function prepareStaffBallot(raw:unknown):Promise<PreparedStaffBallo
     if(paper.state!=='OPEN'||paper.submitted||staffBallotDigest(paper)!==view.digest)
       return deny('The ballot is closed, already submitted, or no longer current. Reopen it to check its status.');
     if(!ballotContainsPicks(paper.questions,picks))return fail('Choose exactly one published choice per question.');
-    const reviewed=await sealMySurvey(key(),token,school,{kind:'review',survey:paper.id,operation:randomUUID(),picks});
-    return {kind:'ready',selection:reviewed,selected:paper.questions.map(({prompt,choices},index)=>({prompt,choice:choices[picks[index]]}))};
+    const [reviewed,statusSelection]=await Promise.all([
+      sealMySurvey(key(),token,school,{kind:'review',survey:paper.id,operation:randomUUID(),picks}),
+      sealMySurvey(key(),token,school,{kind:'ballot',survey:paper.id}),
+    ]);
+    return {kind:'ready',selection:reviewed,statusSelection,selected:paper.questions.map(({prompt,choices},index)=>({prompt,choice:choices[picks[index]]}))};
   }catch(error){return accessError(error)??fail('The review could not be prepared. No answers were submitted.');}
 }
 export async function confirmStaffBallot(raw:unknown):Promise<StaffBallotOutcome>{
@@ -65,6 +69,23 @@ export async function confirmStaffBallot(raw:unknown):Promise<StaffBallotOutcome
     if(denied)return denied;
     if(error instanceof ApiError&&[400,409].includes(error.status))
       return deny('This ballot could not be submitted. It may have closed or already been recorded. Check its status.');
-    return fail('We could not verify the receipt. Retry this same reviewed ballot, not a duplicate.');
+    return fail('We could not verify the receipt. Check submission status or retry this same reviewed ballot.');
   }
+}
+
+export async function checkStaffBallotStatus(raw:unknown):Promise<StaffBallotStatus>{
+  if(!await sameOrigin())return 'denied';
+  const input=mySurveyStatusRequest.safeParse(raw);
+  if(!input.success)return 'denied';
+  const {school,selection}=input.data;
+  try{
+    const token=await respondent(school);
+    if(!token)return 'denied';
+    const view=await openMySurvey(key(),token,school,selection);
+    if(view?.kind!=='ballot')return 'denied';
+    const paper=await getMySurveyBallot(token,school,view.survey);
+    // This says only whether the current account has a response. It does
+    // not corroborate the original operation or reveal any choice.
+    return paper.submitted?'recorded':paper.state==='CLOSED'?'closed':'open';
+  }catch(error){return accessError(error)?'denied':'unknown';}
 }

@@ -11,7 +11,12 @@ export async function getMySurveyInvitations(token:string,school:string,after?:s
   return list;
 }
 export async function getMySurveyBallot(token:string,school:string,survey:string){
-  const ballot=mySurveyBallot.parse(await(await response(exact(school,survey),token)).json());
+  const res=await response(exact(school,survey),token);
+  if(res.status!==200||res.headers.has('content-range')){
+    void res.body?.cancel().catch(()=>{});
+    throw new Error('Incomplete exact survey ballot');
+  }
+  const ballot=mySurveyBallot.parse(await res.json());
   if(ballot.id!==survey)throw new Error('Unexpected exact ballot');
   return ballot;
 }

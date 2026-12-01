@@ -2,7 +2,7 @@
 
 import { useEffect,useRef,useState,useSyncExternalStore,useTransition } from 'react';
 import { ballotContainsPicks,type MySurveyQuestion } from '../../../../lib/my-staff-survey-contracts';
-import { confirmStaffBallot,prepareStaffBallot,type PreparedStaffBallot,type StaffBallotOutcome } from './actions';
+import { checkStaffBallotStatus,confirmStaffBallot,prepareStaffBallot,type PreparedStaffBallot,type StaffBallotOutcome,type StaffBallotStatus } from './actions';
 import styles from './surveys.module.css';
 
 const subscribe=()=>()=>{},client=()=>true,server=()=>false;
@@ -12,6 +12,7 @@ export function ConfidentialBallot({school,selection,questions,statusUrl}:{schoo
   const [review,setReview]=useState<PreparedStaffBallot>();
   const [outcome,reply]=useState<StaffBallotOutcome>();
   const [checked,check]=useState(false);
+  const [verified,setVerified]=useState<StaffBallotStatus>();
   const [pending,start]=useTransition();
   const busy=useRef(false);
   const heading=useRef<HTMLHeadingElement>(null);
@@ -24,6 +25,11 @@ export function ConfidentialBallot({school,selection,questions,statusUrl}:{schoo
   if(outcome?.kind==='denied')return <>
     <p className="alert" role="alert">{outcome.message}</p><p><a href={statusUrl}>View submission status</a></p>
   </>;
+  if(verified==='recorded'||verified==='closed'||verified==='denied')return <div role={verified==='denied'?'alert':'status'}>
+    <p>{verified==='recorded'?'A response is recorded for this account. Your selections are not displayed.':
+      verified==='closed'?'The survey is closed. No response is recorded for this account.':
+      'Submission status is not available to this staff account.'}</p>
+  </div>;
   if(review?.kind==='ready')return <section aria-labelledby="confidential-review">
     <h3 id="confidential-review" tabIndex={-1} ref={heading}>Review confidential choices</h3>
     {!outcome&&<ol className={styles.answers}>{review.selected.map(({prompt,choice},index)=><li key={index}>
@@ -33,13 +39,14 @@ export function ConfidentialBallot({school,selection,questions,statusUrl}:{schoo
       event.preventDefault();
       if(!hydrated||!checked||busy.current)return;
       busy.current=true;
+      setVerified(undefined);
       start(async()=>{
         try{
           const result=await confirmStaffBallot({school,selection:review.selection,confirmed:true});
           if(result.kind!=='error'){choose([]);setReview(undefined);check(false);}
-          else choose([]);
+          else {choose([]);setReview({...review,selected:[]});}
           reply(result);
-        }catch{choose([]);reply({kind:'error',message:'We could not verify the receipt. Retry this same reviewed ballot, not a duplicate.'});}
+        }catch{choose([]);setReview({...review,selected:[]});reply({kind:'error',message:'We could not verify the receipt. Check submission status or retry this same reviewed ballot.'});}
         finally{busy.current=false;}
       });
     }}>
@@ -48,11 +55,26 @@ export function ConfidentialBallot({school,selection,questions,statusUrl}:{schoo
           I understand this is confidential, not anonymous, and confirm these choices.</label>
         <p className={styles.actions}><button className="button" disabled={!checked} type="submit">
           {pending?'Submitting…':outcome?'Retry same response':'Submit confidential response'}</button>
+          {outcome?.kind==='error'&&<button className="button secondary" type="button" onClick={()=>{
+            if(!hydrated||busy.current)return;
+            busy.current=true;
+            setVerified(undefined);
+            start(async()=>{
+              try{
+                const status=await checkStaffBallotStatus({school,selection:review.statusSelection});
+                if(status==='recorded'||status==='closed'||status==='denied'){setReview(undefined);check(false);}
+                setVerified(status);
+              }catch{setVerified('unknown');}
+              finally{busy.current=false;}
+            });
+          }}>Check submission status</button>}
           {!outcome&&<button className="button secondary" type="button" onClick={()=>{setReview(undefined);check(false);}}>Edit selections</button>}
         </p>
       </fieldset>
     </form>
     {outcome&&<p className="alert" role="alert">{outcome.message}</p>}
+    {verified==='open'&&<p role="status">No response was recorded when checked. You can retry this same reviewed response.</p>}
+    {verified==='unknown'&&<p role="status">Submission status could not be checked. No additional response was sent.</p>}
   </section>;
 
   return <form aria-label="Choose your staff survey responses" onSubmit={(event)=>{

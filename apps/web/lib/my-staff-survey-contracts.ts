@@ -21,6 +21,7 @@ export const mySurveyChoice=z.discriminatedUnion('kind',[
 export const mySurveyQuery=z.strictObject({selection:opaque.optional()});
 export const prepareMySurvey=z.strictObject({school:id,selection:opaque,picks:mySurveyPicks});
 export const confirmMySurvey=z.strictObject({school:id,selection:opaque,confirmed:z.literal(true)});
+export const mySurveyStatusRequest=confirmMySurvey.omit({confirmed:true});
 export const mySurveyReceipt=z.object({submitted:z.literal(true)});
 export type MySurveyChoice=z.output<typeof mySurveyChoice>;
 export type MySurveyBallot=z.output<typeof mySurveyBallot>;
