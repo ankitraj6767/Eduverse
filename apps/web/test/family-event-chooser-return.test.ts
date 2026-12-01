@@ -27,7 +27,7 @@ const selectorDenied = new Error('synthetic notFound');
 function fixture() {
   const reads: string[] = [];
   const cache = new Map<string, Record<string, unknown>>();
-  let current = token, allowed = true;
+  let current = token, allowed = true, eventVisible = true, calendarStatus = 200;
   const fetchFixture: typeof fetch = async (url, opts) => {
     assert.ok(url instanceof URL);
     assert.equal(url.origin, 'http://127.0.0.1:8080');
@@ -42,7 +42,9 @@ function fixture() {
         schoolToday: '2028-02-29' });
     if (url.pathname === root + '/my-calendar') {
       assert.equal(url.pathname + url.search, calendarRequest);
-      return Response.json([{ id: event, kind: 'EVENT', title: 'Fictional leap-day event',
+      if (calendarStatus !== 200) return new Response(null, { status: calendarStatus });
+      return Response.json([{ id: eventVisible ? event : id(103), kind: 'EVENT',
+        title: eventVisible ? 'Fictional leap-day event' : 'Fictional replacement event',
         startsOn: '2028-02-29', endsOn: '2028-02-29', classLabel: 'Class 2', section: 'A' }]);
     }
     if (url.pathname === picker) {
@@ -86,7 +88,8 @@ function fixture() {
   };
   return { reads, calendar: () => render('page.tsx', range), registration: (url: URL) =>
     render('registration/page.tsx', Object.fromEntries(url.searchParams)),
-    changeSession: () => { current = 'different-fictional-session'; }, revoke: () => { allowed = false; } };
+    changeSession: () => { current = 'different-fictional-session'; }, revoke: () => { allowed = false; },
+    replaceEvent: () => { eventVisible = false; }, denyCalendar: () => { calendarStatus = 403; } };
 }
 
 function link(html: string, label: string) {
@@ -130,4 +133,35 @@ test('a linked child seat returns to its verified chooser page and exact school-
   assert.equal(f.reads.filter((request) => request.startsWith(seats)).length, 1);
   f.changeSession();
   await assert.rejects(f.registration(back), selectorDenied);
+});
+
+test('leaving the current calendar page gives a neutral way back from a previously linked child seat', async () => {
+  const f = fixture();
+  const entry = link(await f.calendar(), 'View registration for Fictional leap-day event');
+  const chooser = link(await f.registration(entry), 'Choose a linked child');
+  const second = link(await f.registration(chooser), 'Next page');
+  const selectedLink = link(await f.registration(second), 'View seat for ' + child.displayName);
+  assert.match(await f.registration(selectedLink), /Linked child seat/);
+  f.replaceEvent();
+
+  const start = f.reads.length;
+  const unavailable = await f.registration(selectedLink);
+  assert.match(unavailable, /Event registration is no longer available from this calendar page/);
+  assert.doesNotMatch(unavailable, /Fictional leap-day event|Fictional replacement event|Fictional child|Linked child seat|Seat status|Confirm|Review registration|Review cancellation/);
+  const back = link(unavailable, 'Back to school calendar');
+  assert.equal(back.pathname, path);
+  assert.deepEqual(Object.fromEntries(back.searchParams), range);
+  assert.deepEqual(f.reads.slice(start), ['/api/v1/me/schools', root + '/calendar-event-registration/capabilities',
+    picker + '?limit=25&after=' + chooserAfter, calendarRequest]);
+  assert.match(await f.calendar(), /Fictional replacement event/);
+
+  f.denyCalendar();
+  await assert.rejects(f.registration(selectedLink), selectorDenied);
+  assert.equal(f.reads.at(-1), calendarRequest);
+  f.revoke();
+  await assert.rejects(f.registration(selectedLink), selectorDenied);
+  assert.equal(f.reads.at(-1), picker + '?limit=25&after=' + chooserAfter);
+  f.changeSession();
+  await assert.rejects(f.registration(selectedLink), selectorDenied);
+  assert.equal(f.reads.at(-1), root + '/calendar-event-registration/capabilities');
 });

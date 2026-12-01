@@ -160,9 +160,9 @@ function fixture(route: Route, options: Options = {}) {
   );
   return {
     calls, writes, actions, revalidations, updates, clientCalls: () => clientCalls,
-    editorMarkup() {
+    editorMarkup(current?:marks.AttendanceMark) {
       return renderToStaticMarkup(createElement(editor[route === 'attendance' ? 'MarkEditor' : 'AssignedMarkForm'], {
-        context: {...scope, studentId: newId}, studentName: 'Synthetic initial',
+        context: {...scope, studentId: current?.studentId??newId}, studentName: current?'Synthetic recorded':'Synthetic initial',current,
       }));
     },
     dispatch(prior: marks.AttendanceMarkState, form: FormData) {
@@ -657,4 +657,27 @@ test('school-wide batch retains its existing unanchored class-attendance breadcr
   const back=routeLink(await f.batch(input),'Class attendance');
   assert.deepEqual(back,{path:'/workspace/'+schoolId+'/attendance',query:{year:yearId,class:classId,date}});
   assert.deepEqual(f.writes,[]);
+});
+
+test('a selectable existing staff mark waits for hydration before offering or dispatching its ordinary edit',async()=>{
+  const staged=fixture('attendance'),html=await staged.page();
+  const row=html.match(/<form[^>]+aria-label="Mark attendance for Synthetic recorded \(S-021\)"[^>]*>.*?<\/form>/)?.[0];
+  assert.ok(row,'A signed writable roster must render the existing recorded row');
+  assert.match(row,/<option value="PRESENT" selected="">Present/);
+  assert.match(row,/name="expectedRevision" value="4"/);
+  assert.match(row,/<select[^>]* disabled=""/);
+  assert.match(row,/<button(?=[^>]*type="submit")(?=[^>]*disabled="")[^>]*>Save mark/);
+  assert.deepEqual(staged.writes,[]);
+
+  const mark={studentId:recordedId,status:'PRESENT',revision:4} as const;
+  const saved={studentId:recordedId,status:'EXCUSED',revision:5} as const;
+  const ready=fixture('attendance',{editorState:{kind:'idle'},markBody:saved});
+  const mounted=ready.editorMarkup(mark);
+  assert.match(mounted,/<option value="PRESENT" selected="">Present/);
+  assert.doesNotMatch(mounted,/<select[^>]* disabled|<button(?=[^>]*type="submit")(?=[^>]*disabled="")[^>]*>/);
+  const form=new FormData();
+  form.set('status','EXCUSED');
+  form.set('expectedRevision','4');
+  assert.deepEqual((await ready.dispatch({kind:'idle'},form)).saved,saved);
+  assert.deepEqual(ready.writes,[[token,schoolId,yearId,classId,date,recordedId,{status:'EXCUSED',expectedRevision:4}]]);
 });

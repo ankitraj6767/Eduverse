@@ -51,7 +51,13 @@ export default async function MemberEventRegistration({params,searchParams}:{
   // that exact EVENT on the same page of the member's current authorized calendar.
   const event=(await academicView(myCalendarEvents(token,school.id,choice.range))).slice(0,MY_CALENDAR_PAGE)
     .find((row)=>row.id===choice.event&&row.kind==='EVENT');
-  if(!event)notFound();
+  if(!event)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="Event seat registration">
+    <RevalidatePrivatePage/>
+    <section className="panel" aria-labelledby="event-seat-unavailable">
+      <h2 id="event-seat-unavailable">Event registration is no longer available from this calendar page</h2>
+      <p><a href={personalCalendarUrl(school.id,choice.range)}>Back to school calendar</a></p>
+    </section>
+  </HomeworkFrame>;
   const proof={event:event.id,range:choice.range};
   const sign=(view:MemberEventChoice)=>sealMemberEvent(key(),token,school.id,view);
   const link=async(view:MemberEventChoice)=>memberEventUrl(school.id,await sign(view));
