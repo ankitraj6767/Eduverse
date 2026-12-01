@@ -36,8 +36,8 @@ function statusAnchor(node:ReactNode):StatusAnchor|undefined {
     if(nested)return nested;
   }
 }
-function fixture({token=owner,context=initial,reply=200,mode='uncertain',replaced=false,client=false,browserLost=false,firstReceiptOutcome,lateReadStatus,writeStatus}:{
-  token?:string|null;context?:Context;reply?:number;mode?:Mode;replaced?:boolean;client?:boolean;browserLost?:boolean;firstReceiptOutcome?:string;lateReadStatus?:number;writeStatus?:number;
+function fixture({token=owner,context=initial,reply=200,mode='uncertain',replaced=false,client=false,browserLost=false,firstReceiptOutcome,lateReadStatus,writeStatus,contextEnvelope}:{
+  token?:string|null;context?:Context;reply?:number;mode?:Mode;replaced?:boolean;client?:boolean;browserLost?:boolean;firstReceiptOutcome?:string;lateReadStatus?:number;writeStatus?:number;contextEnvelope?:(current:Context,read:number)=>Response;
 }={}){
   const modules=new Map<string,Record<string,unknown>>();
   const issued:string[]=[];
@@ -74,7 +74,7 @@ function fixture({token=owner,context=initial,reply=200,mode='uncertain',replace
     if(method==='GET'){
       contextReads++;
       const code=contextReads>1&&lateReadStatus!==undefined?lateReadStatus:reply;
-      return code===200?Response.json(active):new Response('Private upstream denial',{status:code});
+      return code===200?(contextEnvelope?.(active,contextReads)??Response.json(active)):new Response('Private upstream denial',{status:code});
     }
     assert.equal(method,'PUT');
     assert.equal(init?.body,JSON.stringify({expectedRevision:2}));
@@ -387,4 +387,37 @@ test('a comparable failure after attempting cancellation is not reported as unse
     assert.doesNotMatch(terminal.html,/did not send a cancellation request|Private upstream response/);
     assert.deepEqual(f.calls.map(({path,method})=>[path,method]),[[cancellation,'GET'],[cancellation,'GET'],[cancellation,'PUT']]);
   }
+});
+
+
+test('an incomplete cancellation context cannot dispute an exact receipt or even open a cancellation review',async()=>{
+  for(const responseInit of [{status:202},{status:206},{headers:{'Content-Range':'bytes 0-7/10'}}]){
+    const contextEnvelope=(value:Context)=>Response.json(value,responseInit);
+    const unavailable=fixture({context:withdrawn,firstReceiptOutcome:'OPEN',contextEnvelope});
+    const original=await unavailable.status();
+    assert.match(original,/>Under review</);
+    assert.ok(original.includes(reference));
+    assert.doesNotMatch(original,/We couldn’t verify the current application outcome|>Withdrawn<|Review application cancellation/);
+    assert.deepEqual(unavailable.calls.map(({path,method})=>[path,method]),[[upstream,'GET'],[status,'GET'],[cancellation,'GET']]);
+
+    const candidate=fixture({contextEnvelope});
+    const view=await candidate.status();
+    assert.match(view,/>Under review</);
+    assert.doesNotMatch(view,/Review application cancellation/);
+    await assert.rejects(candidate.review(),notFound);
+    assert.deepEqual(candidate.issued,[]);
+    assert.deepEqual(candidate.calls.map(({path,method})=>[path,method]),
+      [[upstream,'GET'],[status,'GET'],[cancellation,'GET'],[cancellation,'GET']]);
+  }
+});
+
+test('a previously verified review cannot lead to an outbound cancellation when the fresh read is incomplete',async()=>{
+  const f=fixture({mode:'acknowledged',contextEnvelope:(value,read)=>Response.json(value,
+    read===1?undefined:{status:206})});
+  assert.match(await f.review(),/Confirm application cancellation/);
+  assert.equal(f.issued.length,1);
+  const confirmation=await f.submit(f.issued[0]!);
+  assert.equal(confirmation.kind,'error');
+  assert.doesNotMatch(confirmation.message??'',/Application cancelled/);
+  assert.deepEqual(f.calls.map(({path,method})=>[path,method]),[[cancellation,'GET'],[cancellation,'GET']]);
 });

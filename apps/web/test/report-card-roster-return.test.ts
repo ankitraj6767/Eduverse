@@ -39,7 +39,7 @@ const defaultCohort={cursor:cohort,yearId:year,yearLabel:'2026',termId:term,term
   classId:classroom,classLabel:'Grade 5',section:'A'};
 
 function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,reviewRange=false,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,scheduleStatus=200,session=token,reviewOutcome,cohorts=[defaultCohort],templateChoices=templates,templateTail=[],readTemplate,templateSectionsById={},hasDraft=true}:{
-  permissions?:string[];context?:typeof target;contextStatus?:number;reviewStatus?:number|Error;reviewRange?:boolean;membership?:boolean;released?:boolean;sourceStatus?:number|Error;wrongSnapshot?:boolean;
+  permissions?:string[];context?:typeof target;contextStatus?:number;reviewStatus?:number|Error;reviewRange?:boolean;membership?:boolean;released?:boolean;sourceStatus?:number|Error|Response;wrongSnapshot?:boolean;
   cohorts?:typeof defaultCohort[]; templateChoices?:typeof templates; templateTail?:typeof templates;
   readTemplate?:(item:(typeof templates)[number])=>Response|Error|undefined; templateSectionsById?:Record<string,typeof currentTemplate.sections>; hasDraft?:boolean; session?:string; reviewOutcome?:'conflict'|'unconfirmed'; scheduleContext?:{version:number;reviewRevision:number;releasedVersion?:number}; scheduleStatus?:number|Error;
 }={}) {
@@ -65,6 +65,7 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
         templateLabel:currentTemplate.label,sections:currentTemplate.sections,exams:[],attendance:[]}};
     if(path===draftApi+'/source-review'){
       if(sourceReply instanceof Error)throw sourceReply;
+      if(sourceReply instanceof Response)return sourceReply;
       return sourceReply===200
         ? Response.json({version:releasedVersion,examSources:'NOT_INCLUDED',attendanceSources:query.compareAttendance?'CAPTURED_ROWS_MATCH':'NOT_VERSIONED'})
         : new Response('Private source error',{status:sourceReply});
@@ -880,4 +881,39 @@ test('draft source Back relays no malformed or wrong-term hints and the draft st
   const active=await f.sources({...source.query,compareAttendance:'true'});
   assert.deepEqual(link(active,'Back to exact report review'),reviewOnly);
   assert.deepEqual(link(active,'Back to source review without comparing').query,{review:source.query.review});
+});
+
+
+test('incomplete explicit attendance comparisons cannot establish a match, difference or release fact',async context=>{
+  for(const [name,marker,envelope] of [
+    ['accepted comparison','CAPTURED_ROWS_MATCH',{status:202}],
+    ['partial comparison','CAPTURED_ROWS_DIFFER',{status:206}],
+    ['partial comparison with range','CAPTURED_ROWS_MATCH',{status:206,headers:{'Content-Range':'bytes 0-10/100'}}],
+    ['range-marked comparison','CAPTURED_ROWS_MATCH',{status:200,headers:{'Content-Range':'bytes 0-10/100'}}],
+  ] as const){
+    await context.test(name,async()=>{
+      const payload={version:releasedVersion,examSources:'NOT_INCLUDED',attendanceSources:marker};
+      const f=fixture({permissions:[...sourceGrants,'attendance.read'],released:true,sourceStatus:Response.json(payload,envelope)});
+      const review=link(await f.list(),'Review report card');
+      const source=link(await f.review(review.query),'Review sources for released version 2');
+      const before=f.received.length;
+      const html=await f.sources({...source.query,compareAttendance:'true'});
+      assert.match(html,/Attendance comparison could not be verified/);
+      assert.match(html,/No attendance match or difference was established/);
+      assert.doesNotMatch(html,/Captured attendance rows (match|differ)|Released version [23]|Compare captured attendance|Open saved draft version|Exam source references/);
+      const passive=link(html,'Back to source review without comparing');
+      assert.deepEqual(passive,source);
+      assert.deepEqual(link(html,'Back to exact report review'),review);
+      assert.deepEqual(f.received.slice(before),[
+        {path:'/api/v1/me/schools',query:{}},{path:draftApi+'/source-review',query:{version:'2',compareAttendance:'true'}},
+      ]);
+      f.setSourceStatus(200);
+      const restored=await f.sources(passive.query);
+      assert.match(restored,/Attendance records have not been compared/);
+      assert.deepEqual(f.received.at(-1),{path:draftApi+'/source-review',query:{version:'2'}});
+      const verified=await f.sources({...passive.query,compareAttendance:'true'});
+      assert.match(verified,/Captured attendance rows match/);
+      assert.deepEqual(f.received.at(-1),{path:draftApi+'/source-review',query:{version:'2',compareAttendance:'true'}});
+    });
+  }
 });

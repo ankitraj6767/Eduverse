@@ -6,7 +6,7 @@ import {key} from '../../../../../../../../../lib/auth';
 import {draftRosterSourceForTerm,withDraftRosterSource} from '../../../../../../../../../lib/report-card-discovery-contracts';
 import {REPORT_CARD_DRAFT,reportCardDraftUrl} from '../../../../../../../../../lib/report-card-draft-contracts';
 import {openReportReviewReturn,withReportReviewReturn} from '../../../../../../../../../lib/report-card-review-return-ticket';
-import {getReleasedReportSources} from '../../../../../../../../../lib/report-card-source-review-api';
+import {getReleasedReportSources,IncompleteAttendanceComparison} from '../../../../../../../../../lib/report-card-source-review-api';
 import {canCompareReleasedAttendance,canReviewReleasedReportSources,examSourceMessages,releasedAttendanceMessage,releasedReportReviewPath,releasedReportScope,reportSourceQuery}
   from '../../../../../../../../../lib/report-card-source-review-contracts';
 import {openReportSourceReview} from '../../../../../../../../../lib/report-card-source-review-ticket';
@@ -33,6 +33,7 @@ export default async function ReleasedSourceReviewPage({params,searchParams}:{
   const canCompare=canCompareReleasedAttendance(school.permissions);
   if(compareAttendance&&!canCompare)notFound();
   const sources=await academicView(getReleasedReportSources(token,selected,compareAttendance)).catch((error:unknown)=>{
+    if(error instanceof IncompleteAttendanceComparison)return null;
     if(!compareAttendance&&((error instanceof ApiError&&[502,503,504].includes(error.status))||
         (error instanceof DOMException&&error.name==='TimeoutError')))return null;
     throw error;
@@ -46,11 +47,12 @@ export default async function ReleasedSourceReviewPage({params,searchParams}:{
   const back=withReportReviewReturn(withDraftRosterSource(releasedReportReviewPath(scope.data),draftReturn),verifiedReturn);
   const passivePath=withReportReviewReturn(releasedReportReviewPath(scope.data,query.data.review),verifiedReturn);
   if(!sources)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Released report source review">
-    <RevalidatePrivatePage/>
+    {compareAttendance?<RestorePassiveReview href={passivePath}/>:<RevalidatePrivatePage/>}
     <section className="panel" aria-labelledby="released-sources-unavailable">
-      <h2 id="released-sources-unavailable">Released report sources temporarily unavailable</h2>
-      <p role="status">We couldn’t check this report’s source information. No release or delivery status was verified here.</p>
-      <p><a className="button secondary" href={passivePath}>Retry this released source review</a></p>
+      <h2 id="released-sources-unavailable">{compareAttendance?'Attendance comparison could not be verified':'Released report sources temporarily unavailable'}</h2>
+      <p role="status">{compareAttendance?'No attendance match or difference was established. No release or delivery status was verified here.':
+        'We couldn’t check this report’s source information. No release or delivery status was verified here.'}</p>
+      <p><a className="button secondary" href={passivePath}>{compareAttendance?'Back to source review without comparing':'Retry this released source review'}</a></p>
       <p><a className="text-link" href={back}>Back to exact report review</a></p>
     </section>
   </HomeworkFrame>;

@@ -7,8 +7,16 @@ const root = (school: string) => '/api/v1/public/schools/' + applicantSchool.par
 const formPath = (school: string, form: string) => root(school) + '/' + applicantFormKey.parse(form);
 
 export async function publishedForms(school: string) {
-  try { return z.array(publicFormSummary).max(100).parse(await (await response(root(school))).json()); }
-  catch (error) { if (error instanceof ApiError && error.status === 404) return []; throw error; }
+  try {
+    const result = await response(root(school));
+    // This synchronous catalogue has no accepted/partial result. Reuse the
+    // existing unavailable-list path rather than promise intake or known absence.
+    if (result.status !== 200 || result.headers.has('Content-Range')) {
+      await result.body?.cancel().catch(() => {});
+      throw new ApiError(502);
+    }
+    return z.array(publicFormSummary).max(100).parse(await result.json());
+  } catch (error) { if (error instanceof ApiError && error.status === 404) return []; throw error; }
 }
 
 export class IncompletePublishedApplicationForm extends Error {

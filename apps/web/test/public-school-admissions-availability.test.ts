@@ -23,7 +23,7 @@ const shortcut = 'href="#school-open-applications"';
 const target = 'id="school-open-applications"';
 const notFound = new Error('Synthetic notFound boundary');
 
-function fixture(options: { admission?: number | Error | unknown[]; homepage?: number | unknown[]; brand?: number | object } = {}) {
+function fixture(options: { admission?: number | Error | Response | unknown[]; homepage?: number | unknown[]; brand?: number | object } = {}) {
   const received: string[] = [];
   const modules = new Map<string, Record<string, unknown>>();
   const fetchFixture: typeof fetch = async (input, init) => {
@@ -43,6 +43,7 @@ function fixture(options: { admission?: number | Error | unknown[]; homepage?: n
           ? options.homepage ?? [about, admissions, faq]
           : 404;
     if (value instanceof Error) throw value;
+    if (value instanceof Response) return value;
     if (typeof value === 'number') return new Response('Upstream response text must not appear', { status:value });
     return Response.json(input.pathname.endsWith('/homepage') ? { slug:brand.slug, blocks:value } : value);
   };
@@ -197,4 +198,30 @@ test('a native form-list timeout preserves verified school information without a
   for(const error of [new DOMException('Synthetic abort','AbortError'),Object.assign(new Error('Synthetic named error'),{name:'TimeoutError'})]){
     await assert.rejects(fixture({admission:error}).render(),failure=>failure===error);
   }
+});
+
+
+test('only a complete synchronous public forms list can show links or assert no open forms',async()=>{
+  const expected=[schoolPath,schoolPath+'/admission-forms',schoolPath+'/homepage'];
+  for(const homepage of [[about,admissions,faq],[about,faq]]){
+    for(const admission of [
+      Response.json(forms,{status:202}),
+      Response.json(forms,{status:206}),
+      Response.json(forms,{headers:{'Content-Range':'items 0-0/10'}}),
+      Response.json([],{status:202}),
+      new Response(null,{status:204}),
+    ]){
+      const f=fixture({homepage,admission});
+      const html=await f.render();
+      assert.match(html,/<h1 id="school-title">Orchard School<[/]h1>/);
+      assert.match(html,/About Orchard|Open school workspace/);
+      assert.equal(html.split(notice).length-1,1);
+      assert.doesNotMatch(html,/\/apply\/|Grade one application|No online application forms/);
+      assert.ok(!html.includes(shortcut)&&!html.includes(target));
+      assert.deepEqual(f.received,expected);
+    }
+  }
+  const hidden=fixture({admission:Response.json(forms,{status:206}),homepage:404});
+  await assert.rejects(hidden.render(),error=>error===notFound);
+  assert.deepEqual(hidden.received,expected);
 });

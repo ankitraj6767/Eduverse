@@ -60,6 +60,7 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
       if (url.pathname===publicFormsApi) {
         assert.equal(authorization,null);
         if(publicList instanceof Error)throw publicList;
+        if(publicList instanceof Response)return publicList;
         return typeof publicList==='number'?new Response(null,{status:publicList}):Response.json(publicList);
       }
       if (url.pathname===formApi) {
@@ -692,4 +693,17 @@ test('after uncertain application submission, ranged owner read never presents t
   assert.deepEqual(f.reads,[[formApi,null],[mine,'Bearer '+token],[formApi,null],[mine,'Bearer '+token],[mine+'/cancellation','Bearer '+token]]);
   assert.equal(f.writes.length,1);
   assert.deepEqual(f.invalidations,[]);
+});
+
+
+test('a partial anonymous list cannot certify a configured form as listed or not listed',async()=>{
+  const f=fixture(exactReceipt,{publicList:Response.json([{formKey:'grade-six',title:'Grade Six Admission'}],
+    {headers:{'Content-Range':'items 0-0/10'}})});
+  const html=await f.renderManaged('1');
+  assert.match(html,/role="status">The public forms list could not be verified/);
+  assert.match(html,/Open applicant page/);
+  assert.doesNotMatch(html,/<strong>(?:Not listed|Listed)<[/]strong>/);
+  assert.deepEqual(f.reads,[[memberApi,'Bearer '+token],[pipelinesApi,'Bearer '+token],
+    [managedApi,'Bearer '+token],[publicFormsApi,null]]);
+  assert.equal(f.writes.length,0);
 });
