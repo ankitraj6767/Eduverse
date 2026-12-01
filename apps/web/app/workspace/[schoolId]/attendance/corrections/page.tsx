@@ -45,6 +45,9 @@ export default async function AttendanceCorrectionsPage({ params, searchParams }
   ]));
   const page = corrections.slice(0, CORRECTION_PAGE);
   const source = marks.slice(0, CORRECTION_PAGE);
+  // An observed newer mark permanently invalidates this request's original
+  // approval precondition. Absence on this independently paged list proves nothing.
+  const visibleMarkRevisions = new Map(source.map(({ studentId, revision }) => [studentId.toLowerCase(), revision]));
   const selected = student ? source.find((row) => row.studentId === student) : null;
   if (student && !selected) notFound();
   // This is only a positive observation from the authorized, visible page.
@@ -92,7 +95,8 @@ export default async function AttendanceCorrectionsPage({ params, searchParams }
             {row.decisionReason && <><dt>Decision reason</dt><dd>{row.decisionReason}</dd></>}
           </dl>
           {row.state === 'PENDING' && !row.canDecide && <p className="hint">Another authorized staff member must review this request.</p>}
-          <DecideMarkCorrection scope={scope} correction={row} allow={mayDecide} />
+          <DecideMarkCorrection scope={scope} correction={row} allow={mayDecide}
+            approvalUnavailable={(visibleMarkRevisions.get(row.studentId.toLowerCase()) ?? 0) > row.originalRevision} />
         </li>)}</ul> : <p>No correction requests are available on this page.</p>}
         <Pages label="Correction requests pages" first={after && correctionsUrl(scope, { markAfter, student })}
           next={corrections.length > CORRECTION_PAGE && lastCorrection ? correctionsUrl(scope, { after: lastCorrection.id, markAfter, student }) : undefined} />

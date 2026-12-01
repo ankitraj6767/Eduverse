@@ -155,21 +155,36 @@ const markAfter='266ec2d9-d684-49d8-8c9b-ab8410aff402';
 const pendingNotice=/A correction for this student on this date is already awaiting review/;
 const denied=new Error('Synthetic not found');
 const chooserQuery={year:id,class:id,date:scope.date,student:id,after,markAfter};
-function correctionPage(rows:object[],opts:{canRequest?:boolean;canDecide?:boolean}={}){
+type Source = typeof correctionContracts.sourceMark._output;
+function correctionPage(rows:object[],opts:{canRequest?:boolean;canDecide?:boolean;actualDecision?:boolean;source?:Source[];choice?:string}={}){
   const canRequest=opts.canRequest??true,canDecide=opts.canDecide??false;
   const permissions=[...(canRequest?[correctionContracts.CORRECTIONS_REQUEST]:[]),
     ...(canDecide?[correctionContracts.CORRECTIONS_DECIDE]:[])];
-  const calls:string[]=[];
+  const calls:string[]=[],writes:unknown[][]=[];
+  let currentRows=rows;
+  let decisionDispatch:((prior:Reply,input:FormData)=>Promise<Reply>)|undefined;
   const api={
     ApiError:FixtureApiError,
-    response:async (url:string,key:string)=>{
+    memberships:async()=>[{id,permissions}],
+    response:async (url:string,key:string,body?:{decision:string;reason:string;expectedRevision:number},method='GET')=>{
       assert.equal(key,token);
       calls.push(url);
-      if(url===path+'/capabilities')return Response.json({canRequest,canDecide,requiresApprovalForExisting:true,
+      if(method==='PUT'){
+        assert.equal(url,path+'/'+view.id+'/decision');
+        assert.equal(canDecide,true);
+        assert.equal(body?.expectedRevision,0);
+        writes.push([url,key,body,method]);
+        if(body?.decision!=='REJECT')throw new FixtureApiError(409);
+        const settled={...view,state:'REJECTED',revision:1,decisionReason:body.reason};
+        currentRows=currentRows.map(row=>'id' in row&&row.id===settled.id?settled:row);
+        return Response.json(settled);
+      }
+      assert.equal(method,'GET');
+      if(url===path+'/capabilities')return Response.json({canRequest,canDecide,requiresApprovalForExisting:!opts.actualDecision,
         classLabel:'Grade 6',section:'C',yearLabel:'2026'});
-      if(url.startsWith(path+'?')) return Response.json(rows);
+      if(url.startsWith(path+'?')) return Response.json(currentRows);
       assert.ok(url.startsWith(path+'/source-marks?'));
-      return Response.json([{studentId:id,studentName:view.studentName,status:'LATE',revision:5}]);
+      return Response.json(opts.source??[{studentId:id,studentName:view.studentName,status:'LATE',revision:5}]);
     },
   };
   const deps=(name:string):unknown=>{
@@ -178,17 +193,31 @@ function correctionPage(rows:object[],opts:{canRequest?:boolean;canDecide?:boole
     if(name.endsWith('/attendance-contracts'))return attendanceContracts;
     if(name.endsWith('/attendance-correction-contracts'))return correctionContracts;
     if(name==='next/navigation')return {notFound:()=>{throw denied;}};
+    if(name==='next/headers')return {headers:async()=>new Headers({origin})};
+    if(name==='next/cache')return {revalidatePath:()=>{}};
+    if(name.endsWith('/auth'))return {appOrigin:()=>origin,sessionToken:async()=>token};
+    if(name.endsWith('/contracts'))return commonContracts;
     if(name.endsWith('/academic-view'))return {academicView:(request:Promise<unknown>)=>request,
       signedSchool:async(requested:string)=>{assert.equal(requested,id);return {school:{id,displayName:'Synthetic school',permissions},token};}};
     if(name==='../../homework/frame')return {HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',null,children)};
     if(name==='./forms')return {RequestMarkCorrection:()=>createElement('form',{'aria-label':'Exact request editor'}),
-      DecideMarkCorrection:()=>createElement('span',null,'Existing decision component')};
+      DecideMarkCorrection:opts.actualDecision?realDecision:()=>createElement('span',null,'Existing decision component')};
     return external(name);
   };
   const correctionApi=load('../lib/attendance-correction-api.ts',deps);
+  const actions=opts.actualDecision?load<Actions>(root+'actions.ts',name=>name.endsWith('/attendance-correction-api')?correctionApi:deps(name)):undefined;
+  const realDecision=opts.actualDecision?load<Forms>(root+'forms.tsx',name=>{
+    if(name==='react')return {useSyncExternalStore:()=>true,useState:()=>[opts.choice??'REJECT',()=>{}],
+      useActionState:(callback:typeof decisionDispatch)=>{decisionDispatch=callback;return [{kind:'idle'},()=>{},false];}};
+    if(name==='./actions')return actions;
+    return deps(name);
+  }).DecideMarkCorrection:undefined;
   const page=load<typeof import('../app/workspace/[schoolId]/attendance/corrections/page.tsx')>(root+'page.tsx',
     name=>name.endsWith('/attendance-correction-api')?correctionApi:deps(name));
-  return {calls,async render(query:Record<string,string|undefined>=chooserQuery){
+  return {calls,writes,async decide(mode:'approve'|'reject'){
+    assert.ok(decisionDispatch);
+    return decisionDispatch({kind:'idle'},formFor(mode));
+  },async render(query:Record<string,string|undefined>=chooserQuery){
     return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:id}),searchParams:Promise.resolve(query)}));
   }};
 }
@@ -248,4 +277,59 @@ test('a selected recorded mark cannot be redisplayed from at or before its sourc
   const f=correctionPage([]);
   await assert.rejects(f.render({...chooserQuery,markAfter:id}),/Unexpected attendance correction page order/);
   assert.deepEqual(f.calls,[path+'/capabilities',path+'?limit=21&after='+after,path+'/source-marks?limit=21&after='+id]);
+});
+
+test('an independently authorized reviewer can reject, but cannot choose to approve, a request based on a verified older mark',async()=>{
+  const f=correctionPage([{...view,canDecide:true}],{canDecide:true,actualDecision:true});
+  const html=await f.render();
+  assert.match(html,/The official attendance mark was updated after this request/);
+  assert.doesNotMatch(html,/<option value="APPROVE"/);
+  assert.match(html,/<option value="REJECT" selected="">Reject without changing attendance/);
+  assert.deepEqual(f.calls,[path+'/capabilities',path+'?limit=21&after='+after,path+'/source-marks?limit=21&after='+markAfter]);
+  assert.deepEqual(f.writes,[]);
+  const reply=await f.decide('reject');
+  assert.equal(reply.kind,'success');
+  assert.match(reply.message??'',/official attendance mark did not change/);
+  assert.deepEqual(f.writes,[[path+'/'+view.id+'/decision',token,{decision:'REJECT',reason:typedReason,expectedRevision:0},'PUT']]);
+  const settled=await f.render();
+  assert.match(settled,/>Rejected<\/p>/);
+  assert.doesNotMatch(settled,/Approve and apply|Reject without changing attendance|Save decision/);
+  assert.equal(f.writes.length,1);
+});
+
+test('new stale proof clears an earlier local Approve choice and never invokes its controller action',async()=>{
+  const f=correctionPage([{...view,canDecide:true}],{canDecide:true,actualDecision:true,choice:'APPROVE'});
+  const html=await f.render();
+  assert.doesNotMatch(html,/Approve and apply|I confirm updating/);
+  assert.match(html,/type="submit" disabled="">Save decision/);
+  const reads=f.calls.length;
+  assert.deepEqual(await f.decide('approve'),{kind:'idle'});
+  assert.equal(f.calls.length,reads);
+  assert.deepEqual(f.writes,[]);
+});
+
+test('same revision, unrelated or hidden source marks and decide-only scope never imply a stale request',async()=>{
+  const idAt=(n:number)=>'266ec2d9-d684-49d8-8c9b-ab8410aff'+n;
+  const positive:Source={studentId:id,studentName:view.studentName,status:'LATE',revision:5};
+  const hiddenStudent=idAt(620);
+  for(const [row,source,canRequest] of [
+    [{...view,canDecide:true},[{...positive,revision:view.originalRevision,status:'ABSENT'}],true],
+    [{...view,canDecide:true},[{...positive,studentId:other}],true],
+    [{...view,canDecide:true},[],false],
+    [{...view,canDecide:true,studentId:hiddenStudent},[
+      ...Array.from({length:20},(_,i)=>({...positive,studentId:idAt(590+i)})),
+      {...positive,studentId:hiddenStudent},
+    ],true],
+  ] as const){
+    const f=correctionPage([row],{canRequest,canDecide:true,actualDecision:true,source:[...source]});
+    const html=await f.render({...chooserQuery,student:undefined,markAfter:undefined});
+    assert.match(html,/Approve and apply correction/);
+    assert.doesNotMatch(html,/updated after this request/);
+    assert.deepEqual(f.writes,[]);
+    if(!canRequest)assert.ok(!f.calls.some(url=>url.includes('source-marks')));
+  }
+  const sameActor=correctionPage([view],{canDecide:true,actualDecision:true});
+  const html=await sameActor.render();
+  assert.match(html,/Another authorized staff member must review this request/);
+  assert.doesNotMatch(html,/updated after this request|Approve and apply correction|Reject without changing attendance/);
 });

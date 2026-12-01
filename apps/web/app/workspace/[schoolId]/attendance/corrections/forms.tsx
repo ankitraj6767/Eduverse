@@ -43,27 +43,33 @@ export function RequestMarkCorrection({ scope, mark }: { scope: CorrectionScope;
   </div>;
 }
 
-export function DecideMarkCorrection({ scope, correction, allow }: { scope: CorrectionScope; correction: Correction; allow: boolean }) {
+export function DecideMarkCorrection({ scope, correction, allow, approvalUnavailable = false }: {
+  scope: CorrectionScope; correction: Correction; allow: boolean; approvalUnavailable?: boolean;
+}) {
   const ready = useSyncExternalStore(subscribe, client, server);
   const [decision, selectDecision] = useState('');
   const [state, action, pending] = useActionState<CorrectionReply, FormData>(
-    (previous, input) => perform(previous, () => resolveCorrection(scope, correction.id, correction.revision, input)), { kind: 'idle' },
+    (previous, input) => approvalUnavailable && input.get('decision') === 'APPROVE' ? previous :
+      perform(previous, () => resolveCorrection(scope, correction.id, correction.revision, input)), { kind: 'idle' },
   );
   const blocked = !ready || pending || needsReload(state);
+  const decisionAllowed = decision === 'REJECT' || (!approvalUnavailable && decision === 'APPROVE');
   return <div className={styles.form}>
     {allow && correction.canDecide && correction.state === 'PENDING' && state.kind !== 'success' &&
       <form className={styles.form + ' ' + styles.state} aria-label={'Decide correction for ' + correction.studentName}
-        action={action} onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (blocked) event.preventDefault(); }}>
-        <label>Decision<select name="decision" value={decision} onChange={(event) => selectDecision(event.target.value)} required disabled={blocked}>
-          <option value="">Select a decision</option><option value="APPROVE">Approve and apply correction</option>
+        action={action} onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (blocked || !decisionAllowed) event.preventDefault(); }}>
+        {approvalUnavailable && <p className="hint">The official attendance mark was updated after this request. Approval is unavailable. Rejecting the request leaves the current mark unchanged.</p>}
+        <label>Decision<select name="decision" value={decisionAllowed ? decision : ''} onChange={(event) => selectDecision(event.target.value)} required disabled={blocked}>
+          <option value="">Select a decision</option>
+          {!approvalUnavailable && <option value="APPROVE">Approve and apply correction</option>}
           <option value="REJECT">Reject without changing attendance</option>
         </select></label>
         <label>Decision reason<input required name="reason" maxLength={400} disabled={blocked} /></label>
-        {decision && <label className="role-checkbox" key={decision}><input type="checkbox" name="confirm" required disabled={blocked} />
+        {decisionAllowed && <label className="role-checkbox" key={decision}><input type="checkbox" name="confirm" required disabled={blocked} />
           {decision === 'APPROVE' ? 'I confirm updating this student’s official attendance mark to ' +
             attendanceStatusLabels[correction.requestedStatus] + '.' : 'I confirm rejecting the request without changing the official mark.'}
         </label>}
-        <div className={styles.actions}><button className="button secondary" type="submit" disabled={blocked || !decision}>
+        <div className={styles.actions}><button className="button secondary" type="submit" disabled={blocked || !decisionAllowed}>
           {pending ? 'Saving…' : 'Save decision'}</button></div>
       </form>}
     <Message state={state} />
