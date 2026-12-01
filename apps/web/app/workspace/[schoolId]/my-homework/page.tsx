@@ -21,7 +21,9 @@ export default async function FamilyHomeworkPage({ params, searchParams }: {
   if (!cursor.success) notFound();
   const after = cursor.data;
   let records = await academicView(familyHomework(token, school.id, after)).catch((error: unknown) => {
-    if (error instanceof InvalidFamilyHomeworkPage) return null;
+    if (error instanceof InvalidFamilyHomeworkPage ||
+        (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+        (error instanceof DOMException && error.name === 'TimeoutError')) return null;
     throw error;
   });
   // An empty response may also mean the last guardian link was revoked before this read.

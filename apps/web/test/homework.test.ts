@@ -294,3 +294,34 @@ test('restoring the exact linked homework page requests a fresh authorized page 
   check.pageShown(true);
   assert.equal(f.reloads(),1,'unmounted control is detached');
 });
+
+test('a primary guardian homework outage can be retried in the same authorized page without showing assignments',async()=>{
+  const after=assignmentId(40);
+  const exactReads=[{path:memberApi,query:{}},{path:familyApi,query:{limit:'31',after}}];
+  for(const failure of [502,503,504,new DOMException('Private primary service deadline','TimeoutError')]){
+    const f=familyPageFixture(()=>{
+      if(failure instanceof DOMException)throw failure;
+      return Response.json({error:'Private primary payload'},{status:failure});
+    },true,()=>assert.fail('unexpected linked-child request for unverified homework'));
+    const html=await f.render(after);
+    assert.match(html,/role="alert">Could not verify this page of published assignments/);
+    assert.doesNotMatch(html,/Synthetic assignment|No published homework|Private primary|Next page|First page/);
+    const href=html.match(/href="([^"]+)">Reload this homework page<[/]a>/)?.[1];
+    assert.equal(href,familyRoute+'?after='+after);
+    assert.deepEqual(f.calls,exactReads);
+
+    const retryAfter=new URL(href!,'https://fixture.example.test').searchParams.get('after')!;
+    const restored=familyPageFixture(()=>Response.json([sampleRow(41)]));
+    const verified=await restored.render(retryAfter);
+    assert.match(verified,/Synthetic assignment 41/);
+    assert.doesNotMatch(verified,/Reload this homework page|Incidental learner projection/);
+    assert.deepEqual(restored.calls,exactReads);
+
+    const revoked=familyPageFixture(()=>Response.json([]),true,()=>Response.json([]));
+    await assert.rejects(revoked.render(retryAfter),missingFamily);
+    assert.deepEqual(revoked.calls,[...exactReads,{path:linkedApi,query:{limit:'1'}}]);
+  }
+  const aborted=new DOMException('Private abort','AbortError');
+  await assert.rejects(familyPageFixture(()=>{throw aborted;}).render(after),aborted);
+  await assert.rejects(familyPageFixture(()=>new Response(null,{status:429})).render(after),{status:429});
+});

@@ -2,6 +2,7 @@ import type {Metadata} from 'next';
 import Link from 'next/link';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
+import {ApiError} from '../../../../../lib/api';
 import { staffQuizCourseContext } from '../../../../../lib/staff-quiz-api';
 import { QUIZZES_MANAGE, staffQuizPath } from '../../../../../lib/staff-quiz-contracts';
 import {staffLearningDetail} from '../../../../../lib/learning-staff-api';
@@ -27,14 +28,21 @@ export default async function StaffCourse({params,searchParams}: {
   const {course,lessons}=detail;
   if(!canManage&&course.state!=='PUBLISHED')notFound();
   const quizScope={...scope,courseId:course.id};
-  const canAuthorQuiz=course.state!=='ARCHIVED'&&school.permissions.includes(QUIZZES_MANAGE)&&
-    await staffQuizCourseContext(token,quizScope).then(()=>true).catch(()=>false);
+  const quizAccess=course.state!=='ARCHIVED'&&school.permissions.includes(QUIZZES_MANAGE)
+    ? await staffQuizCourseContext(token,quizScope).then(()=>'confirmed' as const).catch((error:unknown)=>
+        (error instanceof ApiError&&[502,503,504].includes(error.status))||
+        (error instanceof DOMException&&error.name==='TimeoutError')?'unavailable' as const:'unconfirmed' as const)
+    : 'unconfirmed';
   const audience=exactLearningAudience(options);
   const target=allowedLearningTransition(detail);
   const mayEdit=canManage&&course.state==='DRAFT';
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={course.title} caption={audience}>
     <Link href={classLearningHref(scope)} prefetch={false} className="text-link">Back to class courses</Link>
-    {canAuthorQuiz&&<p><a className="button secondary" href={staffQuizPath(quizScope)}>Author course quizzes</a></p>}
+    {quizAccess==='confirmed'&&<p><a className="button secondary" href={staffQuizPath(quizScope)}>Author course quizzes</a></p>}
+    {quizAccess==='unavailable'&&<section className={'panel '+styles.panel} aria-label="Course quiz access">
+      <p role="status">Could not check quiz-authoring access for this course.</p>
+      <p><a href={classLearningHref(scope,undefined,course.id)}>Check quiz access again</a></p>
+    </section>}
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="course-review">
       <h2 id="course-review">Exact course content</h2>
       <p><strong>Status:</strong> {course.state==='DRAFT'?'Private draft':course.state==='PUBLISHED'?'Published · lessons frozen':'Archived permanently'}</p>
