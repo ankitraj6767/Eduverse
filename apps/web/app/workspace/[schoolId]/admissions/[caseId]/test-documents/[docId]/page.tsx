@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { syntheticDocumentAvailability, syntheticDocuments } from '../../../../../../../lib/admission-document-content-api';
+import { IncompleteSyntheticDocumentAvailability, syntheticDocumentAvailability, syntheticDocuments } from '../../../../../../../lib/admission-document-content-api';
 import { DOCUMENT_PAGE_SIZE, documentStates } from '../../../../../../../lib/admission-document-content-contracts';
 import { ApiError } from '../../../../../../../lib/api';
 import { schoolIdSchema } from '../../../../../../../lib/contracts';
@@ -29,7 +29,8 @@ export default async function SyntheticSlotPage({ params, searchParams }: {
     syntheticDocumentAvailability(access.token, access.school.id, access.caseId, id.data)
       .then((value) => ({ kind: 'verified' as const, value }))
       .catch((error: unknown) => {
-        if (temporarilyUnavailable(error)) return { kind: 'unavailable' as const };
+        if (error instanceof IncompleteSyntheticDocumentAvailability || temporarilyUnavailable(error))
+          return { kind: 'unavailable' as const };
         throw error;
       }),
     syntheticDocuments(access.token, access.school.id, access.caseId, cursor.data).catch((error: unknown) => {

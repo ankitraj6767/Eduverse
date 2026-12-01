@@ -27,7 +27,7 @@ const denied=new Error('Synthetic no access');
 const cleanUnavailable={state:'CLEAN',canUpload:false,canDownload:false};
 
 function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityStatus=200,listed,listStatus=200}:{
-  status?:typeof cleanUnavailable;role?:boolean;gateStatus?:number;availabilityStatus?:number|Error;listStatus?:number|Error;listed?:{id:string;label:string;state:string}[];
+  status?:typeof cleanUnavailable;role?:boolean;gateStatus?:number;availabilityStatus?:number|Error|Response;listStatus?:number|Error;listed?:{id:string;label:string;state:string}[];
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const slotForms:{documentsUrl:string;caseListAfter?:string}[]=[];
@@ -59,6 +59,7 @@ function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityS
     }
     assert.equal(path,availability,'No binary transfer is performed on a slot GET');
     if(currentAvailabilityStatus instanceof Error)throw currentAvailabilityStatus;
+    if(currentAvailabilityStatus instanceof Response)return currentAvailabilityStatus;
     return currentAvailabilityStatus===200?Response.json(status):new Response(null,{status:currentAvailabilityStatus});
   };
   function load(file:string):Record<string,unknown>{
@@ -321,4 +322,46 @@ test('an uncorroborated slot rejection still uses existing inaccessible response
     await assert.rejects(f.render(id(9),id(19)),denied);
     assert.deepEqual(f.paths(),[member,gate,availability,list]);
   }
+});
+
+
+test('incomplete exact slot availability cannot establish verified custody or file controls',async context=>{
+  const after=id(0),caseListAfter=id(19);
+  const clean={...cleanUnavailable,canDownload:true};
+  const pending={state:'PENDING',canUpload:true,canDownload:false};
+  for(const entry of [
+    {name:'queued clean scan',status:clean,envelope:{status:202}},
+    {name:'partial clean scan',status:clean,envelope:{status:206}},
+    {name:'partial pending upload',status:pending,envelope:{status:206}},
+    {name:'range-marked clean scan',status:clean,envelope:{headers:{'Content-Range':'bytes 0-10/100'}}},
+  ]){
+    await context.test(entry.name,async()=>{
+      const f=fixture({status:entry.status,availabilityStatus:Response.json(entry.status,entry.envelope)});
+      const html=await f.render(after,caseListAfter);
+      assert.match(html,/<dd>Could not be verified<[/]dd>/);
+      assert.match(html,/Upload and download are unavailable until the file status can be checked/);
+      assert.match(html,/Not recorded by this synthetic tool/);
+      assert.doesNotMatch(html,/Clean verdict|A clean scan|Pending upload|Download exact clean test file|Existing upload form/);
+      const retry=href(html,'Refresh slot status');
+      assert.deepEqual(retry,{path:slot,query:{after,caseListAfter}});
+      assert.deepEqual(href(html,'Synthetic admission documents'),{path:app,query:{after,caseListAfter}});
+      const expected=[{path:member,query:{}},{path:gate,query:{}},{path:availability,query:{}},{path:list,query:{limit:'17',after}}];
+      assert.deepEqual(f.calls,expected);
+      f.restoreAvailability();
+      const fresh=await f.render(retry.query.after,retry.query.caseListAfter);
+      assert.match(fresh,entry.status.canDownload?/Download exact clean test file/:/Existing upload form/);
+      assert.doesNotMatch(fresh,/<dd>Could not be verified<[/]dd>/);
+      assert.deepEqual(f.calls,[...expected,...expected]);
+    });
+  }
+});
+
+test('unconfirmed exact slot availability and no list corroboration reveal no slot details',async()=>{
+  const after=id(0),caseListAfter=id(19),status={...cleanUnavailable,canDownload:true};
+  const f=fixture({status,listed:[],availabilityStatus:Response.json(status,{status:206})});
+  const html=await f.render(after,caseListAfter);
+  assert.match(html,/Test document status unavailable/);
+  assert.doesNotMatch(html,/Exact slot:|Clean verdict|Staff review|Download exact clean test file|Existing upload form/);
+  assert.deepEqual(href(html,'Try checking the document again'),{path:slot,query:{after,caseListAfter}});
+  assert.deepEqual(f.paths(),[member,gate,availability,list]);
 });

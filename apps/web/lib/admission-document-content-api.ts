@@ -31,8 +31,16 @@ export async function newSyntheticDocument(token: string, school: string, caseId
   if (res.status !== 201) throw new Error('Unexpected synthetic document status');
   return documentIntentReceipt.parse(await res.json());
 }
+export class IncompleteSyntheticDocumentAvailability extends Error {
+  constructor() { super('Incomplete test document availability'); }
+}
 export async function syntheticDocumentAvailability(token: string, school: string, caseId: string, docId: string) {
-  return documentAvailability.parse(await (await response(contentPath(school, caseId, docId) + '/availability', token)).json());
+  const result = await response(contentPath(school, caseId, docId) + '/availability', token);
+  if (result.status !== 200 || result.headers.has('content-range')) {
+    void result.body?.cancel().catch(() => {});
+    throw new IncompleteSyntheticDocumentAvailability();
+  }
+  return documentAvailability.parse(await result.json());
 }
 async function binaryRequest(token: string, school: string, caseId: string, docId: string, signal: AbortSignal,
     upload?: { mime: DocumentMime; bytes: Uint8Array<ArrayBuffer> }) {

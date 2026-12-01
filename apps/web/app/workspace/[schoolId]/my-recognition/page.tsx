@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView,signedSchool } from '../../../../lib/academic-view';
+import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
@@ -41,7 +42,11 @@ export default async function MemberRecognition({params,searchParams}:{
   const [own,list,detail]=await Promise.all([
     caps.canReadSelf?link({kind:'list',owner:{kind:'self'}}):null,
     view?.kind==='list'?academicView(getMemberRecognitionList(token,school.id,view.owner,view.after)):[],
-    view?.kind==='detail'?academicView(getMemberRecognitionDetail(token,school.id,view.owner,view.record)):null,
+    view?.kind==='detail'?academicView(getMemberRecognitionDetail(token,school.id,view.owner,view.record)).catch((cause:unknown)=>{
+      if((cause instanceof ApiError&&[502,503,504].includes(cause.status))||
+        (cause instanceof DOMException&&cause.name==='TimeoutError'))return null;
+      throw cause;
+    }):null,
   ]);
   const rows=list.slice(0,MEMBER_RECOGNITION_PAGE);
   const [entries,first,next,back]=await Promise.all([
@@ -74,6 +79,14 @@ export default async function MemberRecognition({params,searchParams}:{
         {(first||next)&&<nav aria-label="Recognition pages" className="pagination">
           {first&&<a href={first}>First page</a>}{next&&<a href={next}>Next page</a>}
         </nav>}
+      </section>}
+      {view?.kind==='detail'&&selection&&!detail&&<section className="panel" aria-labelledby="recognition-unavailable">
+        <h2 id="recognition-unavailable">Recognition details unavailable</h2>
+        <p role="status">The selected recognition could not be checked right now.</p>
+        <p className={styles.actions}>
+          <a className="button secondary" href={memberRecognitionUrl(school.id,selection)}>Check this recognition again</a>
+          {back&&<a href={back}>Back to released recognition</a>}
+        </p>
       </section>}
       {detail&&<section className="panel" aria-labelledby="recognition-detail"><h2 id="recognition-detail">Recognition details</h2>
         <h3>{detail.title}</h3>
