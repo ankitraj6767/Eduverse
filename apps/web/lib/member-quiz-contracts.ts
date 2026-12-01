@@ -9,7 +9,7 @@ const opaque = z.string().min(80).max(3500).regex(/^[A-Za-z0-9_-]+\.\.[A-Za-z0-9
 const picks = z.array(z.number().int().min(0).max(5)).min(1).max(50);
 const course = { course: id };
 const child = { child: id, childAfter: id.optional(), ...course };
-export const memberQuizQuery = z.strictObject({ selection: opaque });
+export const memberQuizQuery = z.strictObject({ selection: opaque, edit: z.literal('1').optional() });
 export const prepareMemberQuizInput = z.strictObject({ school: id, selection: opaque, picks });
 export const confirmMemberQuizInput = z.strictObject({ school: id, selection: opaque, confirmed: z.literal(true) });
 export const memberQuizSelection = z.discriminatedUnion('kind', [
@@ -51,6 +51,6 @@ export function exactQuizAnswers(paper: MemberQuizPaper, selections: number[]) {
   if (paper.questions.some((item, index) => selections[index] >= item.choices.length)) return null;
   return paper.questions.map((item, index) => ({ questionId: item.id, choiceIndex: selections[index] }));
 }
-export function memberQuizUrl(school: string, selection: string) {
-  return '/workspace/' + school + '/my-learning/quizzes?' + new URLSearchParams({ selection });
+export function memberQuizUrl(school: string, selection: string, edit = false) {
+  return '/workspace/' + school + '/my-learning/quizzes?' + new URLSearchParams({ selection, ...(edit ? { edit: '1' } : {}) });
 }

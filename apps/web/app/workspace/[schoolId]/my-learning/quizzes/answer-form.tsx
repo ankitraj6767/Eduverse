@@ -8,11 +8,12 @@ const subscribe = () => () => {};
 const hydrated = () => true;
 const onServer = () => false;
 
-export function QuizAnswers({ school, selection, items }: {
+export function QuizAnswers({ school, selection, items, initialPicks }: {
   school: string; selection: string; items: { position: number; prompt: string; choices: string[] }[];
+  initialPicks?: readonly number[];
 }) {
   const ready = useSyncExternalStore(subscribe, hydrated, onServer);
-  const [picks, setPicks] = useState<(number | null)[]>(() => Array(items.length).fill(null));
+  const [picks, setPicks] = useState<(number | null)[]>(() => initialPicks ? [...initialPicks] : Array(items.length).fill(null));
   const [message, setMessage] = useState<string>();
   const [pending, start] = useTransition();
   return <form aria-label="Answer quiz questions" onSubmit={(event) => {

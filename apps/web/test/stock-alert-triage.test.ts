@@ -9,13 +9,16 @@ import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { STOCK_ALERT_MANAGE, STOCK_ALERT_READ } from '../lib/stock-alert-contracts.ts';
+import { sealStockRegister } from '../lib/stock-register-ticket.ts';
 
 type Query = Record<string, string | string[] | undefined>;
 const web = fileURLToPath(new URL('../', import.meta.url)), requireExternal = createRequire(import.meta.url);
 const id = (n:number)=>'96e0be19-f7e2-4bf8-bbb3-'+String(n).padStart(12,'0');
 const school = {id:id(100), slug:'synthetic-school', displayName:'Synthetic school'};
 const membershipsApi = '/api/v1/me/schools';
-const stockApi = '/api/v1/schools/'+school.id+'/inventory/stock/low-stock';
+const inventory='/api/v1/schools/'+school.id+'/inventory/stock', stockApi=inventory+'/low-stock';
+const cutoffItem=id(20), exactItem=inventory+'/items/'+cutoffItem, exactThreshold=exactItem+'/low-stock-threshold';
+const registerKey=new Uint8Array(32).fill(53);
 const base = '/workspace/'+school.id+'/stock-alerts';
 const denied = new Error('Synthetic school unavailable'), signIn = new Error('Synthetic session required');
 const levels = [
@@ -25,8 +28,8 @@ const levels = [
   {itemId:id(23), code:'ZERO-AT-CUTOFF', label:'Zero-cutoff clips', unitLabel:'packs', quantity:0, threshold:0},
 ];
 
-function fixture({permissions = [STOCK_ALERT_READ], canRead = true, canManage = true, rows = levels, signedIn = true}: {
-  permissions?:string[]; canRead?:boolean; canManage?:boolean; rows?:typeof levels; signedIn?:boolean;
+function fixture({permissions = [STOCK_ALERT_READ], canRead = true, canManage = true, rows = levels, signedIn = true, itemActive = false}: {
+  permissions?:string[]; canRead?:boolean; canManage?:boolean; rows?:typeof levels; signedIn?:boolean; itemActive?:boolean;
 } = {}) {
   const modules = new Map<string, Record<string, unknown>>();
   const calls: {path:string; query:Record<string,string>}[] = [];
@@ -40,6 +43,10 @@ function fixture({permissions = [STOCK_ALERT_READ], canRead = true, canManage = 
     calls.push({path:url.pathname,query:Object.fromEntries(url.searchParams)});
     if(url.pathname===membershipsApi) return Response.json([{...school,permissions}]);
     if(url.pathname===stockApi+'/capabilities') return Response.json({canRead,canManage});
+    if(url.pathname===inventory+'/capabilities')return Response.json({canRead:true,canManage:false});
+    if(url.pathname===exactItem)return Response.json({id:cutoffItem,code:'CARTONS',label:'Synthetic cartons',unitLabel:'cartons',
+      quantity:0,revision:1,active:itemActive});
+    if(url.pathname===exactThreshold)return Response.json({itemId:cutoffItem,threshold:5,revision:2});
     assert.equal(url.pathname,stockApi);
     return Response.json(rows);
   };
@@ -58,7 +65,9 @@ function fixture({permissions = [STOCK_ALERT_READ], canRead = true, canManage = 
       if(name.endsWith('.module.css')) return {panel:'panel',items:'items',item:'item',form:'form'};
       if(!name.startsWith('.')) return requireExternal(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth')) return {sessionToken:async()=>signedIn?'synthetic-only':null};
+      if(path===resolve(web,'lib/auth')) return {sessionToken:async()=>signedIn?'synthetic-only':null,key:()=>registerKey};
+      if(name==='../threshold-form')return {ReviewedStockThreshold:()=>createElement('form',{'aria-label':'Synthetic cutoff editor'})};
+      if(name==='./write-form')return {StockWriteForm:()=>assert.fail('Inventory browse cannot write')};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
     compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
@@ -68,7 +77,17 @@ function fixture({permissions = [STOCK_ALERT_READ], canRead = true, canManage = 
   const route=load(resolve(web,'app/workspace/[schoolId]/stock-alerts/page.tsx')) as {
     default:(args:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
   };
-  return {calls,async render(query:Query={},schoolId=school.id){
+  return {calls,async renderRegister(){
+    const entry=load(resolve(web,'app/workspace/[schoolId]/inventory-stock/page.tsx')) as typeof import('../app/workspace/[schoolId]/inventory-stock/page.tsx');
+    const selection=await sealStockRegister(registerKey,'synthetic-only',school.id,{kind:'item',item:cutoffItem});
+    return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve({selection})}));
+  },async renderThreshold(query:Query={},schoolId=school.id){
+    // The stock baseline did not declare searchParams on this entry point.
+    const entry=load(resolve(web,'app/workspace/[schoolId]/stock-alerts/[itemId]/page.tsx')) as {
+      default:(args:{params:Promise<{schoolId:string;itemId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
+    };
+    return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId,itemId:cutoffItem}),searchParams:Promise.resolve(query)}));
+  },async render(query:Query={},schoolId=school.id){
     return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId}),searchParams:Promise.resolve(query)}));
   }};
 }
@@ -125,4 +144,43 @@ test('the new triage copy respects both the alert-reader grant and scoped capabi
   assert.deepEqual(wrongSchool.calls,callsForList().slice(0,1));
   assert.deepEqual(stockOnly.calls,callsForList().slice(0,1));
   assert.deepEqual(anonymous.calls,[]);
+});
+
+const exactResultReads=[membershipsApi,stockApi+'/capabilities',exactThreshold];
+test('viewing a retired item cutoff from its authorized exact stock record never shows editing controls',async()=>{
+  const f=fixture({permissions:['inventory.stock.read',STOCK_ALERT_MANAGE]});
+  const stock=await f.renderRegister();
+  assert.match(stock,/<dd>Retired<\/dd>/);
+  const href=stock.match(/href="([^"]+)"[^>]*>\s*View retired item cutoff\s*<\/a>/)?.[1];
+  assert.ok(href);
+  const url=new URL(href,'http://127.0.0.1:8080');
+  assert.equal(url.pathname,base+'/'+cutoffItem);
+  const read=await f.renderThreshold(Object.fromEntries(url.searchParams));
+  assert.match(read,/Cutoff: 5\./);
+  assert.doesNotMatch(read,/Synthetic cutoff editor|Review and confirm a change/);
+  assert.match(read,/Read-only view/);
+  assert.doesNotMatch(read,/This item is retired/);
+  assert.deepEqual(f.calls.map(({path})=>path),[membershipsApi,inventory+'/capabilities',exactItem,stockApi+'/capabilities',...exactResultReads]);
+  assert.ok(f.calls.every(({query})=>Object.keys(query).length===0));
+});
+
+test('active and direct cutoff reads keep existing behavior, while a display hint never supplies authority',async()=>{
+  const f=fixture({permissions:['inventory.stock.read',STOCK_ALERT_MANAGE],itemActive:true});
+  const page=await f.renderRegister();
+  assert.ok(page.includes('href="'+base+'/'+cutoffItem+'">Configure low-stock cutoff</a>'));
+  assert.doesNotMatch(page,/View retired item cutoff/);
+  for(const query of [{},{view:['read-only','read-only']},{view:'unexpected'}]){
+    assert.match(await f.renderThreshold(query),/Synthetic cutoff editor/);
+  }
+  const manageOnly=fixture({permissions:[STOCK_ALERT_MANAGE],canRead:false});
+  const read=await manageOnly.renderThreshold({view:'read-only'});
+  assert.match(read,/Cutoff: 5\./);
+  assert.doesNotMatch(read,/Synthetic cutoff editor|Synthetic cartons|Balance/);
+  assert.deepEqual(manageOnly.calls.map(({path})=>path),exactResultReads);
+  const noGrant=fixture({permissions:[STOCK_ALERT_READ]});
+  await assert.rejects(noGrant.renderThreshold({view:'read-only'}),denied);
+  assert.deepEqual(noGrant.calls.map(({path})=>path),exactResultReads.slice(0,2));
+  const foreign=fixture({permissions:[STOCK_ALERT_MANAGE]});
+  await assert.rejects(foreign.renderThreshold({view:'read-only'},id(101)),denied);
+  assert.deepEqual(foreign.calls.map(({path})=>path),[membershipsApi]);
 });

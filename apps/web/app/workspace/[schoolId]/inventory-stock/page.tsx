@@ -42,7 +42,8 @@ export default async function StockRegisterPage({ params, searchParams }: {
   const items = view?.kind === 'list' ? await academicView(getStockItems(token, school.id, view.after)) : [];
   const item = view?.kind === 'item' || view?.kind === 'ledger' ? await academicView(getStockItem(token, school.id, view.item)) : null;
   const alertCutoffUrl = item && view?.kind === 'item' && school.permissions.includes(STOCK_ALERT_MANAGE)
-    ? await schoolStockAlertCapability(token, school.id).then((caps) => caps.canManage ? stockAlertPath(school.id, item.id) : null).catch(() => null)
+    ? await schoolStockAlertCapability(token, school.id).then((caps) => caps.canManage
+      ? stockAlertPath(school.id, item.id) + (item.active ? '' : '?view=read-only') : null).catch(() => null)
     : null;
   const ledger = item && view?.kind === 'ledger' ? await academicView(getStockLedger(token, school.id, item.id, view.after)) : [];
   const itemPage = items.slice(0, STOCK_REGISTER_PAGE);

@@ -27,6 +27,10 @@ export async function saveBranding(schoolId: string, form: FormData): Promise<Sa
     const school = (await memberships(token)).find((item) => item.id === id.data);
     if (!school?.permissions.includes(BRAND_PERMISSION)) return { kind: 'error', message: 'You do not have permission to change these settings.' };
     const saved = await reviseBranding(token, id.data, validated.data);
+    // A branding save cannot change the school slug; the CAS always advances once.
+    if (saved.slug !== school.slug || saved.brandRevision !== validated.data.expectedRevision + 1 ||
+        saved.publicEnabled !== validated.data.publicEnabled)
+      throw new Error('Unexpected branding confirmation');
     revalidatePath('/workspace');
     revalidatePath('/workspace/' + id.data);
     revalidatePath('/schools/' + saved.slug);

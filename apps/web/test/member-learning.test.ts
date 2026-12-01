@@ -52,8 +52,12 @@ const membership='/api/v1/me/schools', root='/api/v1/schools/'+school;
 const capability=root+'/my-learning/capabilities', linked=root+'/my-children?limit=25&after='+childAfter;
 const listing=root+'/my-learning/children/'+child+'/courses', exact=listing+'/'+exactId;
 const requestsForDetail=[membership,capability,linked,exact,exact+'/progress'];
+const own=root+'/my-student', ownExact=root+'/my-learning/courses/'+exactId;
+const ownReads=[membership,capability,own,ownExact,ownExact+'/progress'];
+const positions=[1,2,4];
 
-function fixture({allowed=true,enabled=true,status=200}: {allowed?:boolean;enabled?:boolean;status?:number}={}) {
+function fixture({allowed=true,enabled=true,status=200,realCompletion=false,completed=[],progressStatus=200}:
+  {allowed?:boolean;enabled?:boolean;status?:number;realCompletion?:boolean;completed?:number[];progressStatus?:number}={}) {
   const reads:string[]=[];
   const cache=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,opts)=>{
@@ -66,8 +70,12 @@ function fixture({allowed=true,enabled=true,status=200}: {allowed?:boolean;enabl
     if(request===membership)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school'}]);
     if(request===capability)return Response.json({enabled});
     if(request===linked)return Response.json(allowed?[{studentId:child,displayName:'Fictional linked learner'}]:[]);
-    if(request===exact)return status===200?Response.json({course:course(25),lessons:[lesson(1)]}):new Response(null,{status});
-    if(request===exact+'/progress')return Response.json({lessonCount:1,completed:[]});
+    if(request===own)return Response.json({displayName:'Fictional verified learner'});
+    const lessons=realCompletion?positions.map(lesson):[lesson(1)];
+    if(request===exact||request===ownExact)return status===200?Response.json({course:course(25),lessons}):new Response(null,{status});
+    if(request===exact+'/progress'||request===ownExact+'/progress')return progressStatus===200?Response.json({
+      lessonCount:lessons.length,completed:completed.map((position)=>({lessonId:lesson(position).id,completedOn:'2026-11-28'})),
+    }):new Response(null,{status:progressStatus});
     assert.equal(url.pathname,listing);
     assert.equal(url.searchParams.get('limit'),'25');
     const after=url.searchParams.get('after');
@@ -91,7 +99,8 @@ function fixture({allowed=true,enabled=true,status=200}: {allowed?:boolean;enabl
       const target = resolve(dirname(file), name);
       if (target === resolve(web, 'lib/auth')) return { sessionToken: async () => token };
       if (target.endsWith('/quizzes/entry')) return { MemberQuizEntry: () => null };
-      if (target.endsWith('/completion-view')) return {
+      if (target.endsWith('/completion-actions')) return { saveOwnCompletion: () => assert.fail('jump must not submit completion') };
+      if (target.endsWith('/completion-view') && !realCompletion) return {
         CourseCompletion: ({ children, editable }: { children: ReactNode; editable: boolean }) => {
           assert.equal(editable, false);
           return children;
@@ -140,4 +149,36 @@ test('an optional course return anchor cannot alter independently guarded reads'
     assert.deepEqual(f.reads,opts.enabled===false?requestsForDetail.slice(0,2):
       opts.allowed===false?requestsForDetail.slice(0,3):requestsForDetail.slice(0,4));
   }
+});
+
+test('returning learners can jump directly to the first incomplete lesson in the authorized course order',async()=>{
+  for(const [completed,position] of [[[],1],[[1,4],2],[[1,2],4]] as const){
+    const f=fixture({realCompletion:true,completed:[...completed]});
+    const html=await f.render({view:'self',course:exactId});
+    const label='Jump to first incomplete lesson';
+    const target=html.match(new RegExp('href="#([^"]+)">'+label+'<[/]a>'))?.[1];
+    assert.equal(target,'course-lesson-'+position);
+    assert.match(html,new RegExp('<h4 id="'+target+'" tabindex="-1">Synthetic lesson '+position+'<[/]h4>'));
+    assert.equal([...html.matchAll(new RegExp('id="'+target+'"','g'))].length,1);
+    assert.ok(!String(target).includes(lesson(position).id));
+    assert.deepEqual(f.reads,ownReads);
+  }
+});
+
+test('no learner jump is suggested for completed, unverified, unavailable, guardian or denied progress',async()=>{
+  for(const [opts,input,reads] of [
+    [{completed:[1,2,4]},{view:'self',course:exactId},ownReads],
+    [{completed:[3]},{view:'self',course:exactId},ownReads],
+    [{progressStatus:503},{view:'self',course:exactId},ownReads],
+    [{completed:[1]},{...owner,course:exactId},requestsForDetail],
+  ] as const){
+    const f=fixture({realCompletion:true,...opts,completed:'completed' in opts?[...opts.completed]:[]});
+    const html=await f.render(input);
+    assert.match(html,/Synthetic lesson 4/);
+    assert.doesNotMatch(html,/Jump to first incomplete lesson/);
+    assert.deepEqual(f.reads,reads);
+  }
+  const denied=fixture({realCompletion:true,progressStatus:403});
+  await assert.rejects(denied.render({view:'self',course:exactId}),selectorDenied);
+  assert.deepEqual(denied.reads,ownReads);
 });

@@ -57,7 +57,12 @@ export async function brandConfiguration(token: string, schoolId: string) {
   return brandConfigurationSchema.parse(await request('/api/v1/schools/' + schoolId + '/branding', token));
 }
 export async function reviseBranding(token: string, schoolId: string, body: z.output<typeof import('./contracts').reviseBrandSchema>) {
-  return brandConfigurationSchema.parse(await request('/api/v1/schools/' + schoolId + '/branding', token, body, 'PUT'));
+  const saved = await response('/api/v1/schools/' + schoolId + '/branding', token, body, 'PUT');
+  if (saved.status !== 200 || saved.headers.has('content-range')) {
+    void saved.body?.cancel().catch(() => {});
+    throw new Error('Incomplete branding confirmation');
+  }
+  return brandConfigurationSchema.parse(await saved.json());
 }
 
 const schoolRolesPath = (schoolId: string) => '/api/v1/schools/' + schoolId + '/roles';

@@ -70,7 +70,8 @@ export default async function RoomRollCall({params,searchParams}:{
         history.length?<ul className={styles.items}>{history.slice(0,HOSTEL_ATTENDANCE_PAGE).map(row=><li className={styles.item} key={row.id}>
           <h3>Bed {row.bedCode}</h3><p>{HOSTEL_ATTENDANCE_LABELS[row.status]}</p>
           <p>Recorded <time dateTime={row.recordedAt}>{format.format(new Date(row.recordedAt))}</time> (school local).</p>
-        </li>)}</ul>:<p>No marks were recorded for this room on {day}.</p>}
+        </li>)}</ul>:after?<p>No further recorded marks appear on this page. Use the first page to review the room and date again.</p>:
+        <p>No marks were recorded for this room on {day}.</p>}
     </section>}
     {grants.canRead&&(after||next)&&<nav className="pagination" aria-label="Exact room attendance pages">
       {after&&<a href={roomRollCallPath(room,mode?{mode,day}:undefined)}>First page</a>}

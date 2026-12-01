@@ -13,8 +13,9 @@ const CompletionContext = createContext<{
   pendingLesson?: string; mark: (lessonId: string) => void;
 } | null>(null);
 
-export function CourseCompletion({ initial, editable, schoolId, courseId, children }: {
-  initial: LearningProgress | null; editable: boolean; schoolId: string; courseId: string; children: ReactNode;
+export function CourseCompletion({ initial, editable, schoolId, courseId, lessonTargets, children }: {
+  initial: LearningProgress | null; editable: boolean; schoolId: string; courseId: string;
+  lessonTargets: readonly { id: string; anchor: string }[]; children: ReactNode;
 }) {
   const hydrated = useSyncExternalStore(subscribe, client, server);
   const [pending, start] = useTransition();
@@ -24,6 +25,7 @@ export function CourseCompletion({ initial, editable, schoolId, courseId, childr
   const [acknowledged, setAcknowledged] = useState<LearningCompletion[]>([]);
   const completed = new Map((initial ? [...initial.completed, ...acknowledged] : [])
     .map(({ lessonId, completedOn }) => [lessonId, completedOn]));
+  const nextLesson = editable && initial && !locked ? lessonTargets.find(({ id }) => !completed.has(id)) : undefined;
   const mark = (lessonId: string) => {
     if (!hydrated || !editable || !initial || locked || pending || completed.has(lessonId)) return;
     setNotice(undefined);
@@ -50,6 +52,7 @@ export function CourseCompletion({ initial, editable, schoolId, courseId, childr
     pendingLesson: pending ? pendingLesson : undefined, mark }}>
     {initial ? <p aria-live="polite">{completed.size} of {initial.lessonCount} lessons completed.</p>
       : <p role="status">Lesson completion is unavailable right now. Reload the course to try again.</p>}
+    {nextLesson && <p><a className="button secondary" href={'#' + nextLesson.anchor}>Jump to first incomplete lesson</a></p>}
     {children}
   </CompletionContext.Provider>;
 }

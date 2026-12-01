@@ -52,6 +52,7 @@ export default async function MemberLearning({ params, searchParams }: {
     return null;
   })) : null;
   const verifiedProgress = detail && progress && matchesLearningProgress(progress, detail.lessons) ? progress : null;
+  const lessons = detail?.lessons.map((item) => ({ ...item, anchor: 'course-lesson-' + item.position })) ?? [];
   const visible = rows.slice(0, MEMBER_LEARNING_PAGE);
   const last = visible.at(-1);
   const route = (choice: MemberLearningQuery = {}) => memberLearningUrl(school.id, choice);
@@ -100,11 +101,13 @@ export default async function MemberLearning({ params, searchParams }: {
       <p className={styles.plain}>{detail.course.summary}</p>
       <MemberQuizEntry school={school.id} token={token} course={detail.course.id} child={selected?.studentId} childAfter={childAfter} />
       <h3>Lessons</h3>
-      {detail.lessons.length ? <CourseCompletion key={school.id + ':' + detail.course.id + ':' + (child ?? 'self')}
-        initial={verifiedProgress} editable={view === 'self'} schoolId={school.id} courseId={detail.course.id}>
+      {lessons.length ? <CourseCompletion key={school.id + ':' + detail.course.id + ':' + (child ?? 'self')}
+        initial={verifiedProgress} editable={view === 'self'} schoolId={school.id} courseId={detail.course.id}
+        lessonTargets={view === 'self' ? lessons.map(({ id, anchor }) => ({ id, anchor })) : []}>
         <ol className={styles.lessons} aria-label="Ordered lessons">
-          {detail.lessons.map((item) => <li value={item.position} key={item.id}>
-            <h4>{item.title}</h4><p className={styles.plain}>{item.body}</p><LessonCompletion id={item.id} title={item.title} />
+          {lessons.map((item) => <li value={item.position} key={item.id}>
+            <h4 id={view === 'self' ? item.anchor : undefined} tabIndex={view === 'self' ? -1 : undefined}>{item.title}</h4>
+            <p className={styles.plain}>{item.body}</p><LessonCompletion id={item.id} title={item.title} />
           </li>)}
         </ol>
       </CourseCompletion> : <p>No lessons are available for this course.</p>}

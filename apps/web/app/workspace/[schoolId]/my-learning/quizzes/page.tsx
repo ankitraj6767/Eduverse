@@ -28,9 +28,9 @@ export default async function MemberQuizzes({ params, searchParams }: {
   if (!query.success) notFound();
   const { school, token } = await signedSchool((await params).schoolId);
   if (!await academicView(memberLearningEnabled(token, school.id))) notFound();
-  const { selection } = query.data;
+  const { selection, edit } = query.data;
   const scope = await openMemberQuiz(key(), selection, token, school.id);
-  if (!scope) notFound();
+  if (!scope || (edit && scope.kind !== 'student-review')) notFound();
   const guardian = scope.kind === 'guardian-list' || scope.kind === 'guardian-score';
   const selected = guardian ? (await academicView(linkedChildren(token, school.id, scope.childAfter, CHILD_PAGE_SIZE + 1)))
     .slice(0, CHILD_PAGE_SIZE).find((row) => row.studentId === scope.child) : undefined;
@@ -61,7 +61,14 @@ export default async function MemberQuizzes({ params, searchParams }: {
     ? await academicView(readMemberQuizPaper(token, school.id, scope.course, scope.quiz)) : null;
   if (scope.kind === 'student-review' && paper &&
       (!exactQuizAnswers(paper, scope.picks) || quizFingerprint(paper) !== scope.fingerprint)) notFound();
-  const paperHref = scope.kind === 'student-review' ? await seal({ kind: 'student-paper', course: scope.course, quiz: scope.quiz }) : null;
+  // Editing starts from the same exact review and its freshly checked paper, but the resulting form
+  // can only prepare another explicit review. It cannot submit the old attempt operation.
+  const editReview = scope.kind === 'student-review' && edit === '1' ? scope : null;
+  const paperHref = scope.kind === 'student-review' && !editReview ? memberQuizUrl(school.id, selection, true) : null;
+  const initialPicks = editReview?.picks;
+  const paperSelection = paper && editReview
+    ? await sealMemberQuiz(key(), token, school.id, { kind: 'student-paper', course: editReview.course, quiz: editReview.quiz })
+    : selection;
 
   const courseBack = scope.kind === 'guardian-list' && selected
     ? memberLearningUrl(school.id, { view: 'children', child: selected.studentId, childAfter: scope.childAfter, course: scope.course })
@@ -93,9 +100,9 @@ export default async function MemberQuizzes({ params, searchParams }: {
       <p role="status">The quiz result is unavailable right now. Reload to check before submitting anything.</p>
       <p><a href={listHref}>Back to quizzes</a></p>
     </section>}
-    {paper && scope.kind === 'student-paper' && <section className="panel" aria-labelledby="member-quiz-paper">
+    {paper && (scope.kind === 'student-paper' || editReview) && <section className="panel" aria-labelledby="member-quiz-paper">
       <h2 id="member-quiz-paper">{paper.quiz.title}</h2>
-      <QuizAnswers school={school.id} selection={selection}
+      <QuizAnswers key={selection} school={school.id} selection={paperSelection} initialPicks={initialPicks}
         items={paper.questions.map(({ position, prompt, choices }) => ({ position, prompt, choices }))} />
       <p><a href={listHref}>Back to quizzes</a></p>
     </section>}
