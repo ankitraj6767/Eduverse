@@ -88,3 +88,48 @@ test('the server-rendered exact trip action cannot accept a selection before cli
   assert.match(chosen,/<button[^>]* disabled="">Cancel trip<\/button>/);
   assert.match(render('confirmed'),/<button type="submit" class="button secondary">Cancel trip<\/button>/);
 });
+
+test('the real plan form holds school-local inputs until hydration and reviews the selected day exactly',()=>{
+  const file=new URL('../app/workspace/[schoolId]/transport-trips/forms.tsx',import.meta.url);
+  const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{
+    fileName:file.pathname,reportDiagnostics:true,compilerOptions:{
+      module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,ignoreDeprecations:'6.0',
+    },
+  });
+  assert.deepEqual(diagnostics,[]);
+  const require=createRequire(import.meta.url);
+  const disabledFieldset=/<fieldset[^>]* disabled=""/;
+  const unexpectedWrite=()=>assert.fail('Rendering the plan form must not dispatch any write');
+  function render(snapshot:'server'|'idle'|'chosen'|'confirmed'){
+    const implementation={} as typeof import('../app/workspace/[schoolId]/transport-trips/forms.tsx');
+    const read=(name:string)=>{
+      if(name.endsWith('.module.css'))return {};
+      if(name==='./actions')return {createReviewedTrip:unexpectedWrite,saveReviewedTripState:unexpectedWrite,saveReviewedRider:unexpectedWrite};
+      if(name.endsWith('/transport-trip-contracts'))return tripContracts;
+      if(name==='react'){
+        if(snapshot==='server')return React;
+        const picked=snapshot==='chosen'||snapshot==='confirmed';
+        return {...React,useSyncExternalStore:(_subscribe:unknown,client:()=>boolean)=>client(),
+          useState:(initial:unknown)=>[initial===trip.serviceOn?(picked?'2026-11-27':initial):
+            initial===''?(picked?'DROP_OFF':initial):snapshot==='confirmed'],
+          useActionState:()=>[{kind:'idle'},unexpectedWrite,false]};
+      }
+      return require(name);
+    };
+    compileFunction(outputText,['require','exports'],{filename:file.pathname})(read,implementation);
+    return renderToStaticMarkup(React.createElement(implementation.PlanTripForm,
+      {scope:{school:id,route:other},route,today:trip.serviceOn,url:'/workspace/'+id}));
+  }
+  const server=render('server');
+  assert.match(server,disabledFieldset);
+  assert.match(server,/<input[^>]*name="serviceOn"[^>]*>/);
+  assert.match(server,/<select name="direction" required="">/);
+  const idle=render('idle');
+  assert.doesNotMatch(idle,disabledFieldset);
+  assert.doesNotMatch(idle,/I confirm this exact route/);
+  assert.match(idle,/<button[^>]* disabled="">Plan reviewed trip<\/button>/);
+  const chosen=render('chosen');
+  assert.match(chosen,/<strong>Review:<\/strong> Fictional route · 2026-11-27 · Drop-off/);
+  assert.match(chosen,/<button[^>]* disabled="">Plan reviewed trip<\/button>/);
+  assert.match(render('confirmed'),/<button type="submit" class="button primary">Plan reviewed trip<\/button>/);
+});

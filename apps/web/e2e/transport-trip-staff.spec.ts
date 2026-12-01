@@ -27,12 +27,16 @@ test('trip planner reviews an exact school-local date and direction, and alone m
   await page.goto(scope);
   const plan=page.getByRole('form',{name:'Plan reviewed route trip'});
   await expect(plan.getByRole('button',{name:'Plan reviewed trip'})).toBeDisabled();
-  await plan.getByLabel('Service date (school local)').fill('2026-11-27');
+  const serviceDate=plan.getByLabel('Service date (school local)');
+  await expect(serviceDate).toBeEnabled();
+  await serviceDate.fill('2026-11-27');
   await plan.getByLabel('Trip direction').selectOption('DROP_OFF');
+  await expect(plan.getByText('Review: Fictional operable route · 2026-11-27 · Drop-off',{exact:true})).toBeVisible();
   await plan.getByLabel('I confirm this exact route, date, and direction.').check();
   await plan.getByRole('button',{name:'Plan reviewed trip'}).click();
   await page.getByRole('link',{name:'Open planned trip'}).click();
   await expect(page.getByRole('heading',{name:'Drop-off trip',level:1})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Trip record'}).getByText('2026-11-27',{exact:true})).toBeVisible();
   await expect(page.getByText('This trip can only start on its school-local service date.')).toBeVisible();
   const action=page.getByRole('form',{name:'Review exact trip action'});
   await expect(action.getByRole('option',{name:'Start trip'})).toHaveCount(0);

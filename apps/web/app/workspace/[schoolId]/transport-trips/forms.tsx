@@ -9,18 +9,22 @@ import {
 import {createReviewedTrip,saveReviewedRider,saveReviewedTripState,type TripSave} from './actions';
 
 const idle:TripSave={kind:'idle'};
+const subscribe=()=>()=>{};
+const clientReady=()=>true;
+const serverReady=()=>false;
 function Feedback({state,url}:{state:TripSave;url:string}){
   return <>{state.message&&<p role={state.kind==='success'?'status':'alert'}>{state.message}</p>}
     {state.kind==='stale'&&<p><a href={url}>Reload exact trip information</a></p>}</>;
 }
 export function PlanTripForm({scope,route,today,url}:{scope:TripScope;route:TripRoute;today:string;url:string}){
+  const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [day,setDay]=useState(today);
   const [direction,setDirection]=useState<keyof typeof tripDirectionLabel|''>('');
   const [confirmed,setConfirmed]=useState(false);
   const [state,send,busy]=useActionState<TripSave,FormData>((_prior,form)=>createReviewedTrip(scope,form),idle);
   const picked=direction!==''&&tripPlanningDay(day,today);
   return <form action={send} className={styles.form} aria-label="Plan reviewed route trip">
-    <fieldset className={styles.form} disabled={busy||state.kind==='success'||state.kind==='stale'}>
+    <fieldset className={styles.form} disabled={!ready||busy||state.kind==='success'||state.kind==='stale'}>
       <label>Service date (school local)<input name="serviceOn" type="date" min={today} max={tripCalendarShift(today,90)}
         value={day} required onChange={(e)=>{setDay(e.target.value);setConfirmed(false);}}/></label>
       <label>Trip direction<select name="direction" value={direction} required onChange={(e)=>{
@@ -37,9 +41,6 @@ export function PlanTripForm({scope,route,today,url}:{scope:TripScope;route:Trip
     {state.tripId&&state.day&&<p><a href={staffTripPath(scope.school,scope.route,state.tripId,{routeAfter:scope.routeAfter,from:state.day,to:state.day})}>Open planned trip</a></p>}
   </form>;
 }
-const subscribe=()=>()=>{};
-const clientReady=()=>true;
-const serverReady=()=>false;
 const actions={STARTED:'Start trip',ENDED:'End trip',CANCELLED:'Cancel trip'} as const;
 const warning={
   STARTED:'Start this exact trip and freeze the eligible rider roster.',
