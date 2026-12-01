@@ -4,11 +4,16 @@
 Does not start a PostgreSQL process, run SQL, listen, or create a real archive.
 Run as a non-root user: python3 -I scripts/test-recovery-snapshot.py
 """
+import fcntl
 import json
+import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 
 RUNNER = Path(__file__).resolve().with_name("test-recovery.sh")
@@ -180,6 +185,61 @@ else:
 '''
 
 
+def run_mock(command, *, env, timeout=15):
+    # These are our inert tools only. Give each invocation its own process
+    # group, so a timed-out mock cannot keep writing the next subcase's trace.
+    with subprocess.Popen(command, env=env, start_new_session=True, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate()
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+class MockTimeoutCleanup(unittest.TestCase):
+    def test_timed_out_mock_cannot_keep_a_descendant_in_the_fixture(self):
+        with tempfile.TemporaryDirectory(prefix="eduverse-mock-timeout.") as temporary:
+            root = Path(temporary)
+            owned_lock, ready, release = (root / name for name in ("lock", "ready", "release"))
+            # A normal fake helper holds a private file lock to witness liveness.
+            # The release file also cleans up the stock failing case.
+            release.touch()
+            worker = """
+import fcntl
+from pathlib import Path
+import sys
+import time
+lock, ready, release = map(Path, sys.argv[1:])
+with lock.open("w") as handle, release.open("r") as stop:
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    ready.touch()
+    end = time.monotonic() + 12
+    while not stop.read(1) and time.monotonic() < end:
+        time.sleep(0.01)
+"""
+            coordinator = "import subprocess, sys; subprocess.Popen(sys.argv[1:]).wait()"
+            command = [sys.executable, "-c", coordinator, sys.executable, "-c", worker,
+                       str(owned_lock), str(ready), str(release)]
+            env = {"PATH": "/usr/bin:/bin", "HOME": str(root), "LC_ALL": "C"}
+            try:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    run_mock(command, env=env, timeout=2)
+                self.assertTrue(ready.is_file(), "the fake nested process must have started")
+                with owned_lock.open("r+") as handle:
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        self.fail("a mock descendant retained the fixture lock after timeout")
+            finally:
+                release.write_text("x")
+
+
 class SnapshotBoundary(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="eduverse-copy-mock.")
@@ -207,11 +267,10 @@ class SnapshotBoundary(unittest.TestCase):
     def run_fixture(self, mode, *arguments):
         self.config.write_text(json.dumps({"mode": mode, "inputs": self.inputs, "drift_file": FIXTURE + "apply.sql"}))
         self.trace.write_text("")
-        result = subprocess.run(
+        result = run_mock(
             ["/bin/bash", str(self.script), *arguments],
             env={"PATH": f"{self.root}/bin:/usr/bin:/bin", "HOME": str(self.root), "LC_ALL": "C",
                  "PG_BINDIR": str(self.root / "tools")},
-            timeout=15, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         events = [json.loads(row) for row in self.trace.read_text().splitlines()]
         self.assertEqual(events[:7], [["version", name] for name in TOOLS])
