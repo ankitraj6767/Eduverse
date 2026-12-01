@@ -236,3 +236,47 @@ test('invalid history bookmark can restart its verified linked child and exact v
   await assert.rejects(f.render({ ...exact, after: 'bad-bookmark' }), noAccess);
   assert.deepEqual(f.calls.splice(0), ['/api/v1/me/schools']);
 });
+
+test('a verified guardian can explicitly compare the same dates for another linked child without carrying the first child’s result cursor', async () => {
+  const f = fixture(), childAfter = id(1);
+  const dates = { from: selection.from, to: selection.to };
+  const selected = await f.render({ ...next, childAfter });
+  const href = selected.match(/href="([^"]+)">Choose another linked child for these dates<[/]a>/)?.[1];
+  assert.ok(href, 'the selected result can open a child chooser keeping only its school dates');
+  const compare = new URL(href.replaceAll('&amp;', '&'), 'https://fixture.example.test');
+  assert.equal(compare.pathname, pagePath);
+  assert.deepEqual(Object.fromEntries(compare.searchParams), { mode: 'children', childAfter, ...dates });
+  assert.deepEqual(f.calls.splice(0), ['/api/v1/me/schools', scope+'?'+new URLSearchParams({...dates,limit:'25',after:cursor})]);
+
+  const picker = await f.render(Object.fromEntries(compare.searchParams));
+  assert.match(picker, /Choose a linked child/);
+  assert.match(picker, /2025-09-01.*2025-09-30/);
+  assert.doesNotMatch(picker, /Recorded attendance table|Grade 4|No attendance marks/);
+  assert.deepEqual(f.calls.splice(0), ['/api/v1/me/schools']);
+  const another = picker.match(/href="([^"]+)"[^>]*>View attendance<[/]a>/g)!
+    .map(link => link.match(/href="([^"]+)"/)![1]!.replaceAll('&amp;', '&'))
+    .map(link => new URL(link, 'https://fixture.example.test'))
+    .find(link => link.searchParams.get('child') === other);
+  assert.ok(another);
+  assert.deepEqual(Object.fromEntries(another.searchParams), { mode: 'children', child: other, childAfter, ...dates });
+  const opened = Object.fromEntries(another.searchParams);
+  const sibling = await f.render(opened);
+  assert.match(sibling, /Other linked child/);
+  assert.doesNotMatch(sibling, /Synthetic child/);
+  assert.deepEqual(f.calls.splice(0), ['/api/v1/me/schools', scope.replace(child,other)+'?'+new URLSearchParams({...dates,limit:'25'})]);
+  assert.deepEqual(f.linkedReads, Array.from({length:3},()=>({limit:'25',after:childAfter})));
+  f.unlink();
+  await assert.rejects(f.render(opened),noAccess);
+  assert.deepEqual(f.calls.splice(0), ['/api/v1/me/schools']);
+
+  for (const invalid of [{mode:'children',childAfter,...dates,after:cursor},
+    {mode:'children',childAfter,from:[dates.from, dates.from],to:dates.to},
+    {mode:'children',childAfter,from:'2025-09-31',to:dates.to},dates]) {
+    const refused=fixture();
+    await assert.rejects(refused.render(invalid),noAccess);
+    assert.deepEqual(refused.calls,['/api/v1/me/schools']);
+    assert.deepEqual(refused.linkedReads,[]);
+  }
+  for(const status of [403,503])
+    assert.doesNotMatch(await fixture({status}).render({...next,childAfter}),/Choose another linked child for these dates/);
+});

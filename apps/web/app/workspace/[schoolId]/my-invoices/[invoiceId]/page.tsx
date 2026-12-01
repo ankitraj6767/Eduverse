@@ -6,13 +6,9 @@ import { schoolIdSchema } from '../../../../../lib/contracts';
 import { familyInvoice } from '../../../../../lib/fee-invoices';
 import { showMinorAmount } from '../../../../../lib/fee-plan-contracts';
 import { InvoiceLines } from '../../fees/invoices/lines';
-import { FamilyInvoiceFrame } from '../frame';
+import { FamilyInvoiceFrame, FamilyInvoiceIssueTime } from '../frame';
 
 export const metadata: Metadata = { title: 'Family invoice', robots: { index: false, follow: false } };
-const issueClock = new Intl.DateTimeFormat('en-IN', {
-  dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC', hourCycle: 'h23',
-});
-
 export default async function FamilyInvoicePage({ params, searchParams }: {
   params: Promise<{ schoolId: string; invoiceId: string }>;
   searchParams: Promise<{ invoiceAfter?: string | string[] }>;
@@ -45,7 +41,7 @@ export default async function FamilyInvoicePage({ params, searchParams }: {
     <section className="panel" aria-labelledby="family-invoice-summary">
       <h2 id="family-invoice-summary">Issued invoice</h2>
       <p><strong>Student:</strong> {invoice.studentName}</p>
-      <p><strong>Issued at:</strong> <time dateTime={invoice.issuedAt}>{issueClock.format(new Date(invoice.issuedAt))} UTC</time></p>
+      <p><strong>Issued at:</strong> <FamilyInvoiceIssueTime issuedAt={invoice.issuedAt} /></p>
       <p><strong>Total:</strong> {showMinorAmount(invoice.totalMinor, invoice.currencyMinorDigits, invoice.currency)}</p>
       <p className="hint">No payment is collected on this page.</p>
       <p><a className="button secondary" href={'/workspace/' + school.id + '/my-invoices/' + invoice.id + '/receipts' +

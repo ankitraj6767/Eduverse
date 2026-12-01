@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView } from '../../../../../lib/academic-view';
+import { ApiError } from '../../../../../lib/api';
 import { schoolIdSchema } from '../../../../../lib/contracts';
 import { staffLibraryReservationCapability } from '../../../../../lib/staff-library-reservation-api';
 import { RESERVATIONS_STAFF_GRANTS, reservationStaffGrants, staffReservationPath } from '../../../../../lib/staff-library-reservation-contracts';
@@ -31,10 +32,17 @@ export default async function StaffLibraryBookPage({params, searchParams}: {
         ? staffReservationPath(school.id,book.id,undefined,grants.canRead?view.data.after:undefined) : null;
     }).catch(() => null)
     : null;
-  const records = await academicView(staffLibraryCopies(token, school.id, book.id, view.data.after));
-  const copies = records.slice(0, LIBRARY_BATCH);
+  const records = await academicView(staffLibraryCopies(token, school.id, book.id, view.data.after)).catch((cause: unknown) => {
+    // The book was independently verified. A transient inventory error
+    // cannot confirm that the copy page is empty or ready for management.
+    if ((cause instanceof ApiError && [502, 503, 504].includes(cause.status)) ||
+        (cause instanceof DOMException && cause.name === 'TimeoutError')) return null;
+    throw cause;
+  });
+  const copies = records?.slice(0, LIBRARY_BATCH) ?? [];
   const last = copies.at(-1);
-  const hasMore = !!last && records.length > LIBRARY_BATCH;
+  const hasMore = !!last && (records?.length ?? 0) > LIBRARY_BATCH;
+  const canChangeBook = records !== null && canManage && book.state !== 'ARCHIVED';
   const detail = base + '/' + book.id;
   const url = detail + (view.data.after ? '?' + new URLSearchParams({after:view.data.after}) : '');
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={book.title} caption="Staff library">
@@ -44,10 +52,10 @@ export default async function StaffLibraryBookPage({params, searchParams}: {
         <h2 id="book-details">Book record</h2>
         <LibraryBookMetadata book={book} />
         {staffReservationsUrl && <p><a className="button secondary" href={staffReservationsUrl}>Open exact book reservations</a></p>}
-        {canManage && book.state !== 'ARCHIVED' && <LibraryBookStateForm school={school.id} book={book} url={url}/>}
+        {canChangeBook && <LibraryBookStateForm school={school.id} book={book} url={url}/>}
         {book.state === 'ARCHIVED' && <p className="hint">This book cannot be republished or receive new copies. Existing accession records remain in the staff inventory.</p>}
       </section>
-      {canManage && book.state !== 'ARCHIVED' && <section className={'panel ' + styles.panel} aria-labelledby="add-book-copy">
+      {canChangeBook && <section className={'panel ' + styles.panel} aria-labelledby="add-book-copy">
         <h2 id="add-book-copy">Add physical copy</h2>
         <p className="hint">Assign a unique inventory code to the physical item, not a person.</p>
         <AddCopyForm school={school.id} book={book.id} url={url} />
@@ -56,13 +64,16 @@ export default async function StaffLibraryBookPage({params, searchParams}: {
     <section className={'panel attendance-roster ' + styles.panel} aria-labelledby="book-copies">
       <h2 id="book-copies">Physical copies</h2>
       <p className="hint">Accession codes and retirement history are staff-only. Retiring a copy preserves its record.</p>
-      {copies.length ? <ul className={styles.items}>{copies.map((copy) => <li className={styles.item} key={copy.id}>
+      {records === null ? <>
+        <p role="status">Physical copies could not be checked. The verified book record is shown above.</p>
+        <a className="button secondary" href={url}>Reload this copy page</a>
+      </> : copies.length ? <ul className={styles.items}>{copies.map((copy) => <li className={styles.item} key={copy.id}>
         <h3>{copy.accessionCode}</h3>
         <p>{copy.status === 'ACTIVE' ? 'Active' : 'Retired permanently'}</p>
         {canManage && copy.status === 'ACTIVE' && <RetireCopyForm school={school.id} book={book.id}
           copy={copy} after={view.data.after} url={url}/>}
       </li>)}</ul> : <p>No physical copies on this page.</p>}
-      {(view.data.after || hasMore) && <nav className="pagination" aria-label="Physical copy pages">
+      {records !== null && (view.data.after || hasMore) && <nav className="pagination" aria-label="Physical copy pages">
         {view.data.after && <Link className="button secondary" href={detail} prefetch={false}>First page</Link>}
         {hasMore && <Link className="button secondary" href={detail + '?' + new URLSearchParams({after:last!.id})} prefetch={false}>Next page</Link>}
       </nav>}

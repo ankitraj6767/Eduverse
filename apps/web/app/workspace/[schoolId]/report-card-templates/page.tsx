@@ -9,6 +9,9 @@ import { HomeworkFrame } from '../homework/frame';
 import { ReportTemplateEditor } from './form';
 import styles from './templates.module.css';
 
+const templateLinkIdentity = (label: string, version: number) =>
+  JSON.stringify([label.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase(), version]);
+
 export const metadata: Metadata = { title: 'Report card templates', robots: { index: false, follow: false } };
 
 export default async function ReportCardTemplates({ params, searchParams }: {
@@ -26,6 +29,11 @@ export default async function ReportCardTemplates({ params, searchParams }: {
   const catalog = !template ? await academicView(reportTemplates(token, school.id, after)) : [];
   const visible = catalog.slice(0, REPORT_TEMPLATE_PAGE);
   const last = visible.at(-1);
+  const linkCounts = new Map<string, number>();
+  for (const { label, version } of visible) {
+    const identity = templateLinkIdentity(label, version);
+    linkCounts.set(identity, (linkCounts.get(identity) ?? 0) + 1);
+  }
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="School reporting" title="Report card templates">
     <p className="lead">Set the ordered headings for report cards. Templates do not contain student records or release reports.</p>
     <div className={styles.layout + (canConfigure ? ' ' + styles.columns : '')}>
@@ -46,7 +54,9 @@ export default async function ReportCardTemplates({ params, searchParams }: {
           <strong>{item.label}</strong>
           <p className="hint">Version {item.version} · <code>{item.key}</code></p>
           <Link className="text-link" href={reportTemplateUrl(school.id, after, item.id)} prefetch={false}
-            aria-label={'View ' + item.label + ' version ' + item.version}>View exact version</Link>
+            aria-label={(linkCounts.get(templateLinkIdentity(item.label, item.version)) ?? 0) > 1
+              ? 'View exact version: ' + item.label + ', version ' + item.version + ', template key ' + item.key
+              : 'View ' + item.label + ' version ' + item.version}>View exact version</Link>
         </li>)}</ul> : <p className="hint">No report card templates are listed on this page.</p>}
         {(after || (last && catalog.length > REPORT_TEMPLATE_PAGE)) && <nav className="pagination" aria-label="Report card template pages">
           {after && <Link className="button secondary" prefetch={false} href={reportTemplateUrl(school.id)}>First page</Link>}

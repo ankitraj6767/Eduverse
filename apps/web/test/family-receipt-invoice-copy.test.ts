@@ -15,6 +15,7 @@ const school = {id:'4b015a56-bceb-48ae-bdcd-536e529ee9e6',displayName:'Synthetic
 const invoice = {id:'adf94945-9b5c-4614-874e-b7ef754ca903',reference:'INV-SYNTHETIC'};
 const exactIssuedAt='2026-03-01T00:15:45+05:30';
 const installmentDate='2026-03-01';
+const earlierInvoice = { id:'9d7f0012-04f0-4061-9ae8-f3c73d4f111e', reference:'INV-EARLIER', issuedAt:'2026-02-01T00:15:45+05:30' };
 const after = '24d52735-497f-468f-8065-1bd0d08924ba';
 const alert = 'This may include installments that are not yet due. Check the dates on the issued invoice.';
 
@@ -25,22 +26,30 @@ class FixtureApiError extends Error {
   constructor(status:number) { super('fixture API error'); this.status=status; }
 }
 
-type Errors = { invoiceDetail?:boolean; invoiceStatus?:number; invoiceTimeout?:boolean; wrongInvoice?:boolean; receiptStatus?:number; invalidLedger?:boolean; invoiceAfter?:string|string[]; calls?:string[] };
+type Errors = { invoiceList?:boolean; invoiceDetail?:boolean; invoiceStatus?:number; invoiceTimeout?:boolean; wrongInvoice?:boolean; receiptStatus?:number; invalidLedger?:boolean; invoiceAfter?:string|string[]; calls?:string[] };
 
 async function renderFixture(remainingMinor: number, cursor?: string, errors:Errors={}) {
   const modules = new Map<string, Record<string, unknown>>();
   const calls = errors.calls ?? [];
   const session = 'synthetic-guardian';
   const fetchFixture:typeof fetch=async (url,options)=>{
-    assert.ok(errors.invoiceDetail);
+    assert.ok(errors.invoiceList||errors.invoiceDetail);
     assert.ok(url instanceof URL);
     assert.equal(url.origin,fixtureOrigin);
-    assert.equal(url.search,'');
+    if(!errors.invoiceList||url.pathname==='/api/v1/me/schools')assert.equal(url.search,'');
     assert.deepEqual([options?.method,options?.cache,options?.redirect,options?.body],['GET','no-store','error',undefined]);
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+session);
     if(url.pathname==='/api/v1/me/schools'){
       calls.push('school');
       return Response.json([{...school,slug:'synthetic-school',permissions:[]}]);
+    }
+    if(errors.invoiceList){
+      assert.equal(url.pathname,'/api/v1/schools/'+school.id+'/my-fee-invoices');
+      assert.deepEqual(Object.fromEntries(url.searchParams),{limit:'25',...(cursor?{after:cursor}:{})});
+      calls.push('invoice list');
+      if(errors.invoiceStatus)return new Response(null,{status:errors.invoiceStatus});
+      return Response.json([earlierInvoice,{...invoice,issuedAt:exactIssuedAt}].map(entry=>({...entry,
+        studentName:'Synthetic learner',totalMinor:1234,currencyMinorDigits:3,currency:'KWD'})));
     }
     assert.equal(url.pathname,'/api/v1/schools/'+school.id+'/my-fee-invoices/'+invoice.id);
     calls.push('invoice');
@@ -76,17 +85,17 @@ async function renderFixture(remainingMinor: number, cursor?: string, errors:Err
         notFound:() => {throw new Error('fixture:notFound');},
         redirect:(path:string) => {throw new Error('fixture:redirect:' + path);},
       };
-      if (name === 'next/link') return ({children,href,className}: {children?:ReactNode;href:string;className?:string}) =>
-        createElement('a',{href,className},children);
+      if (name === 'next/link') return ({children,prefetch:_prefetch,...attributes}: {children?:ReactNode;href:string;prefetch?:boolean}) =>
+        createElement('a',attributes,children);
       if (name.endsWith('.module.css')) return {totals:'totals',list:'list',receipt:'receipt'};
       if (!name.startsWith('.')) return requireExternal(name);
       const path = resolve(dirname(file),name);
       if (path === paths.auth) return {sessionToken:async () => session};
-      if (path === paths.api && !errors.invoiceDetail) return {
+      if (path === paths.api && !(errors.invoiceDetail||errors.invoiceList)) return {
         ApiError:FixtureApiError,
         memberships:async (token:string) => {assert.equal(token,session); calls.push('school'); return [school];},
       };
-      if (path === paths.invoice && !errors.invoiceDetail) return {
+      if (path === paths.invoice && !(errors.invoiceDetail||errors.invoiceList)) return {
         familyInvoice:async (token:string,schoolId:string,invoiceId:string) => {
           assert.deepEqual([token,schoolId,invoiceId],[session,school.id,invoice.id]);
           calls.push('invoice');
@@ -114,12 +123,13 @@ async function renderFixture(remainingMinor: number, cursor?: string, errors:Err
   }
 
   type Props = {params:Promise<{schoolId:string;invoiceId:string}>;searchParams:Promise<{after?:string;invoiceAfter?:string|string[]}>};
-  const route = load(resolve(web,'app/workspace/[schoolId]/my-invoices/[invoiceId]',errors.invoiceDetail?'page.tsx':'receipts/page.tsx')) as {
+  const routePath=errors.invoiceList?'page.tsx':errors.invoiceDetail?'[invoiceId]/page.tsx':'[invoiceId]/receipts/page.tsx';
+  const route = load(resolve(web,'app/workspace/[schoolId]/my-invoices',routePath)) as {
     default:(props:Props)=>Promise<ReactNode>;
   };
   const html = renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school.id,invoiceId:invoice.id}),
     searchParams:Promise.resolve({after:cursor,invoiceAfter:errors.invoiceAfter})}));
-  assert.deepEqual(calls,errors.invoiceDetail?['school','invoice']:['school','invoice','receipts']);
+  assert.deepEqual(calls,errors.invoiceList?['school','invoice list']:errors.invoiceDetail?['school','invoice']:['school','invoice','receipts']);
   return html;
 }
 
@@ -224,4 +234,30 @@ test('invoice detail recovery does not disguise hard denial, wrong records or in
   const calls:string[]=[];
   await assert.rejects(renderFixture(0,undefined,{invoiceDetail:true,invoiceAfter:[after,after],calls}),/fixture:notFound/);
   assert.deepEqual(calls,[]);
+});
+
+
+test('same-price issued invoices show each verified issue moment on the existing family list before opening details',async()=>{
+  const first=await renderFixture(0,after,{invoiceList:true});
+  const descriptions=new Set<string>();
+  for(const entry of [earlierInvoice,{...invoice,issuedAt:exactIssuedAt}]){
+    const link=[...first.matchAll(/<a ([^>]+)>View invoice<[/]a>/g)]
+      .find(([,attributes])=>attributes.includes('aria-label="View invoice '+entry.reference+'"'));
+    assert.ok(link);
+    const described=link[1]!.match(/aria-describedby="([^"]+)"/)?.[1];
+    assert.ok(described,'the invoice link has the issue moment of its specific authorized row');
+    assert.ok(!descriptions.has(described));
+    descriptions.add(described);
+    const description=first.match(new RegExp('<p[^>]*id="'+described+'"[^>]*>(.*?)<[/]p>'))?.[1];
+    assert.ok(description?.startsWith('Issued: <time dateTime="'+entry.issuedAt+'"'));
+    assert.ok(link[1]!.includes('/my-invoices/'+entry.id+'?invoiceAfter='+after));
+  }
+  assert.match(first,/28 Feb 2026[^<]*18:45:45 UTC/);
+  assert.match(first,/31 Jan 2026[^<]*18:45:45 UTC/);
+  assert.doesNotMatch(first,/Due on|Overdue|Pay now/);
+  const detail=await renderFixture(0,undefined,{invoiceDetail:true});
+  assert.match(detail,/28 Feb 2026[^<]*18:45:45 UTC/);
+  const denied:string[]=[];
+  await assert.rejects(renderFixture(0,after,{invoiceList:true,invoiceStatus:403,calls:denied}),/fixture:notFound/);
+  assert.deepEqual(denied,['school','invoice list']);
 });

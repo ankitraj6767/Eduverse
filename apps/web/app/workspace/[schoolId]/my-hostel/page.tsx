@@ -55,6 +55,9 @@ export default async function MyHostelAllocation({ params, searchParams }: {
     : null;
   const root = memberHostelUrl(school.id);
   const chooser = memberHostelUrl(school.id, 'children');
+  const returnToChooser = selected && requested?.after
+    ? memberHostelUrl(school.id, 'children', await sealHostelSelection(key(), token, school.id, { kind: 'page', after: requested.after }))
+    : chooser;
   const assignment = result?.kind === 'allocated' ? result.value : null;
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="My boarding bed">
@@ -81,7 +84,7 @@ export default async function MyHostelAllocation({ params, searchParams }: {
     </section>}
     {result && <section className="panel" aria-labelledby="bed-assignment">
       <h2 id="bed-assignment">{selected && assignment ? 'Assigned boarding bed for ' + selected.displayName : 'Assigned boarding bed'}</h2>
-      <p><a href={selected ? chooser : root}>{selected ? 'Choose another linked child' : 'Back to boarding choices'}</a></p>
+      <p><a href={selected ? returnToChooser : root}>{selected ? 'Choose another linked child' : 'Back to boarding choices'}</a></p>
       {assignment ? <dl className={styles.details}>
         <div><dt>Building</dt><dd>{assignment.buildingLabel}</dd></div>
         <div><dt>Room</dt><dd>{assignment.roomLabel}</dd></div>

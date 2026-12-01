@@ -24,8 +24,10 @@ const reservationRows=Array.from({length:21},(_,i)=>({id:id(i+110),studentId:id(
 const queueAnchor=reservationRows[19]!.cursor;
 const noAccess=new Error('Synthetic unavailable');
 
-function fixture({libraryRead=true,queueRead=true,queueManage=false,queueStatus=200}:{
-  libraryRead?:boolean;queueRead?:boolean;queueManage?:boolean;queueStatus?:number;
+function fixture({libraryRead=true,libraryManage=false,queueRead=true,queueManage=false,queueStatus=200,
+  copyReply,bookStatus=200}:{
+  libraryRead?:boolean;libraryManage?:boolean;queueRead?:boolean;queueManage?:boolean;queueStatus?:number;
+  copyReply?:()=>Response;bookStatus?:number;
 }={}){
   const received:{path:string;query:Record<string,string>}[]=[];
   const modules=new Map<string,Record<string,unknown>>();
@@ -39,14 +41,16 @@ function fixture({libraryRead=true,queueRead=true,queueManage=false,queueStatus=
     const path=url.pathname,query=Object.fromEntries(url.searchParams);
     received.push({path,query});
     if(path===member)return Response.json([{id:schoolId,slug:'synthetic-school',displayName:'Synthetic school',
-      permissions:[...(libraryRead?['library.read']:[]),...(queueRead?['library_reservations.staff.read']:[]),
+      permissions:[...(libraryRead?['library.read']:[]),...(libraryManage?['library.manage']:[]),...(queueRead?['library_reservations.staff.read']:[]),
         ...(queueManage?['library_reservations.staff.manage']:[])]}]);
     if(path===libCap)return Response.json({enabled:true});
     if(path===resCap)return Response.json({canRead:queueRead,canManage:queueManage});
-    if(path===exactBook)return Response.json({id:bookId,title:'Synthetic book',author:null,isbn:null,state:'PUBLISHED',revision:1,activeCopies:25});
+    if(path===exactBook)return bookStatus===200?
+      Response.json({id:bookId,title:'Synthetic book',author:null,isbn:null,state:'PUBLISHED',revision:1,activeCopies:25}):
+      new Response(null,{status:bookStatus});
     if(path===copyApi){
       assert.deepEqual(query,{limit:'25',...(query.after?{after:copyAnchor}:{})});
-      return Response.json(copies.filter(row=>row.id>(query.after??'')));
+      return copyReply?copyReply():Response.json(copies.filter(row=>row.id>(query.after??'')));
     }
     assert.equal(path,queueApi);
     assert.deepEqual(query,{limit:'21',...(query.after?{after:String(queueAnchor)}:{})});
@@ -140,4 +144,42 @@ test('queue-only and cancellation-only roles do not get a catalogue return and i
   const denied=fixture({queueStatus:403});
   await assert.rejects(denied.render(queue,{copyAfter:copyAnchor}),noAccess);
   assert.deepEqual(denied.received.map(({path})=>path),[member,resCap,queueApi]);
+});
+
+
+test('a verified staff book stays visible when only its exact copy page is temporarily unavailable',async()=>{
+  for(const reply of [502,503,504].map(status=>()=>new Response(null,{status})).concat([()=>{
+    throw new DOMException('Synthetic inventory timeout','TimeoutError');
+  }])){
+    const f=fixture({libraryManage:true,queueRead:false,copyReply:reply});
+    const html=await f.render(library,{after:copyAnchor});
+    assert.match(html,/Synthetic book/);
+    assert.match(html,/Physical copies could not be checked/);
+    assert.doesNotMatch(html,/No physical copies|SYNTHETIC-COPY-|Add a physical copy|Change book state|Retire this copy|Physical copy pages/);
+    assert.deepEqual(href(html,'Reload this copy page'),{path:library,query:{after:copyAnchor}});
+    assert.deepEqual(f.received,[
+      {path:member,query:{}},{path:libCap,query:{}},{path:exactBook,query:{}},{path:copyApi,query:{limit:'25',after:copyAnchor}},
+    ]);
+  }
+  const f=fixture({libraryManage:true,queueRead:false});
+  const healthy=await f.render(library,{after:copyAnchor});
+  assert.match(healthy,/SYNTHETIC-COPY-25/);
+  assert.match(healthy,/Add a physical copy/);
+  assert.match(healthy,/Change book state/);
+  assert.doesNotMatch(healthy,/Physical copies could not be checked/);
+  const empty=fixture({libraryManage:true,queueRead:false,copyReply:()=>Response.json([])});
+  assert.match(await empty.render(library,{after:copyAnchor}),/No physical copies on this page/);
+});
+
+test('copy-page recovery does not downgrade exact book refusal, copy refusal or malformed inventory',async()=>{
+  const missing=fixture({queueRead:false,bookStatus:404});
+  await assert.rejects(missing.render(library),noAccess);
+  assert.deepEqual(missing.received.map(({path})=>path),[member,libCap,exactBook]);
+  for(const status of [401,403,404,429]){
+    const f=fixture({queueRead:false,copyReply:()=>new Response(null,{status})});
+    await assert.rejects(f.render(library),status===429?{status}:noAccess);
+    assert.deepEqual(f.received.map(({path})=>path),[member,libCap,exactBook,copyApi]);
+  }
+  const malformed=fixture({queueRead:false,copyReply:()=>Response.json([{accessionCode:'bad'}])});
+  await assert.rejects(malformed.render(library),{name:'ZodError'});
 });

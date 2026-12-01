@@ -3,6 +3,14 @@ import Link from 'next/link';
 import { EduverseMark } from '../../../mark';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
 
+const issueClock = new Intl.DateTimeFormat('en-IN', {
+  dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC', hourCycle: 'h23',
+});
+
+export function FamilyInvoiceIssueTime({ issuedAt }: { issuedAt: string }) {
+  return <time dateTime={issuedAt}>{issueClock.format(new Date(issuedAt))} UTC</time>;
+}
+
 export function FamilyInvoiceFrame({ schoolId, schoolName, title, detail, invoiceAfter, children }: {
   schoolId: string; schoolName: string; title: string; detail?: boolean; invoiceAfter?: string; children: ReactNode;
 }) {

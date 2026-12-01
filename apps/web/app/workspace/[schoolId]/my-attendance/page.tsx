@@ -6,7 +6,7 @@ import { attendanceStatusLabels } from '../../../../lib/attendance-contracts';
 import { calendarDay } from '../../../../lib/calendar-event-contracts';
 import { familyAttendance } from '../../../../lib/family-attendance-api';
 import {
-  attendanceSelection, FAMILY_ATTENDANCE_PAGE, familyAttendanceOwner, familyAttendanceRange, familyAttendanceUrl, type FamilyAttendanceOwner,
+  attendanceSelection, FAMILY_ATTENDANCE_PAGE, familyAttendanceOwner, familyAttendanceRange, familyAttendanceUrl, type FamilyAttendanceOwner, type FamilyAttendanceRange,
 } from '../../../../lib/family-attendance-contracts';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
@@ -40,7 +40,10 @@ export default async function MyAttendancePage({ params, searchParams }: {
   if (!owner.success) notFound();
   const { mode, child, childAfter } = owner.data;
   const selection = attendanceSelection(raw);
-  if (selection.kind !== 'empty' && !(mode === 'student' || child)) notFound();
+  // A child's result cursor cannot be carried to the unselected chooser.
+  const chooserDates = mode === 'children' && !child && selection.kind === 'valid' && !selection.range.after
+    ? { from: selection.range.from, to: selection.range.to } : undefined;
+  if (selection.kind !== 'empty' && !(mode === 'student' || child || chooserDates)) notFound();
   const [own, links] = await academicView(Promise.all([
     mode !== 'children' ? optionalLink(ownStudent(token, school.id)) : null,
     mode !== 'student' ? optionalLink(linkedChildren(token, school.id, childAfter, mode === 'children' ? CHILD_PAGE_SIZE + 1 : 1)) : null,
@@ -72,7 +75,7 @@ export default async function MyAttendancePage({ params, searchParams }: {
   const last = page.at(-1);
   const lastChild = children.at(-1);
   const root = familyAttendanceUrl(school.id);
-  const toOwner = (scope: FamilyAttendanceOwner) => familyAttendanceUrl(school.id, scope);
+  const toOwner = (scope: FamilyAttendanceOwner, dates?: FamilyAttendanceRange) => familyAttendanceUrl(school.id, scope, dates);
   const initialFrom = calendarDay.safeParse(raw.from);
   const initialTo = calendarDay.safeParse(raw.to);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="My attendance" caption="Private school portal">
@@ -87,12 +90,15 @@ export default async function MyAttendancePage({ params, searchParams }: {
     {mode === 'children' && !selectedChild && <section className={'panel ' + styles.panel}>
       <p><a className="button secondary" href={root}>Back to attendance choices</a></p>
       <h2>Choose a linked child</h2>
+      {chooserDates && <p id="attendance-chooser-dates">School-local dates: <time dateTime={chooserDates.from}>{chooserDates.from}</time>
+        {' to '}<time dateTime={chooserDates.to}>{chooserDates.to}</time></p>}
       {children.length ? <ul className="academic-list">{children.map((row) => <li key={row.studentId}>
         <strong>{row.displayName}</strong><a className="button secondary" aria-label={'View attendance for ' + row.displayName}
-          href={toOwner({ mode, child: row.studentId, childAfter })}>View attendance</a>
+          aria-describedby={chooserDates ? 'attendance-chooser-dates' : undefined}
+          href={toOwner({ mode, child: row.studentId, childAfter }, chooserDates)}>View attendance</a>
       </li>)}</ul> : <p>No linked children are available on this page.</p>}
-      <Pages label="Linked children pages" first={childAfter && toOwner({ mode })}
-        next={links && links.length > CHILD_PAGE_SIZE && lastChild ? toOwner({ mode, childAfter: lastChild.studentId }) : undefined} />
+      <Pages label="Linked children pages" first={childAfter && toOwner({ mode }, chooserDates)}
+        next={links && links.length > CHILD_PAGE_SIZE && lastChild ? toOwner({ mode, childAfter: lastChild.studentId }, chooserDates) : undefined} />
     </section>}
     {confirmed && <section className={'panel ' + styles.panel} aria-labelledby="family-attendance-range">
       <p><a className="button secondary" href={mode === 'children' ? toOwner({ mode, childAfter }) : root}>
@@ -121,6 +127,8 @@ export default async function MyAttendancePage({ params, searchParams }: {
       <h2 id="family-attendance-results">Recorded attendance</h2>
       {ownerContext && <p className="hint" id="family-attendance-result-owner">{ownerContext}</p>}
       <p className="hint"><time dateTime={range.from}>{range.from}</time> to <time dateTime={range.to}>{range.to}</time> · School local dates</p>
+      {selectedChild && result.kind === 'available' && <p><a className="button secondary"
+        href={toOwner({ mode: 'children', childAfter }, { from: range.from, to: range.to })}>Choose another linked child for these dates</a></p>}
       {result.kind === 'temporary' ? <>
         <p role="status" id="family-attendance-retry-status">Recorded attendance for these dates could not be loaded right now.</p>
         <a className="button secondary" href={familyAttendanceUrl(school.id, owner.data, range)}
