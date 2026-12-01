@@ -14,7 +14,14 @@ const rows = z.array(row).max(PLACEMENT_LIMIT)
 export async function exactYearPlacement(token: string, school: string, student: string, year: string) {
   const target = schoolIdSchema.parse(year);
   const path = '/api/v1/schools/' + schoolIdSchema.parse(school) + '/students/' + schoolIdSchema.parse(student) + '/placements';
-  const value = rows.parse(await (await response(path, token)).json());
+  const result = await response(path, token);
+  // Partial or accepted responses cannot confirm a recorded placement or
+  // establish that it is safe to start this year's initial placement.
+  if (result.status !== 200 || result.headers.has('Content-Range')) {
+    void result.body?.cancel().catch(() => {});
+    return { kind: 'unverified' as const };
+  }
+  const value = rows.parse(await result.json());
   const placement = value.find(({yearId}) => yearId === target);
   if (placement) return { kind: 'placed' as const, placement };
   // A capped list cannot prove the selected year has no row.

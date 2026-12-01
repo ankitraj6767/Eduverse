@@ -53,7 +53,7 @@ const full=['academics.read','academics.manage','students.read','attendance.read
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
 function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
-  classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error;writeStatus?:number;
+  classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error|(() => Response);writeStatus?:number;
   enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;attendanceRosterFailures?:readonly (number|Error)[];academicPaging?:boolean;provenanceRoster?:boolean;stageEventCount?:number;caseRevision?:number;
 }={}){
   const calls:{path:string;query:Record<string,string>;method:string;body?:string}[]=[],revalidated:string[]=[],prepared:Change[]=[];
@@ -102,6 +102,7 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
     if(path===detail)return studentStatus===200?Response.json(readStudent):new Response(null,{status:studentStatus});
     if(path===placements){
       if(placementStatus instanceof Error)throw placementStatus;
+      if(typeof placementStatus==='function')return placementStatus();
       return placementStatus===200?Response.json(existingPlacements):new Response(null,{status:placementStatus});
     }
     if(academicPaging && (path===roster || path===students)){
@@ -1005,4 +1006,44 @@ test('admission history return cursor accepts only one canonical safe integer',a
     await assert.rejects(f.admission({revisionAfter}),denied);
     assert.deepEqual(f.paths(),[]);
   }
+});
+
+
+for(const [reason,placementStatus] of [
+  ['accepted empty',()=>Response.json([],{status:202})],
+  ['partial empty',()=>Response.json([],{status:206})],
+  ['ranged existing row',()=>Response.json([placed()],{headers:{'Content-Range':'items 0-0/2'}})],
+  ['partial non-JSON',()=>new Response('Private incomplete synthetic body',{status:206})],
+] as const){
+  test('admission-origin initial placement cannot rely on '+reason+' read',async()=>{
+    const f=fixture({permissions:admissionGrants,placementStatus});
+    const caseListAfter=id(84);
+    const entry=extract(await f.admission({caseListAfter}),'Continue to class placement');
+    const picker=await f.academics(entry.query);
+    const yearEntry=extract(picker,'View classes');
+    const selectedYear=await f.academics(yearEntry.query);
+    const classEntry=extract(selectedYear,'Choose class for placement');
+    assert.deepEqual(classEntry,{path:academics,query:{year:year.id,class:classroom.id,placement:entry.query.placement}});
+    const selectedClass=await f.academics(classEntry.query);
+    assert.doesNotMatch(selectedClass,/data-kind="placement"|name="studentId"|Placement already recorded|Private incomplete/);
+    assert.match(selectedClass,/Placement could not be verified/);
+    assert.match(selectedYear,/The recorded class could not be verified for this year/);
+    assert.doesNotMatch(selectedYear,/Recorded class for this year|Open recorded class attendance|Private incomplete/);
+    assert.deepEqual(extract(selectedClass,'Back to this admission case'),{path:directory+'/admissions/'+admission.id,query:{caseListAfter}});
+    assert.deepEqual(f.prepared,[]);
+    assert.ok(f.calls.every(({method})=>method==='GET'));
+    assert.equal(f.paths().filter(path=>path===placements).length,2);
+    assert.ok(!f.paths().includes(apply));
+  });
+}
+
+test('ordinary complete exact placement reads still distinguish an empty year and an existing class',async()=>{
+  const placement=await exactPlacement(),query={year:year.id,class:classroom.id,placement};
+  const empty=fixture({placementStatus:()=>Response.json([])});
+  assert.match(await empty.academics(query),/data-kind="placement" data-exact="true"/);
+  assert.equal(empty.prepared.length,1);
+  const recorded=fixture({placementStatus:()=>Response.json([placed()])});
+  assert.match(await recorded.academics(query),/Placement already recorded/);
+  assert.deepEqual(recorded.prepared,[]);
+  for(const f of [empty,recorded])assert.ok(f.calls.every(({method})=>method==='GET'));
 });
