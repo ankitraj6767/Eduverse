@@ -9,7 +9,7 @@ import { EXAMS_MANAGE } from '../../../../lib/exam-contracts';
 import { createScaleVersion, gradingScale } from '../../../../lib/grading-scale-api';
 import { scaleDraftSchema } from '../../../../lib/grading-scale-contracts';
 
-export type ScaleReply = { kind: 'idle' | 'error' | 'conflict'; message?: string };
+export type ScaleReply = { kind: 'idle' | 'error' | 'conflict' | 'uncertain'; message?: string };
 const problem = (message: string): ScaleReply => ({ kind: 'error', message });
 export async function appendScale(rawSchool: string, rawBase: string | null, form: FormData): Promise<ScaleReply> {
   let destination: string;
@@ -33,7 +33,14 @@ export async function appendScale(rawSchool: string, rawBase: string | null, for
       bands: percentages.map((minimumPercent, i) => ({ minimumPercent, gradeLabel: grades[i] })),
     });
     if (!value.success) return problem('Use distinct thresholds and grade labels, include 0%, and enter percentages with up to two decimal places.');
-    const created = await createScaleVersion(token, school.id, value.data, base?.version ?? 0);
+    let created: Awaited<ReturnType<typeof createScaleVersion>>;
+    try {
+      created = await createScaleVersion(token, school.id, value.data, base?.version ?? 0);
+    } catch (cause) {
+      // Only the append call can leave a reviewed version possibly committed.
+      if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && cause.status !== 408) throw cause;
+      return { kind: 'uncertain', message: 'Could not confirm whether this grading scale version was saved. Review the latest versions before trying again.' };
+    }
     const root = '/workspace/' + school.id + '/grading-scales';
     revalidatePath(root);
     destination = root + '/' + created.id;

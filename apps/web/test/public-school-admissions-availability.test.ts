@@ -225,3 +225,30 @@ test('only a complete synchronous public forms list can show links or assert no 
   await assert.rejects(hidden.render(),error=>error===notFound);
   assert.deepEqual(hidden.received,expected);
 });
+
+test('separately configured published forms with equivalent titles can be distinguished before opening either one',async()=>{
+  const offered=[
+    {formKey:'autumn-grade-one',title:'Grade One Application'},
+    {formKey:'spring-grade-one',title:'grade   one application'},
+    {formKey:'secondary',title:'Grade One Application (form code autumn-grade-one)'},
+  ];
+  for(const homepage of [[about,admissions,faq],[about,faq]]){
+    const f=fixture({admission:offered,homepage});
+    const html=await f.render();
+    const appLinks=[...html.matchAll(/<a href="(\/schools\/orchard-school\/apply\/[^"]+)">([^<]+)<[/]a>/g)];
+    assert.equal(appLinks.length,offered.length);
+    for(const [index,form] of offered.entries()){
+      const match=appLinks[index]!;
+      assert.equal(match[1],'/schools/orchard-school/apply/'+form.formKey);
+      assert.match(match[2]!,new RegExp('[(]form code '+form.formKey+'[)]$'));
+      assert.ok(match[2]!.startsWith(form.title));
+    }
+    const folded=appLinks.map((match)=>match[2]!.normalize('NFC').replace(/\s+/gu,' ').toLowerCase());
+    assert.equal(new Set(folded).size,folded.length);
+    assert.equal(html.split(shortcut).length-1,1);
+    assert.equal(html.split(target).length-1,1);
+    assert.deepEqual(f.received,[schoolPath,schoolPath+'/admission-forms',schoolPath+'/homepage']);
+  }
+  const unrelated=await fixture({admission:[offered[0],{formKey:'secondary',title:'Secondary application'}]}).render();
+  assert.doesNotMatch(unrelated,/[(]form code /);
+});

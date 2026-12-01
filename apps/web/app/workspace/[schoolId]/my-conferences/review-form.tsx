@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useSyncExternalStore, useTransition } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, useTransition } from 'react';
 import { confirmMemberConference, type ConferenceOutcome } from './actions';
 
 const subscribe = () => () => {};
@@ -12,10 +12,17 @@ export function ConferenceReviewForm({ school, selection, operation }: { school:
   const [confirmed, setConfirmed] = useState(false);
   const [pending, start] = useTransition();
   const [outcome, setOutcome] = useState<ConferenceOutcome>();
+  const submitted = useRef(false);
+  // Pending is a rendered snapshot. Hold the synchronous guard until a
+  // retryable outcome commits; successful and denied reviews stay consumed.
+  useEffect(() => {
+    if (!pending && outcome?.kind === 'error') submitted.current = false;
+  }, [outcome, pending]);
   const book = operation === 'book';
   return <form aria-label={book ? 'Confirm conference reservation' : 'Confirm conference cancellation'} onSubmit={(event) => {
     event.preventDefault();
-    if (!hydrated || !confirmed || pending || outcome?.kind === 'success' || outcome?.kind === 'denied') return;
+    if (!hydrated || !confirmed || pending || submitted.current || outcome?.kind === 'success' || outcome?.kind === 'denied') return;
+    submitted.current = true;
     setOutcome(undefined);
     start(async () => {
       try { setOutcome(await confirmMemberConference({ school, selection, confirmed })); }

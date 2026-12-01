@@ -22,9 +22,12 @@ export function ScaleForm({ schoolId, existing, root }: { schoolId: string; exis
   const [preview, setPreview] = useState<ScaleDraft | null>(null);
   const [check, setCheck] = useState('');
   const [state, action, pending] = useActionState<ScaleReply, FormData>(
-    (_previous, data) => appendScale(schoolId, existing?.id ?? null, data), { kind: 'idle' },
+    (previous, data) => previous.kind === 'uncertain' ? Promise.resolve(previous) :
+      appendScale(schoolId, existing?.id ?? null, data),
+    { kind: 'idle' },
   );
-  const blocked = !ready || pending || state.kind === 'conflict';
+  const reviewLatest = state.kind === 'conflict' || state.kind === 'uncertain';
+  const blocked = !ready || pending || reviewLatest;
   function review() {
     const valid = scaleDraftSchema.safeParse({ key, label, bands });
     setCheck(valid.success ? '' : 'Use a lowercase scale key, a name, and 1–20 distinct thresholds and labels. Include a 0% threshold. Use up to two decimal places.');
@@ -68,6 +71,6 @@ export function ScaleForm({ schoolId, existing, root }: { schoolId: string; exis
         <button type="submit" className="button" disabled={blocked}>{pending ? 'Saving…' : 'Save immutable version'}</button></div>
     </form>}
     {state.message && <p role="alert" className="alert">{state.message}</p>}
-    {state.kind === 'conflict' && <Link className="button secondary" href={root}>Review latest versions</Link>}
+    {reviewLatest && <Link className="button secondary" href={root}>Review latest versions</Link>}
   </div>;
 }

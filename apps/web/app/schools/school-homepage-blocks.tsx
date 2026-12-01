@@ -46,9 +46,13 @@ export function SchoolAdmissionLinks({slug,forms,showEmpty = false}: Admissions 
     if (parsed.success && !exactForms.has(parsed.data.formKey)) exactForms.set(parsed.data.formKey, parsed.data);
   }
   if (!exactForms.size) return showEmpty ? <p className={styles.note}>No online application forms are currently open.</p> : null;
+  const names = [...exactForms.values()].map(({title}) => title.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase());
+  // Titles are authored display text. Only the existing public form codes
+  // distinguish all configured forms, including titles resembling a qualifier.
+  const showCodes = new Set(names).size < names.length;
   return <ul id={SCHOOL_ADMISSION_LIST_ID} className={styles.applications} aria-label="Open applications" role="list" tabIndex={-1}>
     {[...exactForms.values()].map(({formKey, title}) => <li key={formKey}>
-      <a href={'/schools/' + encodeURIComponent(school.data) + '/apply/' + encodeURIComponent(formKey)}>{title}</a>
+      <a href={'/schools/' + encodeURIComponent(school.data) + '/apply/' + encodeURIComponent(formKey)}>{title}{showCodes ? ' (form code ' + formKey + ')' : null}</a>
     </li>)}
   </ul>;
 }
