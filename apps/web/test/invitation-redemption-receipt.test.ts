@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import type { JoinState } from '../app/join-school/actions.ts';
@@ -14,9 +15,12 @@ const school='c924c358-da6a-47ec-a02e-15ef456f610a', other='c924c358-da6a-47ec-a
 const origin='https://eduverse.test', apiOrigin='http://127.0.0.1:8080', scope='app/join-school';
 const code='a'.repeat(43), syntheticSession='synthetic-session';
 const exact='/api/v1/schools/'+school+'/member-invites/redeem';
+const member='/api/v1/me/schools';
+const selectedSchool={id:school,slug:'synthetic-selected',displayName:'Synthetic selected school',permissions:[]};
+const otherSchool={id:other,slug:'synthetic-other',displayName:'Synthetic other school',permissions:[]};
 const ready={kind:'ready',message:''} as JoinState;
 
-function fixture(reply:Response|Error, options:{origin?:string; noSession?:boolean}={}) {
+function fixture(reply:Response|Error, options:{origin?:string; noSession?:boolean; memberships?:typeof selectedSchool[]; membershipStatus?:number}={}) {
   const fetches:string[]=[], landings:string[]=[];
   const redirected=new Error('Ordinary workspace handoff');
   let rendered=ready;
@@ -24,11 +28,17 @@ function fixture(reply:Response|Error, options:{origin?:string; noSession?:boole
   const fetchFixture:typeof fetch=async(url,request)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,apiOrigin);
-    assert.equal(url.pathname,exact);
     assert.equal(url.search,'');
-    assert.equal(request?.method,'POST');
     assert.equal(request?.cache,'no-store');
-    assert.equal(new Headers(request?.headers).get('authorization'),'Bearer '+syntheticSession);
+    assert.equal(new Headers(request?.headers).get('Authorization'),'Bearer '+syntheticSession);
+    if(url.pathname===member){
+      assert.equal(request?.method,'GET');
+      assert.equal(request?.body,undefined);
+      fetches.push(url.pathname);
+      return options.membershipStatus?new Response(null,{status:options.membershipStatus}):Response.json(options.memberships??[]);
+    }
+    assert.equal(url.pathname,exact);
+    assert.equal(request?.method,'POST');
     assert.deepEqual(JSON.parse(String(request?.body)),{token:code});
     fetches.push(url.pathname);
     if(reply instanceof Error)throw reply;
@@ -46,6 +56,7 @@ function fixture(reply:Response|Error, options:{origin?:string; noSession?:boole
     modules.set(file,module.exports);
     compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})((name:string)=>{
       if(name==='server-only')return {};
+      if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
       if(name==='next/headers')return {headers:async()=>new Headers({Origin:options.origin??origin})};
       if(name==='next/navigation')return {redirect:(path:string)=>{landings.push(path);throw redirected;}};
       if(name==='react')return {useActionState:()=>[rendered,()=>{},false]};
@@ -58,7 +69,11 @@ function fixture(reply:Response|Error, options:{origin?:string; noSession?:boole
   }
   const {joinSchool}=load(resolve(web,scope,'actions.ts')) as typeof import('../app/join-school/actions');
   const {JoinForm}=load(resolve(web,scope,'form.tsx')) as typeof import('../app/join-school/form');
-  return {fetches,landings,redirected,async submit(previous=ready,schoolId=school){
+  const {default:Workspace}=load(resolve(web,'app/workspace/page.tsx')) as typeof import('../app/workspace/page');
+  return {fetches,landings,redirected,async workspace(joined?:string|string[]){
+    const page=await Workspace({searchParams:Promise.resolve({joined} as Awaited<Parameters<typeof Workspace>[0]['searchParams']>)});
+    return renderToStaticMarkup(page);
+  },async submit(previous=ready,schoolId=school){
     const fields=new FormData();
     fields.set('school',schoolId);
     fields.set('token',code);
@@ -70,11 +85,21 @@ function fixture(reply:Response|Error, options:{origin?:string; noSession?:boole
 }
 
 test('only the synchronous exact 204 hands off to the ordinary authenticated workspace chooser',async()=>{
-  const f=fixture(new Response(null,{status:204}));
+  const f=fixture(new Response(null,{status:204}),{memberships:[otherSchool,selectedSchool]});
   await assert.rejects(f.submit(),f.redirected);
   assert.deepEqual(f.fetches,[exact]);
-  assert.deepEqual(f.landings,['/workspace?joined=1']);
+  assert.deepEqual(f.landings,['/workspace?joined='+school]);
   assert.doesNotMatch(f.landings[0]!,/guardian|child|token/);
+  assert.ok(!f.landings[0]!.includes(code));
+  const landing=new URL(f.landings[0]!,origin);
+  const html=await f.workspace(landing.searchParams.get('joined')??undefined);
+  assert.match(html,/Choose a school/);
+  assert.match(html,/>Selected school<\/span>/);
+  assert.doesNotMatch(html,/role="status"|Invitation (?:used|confirmed)|role granted|joined=|Open your school below/);
+  const href='/workspace/'+school;
+  assert.equal(html.split('href="'+href+'"').length,2,'selected school still has exactly one workspace link');
+  assert.ok(html.indexOf(selectedSchool.displayName)<html.indexOf(otherSchool.displayName));
+  assert.deepEqual(f.fetches,[exact,member]);
 });
 
 test('unexpected or lost redeem response preserves uncertainty, with a read-only tokenless exact-school link and no repeated POST',async()=>{
@@ -130,4 +155,29 @@ test('a valid mixed-case school UUID still uses the canonical exact workspace sc
   assert.deepEqual(f.fetches,[exact]);
   assert.doesNotMatch(f.render(unresolved),new RegExp(school.toUpperCase()));
   assert.equal(f.render(unresolved).match(/href="([^"]+)"[^>]*>Check school access<[/]a>/)?.[1],'/workspace/'+school);
+});
+
+
+test('a stale, expired, invalid or repeated invitation landing never claims or selects school access',async()=>{
+  for(const [memberships,query] of [
+    [[], '1'], [[],school], [[otherSchool],school], [[otherSchool,selectedSchool],[school,school]],
+    [[otherSchool,selectedSchool],'https://foreign.example/'],
+  ] as const){
+    const f=fixture(new Response(null,{status:204}),{memberships:[...memberships]});
+    const html=await f.workspace(typeof query==='string'?query:[...query]);
+    assert.doesNotMatch(html,/>Selected school<|role="status"|Open your school below|foreign.example/);
+    assert.deepEqual(f.fetches,[member]);
+    if(!memberships.length)assert.match(html,/No schools are linked yet/);
+    if(memberships.length===2)assert.ok(html.indexOf(otherSchool.displayName)<html.indexOf(selectedSchool.displayName));
+    if(memberships.length===1)assert.doesNotMatch(html,new RegExp(school));
+  }
+  const noSession=fixture(new Response(null,{status:204}),{noSession:true,memberships:[selectedSchool]});
+  const expired=fixture(new Response(null,{status:204}),{membershipStatus:401,memberships:[selectedSchool]});
+  for(const f of [noSession,expired]){
+    const html=await f.workspace(school);
+    assert.match(html,/Sign in to Eduverse/);
+    assert.doesNotMatch(html,/>Selected school<|role="status"|Synthetic selected school/);
+  }
+  assert.deepEqual(noSession.fetches,[]);
+  assert.deepEqual(expired.fetches,[member]);
 });

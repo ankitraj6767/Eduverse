@@ -38,5 +38,5 @@ export async function joinSchool(previous: JoinState, form: FormData): Promise<J
       return ready('This invitation can’t be used. Verify the school and account or ask for a new invitation.');
     return unconfirmed(school.data);
   }
-  redirect('/workspace?joined=1');
+  redirect('/workspace?' + new URLSearchParams({ joined: school.data }));
 }

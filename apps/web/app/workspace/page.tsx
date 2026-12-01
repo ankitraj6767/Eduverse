@@ -2,11 +2,12 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { ApiError, memberships } from '../../lib/api';
 import { sessionToken } from '../../lib/auth';
+import { schoolIdSchema } from '../../lib/contracts';
 import { EduverseMark } from '../mark';
 
 export const metadata: Metadata = { title: 'School workspace', robots: { index: false, follow: false } };
 
-export default async function Workspace({ searchParams }: { searchParams: Promise<{ signin?: string; joined?: string }> }) {
+export default async function Workspace({ searchParams }: { searchParams: Promise<{ signin?: string; joined?: string | string[] }> }) {
   const token = await sessionToken();
   let schools: Awaited<ReturnType<typeof memberships>> | null = null;
   if (token) {
@@ -15,6 +16,11 @@ export default async function Workspace({ searchParams }: { searchParams: Promis
   }
   const query = await searchParams;
   const failed = query.signin === 'failed';
+  const hint = schoolIdSchema.safeParse(query.joined);
+  // The handoff is navigation only. A bookmark cannot establish membership
+  // or that an invitation was redeemed.
+  const selected = hint.success ? schools?.find((school) => school.id === hint.data) : undefined;
+  const listed = selected && schools ? [selected, ...schools.filter((school) => school !== selected)] : schools ?? [];
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
     {schools && <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form>}</header>
@@ -26,9 +32,12 @@ export default async function Workspace({ searchParams }: { searchParams: Promis
         <form action="/auth/login" method="post"><button className="button" type="submit">Continue to school sign-in <span aria-hidden="true">→</span></button></form>
       </div> : <><h1>Choose a school</h1>
         {schools.length === 0 ? <div className="panel"><h2>No schools are linked yet</h2><p>Ask your school administrator to add your account.</p></div>
-          : <ul className="card-grid">{schools.map((school) => <li key={school.id}><Link className="school-card" href={'/workspace/' + school.id}><span className="eyebrow">School workspace</span><strong>{school.displayName}</strong><span>Open workspace <span aria-hidden="true">→</span></span></Link></li>)}</ul>}
+          : <ul className="card-grid">{listed.map((school) => <li key={school.id}>
+            <Link className="school-card" href={'/workspace/' + school.id} prefetch={school === selected ? false : undefined}>
+              <span className="eyebrow">{school === selected ? 'Selected school' : 'School workspace'}</span>
+              <strong>{school.displayName}</strong><span>Open workspace <span aria-hidden="true">→</span></span>
+            </Link></li>)}</ul>}
       </>}
-      {schools && query.joined === '1' && <p role="status" className="success">Open your school below. What you can see depends on your school access.</p>}
       <p><Link href="/join-school">Join a school with an invitation</Link></p>
     </main>
   </div>;
