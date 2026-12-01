@@ -17,8 +17,8 @@ const rows=[{key:'calendar_events',enabled:true,revision:4},{key:'family_notices
 const noSchool=new Error('Exact school unavailable'), signIn=new Error('Sign-in needed');
 type Query=Record<string,string|string[]|undefined>;
 
-function fixture({granted=true, signedIn=true, status=200, data=rows, settingsReplies, memberships, additionalSchools=[]}: {
-  granted?:boolean;signedIn?:boolean;status?:number;data?:typeof rows;settingsReplies?:(Response|Error)[];memberships?:boolean[];
+function fixture({granted=true, auditGranted=false, signedIn=true, status=200, data=rows, settingsReplies, memberships, additionalSchools=[]}: {
+  granted?:boolean;auditGranted?:boolean;signedIn?:boolean;status?:number;data?:typeof rows;settingsReplies?:(Response|Error)[];memberships?:boolean[];
   additionalSchools?:{membership:typeof school&{permissions:string[]};settings?:typeof rows}[];
 }={}) {
   const calls:string[]=[];
@@ -29,7 +29,7 @@ function fixture({granted=true, signedIn=true, status=200, data=rows, settingsRe
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer synthetic-only');
     calls.push(url.pathname);
     if(url.pathname==='/api/v1/me/schools')return Response.json([
-      {...school,permissions:(memberships?.shift()??granted)?['schools.modules.manage']:[]},
+      {...school,permissions:[...((memberships?.shift()??granted)?['schools.modules.manage']:[]),...(auditGranted?['audit.events.read']:[])]},
       ...additionalSchools.map(({membership})=>membership),
     ]);
     assert.equal(url.search,'');
@@ -235,4 +235,27 @@ test('same administrator session keeps each school’s configured/default status
   assert.doesNotMatch(returned,/Disabled by default|Synthetic second school/);
   const member='/api/v1/me/schools';
   assert.deepEqual(f.calls,[member,modulePath,member,'/api/v1/schools/'+second.id+'/modules',member,member,modulePath]);
+});
+
+test('module settings link to the recorded changes for this exact school without reading audit events early',async()=>{
+  const f=fixture({auditGranted:true});
+  const html=await f.render({q:'calendar'});
+  const href=html.match(/href="([^"]+)">View recorded module changes from the last 7 days<[/]a>/)?.[1];
+  assert.ok(href,'both current grants should show the link to recorded module changes');
+  const url=new URL(href.replaceAll('&amp;','&'),'https://eduverse.test');
+  assert.equal(url.origin,'https://eduverse.test');
+  assert.equal(url.pathname,'/workspace/'+school.id+'/audit-events');
+  assert.equal(url.searchParams.get('prefix'),'school.module.');
+  assert.equal(url.searchParams.size,3);
+  const from=url.searchParams.get('from')!, to=url.searchParams.get('to')!;
+  assert.ok(from.endsWith('Z')&&to.endsWith('Z'));
+  assert.equal(Date.parse(to)-Date.parse(from),7*86400000);
+  assert.deepEqual(f.calls,['/api/v1/me/schools',modulePath]);
+
+  const settingsOnly=fixture();
+  assert.doesNotMatch(await settingsOnly.render(),/View recorded module changes|school\.module\./);
+  assert.deepEqual(settingsOnly.calls,['/api/v1/me/schools',modulePath]);
+  const auditOnly=fixture({granted:false,auditGranted:true});
+  await assert.rejects(auditOnly.render(),noSchool);
+  assert.deepEqual(auditOnly.calls,['/api/v1/me/schools']);
 });

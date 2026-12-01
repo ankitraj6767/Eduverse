@@ -180,3 +180,39 @@ test('valid audit lookahead preserves exact paging; an out-of-scope lookahead ca
   assert.match(expired,/Apply the filters again to restart at the first page/);
   assert.doesNotMatch(expired,/Recorded events/);
 });
+
+test('canonical module setting events with native underscore keys render inside the broader school category', async()=>{
+  const query={...window,prefix:'school.'};
+  const modules=[
+    event('feature-one','2026-11-25T19:00:00Z','school.module.event_registration.enabled'),
+    event('feature-two','2026-11-25T18:59:00Z','school.module.library_reservations.disabled'),
+  ];
+  const f=fixture({data:modules}), html=await f.render(query);
+  for(const row of modules)assert.ok(html.includes(row.action));
+  assert.deepEqual(f.calls,[{path:membershipsApi,query:{}},{path:auditApi,query:{...query,limit:'25'}}]);
+});
+
+test('the recorded module changes filter keeps its prefix on quick ranges and excludes other school audit actions',async()=>{
+  const query={...window,prefix:'school.module.'};
+  const data=[event('feature-one','2026-11-25T19:00:00Z','school.module.event_registration.enabled')];
+  const f=fixture({data}), html=await f.render(query);
+  assert.match(html,/<option value="school\.module\." selected="">School module setting changes<[/]option>/);
+  assert.ok(quickLinks(html).every(({query})=>query.prefix==='school.module.'&&!('after' in query)));
+  assert.match(html,/school\.module\.event_registration\.enabled/);
+  assert.deepEqual(f.calls,[{path:membershipsApi,query:{}},{path:auditApi,query:{...query,limit:'25'}}]);
+
+  const unrelated=fixture({data:[...data,event('unrelated','2026-11-25T18:59:00Z','school.member.created')]});
+  await assert.rejects(unrelated.render(query),/Unexpected events outside the exact audit filter/);
+  const expired=fixture({granted:false});
+  await assert.rejects(expired.render(query),notFound);
+  assert.deepEqual(expired.calls,[{path:membershipsApi,query:{}}]);
+  await assert.rejects(fixture({auditStatus:403}).render(query),notFound);
+});
+
+test('the module-action exception does not accept unrelated underscores or non-toggle module outcomes',async()=>{
+  for(const action of ['school.member_role.created','school.module.event_registration.edited',
+    'school.module.event_registration.enabled.extra','school.module.bad/key.enabled']) {
+    const f=fixture({data:[event('not-native-shape','2026-11-25T19:00:00Z',action)]});
+    await assert.rejects(f.render({...window,prefix:'school.'}),{name:'ZodError'});
+  }
+});

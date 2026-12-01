@@ -92,7 +92,7 @@ async function fixture(recordedMinor: number, payments: Array<ReturnType<typeof 
       if(name==='./record-form'||name==='./reverse-form')return {
         RecordFeeForm:()=>createElement('button',null,'Fixture record'),ReverseFeeForm:()=>createElement('button',null,'Fixture reverse'),
       };
-      if(name.startsWith('.'))return load(resolve(dirname(file),name+'.ts'));
+      if(name.startsWith('.'))return load(resolve(dirname(file),name.endsWith('.ts')?name:name+'.ts'));
       return external(name);
     };
     compileFunction(outputText,['require','exports','fetch','process'],{filename:file})(

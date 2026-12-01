@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { moduleKeySchema } from './school-module-contracts.ts';
 
 export const AUDIT_EVENTS_READ = 'audit.events.read';
 export const AUDIT_EVENT_PAGE = 24;
+export const MODULE_SETTING_AUDIT_PREFIX = 'school.module.';
 const DAY_MS = 86_400_000;
 const MAX_WINDOW = 31 * DAY_MS;
 export const auditPrefixes = [
@@ -12,6 +14,7 @@ export const auditPrefixes = [
   {value: 'fees.', label: 'Fees'},
   {value: 'reports.cards.', label: 'Report cards'},
   {value: 'school.', label: 'School access and configuration'},
+  {value: MODULE_SETTING_AUDIT_PREFIX, label: 'School module setting changes'},
 ] as const;
 const knownPrefixes = z.enum(auditPrefixes.map(({value}) => value));
 const safeCursor = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
@@ -32,8 +35,15 @@ export const auditWindowSchema = z.strictObject({
   return span > 0 && span <= MAX_WINDOW;
 });
 export type AuditWindow = z.output<typeof auditWindowSchema>;
-const actionCode = z.string().max(128)
-  .regex(/^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*){1,8}$/);
+const standardActionCode = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*){1,8}$/;
+const actionCode = z.string().max(128).refine(action => {
+  if (standardActionCode.test(action)) return true;
+  // Module settings record the exact configured key, including underscores.
+  // Keep the exception limited to the native toggle action shape.
+  if (!action.startsWith(MODULE_SETTING_AUDIT_PREFIX)) return false;
+  const [key, state, extra] = action.slice(MODULE_SETTING_AUDIT_PREFIX.length).split('.');
+  return extra === undefined && (state === 'enabled' || state === 'disabled') && moduleKeySchema.safeParse(key).success;
+});
 export const schoolAuditPageSchema = z.array(z.object({
   cursor: safeCursor,
   action: actionCode,

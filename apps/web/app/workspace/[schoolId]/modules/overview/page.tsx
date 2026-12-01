@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../lib/academic-view';
 import { ApiError } from '../../../../../lib/api';
 import { moduleSettings } from '../../../../../lib/school-modules';
+import { AUDIT_EVENTS_READ, MODULE_SETTING_AUDIT_PREFIX, auditWindowParams, defaultAuditBounds } from '../../../../../lib/school-audit-contracts';
 import { schoolModuleLabel } from '../../../../../lib/school-module-contracts';
 import { disabledModulePrerequisites, filterSchoolModules, moduleOverviewQuery } from '../../../../../lib/module-overview-contracts';
 import { HomeworkFrame } from '../../homework/frame';
@@ -27,6 +28,11 @@ export default async function SchoolModuleOverview({ params, searchParams }: {
   const blockers = disabledModulePrerequisites(rows ?? []);
   const settings = '/workspace/' + school.id + '/modules';
   const root = settings + '/overview';
+  const moduleChanges = school.permissions.includes(AUDIT_EVENTS_READ)
+    ? '/workspace/' + school.id + '/audit-events?' + auditWindowParams({
+        ...defaultAuditBounds(new Date()), prefix: MODULE_SETTING_AUDIT_PREFIX,
+      })
+    : null;
   const retryQuery = new URLSearchParams();
   if (filter.data?.q !== undefined) retryQuery.set('q', filter.data.q);
   if (filter.data?.state !== undefined) retryQuery.set('state', filter.data.state);
@@ -37,6 +43,7 @@ export default async function SchoolModuleOverview({ params, searchParams }: {
     <p>Setting a module to enabled does not give anyone permission to use it. Access also depends on the account’s roles and the feature’s own requirements.</p>
     <p>These settings do not verify feature or provider availability.</p>
     <p><a className="text-link" href={settings}>Back to manage modules</a></p>
+    {moduleChanges && <p><a className="text-link" href={moduleChanges}>View recorded module changes from the last 7 days</a></p>}
     <section className="panel" aria-labelledby="module-filter">
       <h2 id="module-filter">Find a module</h2>
       <form className={styles.form} aria-label="Filter module settings" action={root} method="get">
