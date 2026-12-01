@@ -18,7 +18,7 @@ export const memberQuizSelection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('student-review'), ...course, quiz: id, picks, operationId: id,
     fingerprint: z.string().regex(/^[a-f0-9]{64}$/) }),
   z.object({ kind: z.literal('guardian-list'), ...child, after: id.optional() }),
-  z.object({ kind: z.literal('guardian-score'), ...child, quiz: id, title }),
+  z.object({ kind: z.literal('guardian-score'), ...child, quiz: id, title, after: id.optional() }),
 ]);
 
 export const memberQuiz = z.object({ id, title, state: z.literal('PUBLISHED'),

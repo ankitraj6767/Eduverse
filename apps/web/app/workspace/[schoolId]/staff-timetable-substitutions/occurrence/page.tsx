@@ -40,7 +40,8 @@ export default async function StaffSubstitutionOccurrence({params,searchParams}:
     {records&&<section className="panel" aria-labelledby="occurrence-substitutions">
       <h2 id="occurrence-substitutions">Substitutions for this occurrence</h2>
       {seen?.length?<ul className={styles.items}>{seen.map(row=><li className={styles.item} key={row.id}>
-        <a href={staffSubstitutionPath(school.id,scope,row.id)}>{row.candidateLabel} · {substitutionLabel[row.state]}</a>
+        <a href={staffSubstitutionPath(school.id,scope,row.id,{coverAfter,candidateAfter:candidates?candidateAfter:undefined})}>
+          {row.candidateLabel} · {substitutionLabel[row.state]}</a>
         <p>Recorded school timezone: {row.timezone} · Revision {row.revision}</p>
       </li>)}</ul>:<p>No substitution records on this page.</p>}
       {(coverAfter||(lastRecord&&records.length>SUBSTITUTION_PAGE))&&<nav className="pagination" aria-label="Exact substitution records pages">

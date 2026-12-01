@@ -37,7 +37,7 @@ export default async function StudentFeedbackPage({params, searchParams}: {
     <a className="text-link" href={assignmentUrl}>Back to assignment</a>
     <section className={'panel ' + styles.panel} aria-labelledby="current-feedback">
       <h2 id="current-feedback">{selected.title}</h2>
-      {!canView ? <p>The assignment or answer changed. Return to the assignment to view its current feedback.</p> :
+      {!canView || view?.kind === 'changed' ? <p>The assignment or answer changed. Return to the assignment to view its current feedback.</p> :
         view?.kind === 'denied' ? <p>Feedback is not available with your current access.</p> :
         view?.kind === 'released' ? <>
           <p><strong>Score:</strong> {view.feedback.score} / {view.feedback.maxScore}</p>

@@ -12,8 +12,10 @@ export function studentFeedbackRoute(base: string, work: string, assignment: str
     assignment, revision: String(revision), ...(after ? { after } : {}),
   });
 }
-export function exactReleasedStudentFeedback(input: unknown, expectedRevision: number) {
+export function classifyReleasedStudentFeedback(input: unknown, expectedRevision: number) {
   const checked = homeworkFeedbackSchema.parse(input);
-  if (!checked.published || checked.submissionRevision !== expectedRevision) return null;
-  return { score: checked.score, maxScore: checked.maxScore, comment: checked.comment };
+  if (!checked.published || checked.submissionRevision < expectedRevision) return { kind: 'absent' as const };
+  if (checked.submissionRevision > expectedRevision) return { kind: 'changed' as const };
+  return { kind: 'released' as const,
+    feedback: { score: checked.score, maxScore: checked.maxScore, comment: checked.comment } };
 }

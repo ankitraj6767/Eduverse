@@ -39,7 +39,11 @@ export default async function MemberQuizzes({ params, searchParams }: {
   const seal = async (input: MemberQuizSelection) => memberQuizUrl(school.id, await sealMemberQuiz(key(), token, school.id, input));
   const base = guardian ? { kind: 'guardian-list' as const, course: scope.course, child: scope.child, childAfter: scope.childAfter }
     : { kind: 'student-list' as const, course: scope.course };
-  const listHref = await seal(base);
+  // A guardian score opened from a later page can return to that list. It does
+  // not use the list cursor to select a learner or read the exact score.
+  const listHref = await seal(scope.kind === 'guardian-score' && scope.after && scope.after < scope.quiz
+    ? { kind: 'guardian-list', course: scope.course, child: scope.child, childAfter: scope.childAfter, after: scope.after }
+    : base);
   const listing = scope.kind === 'guardian-list' || scope.kind === 'student-list';
   const rows = listing ? await academicView(readMemberQuizList(token, school.id, scope.course, scope.after, selected?.studentId)) : [];
   const visible = rows.slice(0, MEMBER_QUIZ_PAGE);

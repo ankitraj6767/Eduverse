@@ -28,7 +28,7 @@ const candidateRows = Array.from({length:42},(_,index) => {
   return {id:id(2000 + number),label:'Candidate ' + number};
 });
 
-function fixture(canRead = true) {
+function fixture(canRead = true, canDraft = true) {
   const modules = new Map<string, Record<string, unknown>>();
   const calls: string[] = [];
   const access = resolve(web,'app/workspace/[schoolId]/staff-timetable-substitutions/access');
@@ -59,12 +59,14 @@ function fixture(canRead = true) {
       if (name.endsWith('.module.css')) return {items:'items',item:'item'};
       if (!name.startsWith('.')) return requireExternal(name);
       const path = resolve(dirname(file),name);
-      if (path === access) return {staffSubstitutionAccess:async (id:string) => {
+      if (path === access) return {staffSubstitutionAccess:async (id:string, required?:string) => {
         assert.equal(id,school.id);
-        return {school,token,grants:{canRead,canDraft:true,canPublish:false,canCover:false}};
+        if(required==='canRead'&&!canRead)throw new Error('Unexpected notFound');
+        return {school,token,grants:{canRead,canDraft,canPublish:false,canCover:false}};
       }};
       if (path === form) return {ProposeTeacherCover:({candidates}: {candidates:{label:string}[]}) =>
-        createElement('p',{'data-candidate-page':true},candidates.map(({label}) => label).join(' / '))};
+        createElement('p',{'data-candidate-page':true},candidates.map(({label}) => label).join(' / ')),
+        ChangeTeacherCover:()=>assert.fail('A browse test must not offer an unverified action')};
       if (path === resolve(web,'lib/academic-view')) return {academicView:(value:Promise<unknown>) => value};
       if (path === resolve(web,'lib/api')) return {ApiError:FixtureApiError,response:async (request:string, bearer:string, body?:unknown, method?:string) => {
         assert.equal(bearer,token);
@@ -73,6 +75,14 @@ function fixture(canRead = true) {
         calls.push(request);
         if (request === api + '/context') return Response.json({coverOn:occurrence.date,startsAt:'12:00',endsAt:'13:00',
           timezone:'Asia/Kolkata',classLabel:'Synthetic class',subjectLabel:'Synthetic algebra',canDraftHere:true});
+        if(request===api+'/'+recordRows[20].id){
+          assert.ok(canRead);
+          return Response.json(recordRows[20]);
+        }
+        if(request===api+'/'+recordRows[20].id+'/actions'){
+          assert.ok(canDraft);
+          return Response.json({canAssign:false,canCancel:false});
+        }
         const url = new URL(request,'http://127.0.0.1');
         assert.ok(url.pathname === api || url.pathname === api + '/candidates');
         if (url.pathname === api) assert.ok(canRead,'Draft-only rendered path cannot read records');
@@ -92,6 +102,13 @@ function fixture(canRead = true) {
   };
   return {
     calls,
+    async detail(query:Record<string,string|string[]>) {
+      calls.length = 0;
+      const detail = load(resolve(web,'app/workspace/[schoolId]/staff-timetable-substitutions/occurrence/[substitutionId]/page.tsx')) as
+        typeof import('../app/workspace/[schoolId]/staff-timetable-substitutions/occurrence/[substitutionId]/page.tsx');
+      return renderToStaticMarkup(await detail.default({params:Promise.resolve({schoolId:school.id,substitutionId:recordRows[20].id}),
+        searchParams:Promise.resolve(query)}));
+    },
     async render(query:Record<string,string>) {
       calls.length = 0;
       return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve(query)}));
@@ -99,11 +116,11 @@ function fixture(canRead = true) {
   };
 }
 
-function urlFor(html:string, label:string) {
+function urlFor(html:string, label:string, expectedPath = base) {
   const tag = html.match(new RegExp('<a href="([^"]+)">' + label + '</a>'));
   assert.ok(tag,label);
   const url = new URL(tag[1].replaceAll('&amp;','&'),'http://127.0.0.1');
-  assert.equal(url.pathname,base);
+  assert.equal(url.pathname,expectedPath);
   for (const [key,value] of Object.entries(occurrence)) assert.equal(url.searchParams.get(key),value);
   return url;
 }
@@ -140,4 +157,56 @@ test('draft-only still receives candidates, never a records fetch, results or pa
   assert.match(html,/Candidate 21 \/ Candidate 22/);
   assert.doesNotMatch(html,/Substitutions for this occurrence|records page|Record 21/);
   assert.deepEqual(calls,[api + '/context',api + '/candidates?limit=21&after=' + candidateAfter]);
+});
+
+
+test('opening one exact record and going Back keeps both authorized occurrence pages',async()=>{
+  const f=fixture();
+  const original=await f.render({...occurrence,coverAfter,candidateAfter});
+  const detail=urlFor(original,'Record 21 · Draft',base+'/'+recordRows[20].id);
+  assert.deepEqual(Object.fromEntries(detail.searchParams),{...occurrence,coverAfter,candidateAfter});
+  const read=await f.detail(Object.fromEntries(detail.searchParams));
+  assert.match(read,/<h2 id="exact-cover-heading">Record 21<\/h2>/);
+  assert.deepEqual(f.calls,[api+'/context',api+'/'+recordRows[20].id,api+'/'+recordRows[20].id+'/actions']);
+  const back=urlFor(read,'Back to this dated occurrence');
+  assert.deepEqual(Object.fromEntries(back.searchParams),{...occurrence,coverAfter,candidateAfter});
+  const restored=await f.render(Object.fromEntries(back.searchParams));
+  assert.match(restored,/Record 21 · Draft/);
+  assert.match(restored,/Candidate 21 \/ Candidate 22/);
+  assert.deepEqual(f.calls,[api+'/context',api+'?limit=21&after='+coverAfter,api+'/candidates?limit=21&after='+candidateAfter]);
+});
+
+test('a read-only return never carries a candidate cursor or uses hints for the exact read',async()=>{
+  const f=fixture(true,false);
+  const read=await f.detail({...occurrence,coverAfter,candidateAfter});
+  const back=urlFor(read,'Back to this dated occurrence');
+  assert.deepEqual(Object.fromEntries(back.searchParams),{...occurrence,coverAfter});
+  assert.deepEqual(f.calls,[api+'/context',api+'/'+recordRows[20].id]);
+  const denied=fixture(false,true);
+  await assert.rejects(denied.detail({...occurrence,coverAfter,candidateAfter}),/Unexpected notFound/);
+  assert.deepEqual(denied.calls,[]);
+});
+
+test('direct detail and malformed, repeated or nonpreceding return cursors leave the exact read unchanged',async()=>{
+  const f=fixture(true,false);
+  for(const hint of [undefined,'not-a-cursor',[coverAfter,coverAfter],recordRows[20].id,recordRows[21].id]){
+    const read=await f.detail({...occurrence,...(hint===undefined?{}:{coverAfter:hint})});
+    const back=urlFor(read,'Back to this dated occurrence');
+    assert.deepEqual(Object.fromEntries(back.searchParams),occurrence);
+    assert.deepEqual(f.calls,[api+'/context',api+'/'+recordRows[20].id]);
+  }
+});
+
+
+test('malformed navigation hints fall back independently for staff with both current capabilities',async()=>{
+  const f=fixture();
+  for(const [hints,expected] of [
+    [{coverAfter:[coverAfter,coverAfter],candidateAfter},{candidateAfter}],
+    [{coverAfter,candidateAfter:[candidateAfter,candidateAfter]},{coverAfter}],
+  ] satisfies [Record<string,string|string[]>,Record<string,string>][]) {
+    const read=await f.detail({...occurrence,...hints});
+    const back=urlFor(read,'Back to this dated occurrence');
+    assert.deepEqual(Object.fromEntries(back.searchParams),{...occurrence,...expected});
+    assert.deepEqual(f.calls,[api+'/context',api+'/'+recordRows[20].id,api+'/'+recordRows[20].id+'/actions']);
+  }
 });

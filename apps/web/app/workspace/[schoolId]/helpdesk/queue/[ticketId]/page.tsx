@@ -1,6 +1,7 @@
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../lib/academic-view';
+import {ApiError} from '../../../../../../lib/api';
 import {key} from '../../../../../../lib/auth';
 import {getExactHelpdeskRecovery} from '../../../../../../lib/helpdesk-orphan-recovery-api';
 import {canReadHelpdeskRecovery,exactHelpdeskRecoveryPath,matchesHelpdeskRecoveryContext} from '../../../../../../lib/helpdesk-orphan-recovery-contracts';
@@ -19,7 +20,20 @@ export default async function StaffHelpdeskTicket({params}:{params:Promise<{scho
   const {schoolId,ticketId}=await params,id=staffHelpdeskId.safeParse(ticketId);
   if(!id.success)notFound();
   const {school,token,grants}=await staffHelpdeskAccess(schoolId,'canRead');
-  const ticket=await academicView(exactStaffHelpdeskTicket(token,school.id,id.data));
+  const ticket=await academicView(exactStaffHelpdeskTicket(token,school.id,id.data)).catch((error:unknown)=>{
+    if((error instanceof ApiError&&[502,503,504].includes(error.status))||
+      (error instanceof DOMException&&error.name==='TimeoutError'))return null;
+    throw error;
+  });
+  if(!ticket)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
+    title="Helpdesk ticket temporarily unavailable" caption="Staff ticket access">
+    <p><a href={staffHelpdeskPath(school.id,'queue')}>Back to private queue</a></p>
+    <section className="panel" aria-labelledby="helpdesk-read-retry">
+      <h2 id="helpdesk-read-retry">Could not check this ticket</h2>
+      <p role="status">No ticket details are shown. Retry to check this ticket again.</p>
+      <a className="button secondary" href={staffHelpdeskPath(school.id,'queue',id.data)}>Retry this ticket</a>
+    </section>
+  </HomeworkFrame>;
   const operation=grants.canManage?allowedHelpdeskOperation(ticket):null;
   const recoveryScope={school:school.id,ticket:ticket.id};
   const recoveryLink=ticket.state==='IN_PROGRESS'&&canReadHelpdeskRecovery(school.permissions)
