@@ -31,8 +31,8 @@ const detailApi=schoolApi+'/academic-years/'+subject.yearId+'/terms/'+subject.te
 const ownDetailApi=detailApi+'/exact';
 
 
-function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],detail=detailFor(),membership=true,availability=false,rawList,refreshedList,pdfReply,verifiedOwn=true}:{
-  pdfReply?:Response;verifiedOwn?:boolean;rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:number|string|Error|Response;refreshedList?:ReturnType<typeof report>[]|number|string;
+function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],linkedReply,detail=detailFor(),membership=true,availability=false,rawList,refreshedList,pdfReply,verifiedOwn=true}:{
+  pdfReply?:Response;verifiedOwn?:boolean;linkedReply?:number|Error;rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:number|string|Error|Response;refreshedList?:ReturnType<typeof report>[]|number|string;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const exactSelections:Record<string,string|null>[]=[];
@@ -60,7 +60,11 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
     }
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===member)return Response.json(membership?[{...school,permissions:[]}]:[]);
-    if(path===linkedApi)return Response.json(linked?linkedChildren:[]);
+    if(path===linkedApi){
+      if(linkedReply instanceof Error)throw linkedReply;
+      if(linkedReply!==undefined)return new Response('Private linked-child upstream reason',{status:linkedReply});
+      return Response.json(linked?linkedChildren:[]);
+    }
     if(path===ownApi)return verifiedOwn?Response.json({displayName:child.displayName}):new Response(null,{status:404});
     if(path===detailApi+'/children/'+child.studentId+'/pdf'){
       assert.equal(url.searchParams.get('version'),'1');
@@ -621,4 +625,58 @@ test('only a complete linked list can select the exact historical report for det
   const exact=fixture({rows:[subject,alternative],detail:previous});
   assert.match(await exact.render(childLink),/Original class at release/);
   assert.deepEqual(exact.paths(),[member,linkedApi,listPath,detailPath]);
+});
+
+test('an unavailable linked-child chooser can reopen only its same school and cursor after fresh authorization',async()=>{
+  for(const linkedReply of [502,503,504,new DOMException('Private linked-child upstream reason','TimeoutError')]){
+    for(const childAfter of [undefined,id(10)]){
+      const query={mode:'children',...(childAfter?{childAfter}:{})};
+      const down=fixture({linkedReply,availability:true});
+      const html=await down.render(query);
+      assert.match(html,/Could not verify linked students/);
+      assert.match(html,/role="alert">No linked student or report was opened\./);
+      assert.doesNotMatch(html,/Private linked-child upstream reason|Synthetic student|Download PDF|Open report card|Check report availability|View reports|No linked children|Next page/);
+      assert.deepEqual(down.calls,[{path:member,query:{}},
+        {path:linkedApi,query:{limit:'25',...(childAfter?{after:childAfter}:{})}}]);
+      const link=html.match(/href="([^"]+)">Retry this linked student page<\/a>/)?.[1];
+      assert.ok(link);
+      const url=new URL(link.replaceAll('&amp;','&'),origin);
+      assert.equal(url.origin,origin);
+      assert.equal(url.pathname,app);
+      const target=Object.fromEntries(url.searchParams);
+      assert.deepEqual(target,query);
+      const ready=fixture(),recovered=await ready.render(target);
+      assert.match(recovered,/Choose a linked child/);
+      assert.match(recovered,/View reports for Synthetic student/);
+      assert.deepEqual(ready.calls,down.calls);
+      assert.doesNotMatch(recovered,/Could not verify linked students|Open report card|Download PDF/);
+      const revoked=fixture({linkedReply:403});
+      await assert.rejects(revoked.render(target),denied);
+      assert.deepEqual(revoked.calls,down.calls);
+      const leftSchool=fixture({membership:false});
+      await assert.rejects(leftSchool.render(target),denied);
+      assert.deepEqual(leftSchool.paths(),[member]);
+    }
+  }
+});
+
+test('linked-child chooser recovery excludes authority failures, malformed scope and already-selected children',async()=>{
+  for(const linkedReply of [401,403,404]){
+    const lost=fixture({linkedReply});
+    await assert.rejects(lost.render({mode:'children',childAfter:id(10)}),denied);
+    assert.deepEqual(lost.paths(),[member,linkedApi]);
+  }
+  for(const query of [{mode:'children',childAfter:'invalid'},{mode:'children',childAfter:[id(10),id(10)]}]){
+    const invalid=fixture({linkedReply:503});
+    await assert.rejects(invalid.render(query),denied);
+    assert.deepEqual(invalid.paths(),[member]);
+  }
+  const selected=fixture({linkedReply:503,availability:true});
+  await assert.rejects(selected.render({mode:'children',child:child.studentId,childAfter:id(10)}),
+    (error:unknown)=>typeof error==='object'&&error!==null&&'status' in error&&error.status===503);
+  assert.deepEqual(selected.paths(),[member,linkedApi]);
+  const unexpected=fixture({linkedReply:500});
+  await assert.rejects(unexpected.render({mode:'children'}),
+    (error:unknown)=>typeof error==='object'&&error!==null&&'status' in error&&error.status===500);
+  assert.deepEqual(unexpected.paths(),[member,linkedApi]);
 });

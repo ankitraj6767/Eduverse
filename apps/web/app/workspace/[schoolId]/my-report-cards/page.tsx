@@ -50,8 +50,15 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   // Verify the exact link before requesting any report metadata or content.
   const [own, childPage] = await academicView(Promise.all([
     mode !== 'children' ? optionalLink(ownStudent(token, school.id)) : null,
-    mode !== 'student' ? optionalLink(reportLinkedChildren(token, school.id, childAfter, mode === 'children' ? CHILD_PAGE_SIZE + 1 : 1)) :
-      null,
+    mode !== 'student' ? optionalLink(reportLinkedChildren(token, school.id, childAfter, mode === 'children' ? CHILD_PAGE_SIZE + 1 : 1))
+      .catch((error: unknown) => {
+        // Only an unselected chooser can retry this page without claiming a child link.
+        if (mode === 'children' && !child && (
+          (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')
+        )) return undefined;
+        throw error;
+      }) : null,
   ]));
   if ((!mode && !own && !childPage?.length) || (mode === 'student' && !own) ||
       (mode === 'children' && childPage === null)) notFound();
@@ -169,7 +176,12 @@ export default async function MyReportCardsPage({ params, searchParams }: {
           {!!childPage?.length && <a className="button secondary" href={route({ mode: 'children' })}>Choose a linked child</a>}
         </div>
       </section>}
-      {mode === 'children' && !selectedChild && <section className={'panel ' + styles.panel}>
+      {childPage === undefined && <section className={'panel ' + styles.panel} aria-labelledby="linked-students-unverified">
+        <h2 id="linked-students-unverified">Could not verify linked students</h2>
+        <p role="alert">No linked student or report was opened. Retry the same linked student page.</p>
+        <a className="button secondary" href={route({ mode: 'children', childAfter })}>Retry this linked student page</a>
+      </section>}
+      {mode === 'children' && !selectedChild && childPage !== undefined && <section className={'panel ' + styles.panel}>
         <div className={styles.controls}><a className="button secondary" href={base}>Back to report choices</a></div>
         <h2>Choose a linked child</h2>
         {children.length ? <ul className="academic-list">{children.map((row, index) => {
