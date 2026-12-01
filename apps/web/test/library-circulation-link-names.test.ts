@@ -16,6 +16,7 @@ const token='synthetic-library-staff',origin='http://127.0.0.1:8080';
 const route='/workspace/'+school.id+'/library-circulation';
 const member='/api/v1/me/schools',lib='/api/v1/schools/'+school.id+'/library';
 const caps=lib+'/loan-capabilities',loanApi=lib+'/loans';
+const bookApi=lib+'/books', catalogCap='/api/v1/schools/'+school.id+'/my-library/capability';
 const title='Fictional Atlas',issuedOn='2026-11-20',today='2026-11-28';
 const missing=new Error('Synthetic not found');
 function loan(n:number,accessionCode:string,returnedOn:string|null=null){
@@ -23,8 +24,10 @@ function loan(n:number,accessionCode:string,returnedOn:string|null=null){
     issuedOn,dueOn:'2026-11-27',returnedOn};
 }
 
-function fixture({loans,permission='library.loans.read',canRead=true,exactStatus=200}:{
+type FixtureBook={id:string;title:string;author:string;isbn:string|null;state:'PUBLISHED'|'ARCHIVED';revision:number;activeCopies:number};
+function fixture({loans,permission='library.loans.read',canRead=true,exactStatus=200,catalogGrant,books=[],bookStatus=200,catalogEnabled=true}:{
   loans:ReturnType<typeof loan>[];permission?:string;canRead?:boolean;exactStatus?:number;
+  catalogGrant?:string;books?:FixtureBook[];bookStatus?:number;catalogEnabled?:boolean;
 }){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -37,7 +40,18 @@ function fixture({loans,permission='library.loans.read',canRead=true,exactStatus
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
     const path=url.pathname;
     calls.push({path,query:Object.fromEntries(url.searchParams)});
-    if(path===member)return Response.json([{...school,permissions:[permission]}]);
+    if(path===member)return Response.json([{...school,permissions:[permission,...(catalogGrant?[catalogGrant]:[])]}]);
+    if(path===catalogCap)return Response.json({enabled:catalogEnabled});
+    if(path.startsWith(bookApi+'/')){
+      const selected=books.find(book=>path===bookApi+'/'+book.id||path===bookApi+'/'+book.id+'/copies');
+      assert.ok(selected,'must not read an unrelated edition');
+      if(path.endsWith('/copies')){
+        assert.equal(url.searchParams.get('limit'),'25');
+        return Response.json([{id:id(900),accessionCode:'ACTUAL-INVENTORY-COPY',status:'RETIRED',revision:1}]);
+      }
+      assert.equal(url.search,'');
+      return bookStatus===200?Response.json(selected):new Response(null,{status:bookStatus});
+    }
     if(path===caps)return Response.json({canRead,canIssue:false,schoolToday:today});
     if(path===loanApi){
       const after=url.searchParams.get('after')??'';
@@ -84,6 +98,9 @@ function fixture({loans,permission='library.loans.read',canRead=true,exactStatus
     };
     return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school.id,loanId}),
       searchParams:Promise.resolve(after?{after}:{})}));
+  },async book(bookId:string,schoolId=school.id){
+    const page=load(resolve(web,'app/workspace/[schoolId]/library/[bookId]/page.tsx')) as typeof import('../app/workspace/[schoolId]/library/[bookId]/page.tsx');
+    return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId,bookId}),searchParams:Promise.resolve({})}));
   }};
 }
 
@@ -184,5 +201,45 @@ test('invalid optional loan return hints do not deny exact reads or change autho
     await assert.rejects(f.detail(current.id,id(39)),missing);
     assert.deepEqual(f.calls.map(({path})=>path),options.permission?[member]:
       options.canRead===false?[member,caps]:[member,caps,loanApi+'/'+current.id]);
+  }
+});
+
+test('an independently authorized librarian opens the exact edition from a loan without guessing from its title',async()=>{
+  const checkedOut={...loan(40,'COPY-A','2026-11-26'),bookId:id(250)};
+  const sameTitle:FixtureBook={id:id(100),title,author:'Other edition author',isbn:null,state:'PUBLISHED',revision:1,activeCopies:1};
+  const edition:FixtureBook={...sameTitle,id:checkedOut.bookId,author:'Exact edition author',state:'ARCHIVED',activeCopies:0};
+  for(const catalogGrant of ['library.read','library.manage']){
+    const f=fixture({loans:[checkedOut],catalogGrant,books:[sameTitle,edition]});
+    const html=await f.detail(checkedOut.id,id(39));
+    const href=exactAnchor(html,'View book record and physical copies');
+    assert.equal(href.href,origin+'/workspace/'+school.id+'/library/'+edition.id);
+    assert.match(html,/data-prefetch="off">View book record and physical copies<[/]a>/);
+    assert.deepEqual(f.calls,[{path:member,query:{}},{path:caps,query:{}},{path:loanApi+'/'+checkedOut.id,query:{}}]);
+    const bookHtml=await f.book(href.pathname.split('/').at(-1)!);
+    assert.match(bookHtml,/Exact edition author/);
+    assert.match(bookHtml,/ACTUAL-INVENTORY-COPY/);
+    assert.doesNotMatch(bookHtml,/Other edition author|Synthetic borrower|Add physical copy|Retire this copy/);
+    assert.deepEqual(f.calls.slice(3),[{path:member,query:{}},{path:catalogCap,query:{}},
+      {path:bookApi+'/'+edition.id,query:{}},{path:bookApi+'/'+edition.id+'/copies',query:{limit:'25'}}]);
+  }
+});
+
+test('a loan-only role has no book handoff and saved navigation rechecks catalog access and exact school',async()=>{
+  const checkedOut=loan(40,'COPY-A');
+  const edition:FixtureBook={id:checkedOut.bookId,title,author:'Exact edition author',isbn:null,state:'PUBLISHED',revision:1,activeCopies:1};
+  const absent=fixture({loans:[checkedOut]});
+  assert.doesNotMatch(await absent.detail(checkedOut.id),/View book record and physical copies|\/library\/bd8904ab/);
+  await assert.rejects(absent.book(edition.id),missing);
+  assert.deepEqual(absent.calls.map(({path})=>path),[member,caps,loanApi+'/'+checkedOut.id,member]);
+  const wrongSchool=fixture({loans:[checkedOut],catalogGrant:'library.read'});
+  await assert.rejects(wrongSchool.book(edition.id,id(99)),missing);
+  assert.deepEqual(wrongSchool.calls.map(({path})=>path),[member]);
+  const off=fixture({loans:[checkedOut],catalogGrant:'library.read',catalogEnabled:false});
+  await assert.rejects(off.book(edition.id),missing);
+  assert.deepEqual(off.calls.map(({path})=>path),[member,catalogCap]);
+  for(const status of [403,404]){
+    const denied=fixture({loans:[checkedOut],catalogGrant:'library.read',bookStatus:status,books:[edition]});
+    await assert.rejects(denied.book(edition.id),missing);
+    assert.deepEqual(denied.calls.map(({path})=>path),[member,catalogCap,bookApi+'/'+edition.id]);
   }
 });

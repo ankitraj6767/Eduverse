@@ -5,7 +5,7 @@ import {readCanteenCategoryContext,readCanteenMenu,readCanteenMenuActions} from 
 import {canteenId,canteenMenuStateLabel,canteenPath,canteenScope} from '../../../../../../lib/staff-canteen-contracts';
 import {HomeworkFrame} from '../../../homework/frame';
 import {staffCanteenAccess} from '../../access';
-import {CanteenMenuDraftForm,CanteenTransitionForm} from '../../forms';
+import {CanteenExactMenuReview,CanteenMenuDraftForm,CanteenTransitionForm} from '../../forms';
 
 export const metadata:Metadata={title:'Exact canteen menu',robots:{index:false,follow:false}};
 export const dynamic='force-dynamic';
@@ -28,8 +28,7 @@ export default async function CanteenMenuDetail({params,searchParams}:{
   const edit=writable&&menu.state==='DRAFT'&&grants.canDraft&&actions?.canEdit;
   const publish=writable&&menu.state==='DRAFT'&&grants.canPublish&&actions?.canPublish;
   const withdraw=writable&&((menu.state==='DRAFT'&&grants.canDraft&&actions?.canAbandon)||(menu.state==='PUBLISHED'&&grants.canPublish&&actions?.canWithdraw));
-  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Meal planning" title="Exact canteen menu">
-    <p><a href={canteenPath(school.id,category.id,undefined,menuAfter)}>Back to this meal category</a></p>
+  const review=<>
     <section className="panel" aria-labelledby="menu-snapshot">
       <h2 id="menu-snapshot">{menu.categoryLabel} menu for {menu.servingOn}</h2>
       <p>{canteenMenuStateLabel[menu.state]} · Revision {menu.revision}</p>
@@ -45,5 +44,11 @@ export default async function CanteenMenuDetail({params,searchParams}:{
       <h2 id="edit-menu">Edit saved menu draft</h2>
       <CanteenMenuDraftForm scope={scope.data} category={category} prior={menu} caps={caps} canRead/>
     </section>}
+  </>;
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Meal planning" title="Exact canteen menu">
+    <p><a href={canteenPath(school.id,category.id,undefined,menuAfter)}>Back to this meal category</a></p>
+    {edit||publish||withdraw?<CanteenExactMenuReview key={[school.id,category.id,menu.id,menu.revision].join(':')}>
+      {review}
+    </CanteenExactMenuReview>:review}
   </HomeworkFrame>;
 }

@@ -1,5 +1,5 @@
 'use client';
-import {useActionState,useState,useSyncExternalStore} from 'react';
+import {createContext,useActionState,useContext,useRef,useState,useSyncExternalStore,type ReactNode} from 'react';
 import {canteenCategoryInput,canteenDateAllowed,canteenLastDay,canteenMenuDraft,canteenNewCategory,canteenPath,
   sameCanteenContents,type CanteenCapability,type CanteenCategory,type CanteenCategoryContext,type CanteenDraft,type CanteenMenu,
   type CanteenMenuTarget,type CanteenScope} from '../../../../lib/staff-canteen-contracts';
@@ -10,6 +10,36 @@ const subscribe=()=>()=>{};
 const clientReady=()=>true;
 const serverReady=()=>false;
 const locked=(result:CanteenSave)=>['saved','stale','uncertain'].includes(result.kind);
+
+type ReviewPhase='ready'|'pending'|'settled';
+type ExactMenuReview={phase:ReviewPhase;run:(before:CanteenSave,action:()=>Promise<CanteenSave>)=>Promise<CanteenSave>};
+const ExactMenuReviewContext=createContext<ExactMenuReview|null>(null);
+
+export function CanteenExactMenuReview({children}:{children:ReactNode}){
+  const current=useRef<ReviewPhase>('ready');
+  const [phase,setPhase]=useState<ReviewPhase>('ready');
+  const update=(next:ReviewPhase)=>{current.current=next;setPhase(next);};
+  const run:ExactMenuReview['run']=async(before,action)=>{
+    if(current.current!=='ready'||locked(before))return before;
+    // All actions on this mounted revision share the exact same reservation.
+    // The ref changes before the first await, even before controls repaint.
+    update('pending');
+    let result:CanteenSave|undefined;
+    try{
+      result=await action();
+      return result;
+    }finally{
+      update(!result||locked(result)?'settled':'ready');
+    }
+  };
+  return <ExactMenuReviewContext.Provider value={{phase,run}}>
+    {phase==='pending'&&<p role="status">Checking this reviewed menu change. Other actions on this revision are paused.</p>}
+    {phase==='settled'&&<p className="hint">The menu details below are from before the action. Reload the exact menu before making another change.</p>}
+    {children}
+  </ExactMenuReviewContext.Provider>;
+}
+
+
 function status(result:CanteenSave){
   return <>
     {result.message&&<p role={result.kind==='saved'?'status':'alert'}>{result.message}</p>}
@@ -60,14 +90,19 @@ export function CanteenMenuDraftForm({scope,category,prior,caps,canRead}:{scope:
   const [foodsText,setFoods]=useState(prior?.foods.join('\n')??'');
   const [preview,setPreview]=useState<CanteenDraft|null>(null);
   const [checked,setChecked]=useState(false);
-  const [result,submit,busy]=useActionState<CanteenSave,FormData>(async(_before,form)=>{
-    const next=await saveMenuDraft(scope,category,prior,caps.timezone,preview,form);setChecked(false);return next;
+  const sharedReview=useContext(ExactMenuReviewContext);
+  const [result,submit,busy]=useActionState<CanteenSave,FormData>(async(before,form)=>{
+    const save=async()=>{
+      const next=await saveMenuDraft(scope,category,prior,caps.timezone,preview,form);setChecked(false);return next;
+    };
+    return sharedReview?sharedReview.run(before,save):save();
   },{kind:'idle'});
+  const reviewLocked=Boolean(sharedReview&&sharedReview.phase!=='ready');
   const valid=canteenMenuDraft.safeParse({servingOn:day,startsAt,endsAt,foods:foodsText.split(/\r?\n/)});
   const canPreview=valid.success&&canteenDateAllowed(valid.data.servingOn,caps.schoolToday)&&
     (!prior||prior.timezone!==caps.timezone||prior.categoryLabel!==category.label||!sameCanteenContents(prior,valid.data));
   return <>
-    {!preview&&<fieldset className={styles.form} disabled={!ready||busy||locked(result)}>
+    {!preview&&<fieldset className={styles.form} disabled={!ready||busy||reviewLocked||locked(result)}>
       <legend>{prior?'Edit exact draft schedule':'Draft food names and service time'}</legend>
       <p>{caps.guidance}</p>
       {prior?<p>Serving date is fixed at {prior.servingOn}; only draft times and food names can change.</p>:
@@ -83,7 +118,7 @@ export function CanteenMenuDraftForm({scope,category,prior,caps,canRead}:{scope:
       }}>Review menu draft</button>
     </fieldset>}
     {preview&&<form action={submit} className={styles.form} aria-label="Save reviewed menu draft">
-      <fieldset className={styles.form} disabled={!ready||busy||locked(result)}>
+      <fieldset className={styles.form} disabled={!ready||busy||reviewLocked||locked(result)}>
         <legend>Review exact menu draft</legend>
         <p className={styles.instructions}>{category.label} ({category.id}) · {preview.servingOn} · {preview.startsAt} to {preview.endsAt} ({caps.timezone})
           {prior?' · Current revision '+prior.revision:''}</p>
@@ -104,12 +139,16 @@ export function CanteenMenuDraftForm({scope,category,prior,caps,canRead}:{scope:
 export function CanteenTransitionForm({scope,category,menu,target}:{scope:CanteenScope;category:CanteenCategoryContext;menu:CanteenMenu;target:CanteenMenuTarget}){
   const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [checked,setChecked]=useState(false);
-  const [result,submit,busy]=useActionState<CanteenSave,FormData>(async(_before,form)=>{
-    const next=await changeMenuState(scope,category,menu,form);setChecked(false);return next;
+  const sharedReview=useContext(ExactMenuReviewContext);
+  const [result,submit,busy]=useActionState<CanteenSave,FormData>(async(before,form)=>{
+    const save=async()=>{
+      const next=await changeMenuState(scope,category,menu,form);setChecked(false);return next;
+    };
+    return sharedReview?sharedReview.run(before,save):save();
   },{kind:'idle'});
   const publish=target==='PUBLISHED',label=publish?'Publish reviewed menu':menu.state==='DRAFT'?'Abandon reviewed draft':'Withdraw reviewed published menu';
   return <form action={submit} className={styles.form} aria-label={label}>
-    <fieldset className={styles.form} disabled={!ready||busy||locked(result)}>
+    <fieldset className={styles.form} disabled={!ready||busy||(sharedReview!==null&&sharedReview.phase!=='ready')||locked(result)}>
       <legend>{label}</legend>
       <input type="hidden" name="target" value={target}/>
       <p className={styles.instructions}>Menu {menu.id} · Revision {menu.revision} · {menu.servingOn} · {menu.startsAt} to {menu.endsAt} ({menu.timezone}).</p>

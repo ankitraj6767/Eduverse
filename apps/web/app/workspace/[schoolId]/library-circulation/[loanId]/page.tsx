@@ -4,6 +4,7 @@ import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
 import {schoolLibraryLoan} from '../../../../../lib/library-circulation-api';
 import {circulationId} from '../../../../../lib/library-circulation-contracts';
+import {LIBRARY_MANAGE,LIBRARY_READ} from '../../../../../lib/staff-library-contracts';
 import {HomeworkFrame} from '../../homework/frame';
 import styles from '../../homework/homework.module.css';
 import {circulationAccess} from '../access';
@@ -22,6 +23,7 @@ export default async function CirculationLoan({params,searchParams}: {
   const {token,school,canIssue,base,schoolToday} = await circulationAccess(ids.schoolId);
   const loan = await academicView(schoolLibraryLoan(token,school.id,id.data));
   const after = circulationId.safeParse((await searchParams).after);
+  const canReadCatalogue = school.permissions.includes(LIBRARY_READ) || school.permissions.includes(LIBRARY_MANAGE);
   // The list is ordered by loan ID. A return hint never selects or authorizes this loan.
   const back = after.success && after.data < loan.id ? base+'?'+new URLSearchParams({after:after.data}) : base;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={loan.title} caption="Staff circulation">
@@ -29,6 +31,9 @@ export default async function CirculationLoan({params,searchParams}: {
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="loan-record">
       <h2 id="loan-record">Exact loan record</h2>
       <LoanProjection loan={loan} schoolToday={schoolToday}/>
+      {canReadCatalogue && <p><Link prefetch={false} className="text-link" href={'/workspace/'+school.id+'/library/'+loan.bookId}>
+        View book record and physical copies
+      </Link></p>}
       {canIssue && !loan.returnedOn && <ReturnLoanForm school={school.id} loan={loan.id}
         accessionCode={loan.accessionCode} borrower={loan.studentName}/>}
     </section>
