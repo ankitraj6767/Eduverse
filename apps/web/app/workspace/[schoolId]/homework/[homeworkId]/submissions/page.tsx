@@ -22,7 +22,7 @@ export default async function ReviewPage({ params, searchParams }: {
   if (!school.permissions.includes(SUBMISSIONS_READ)) notFound();
   const query = reviewQuerySchema.safeParse(await searchParams);
   if (!query.success) notFound();
-  const { year, class: classId, after, student } = query.data;
+  const { year, class: classId, after, student, homeworkAfter } = query.data;
   const scope = homeworkReviewScope.safeParse({ schoolId: school.id, homeworkId, yearId: year, classId });
   if (!scope.success) notFound();
   const rows = await academicView(reviewSubmissions(token, scope.data, after));
@@ -34,24 +34,26 @@ export default async function ReviewPage({ params, searchParams }: {
   const isCurrent = picked?.revision === feedback?.submissionRevision;
   const feedbackAhead = picked && feedback && feedback.submissionRevision > picked.revision;
   const mayGrade = school.permissions.includes(SUBMISSIONS_GRADE);
+  // The assignment catalogue and the submission roster advance independently.
+  const currentReview = (cursor?: string, learner?: string) => reviewUrl(scope.data, cursor, learner, homeworkAfter);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Review homework submissions" caption={school.displayName}>
     <p className="lead">Private staff review. Select a student’s submission to view their answer and feedback.</p>
-    <p><Link className="button secondary" href={homeworkUrl(scope.data)}>Back to class homework</Link></p>
+    <p><Link className="button secondary" href={homeworkUrl(scope.data, homeworkAfter)}>Back to class homework</Link></p>
     <div className={styles.layout + ' ' + review.reviewLayout}>
       <section className={'panel ' + styles.panel} aria-labelledby="submitted-answers">
         <h2 id="submitted-answers">Submitted answers</h2>
         {pageRows.length ? <ul className="academic-list">{pageRows.map((row) => <li key={row.studentId}>
           <div><strong>{row.studentName}</strong><p className="hint">Submission version {row.revision}</p></div>
           {picked?.studentId === row.studentId ? <span>Selected</span> : <Link className="button secondary"
-            aria-label={'Review submission for ' + row.studentName} href={reviewUrl(scope.data, after, row.studentId)}
+            aria-label={'Review submission for ' + row.studentName} href={currentReview(after, row.studentId)}
             prefetch={false}>Review</Link>}
         </li>)}</ul> : <p className="hint">No answers are available on this page.</p>}
-        <HomeworkPager first={after && reviewUrl(scope.data)} next={rows.length > REVIEW_PAGE && last ? reviewUrl(scope.data, last.studentId) : undefined} />
+        <HomeworkPager first={after && currentReview()} next={rows.length > REVIEW_PAGE && last ? currentReview(last.studentId) : undefined} />
       </section>
       {picked && feedbackAhead && <section className={'panel ' + styles.panel} aria-labelledby="submission-changed">
         <h2 id="submission-changed">Submission review needs a reload</h2>
         <p role="alert">The answer and feedback could not be verified together. Reload this submission before grading or releasing feedback.</p>
-        <a className="button secondary" href={reviewUrl(scope.data, after, picked.studentId)}>Reload this submission</a>
+        <a className="button secondary" href={currentReview(after, picked.studentId)}>Reload this submission</a>
       </section>}
       {picked && !feedbackAhead && <section className={'panel ' + styles.panel + ' ' + review.fields} aria-labelledby="student-answer">
         <h2 id="student-answer">{picked.studentName}’s submission</h2>

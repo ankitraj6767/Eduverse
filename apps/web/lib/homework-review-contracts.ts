@@ -5,7 +5,9 @@ export const SUBMISSIONS_READ = 'academics.submissions.read';
 export const SUBMISSIONS_GRADE = 'academics.submissions.grade';
 export const REVIEW_PAGE = 20;
 export const homeworkReviewScope = homeworkScopeSchema.extend({ homeworkId: z.uuid() });
-export const reviewQuerySchema = z.object({ year: z.uuid(), class: z.uuid(), after: z.uuid().optional(), student: z.uuid().optional() });
+export const reviewQuerySchema = z.object({
+  year: z.uuid(), class: z.uuid(), after: z.uuid().optional(), student: z.uuid().optional(), homeworkAfter: z.uuid().optional(),
+});
 export type ReviewScope = z.output<typeof homeworkReviewScope>;
 const latestRevision = Number.MAX_SAFE_INTEGER;
 const revision = z.number().int().min(1).max(latestRevision);
@@ -37,8 +39,9 @@ export type ReleaseInput = z.output<typeof releaseInputSchema>;
 export function reviewRoute(scope: ReviewScope) {
   return '/workspace/' + scope.schoolId + '/homework/' + scope.homeworkId + '/submissions';
 }
-export function reviewUrl(scope: ReviewScope, after?: string, student?: string) {
+export function reviewUrl(scope: ReviewScope, after?: string, student?: string, homeworkAfter?: string) {
   return reviewRoute(scope) + '?' + new URLSearchParams({
     year: scope.yearId, class: scope.classId, ...(after ? { after } : {}), ...(student ? { student } : {}),
+    ...(homeworkAfter ? { homeworkAfter } : {}),
   });
 }
