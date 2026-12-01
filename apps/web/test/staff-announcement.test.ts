@@ -53,16 +53,21 @@ const api='/api/v1/schools/'+school;
 const yearApi=api+'/academic-years';
 const classApi=yearApi+'/'+year+'/classes';
 const caps=api+'/announcements/capabilities';
-const itemApi=api+'/announcements/'+id;
+const listApi=api+'/announcements',itemApi=listApi+'/'+id,assignedApi=api+'/my-classes';
+type Query=Record<string,string|string[]|undefined>;
 const schoolFixture={id:school,slug:'synthetic-school',displayName:'Synthetic school'};
 const item={id,yearId:year,classId:schoolClass,title:'Synthetic existing draft',body:'Synthetic exact private text',
   revision:3,state:'DRAFT',publishedAt:null};
+const published={...item,title:'Synthetic later published announcement',state:'PUBLISHED',publishedAt:'2026-11-26T09:00:00Z'};
+const firstPage=Array.from({length:24},(_,i)=>({...published,id:'0bfcfcea-870d-4989-a071-'+String(i+1).padStart(12,'0'),
+  title:'Synthetic earlier announcement '+(i+1)}));
+const anchor=firstPage.at(-1)!.id;
 const denied=new Error('Synthetic unavailable'), signedOut=new Error('Synthetic sign-in');
 const query={year,schoolClass};
 const member='/api/v1/me/schools';
 const reads=[member,caps,yearApi,classApi,itemApi];
 
-function announcementFixture(options:{reply?:Response;manage?:boolean;changed?:boolean}={}){
+function announcementFixture(options:{reply?:Response;manage?:boolean;changed?:boolean;assignedOnly?:boolean;assignment?:boolean}={}){
   const calls:{path:string;method:string;query:Record<string,string>;body?:string}[]=[],revalidations:string[]=[];
   const loaded=new Map<string,Record<string,unknown>>();
   const manage=options.manage??true;
@@ -73,13 +78,23 @@ function announcementFixture(options:{reply?:Response;manage?:boolean;changed?:b
     assert.equal(new Headers(request?.headers).get('Authorization'),'Bearer synthetic-staff-announcement');
     const path=url.pathname,method=request?.method??'GET';
     calls.push({path,method,query:Object.fromEntries(url.searchParams),body:typeof request?.body==='string'?request.body:undefined});
-    if(path===member)return Response.json([{...schoolFixture,permissions:['academics.read','announcements.read',
-      ...(manage?['academics.manage','announcements.manage']:[])]}]);
+    if(path===member)return Response.json([{...schoolFixture,permissions:options.assignedOnly?['announcements.read']:
+      ['academics.read','announcements.read',...(manage?['academics.manage','announcements.manage']:[])]}]);
     if(path===caps)return Response.json({canRead:true,canManage:manage,schoolWideManage:manage});
+    if(path===assignedApi)return Response.json(options.assignment===false?[]:[{yearId:year,classId:schoolClass,
+      label:'Synthetic class',section:'A',yearLabel:'Synthetic year',startsOn:'2026-01-01',endsOn:'2026-12-31',
+      attendanceAvailable:false,canMarkAttendance:false}]);
+    if(path===listApi){
+      assert.equal(method,'GET');
+      const cursor=url.searchParams.get('after');
+      assert.deepEqual(Object.fromEntries(url.searchParams),{...query,limit:'25',...(cursor?{after:cursor}:{})});
+      assert.ok(cursor===null||cursor===anchor);
+      return Response.json(cursor?[published]:[...firstPage,published]);
+    }
     if(path===yearApi)return Response.json([{id:year,label:'Synthetic year',startsOn:'2026-01-01',endsOn:'2026-12-31'}]);
     if(path===classApi)return Response.json([{id:schoolClass,yearId:year,label:'Synthetic class',section:'A'}]);
     assert.deepEqual(Object.fromEntries(url.searchParams),query);
-    if(path===itemApi){assert.equal(method,'GET');return options.reply??Response.json(options.changed?{...item,revision:4}:item);}
+    if(path===itemApi){assert.equal(method,'GET');return options.reply??Response.json(options.assignedOnly?published:options.changed?{...item,revision:4}:item);}
     assert.equal(method,'PUT');
     if(path===itemApi+'/draft')return Response.json({...item,revision:4,title:'Edited draft',body:'Edited exact text'});
     assert.equal(path,itemApi+'/publication');
@@ -125,7 +140,10 @@ function announcementFixture(options:{reply?:Response;manage?:boolean;changed?:b
     form.set('confirm','yes');form.set('state','PUBLISHED');
     return actions.reviewAnnouncementPublication(classScope,id,form);
   };
-  return {calls,revalidations,submit,async render(selected={id,query}){
+  return {calls,revalidations,submit,async renderList(search:Query=query){
+    const list=load(resolve(web,where,'page.tsx')) as typeof import('../app/workspace/[schoolId]/announcements/page.tsx');
+    return renderToStaticMarkup(await list.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(search)}));
+  },async render(selected:{id:string;query:Query}={id,query}){
     return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school,noticeId:selected.id}),
       searchParams:Promise.resolve(selected.query)}));
   },paths:()=>calls.map(({path})=>path)};
@@ -197,4 +215,56 @@ test('hard exact announcement failures and read-only draft access have no recove
   await assert.rejects(truncated.render(),denied);
   const wrong=announcementFixture({reply:Response.json({...item,id:school})});
   await assert.rejects(wrong.render(),/Unexpected announcement/);
+});
+
+
+function announcementHref(html:string,caption:string){
+  const link=Array.from(html.matchAll(/<a ([^>]*)>([^<]+)<[/]a>/g)).find(([, ,label])=>label===caption);
+  assert.ok(link,'Missing link '+caption);
+  const href=link[1]?.match(/href="([^"]+)"/)?.[1];
+  assert.ok(href);
+  const url=new URL(href.replaceAll('&amp;','&'),origin);
+  assert.equal(url.origin,origin);
+  return {path:url.pathname,query:Object.fromEntries(url.searchParams)};
+}
+
+test('assigned read-only staff can return from an exact published notice to the same class audience page',async()=>{
+  const f=announcementFixture({manage:false,assignedOnly:true});
+  const first=await f.renderList();
+  assert.doesNotMatch(first,/Synthetic later published announcement/);
+  const more=announcementHref(first,'Next page');
+  assert.deepEqual(more.query,{...query,after:anchor});
+  const later=await f.renderList(more.query);
+  const note=announcementHref(later,published.title);
+  assert.deepEqual(note.query,{...query,listAfter:anchor});
+  const exact=await f.render({id:note.path.split('/').at(-1)!,query:note.query});
+  assert.match(exact,/Synthetic later published announcement/);
+  assert.doesNotMatch(exact,/Synthetic editor marker|Synthetic publication review marker/);
+  assert.deepEqual(f.calls.at(-1),{path:itemApi,method:'GET',query,body:undefined});
+  assert.deepEqual(announcementHref(exact,'Back to announcements for this audience'),more);
+  const original=await f.renderList(announcementHref(exact,'Back to announcements for this audience').query);
+  assert.match(original,/Synthetic later published announcement/);
+  assert.doesNotMatch(original,/Synthetic earlier announcement/);
+  assert.ok(f.calls.every(({method,body})=>method==='GET'&&body===undefined));
+  assert.deepEqual(f.revalidations,[]);
+});
+
+
+test('carried list context grants nothing on invalid hint, removed assignment or incomplete exact response',async()=>{
+  for(const listAfter of [[anchor,anchor],'//foreign.example']){
+    const f=announcementFixture({manage:false,assignedOnly:true});
+    await assert.rejects(f.render({id,query:{...query,listAfter}}),denied);
+    assert.deepEqual(f.calls,[]);
+  }
+  const stale=announcementFixture({manage:false,assignedOnly:true,assignment:false});
+  await assert.rejects(stale.render({id,query:{...query,listAfter:anchor}}),denied);
+  assert.deepEqual(stale.paths(),[member,caps,assignedApi]);
+  const incomplete=announcementFixture({reply:incompleteNotice({status:206}).reply});
+  const neutral=await incomplete.render({id,query:{...query,listAfter:anchor}});
+  assert.match(neutral,/Could not verify this announcement/);
+  assert.doesNotMatch(neutral,/Synthetic exact private text|Synthetic editor marker|Synthetic publication review marker/);
+  assert.deepEqual(announcementHref(neutral,'Check this announcement again').query,{...query,listAfter:anchor});
+  assert.deepEqual(announcementHref(neutral,'Back to announcements for this audience').query,{...query,after:anchor});
+  assert.deepEqual(incomplete.calls.at(-1)?.query,query);
+  assert.ok(incomplete.calls.every(({method})=>method==='GET'));
 });

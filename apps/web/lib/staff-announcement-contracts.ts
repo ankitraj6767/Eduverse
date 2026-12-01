@@ -22,7 +22,10 @@ export const staffAnnouncementSchema=z.intersection(fields,z.discriminatedUnion(
 ]));
 export const staffAnnouncementQuery=z.strictObject({year:newsId.optional(),schoolClass:newsId.optional(),after:newsId.optional()})
   .refine(({year,schoolClass,after})=>(!schoolClass||!!year)&&(!after||!year||!!schoolClass));
-export const exactAnnouncementQuery=z.union([z.strictObject({}),z.strictObject({year:newsId,schoolClass:newsId})]);
+export const exactAnnouncementQuery=z.union([
+  z.strictObject({listAfter:newsId.optional()}),
+  z.strictObject({year:newsId,schoolClass:newsId,listAfter:newsId.optional()}),
+]);
 export const announcementDraftInput=z.strictObject({title,body});
 export const announcementEditInput=z.strictObject({title,body,expectedRevision});
 export const announcementPublicationInput=z.strictObject({state:z.enum(['PUBLISHED','WITHDRAWN']),expectedRevision});
@@ -42,6 +45,8 @@ export function staffAnnouncementPath(school:string,id?:string){
   return '/workspace/'+school+'/announcements'+(id?'/'+id:'');
 }
 export function scopedAnnouncementPath(scope:AnnouncementScope,id?:string,after?:string){
-  const params=staffAnnouncementParams(scope,after);
+  const params=staffAnnouncementParams(scope,id?undefined:after);
+  // The detail route only carries the list cursor for returning, never for reading the notice.
+  if(id&&after)params.set('listAfter',after);
   return staffAnnouncementPath(scope.school,id)+(params.size?'?'+params:'');
 }

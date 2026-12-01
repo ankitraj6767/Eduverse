@@ -51,7 +51,7 @@ export default async function StaffAnnouncementList({params,searchParams}:{
         <h2 id="staff-announcement-list">{scope.schoolClass?'Class announcements':'School-wide announcements'}</h2>
         <p className="hint">{exact.audience}{exact.canManage?'':' · Published announcements only'}</p>
         {rows.length?<ul className={styles.items}>{rows.map((item)=><li className={styles.item} key={item.id}>
-          <h3><Link prefetch={false} href={scopedAnnouncementPath(scope,item.id)}>{item.title}</Link></h3>
+          <h3><Link prefetch={false} href={scopedAnnouncementPath(scope,item.id,after)}>{item.title}</Link></h3>
           <p>{item.state==='DRAFT'?'Private draft':item.state==='PUBLISHED'?'Published in Eduverse':'Withdrawn permanently'}</p>
         </li>)}</ul>:<p>No announcements are visible in this audience.</p>}
         {(after||next)&&<nav aria-label="Announcement pages" className="pagination">

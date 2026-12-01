@@ -21,6 +21,8 @@ export default async function StaffAnnouncementDetail({params,searchParams}:{
   const scope:AnnouncementScope='year' in view.data?{school:schoolId.data,year:view.data.year,schoolClass:view.data.schoolClass}:
     {school:schoolId.data,year:null,schoolClass:null};
   const {school,token,audience,canManage}=await exactAnnouncementAccess(scope);
+  const {listAfter}=view.data;
+  const back=scopedAnnouncementPath(scope,undefined,listAfter);
   const item=await academicView(exactStaffAnnouncement(token,scope,id.data)).catch((error:unknown)=>{
     if(!(error instanceof IncompleteStaffAnnouncement))throw error;
     if(!canManage)notFound();
@@ -30,14 +32,14 @@ export default async function StaffAnnouncementDetail({params,searchParams}:{
     title="Could not verify this announcement" caption="Staff announcements">
     <section className="panel">
       <p role="alert">The complete announcement could not be read. No text or editing and publication controls were shown.</p>
-      <p><a className="button secondary" href={scopedAnnouncementPath(scope,id.data)}>Check this announcement again</a></p>
-      <a className="text-link" href={scopedAnnouncementPath(scope)}>Back to announcements for this audience</a>
+      <p><a className="button secondary" href={scopedAnnouncementPath(scope,id.data,listAfter)}>Check this announcement again</a></p>
+      <a className="text-link" href={back}>Back to announcements for this audience</a>
     </section>
   </HomeworkFrame>;
   if(!canManage&&item.state!=='PUBLISHED')notFound();
   const target=nextAnnouncementState(item.state);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={item.title} caption="Staff announcements">
-    <Link className="text-link" prefetch={false} href={scopedAnnouncementPath(scope)}>Back to announcements for this audience</Link>
+    <Link className="text-link" prefetch={false} href={back}>Back to announcements for this audience</Link>
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="review-exact-announcement">
       <h2 id="review-exact-announcement">Exact announcement text</h2>
       <p><strong>Audience:</strong> {audience}</p>
