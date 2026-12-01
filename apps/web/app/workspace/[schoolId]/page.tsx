@@ -73,6 +73,7 @@ import { getTeacherSubstitutionCapabilities } from '../../../lib/teacher-substit
 import { SUBSTITUTION_GRANTS, teacherSubstitutionGrants } from '../../../lib/teacher-substitution-capability-contracts';
 import { getAcademicRolloverCapability } from '../../../lib/academic-rollover-api';
 import { hasAcademicRolloverGrants } from '../../../lib/academic-rollover-contracts';
+import { ACADEMIC_PROGRAMS_DRAFT } from '../../../lib/academic-programs-draft-contracts';
 import { getHomepageCmsDiscovery } from '../../../lib/homepage-cms-api';
 import { canHomepageManage, homepageCmsPath } from '../../../lib/homepage-cms-contracts';
 import { getOperationalChecklistCapabilities } from '../../../lib/operational-checklist-capability-api';
@@ -297,6 +298,8 @@ export default async function Directory({ params, searchParams }: {
         {(hasAssignedClasses || school.permissions.includes(ACADEMICS_READ)) && <Link className="button secondary" href={base + '/timetable'}>Timetable <span aria-hidden="true">→</span></Link>}
         {[ACADEMICS_READ, ACADEMICS_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/academics'}>Academic setup <span aria-hidden="true">→</span></Link>}
         {hasHomepageCms && <a className="button secondary" href={homepageCmsPath(school.id)}>School homepage content <span aria-hidden="true">→</span></a>}
+        {school.permissions.includes(ACADEMIC_PROGRAMS_DRAFT) && <a className="button secondary"
+          href={base + '/academic-programs-draft'}>View private Academic Programs draft <span aria-hidden="true">→</span></a>}
         {hasStaffTerminology && <a className="button secondary" href={staffTerminologyPath(school.id)}>Staff academic terminology <span aria-hidden="true">→</span></a>}
         {school.permissions.includes(BRAND_PERMISSION) && <Link className="button secondary" href={base + '/branding'}>Branding settings <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes('schools.modules.manage') && <Link className="button secondary" href={base + '/modules'}>School modules <span aria-hidden="true">→</span></Link>}

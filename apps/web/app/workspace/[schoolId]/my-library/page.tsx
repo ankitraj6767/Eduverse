@@ -46,7 +46,7 @@ export default async function MemberLibrary({ params, searchParams }: {
         <a className="button secondary" href={memberLibraryUrl(school.id, { search: '' })}>Browse all books</a>
       </form>
       <p className="hint">Search the start of a title, author name, or ISBN. Enter ISBN digits without spaces or hyphens.</p>
-      {selection.kind === 'invalid' && <p className="alert" role="alert">The search or page link is invalid. Enter up to 80 characters or browse from the first page.</p>}
+      {selection.kind === 'invalid' && <p className="alert" role="alert">The search or page link is invalid. Enter a title, author, or ISBN to search, or choose Browse all books.</p>}
     </section>
     {query && <section className="panel" aria-labelledby="library-results">
       <h2 id="library-results">{query.search ? 'Search results' : 'Published books'}</h2>

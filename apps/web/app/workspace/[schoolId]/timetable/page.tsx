@@ -104,7 +104,11 @@ export default async function TimetablePage({ params, searchParams }: {
           <div><strong>{item.label}</strong><p className="hint">{item.startsOn} to {item.endsOn}</p></div>
           {term?.id === item.id ? <span>Selected term</span> : <Link className="button secondary" href={selection(group.yearId, group.classId, item.id)}
             aria-label={'View timetable for ' + item.label}>View timetable</Link>}
-        </li>)}</ul> : <p className="hint">No academic terms are available for this class.</p>}
+        </li>)}</ul> : <>
+          <p className="hint">No academic terms are available for this class.</p>
+          {canManage && <p><a className="button secondary"
+            href={workspace + '/curriculum?' + new URLSearchParams({ year: group.yearId })}>Open curriculum to add a term</a></p>}
+        </>}
       </section>}
       {group && term && <div className="academic-layout attendance-roster">
         <section className="panel" aria-labelledby="weekly-periods"><h2 id="weekly-periods">Periods for {term.label}</h2>

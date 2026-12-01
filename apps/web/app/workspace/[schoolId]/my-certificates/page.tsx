@@ -65,8 +65,8 @@ export default async function MyCertificates({ params, searchParams }: {
   const loaded = view?.kind === 'list' ? await academicView(readMemberCertificates(token, school.id, view.owner, view.after)) : [];
   const visible = loaded.slice(0, MEMBER_CERTIFICATE_PAGE);
   const last = visible.at(-1);
-  const items = view?.kind === 'list' ? await Promise.all(visible.map(async ({ id, reference, issuedOn }) => ({
-    reference, issuedOn, url: await link({ kind: 'detail', owner: view.owner, certificate: id }),
+  const items = view?.kind === 'list' ? await Promise.all(visible.map(async ({ id, reference, issuedOn, academicYearLabel, classLabel, section }) => ({
+    reference, issuedOn, academicYearLabel, classLabel, section, url: await link({ kind: 'detail', owner: view.owner, certificate: id }),
   }))) : [];
   const first = view?.kind === 'list' && view.after ? await link({ kind: 'list', owner: view.owner }) : null;
   const next = view?.kind === 'list' && last && loaded.length > visible.length ? await link({ ...view, after: last.id }) : null;
@@ -100,10 +100,12 @@ export default async function MyCertificates({ params, searchParams }: {
       <p><a href={view.owner.mode === 'child' && chooser ? chooser : root}>
         {view.owner.mode === 'child' ? 'Choose another linked child' : 'Back to certificate choices'}
       </a></p>
-      {items.length ? <ul className="academic-list">{items.map(({ reference, issuedOn, url }) =>
+      {items.length ? <ul className="academic-list">{items.map(({ reference, issuedOn, academicYearLabel, classLabel, section, url }, index) =>
         <li key={url}><div><strong>Bonafide certificate</strong><p>Reference: {reference}</p>
+          <p id={'certificate-snapshot-' + index}>Academic year: {academicYearLabel} · {classLabel} · Section {section}</p>
           <p>Issued <time dateTime={issuedOn}>{issuedOn}</time></p></div>
-          <a className="button secondary" href={url} aria-label={'Open certificate ' + reference}>Open certificate</a></li>)}</ul>
+          <a className="button secondary" href={url} aria-label={'Open certificate ' + reference}
+            aria-describedby={'certificate-snapshot-' + index}>Open certificate</a></li>)}</ul>
         : <p>No released certificates are available on this page.</p>}
       {(first || next) && <nav className="pagination" aria-label="Certificate pages">
         {first && <a className="button secondary" href={first}>First page</a>}

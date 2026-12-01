@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
 import { orderedCertificatePage, parseCertificateDownload, privateCertificate, memberCertificatePage,
   certificateQuery } from '../lib/member-certificate-contracts.ts';
 import { openCertificateSelection, sealCertificateSelection } from '../lib/member-certificate-ticket.ts';
@@ -31,4 +39,93 @@ test('opaque detail binds exact account/tenant and download rejects raw, duplica
   assert.equal(parseCertificateDownload(new URLSearchParams({ selection: ticket })), ticket);
   assert.equal(parseCertificateDownload(new URLSearchParams('selection=' + ticket + '&selection=' + ticket)), null);
   assert.equal(parseCertificateDownload(new URLSearchParams({ selection: ticket, child: id(4) })), null);
+});
+
+
+test('a linked guardian can choose the correct released school-year certificate before opening a detail', async () => {
+  const web=fileURLToPath(new URL('../',import.meta.url)), external=createRequire(import.meta.url);
+  const school=id(80), child=id(50), childAfter=id(49), token='fictional-guardian-certificate-session', key=Buffer.alloc(32,25);
+  const member='/api/v1/me/schools', api='/api/v1/schools/'+school, linked=api+'/my-children', caps=api+'/my-certificates/capabilities';
+  const list=api+'/my-certificates/children/'+child, app='/workspace/'+school+'/my-certificates';
+  const older={...row,id:id(100),reference:'FIX-OLD',academicYearLabel:'2025–26',classLabel:'Grade 5',section:'B'};
+  const recent={...row,id:id(101),reference:'FIX-NEW',academicYearLabel:'2026–27',classLabel:'Grade 6',section:'A'};
+  const calls:string[]=[];
+  let currentLink=true;
+  const denied=new Error('synthetic not found');
+  const fetchFixture:typeof fetch=async(url,options)=>{
+    assert.ok(url instanceof URL);
+    assert.equal(url.origin,'http://127.0.0.1:8080');
+    assert.equal(options?.method,'GET');
+    assert.equal(options?.cache,'no-store');
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
+    calls.push(url.pathname+url.search);
+    if(url.pathname===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Fixture school'}]);
+    if(url.pathname===caps)return Response.json({enabled:true,pdfAvailable:false});
+    if(url.pathname===linked){
+      assert.deepEqual(Object.fromEntries(url.searchParams),{limit:'25',after:childAfter});
+      return Response.json(currentLink?[{studentId:child,displayName:'Current learner label not shown'}]:[]);
+    }
+    if(url.pathname===list){
+      assert.equal(url.search,'?limit=25');
+      return Response.json([older,recent]);
+    }
+    assert.equal(url.pathname,list+'/'+older.id);
+    return Response.json(older);
+  };
+  const modules=new Map<string,Record<string,unknown>>();
+  function load(file:string):Record<string,unknown>{
+    const cached=modules.get(file);
+    if(cached)return cached;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}});
+    assert.deepEqual(diagnostics,[]);
+    const mod={exports:{}};
+    modules.set(file,mod.exports);
+    const requireFixture=(name:string):unknown=>{
+      if(name==='server-only'||name.endsWith('.module.css'))return {};
+      if(name==='next/navigation')return {notFound(){throw denied;},redirect(){throw denied;}};
+      if(name==='next/link')return ({href,children}:{href:string;children:ReactNode})=>createElement('a',{href},children);
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,key:()=>key};
+      if(path.endsWith('/my-certificates/download'))return {CertificateDownload:()=>assert.fail('PDF is disabled')};
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      requireFixture,mod,mod.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:'http://127.0.0.1:8080'}});
+    return mod.exports;
+  }
+  const {default:Page}=load(resolve(web,'app/workspace/[schoolId]/my-certificates/page.tsx')) as
+    typeof import('../app/workspace/[schoolId]/my-certificates/page.tsx');
+  const render=(selection:string)=>Page({params:Promise.resolve({schoolId:school}),
+    searchParams:Promise.resolve({selection})}).then(renderToStaticMarkup);
+  const owner={mode:'child' as const,child,childAfter};
+  const entry=await sealCertificateSelection(key,token,school,{kind:'list',owner});
+  const html=await render(entry);
+  assert.match(html,/Academic year: 2025–26 · Grade 5 · Section B/);
+  assert.match(html,/Academic year: 2026–27 · Grade 6 · Section A/);
+  const snapshotIds=new Set<string>();
+  let openOlder='';
+  for(const certificate of [older,recent]){
+    const href=html.match(new RegExp('href="([^"]+)" aria-label="Open certificate '+certificate.reference+'" aria-describedby="([^"]+)">Open certificate'))!;
+    assert.ok(href);
+    assert.ok(href[2]&&!snapshotIds.has(href[2]));
+    snapshotIds.add(href[2]);
+    assert.ok(html.includes('id="'+href[2]+'">Academic year: '+certificate.academicYearLabel+' · '+certificate.classLabel+' · Section '+certificate.section));
+    const location=new URL(href[1]!,'https://fixture.example');
+    assert.equal(location.pathname,app);
+    assert.deepEqual([...location.searchParams.keys()],['selection']);
+    const selection=location.searchParams.get('selection')!;
+    assert.deepEqual(await openCertificateSelection(key,selection,token,school),{kind:'detail',owner,certificate:certificate.id});
+    assert.ok(!href[1]!.includes(child)&&!href[1]!.includes(certificate.id));
+    if(certificate===older)openOlder=selection;
+  }
+  const parents=[member,caps,linked+'?limit=25&after='+childAfter];
+  assert.deepEqual(calls,[...parents,list+'?limit=25']);
+  assert.doesNotMatch(html,/Current learner label not shown|Fixture learner|Download PDF/);
+  assert.match(await render(openOlder),/<dt>Academic year<[/]dt><dd>2025–26<[/]dd>.*<dt>Class and section<[/]dt><dd>Grade 5 · B<[/]dd>/);
+  assert.deepEqual(calls.slice(4),[...parents,list+'/'+older.id]);
+  currentLink=false;
+  await assert.rejects(render(entry),denied);
+  assert.deepEqual(calls.slice(8),parents);
 });

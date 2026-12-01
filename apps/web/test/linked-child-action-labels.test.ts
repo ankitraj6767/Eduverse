@@ -10,6 +10,8 @@ import { schoolIdSchema } from '../lib/contracts.ts';
 import { CHILD_PAGE_SIZE } from '../lib/guardian-contracts.ts';
 import { memberRecognitionUrl } from '../lib/member-recognition-contracts.ts';
 import { libraryReservationUrl } from '../lib/member-library-reservation-contracts.ts';
+import * as conferenceContracts from '../lib/member-conference-contracts.ts';
+import * as conferenceTickets from '../lib/member-conference-ticket.ts';
 
 const routeSource = new URL('../app/workspace/[schoolId]/my-children/page.tsx', import.meta.url);
 const {outputText, diagnostics} = ts.transpileModule(readFileSync(routeSource, 'utf8'), {
@@ -21,6 +23,7 @@ const requireExternal = createRequire(import.meta.url);
 const school = 'dceced01-7689-4f18-bdda-a90a12815331';
 const after = 'dceced01-7689-4f18-bdda-a90a12815332';
 const syntheticToken = 'fixture-session';
+const ticketKey = new Uint8Array(32).fill(41);
 const child = (seq: number, displayName: string) => ({
   studentId: '30e8a900-59aa-4b19-a291-b0892a' + String(seq).padStart(6, '0'), displayName,
 });
@@ -30,7 +33,7 @@ class ApiError extends Error {
   constructor(status:number) {super("Synthetic private upstream problem"); this.status=status;}
 }
 
-function fixture(linked: Child[], config: {recognition?: boolean; reservations?: boolean; signedOut?: boolean; wrongSchool?: boolean; linkedFailure?:Error; membershipFailure?:Error} = {}) {
+function fixture(linked: Child[], config: {recognition?: boolean; reservations?: boolean; signedOut?: boolean; wrongSchool?: boolean; linkedFailure?:Error; membershipFailure?:Error; conferences?: boolean | Error} = {}) {
   const calls: unknown[][] = [];
   const libraryTickets: unknown[][] = [];
   const recognitionTickets: unknown[][] = [];
@@ -85,6 +88,21 @@ function fixture(linked: Child[], config: {recognition?: boolean; reservations?:
     },
     '../../../../lib/member-library-reservation-contracts': {libraryReservationUrl},
     '../../../../lib/member-recognition-contracts': {memberRecognitionUrl},
+    '../../../../lib/member-conference-api': {
+      async memberConferencesEnabled(token: string, id: string) {
+        if (config.conferences === undefined) return false;
+        calls.push(['conferences', token, id]);
+        if (config.conferences instanceof Error) throw config.conferences;
+        return config.conferences;
+      },
+    },
+    '../../../../lib/member-conference-contracts': conferenceContracts,
+    '../../../../lib/member-conference-ticket': {
+      async sealMemberConference(key: string, token: string, id: string, selection: conferenceContracts.MemberConferenceSelection) {
+        assert.equal(key, 'synthetic-key');
+        return conferenceTickets.sealMemberConference(ticketKey, token, id, selection);
+      },
+    },
   };
   const module = {exports: {}};
   compileFunction(outputText, ['require', 'module', 'exports'], {filename: routeSource.pathname})(
@@ -126,7 +144,7 @@ test('a page-local ordinal distinguishes duplicate spoken names without using an
 });
 
 test('empty or capability-limited views do not gain actions, and unchanged membership checks run before any delegated links', async () => {
-  const empty = fixture([]);
+  const empty = fixture([], {conferences: true});
   assert.match(await empty.render(), /No students are linked/);
   assert.deepEqual(empty.calls, [['memberships', syntheticToken], ['linked', syntheticToken, school, undefined]]);
   const disabled = fixture([child(1, 'Only Example')], {recognition: false, reservations: false});
@@ -159,10 +177,10 @@ test('label scope is limited to visible children, and the same page-size caps ar
 test('a temporary linked-child outage offers only an exact school and page retry, never an empty list or child actions', async () => {
   for (const problem of [new ApiError(503),new DOMException('Synthetic private timeout','TimeoutError')]){
     for (const cursor of [undefined,after]){
-      const f=fixture([child(1,'Private learner canary')],{linkedFailure:problem});
+      const f=fixture([child(1,'Private learner canary')],{linkedFailure:problem,conferences:true});
       const html=await f.render(cursor);
       assert.match(html,/role="alert">We couldn’t check your linked students/);
-      assert.doesNotMatch(html,/No students|No additional students|Synthetic private|Private learner canary|View positive recognition|View library reservations|Next page|First page/);
+      assert.doesNotMatch(html,/No students|No additional students|Synthetic private|Private learner canary|View positive recognition|View library reservations|View conferences|Next page|First page/);
       const href=html.match(/aria-describedby="linked-children-unavailable" href="([^"]+)">Reload linked students/)?.[1];
       assert.equal(href,'/workspace/'+school+'/my-children'+(cursor?'?after='+cursor:''));
       assert.deepEqual(f.calls,[['memberships',syntheticToken],['linked',syntheticToken,school,cursor]]);
@@ -189,4 +207,80 @@ test('linked-child retry does not catch lost authority, unexpected code failures
   assert.deepEqual(membership.calls,[['memberships',syntheticToken]]);
   const invalid=fixture([],{linkedFailure:new TypeError('Synthetic programming error')});
   await assert.rejects(invalid.render(after),TypeError);
+});
+
+
+async function renderConference(target:URL,{linked,enabled=true,calls}: {linked:Child[];enabled?:boolean;calls:unknown[][]}) {
+  const file=new URL('../app/workspace/[schoolId]/my-conferences/page.tsx',import.meta.url);
+  const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file.pathname,reportDiagnostics:true,
+    compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}});
+  assert.deepEqual(diagnostics,[]);
+  const conferenceLib='../../../../lib/';
+  const mod={exports:{}};
+  const deps:Record<string,unknown>={
+    'next/navigation':{notFound(){throw new Error('fixture-not-found');}},
+    [conferenceLib+'academic-view']:{academicView:<T,>(read:Promise<T>)=>read,signedSchool:async(id:string)=>{
+      calls.push(['school',id]);return {school:{id:school,displayName:'Synthetic School'},token:syntheticToken};
+    }},
+    [conferenceLib+'auth']:{key:()=>ticketKey},
+    [conferenceLib+'guardian-contracts']:{CHILD_PAGE_SIZE},
+    [conferenceLib+'member-conference-api']:{
+      async memberConferencesEnabled(token:string,id:string){calls.push(['conferences',token,id]);return enabled;},
+      async memberConferenceChildren(token:string,id:string,after?:string){
+        calls.push(['linked',token,id,after]);return linked.filter(({studentId})=>!after||studentId>after);
+      },
+      async memberConferenceList(token:string,id:string,childId:string,kind:string,after?:string){
+        calls.push([kind,token,id,childId,after]);return [];
+      },
+    },
+    [conferenceLib+'member-conference-contracts']:conferenceContracts,
+    [conferenceLib+'member-conference-ticket']:conferenceTickets,
+    '../homework/frame':{HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)},
+    '../my-report-cards/print-controls':{RevalidatePrivatePage:()=>null},
+    './review-form':{ConferenceReviewForm:()=>assert.fail('No action review on child entry')},
+    './conferences.module.css':{},
+  };
+  compileFunction(outputText,['require','module','exports'],{filename:file.pathname})(
+    (specifier:string)=>deps[specifier]??requireExternal(specifier),mod,mod.exports);
+  const {default:Page}=mod.exports as typeof import('../app/workspace/[schoolId]/my-conferences/page.tsx');
+  return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:school}),
+    searchParams:Promise.resolve(Object.fromEntries(target.searchParams))}));
+}
+
+test('a verified later linked-child row opens that child’s existing conference lists without repeating the chooser',async()=>{
+  const originCursor='20e7f634-91a5-4b7c-8ab9-c9a003504426';
+  const visible=Array.from({length:CHILD_PAGE_SIZE},(_,index)=>child(index+1,'Fixture child '+(index+1)));
+  const lookahead=child(CHILD_PAGE_SIZE+1,'Lookahead-only child');
+  const selected=visible.at(-2)!;
+  const listed=[...visible,lookahead];
+  const f=fixture(listed,{conferences:true});
+  const html=await f.render(originCursor);
+  const links=[...html.matchAll(/href="([^"]+\/my-conferences\?selection=[^"]+)" aria-label="View conferences for ([^"]+)">View conferences<\/a>/g)];
+  assert.equal(links.length,CHILD_PAGE_SIZE);
+  assert.doesNotMatch(html,/View conferences for Lookahead-only child/);
+  assert.equal(f.calls.filter(([kind])=>kind==='conferences').length,1);
+  const found=links.at(-2)!;
+  assert.equal(found[2],selected.displayName);
+  assert(!links.some(([link])=>listed.some(({studentId})=>link.includes(studentId))));
+  const url=new URL(found[1]!,'https://fixture.example');
+  assert.equal(url.pathname,'/workspace/'+school+'/my-conferences');
+  assert.deepEqual([...url.searchParams.keys()],['selection']);
+  assert.deepEqual(await conferenceTickets.openMemberConference(ticketKey,url.searchParams.get('selection')!,syntheticToken,school),
+    {kind:'child',child:selected.studentId,childAfter:originCursor});
+  const reads:unknown[][]=[];
+  const page=await renderConference(url,{linked:listed,calls:reads});
+  assert.match(page,new RegExp('Conferences for '+selected.displayName));
+  assert.doesNotMatch(page,/Choose a linked child|Lookahead-only child/);
+  assert.deepEqual(reads,[['school',school],['conferences',syntheticToken,school],['linked',syntheticToken,school,originCursor],
+    ['slots',syntheticToken,school,selected.studentId,undefined],['reservations',syntheticToken,school,selected.studentId,undefined]]);
+
+  const revoked:unknown[][]=[];
+  await assert.rejects(renderConference(url,{linked:listed.filter(row=>row!==selected),calls:revoked}),/fixture-not-found/);
+  assert.deepEqual(revoked,reads.slice(0,3));
+  const disabled:unknown[][]=[];
+  await assert.rejects(renderConference(url,{linked:listed,enabled:false,calls:disabled}),/fixture-not-found/);
+  assert.deepEqual(disabled,reads.slice(0,2));
+  for(const conferences of [false,new ApiError(503)]){
+    assert.doesNotMatch(await fixture([selected],{conferences}).render(originCursor),/View conferences/);
+  }
 });

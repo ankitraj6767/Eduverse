@@ -5,6 +5,9 @@ import { ApiError, memberships } from '../../../../lib/api';
 import { sessionToken } from '../../../../lib/auth';
 import { schoolIdSchema } from '../../../../lib/contracts';
 import { key } from '../../../../lib/auth';
+import { memberConferencesEnabled } from '../../../../lib/member-conference-api';
+import { memberConferenceUrl } from '../../../../lib/member-conference-contracts';
+import { sealMemberConference } from '../../../../lib/member-conference-ticket';
 import { getMemberLibraryReservationCapability } from '../../../../lib/member-library-reservation-api';
 import { libraryReservationUrl } from '../../../../lib/member-library-reservation-contracts';
 import { sealLibraryReservation } from '../../../../lib/member-library-reservation-ticket';
@@ -18,6 +21,7 @@ import { EduverseMark } from '../../../mark';
 export const metadata: Metadata = { title: 'My children', robots: { index: false, follow: false } };
 const recognitionAction = 'View positive recognition';
 const reservationAction = 'View library reservations';
+const conferenceAction = 'View conferences';
 
 export default async function ChildrenPage({ params, searchParams }: {
   params: Promise<{ schoolId: string }>; searchParams: Promise<{ after?: string }>;
@@ -54,6 +58,10 @@ export default async function ChildrenPage({ params, searchParams }: {
     memberRecognitionUrl(school.id, await sealMemberRecognition(key(), token, school.id,
       {kind:'list', owner:{kind:'child',child:studentId,childAfter:after}})))) : [];
   const visibleChildren = rows.slice(0, CHILD_PAGE_SIZE);
+  const conferencesEnabled = visibleChildren.length ? await memberConferencesEnabled(token, school.id).catch(() => false) : false;
+  const childConferences = conferencesEnabled ? await Promise.all(visibleChildren.map(async ({ studentId }) =>
+    memberConferenceUrl(school.id, await sealMemberConference(key(), token, school.id,
+      { kind: 'child', child: studentId, childAfter: after?.toLowerCase() })))) : [];
   const spokenNames = visibleChildren.map(({displayName}) => displayName.normalize('NFC').trim().replace(/\s+/gu, ' '));
   const nameCounts = new Map<string, number>();
   for (const name of spokenNames) {
@@ -83,6 +91,8 @@ export default async function ChildrenPage({ params, searchParams }: {
               aria-label={recognitionAction + ' for ' + label}>{recognitionAction}</a>}
             {childReservations[index] && <a className="button secondary" href={childReservations[index]}
               aria-label={reservationAction + ' for ' + label}>{reservationAction}</a>}
+            {childConferences[index] && <a className="button secondary" href={childConferences[index]}
+              aria-label={conferenceAction + ' for ' + label}>{conferenceAction}</a>}
           </li>;
         })}</ul> :
           <p className="hint">{after ? 'No additional students are linked on this page.' : 'No students are linked to your account in this school.'}</p>}

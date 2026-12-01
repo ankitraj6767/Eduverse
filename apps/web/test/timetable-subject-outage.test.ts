@@ -24,7 +24,7 @@ const notice = /Scheduling unavailable: subject options could not be loaded/;
 type TimetableQuery = {year?:string;class?:string;term?:string};
 type ClassChoice = {id:string;yearId:string;label:string;section:string};
 function fixture({ mode='manage', subjectResult, periodStatus=200, termWindow, renderEditor=false,
-  classChoices, classStatus=200, assignmentAvailable=true }: {
+  classChoices, classStatus=200, assignmentAvailable=true, termResult }: {
   mode?: 'manage' | 'read' | 'assigned',
   subjectResult?: number | object[] | Error,
   periodStatus?: number,
@@ -33,6 +33,7 @@ function fixture({ mode='manage', subjectResult, periodStatus=200, termWindow, r
   classChoices?: ClassChoice[],
   classStatus?: number,
   assignmentAvailable?: boolean,
+  termResult?: number | object[],
 } = {}) {
   const calls: string[] = [];
   const modules = new Map<string,Record<string,unknown>>();
@@ -49,7 +50,10 @@ function fixture({ mode='manage', subjectResult, periodStatus=200, termWindow, r
     if(url===path+'/'+year+'/classes')return classStatus===200
       ? responder(classChoices??[{id:group,yearId:year,label:'Grade 4',section:'A'}])
       : new Response(null,{status:classStatus});
-    if(url===terms)return responder([{id:term,label:'Autumn term',startsOn:'2025-07-01',endsOn:'2025-10-01',...termWindow}]);
+    if(url===terms)return typeof termResult==='number'?new Response(null,{status:termResult}):
+      responder(termResult??[{id:term,label:'Autumn term',startsOn:'2025-07-01',endsOn:'2025-10-01',...termWindow}]);
+    if(url===path+'/'+year+'/terms')return responder([]);
+
     if(url===periods)return periodStatus!==200 ? new Response(null,{status:periodStatus}) : responder([
       {id:id(6),subjectId:subject,subjectCode:'MATH',subjectLabel:'Mathematics',weekday:2,startsAt:'08:00',endsAt:'09:00',room:'Room 4'},
     ]);
@@ -86,6 +90,7 @@ function fixture({ mode='manage', subjectResult, periodStatus=200, termWindow, r
         PeriodForm:()=>createElement('form',{'aria-label':'Synthetic period editor'}),
       };
       if(path===resolve(web,'app/workspace/[schoolId]/timetable/actions'))return {schedulePeriod:unexpected};
+      if(path===resolve(web,'app/workspace/[schoolId]/curriculum/actions'))return {saveCurriculum:unexpected};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
     compileFunction(compiled.outputText,['require','module','exports','fetch','process'],{filename:file})(
@@ -95,7 +100,11 @@ function fixture({ mode='manage', subjectResult, periodStatus=200, termWindow, r
   const page=load(resolve(web,'app/workspace/[schoolId]/timetable/page.tsx')) as {
     default:(props:{params:Promise<{schoolId:string}>;searchParams:Promise<TimetableQuery>})=>Promise<ReactNode>;
   };
-  return { calls, async render(tenant=school, query:TimetableQuery={year,class:group,term}) {
+  return { calls, async renderCurriculum(tenant:string, year:string) {
+    const curriculum=load(resolve(web,'app/workspace/[schoolId]/curriculum/page.tsx')) as typeof page;
+    return renderToStaticMarkup(await curriculum.default({params:Promise.resolve({schoolId:tenant}),
+      searchParams:Promise.resolve({year})}));
+  }, async render(tenant=school, query:TimetableQuery={year,class:group,term}) {
     return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:tenant}),
       searchParams:Promise.resolve(query)}));
   }};
@@ -219,5 +228,42 @@ test('unlisted classes outside an independently verified year and class list kee
     const refused=fixture({classStatus:status});
     await assert.rejects(refused.render(),reason);
     assert.deepEqual(refused.calls,[memberRead,path,classRead]);
+  }
+});
+
+
+test('an academic manager can reach the existing first term form for the exact empty timetable year',async()=>{
+  const f=fixture({termResult:[]});
+  const html=await f.render(school,{year,class:group});
+  assert.match(html,/No academic terms are available for this class/);
+  assert.doesNotMatch(html,/Weekly timetable periods|Synthetic period editor/);
+  const memberRead='/api/v1/me/schools';
+  assert.deepEqual(f.calls,[memberRead,path,path+'/'+year+'/classes',terms]);
+  const href=html.match(/href="([^"]+)"[^>]*>Open curriculum to add a term<[/]a>/)?.[1];
+  assert.ok(href,'reachable first-term setup');
+  const target=new URL(href,'https://eduverse.example');
+  assert.equal(target.pathname,'/workspace/'+school+'/curriculum');
+  assert.deepEqual([...target.searchParams], [['year',year]]);
+  const destination=await f.renderCurriculum(school,target.searchParams.get('year')!);
+  assert.match(destination,/<form[^>]+aria-label="New term"/);
+  assert.match(destination,/<input[^>]+id="term-start"[^>]+min="2025-07-01"[^>]+max="2026-06-30"/);
+  assert.deepEqual(f.calls,[memberRead,path,path+'/'+year+'/classes',terms,
+    memberRead,path,path+'/'+year+'/terms',subjects]);
+});
+
+test('term setup continuation is absent for read-only, assigned, nonempty, denied or unverified timetables',async()=>{
+  const guidance=/Open curriculum to add a term/;
+  for(const mode of ['read','assigned'] as const) {
+    const f=fixture({mode,termResult:[]});
+    const html=await f.render(school,{year,class:group});
+    assert.match(html,/No academic terms are available for this class/);
+    assert.doesNotMatch(html,guidance);
+    assert.ok(!f.calls.includes(subjects));
+  }
+  assert.doesNotMatch(await fixture().render(school,{year,class:group}),guidance);
+  for(const [status,reason] of [[401,signIn],[403,noAccess],[404,noAccess],[503,{status:503}]] as const) {
+    const f=fixture({termResult:status});
+    await assert.rejects(f.render(school,{year,class:group}),reason);
+    assert.ok(!f.calls.includes(subjects));
   }
 });

@@ -6,7 +6,8 @@ const cursor = z.uuid().refine((value) => value === value.toLowerCase());
 const noControls = (text: string) => !/[\p{Cc}\p{Cf}]/u.test(text);
 const display = (max: number) => z.string().trim().min(1).max(max).refine(noControls);
 const querySchema = z.object({
-  search: z.string().max(80).refine(noControls).transform((text) => text.trim()),
+  // The existing Browse link uses the exact empty value; a blank typed search is not Browse.
+  search: z.string().max(80).refine(noControls).refine((text) => text === '' || text.trim() !== '').transform((text) => text.trim()),
   after: cursor.optional(),
 });
 export const memberLibraryBookSchema = z.object({
