@@ -11,9 +11,8 @@ export async function familyAttendance(token: string, schoolId: string, range: F
     (child ? '/children/' + z.uuid().parse(child) : '');
   const { from, to, after } = familyAttendanceRange.parse(range);
   const query = new URLSearchParams({ from, to, limit: String(FAMILY_ATTENDANCE_PAGE + 1), ...(after ? { after } : {}) });
-  const rows = z.array(familyAttendanceRow).max(FAMILY_ATTENDANCE_PAGE + 1).parse(
-    await (await response(scope + '?' + query, token)).json(),
-  );
+  const result = await response(scope + '?' + query, token);
+  const rows = z.array(familyAttendanceRow).max(FAMILY_ATTENDANCE_PAGE + 1).parse(await result.json());
   if (!inAttendanceOrder(rows, range)) throw new Error('Unexpected attendance range or order');
-  return rows;
+  return { rows, completeEnvelope: result.status === 200 && !result.headers.has('content-range') };
 }

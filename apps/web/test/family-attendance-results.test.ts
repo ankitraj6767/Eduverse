@@ -24,7 +24,7 @@ const historic={cursor:'2025-09-04~'+id(4),date:'2025-09-04',status:'PRESENT',cl
 type Query=Record<string,string|string[]|undefined>;
 
 function fixture({status=200,rows=[historic] as unknown[],linked=true,own=false}: {
-  status?:number|Error;rows?:unknown[];linked?:boolean;own?:boolean;
+  status?:number|Error|Response;rows?:unknown[];linked?:boolean;own?:boolean;
 }={}){
   const calls:string[]=[],linkedReads:Record<string,string>[]=[];
   let resultStatus=status,hasLinks=linked;
@@ -43,6 +43,7 @@ function fixture({status=200,rows=[historic] as unknown[],linked=true,own=false}
     if(input.pathname==='/api/v1/me/schools')return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions:[]}]);
     assert.ok([scope,scope.replace(child,other),'/api/v1/schools/'+school+'/my-attendance'].includes(input.pathname));
     if(resultStatus instanceof Error)throw resultStatus;
+    if(resultStatus instanceof Response)return resultStatus;
     return resultStatus===200?Response.json(rows):new Response(null,{status:resultStatus});
   };
   function load(file:string):Record<string,unknown>{
@@ -279,4 +280,47 @@ test('a verified guardian can explicitly compare the same dates for another link
   }
   for(const status of [403,503])
     assert.doesNotMatch(await fixture({status}).render({...next,childAfter}),/Choose another linked child for these dates/);
+});
+
+test('a complete bounded attendance range summarizes recorded marks by exact stored status, not by unique day',async()=>{
+  const rows=[
+    {...historic,cursor:'2025-09-09~'+id(11),date:'2025-09-09',status:'ABSENT',yearLabel:'2025–26'},
+    {...historic,cursor:'2025-09-09~'+id(10),date:'2025-09-09',status:'EXCUSED',yearLabel:'2024–25'},
+    {...historic,cursor:'2025-09-08~'+id(9),date:'2025-09-08',status:'LATE'},
+    {...historic,cursor:'2025-09-07~'+id(8),date:'2025-09-07',status:'PRESENT'},
+    historic,
+  ];
+  const f=fixture({rows});
+  const html=await f.render();
+  const summary=html.match(/<section aria-labelledby="recorded-attendance-summary">(.*?)<[/]section>/)?.[1];
+  assert.ok(summary,'the verified complete range has a recorded-mark count');
+  assert.match(summary,/5 recorded marks/);
+  for(const [status,count] of [['Present',2],['Absent',1],['Late',1],['Excused',1]]){
+    assert.match(summary,new RegExp('<dt>'+status+'<[/]dt><dd>'+count+'<[/]dd>'));
+  }
+  assert.doesNotMatch(summary,/attendance rate|school days|percentage|%/i);
+  assert.match(html,/Recorded attendance table/);
+  assert.deepEqual(f.calls,['/api/v1/me/schools',scope+'?from=2025-09-01&to=2025-09-30&limit=25']);
+});
+
+test('an incomplete, non-first, denied or empty attendance page makes no range-wide count claim',async()=>{
+  const many=Array.from({length:25},(_,n)=>{
+    const date='2025-09-'+String(30-n).padStart(2,'0');
+    return {...historic,cursor:date+'~'+id(20+n),date};
+  });
+  const examples=[
+    [fixture({rows:many}),selection],
+    [fixture(),next],
+    [fixture({rows:[]}),selection],
+    [fixture({status:503}),selection],
+    [fixture({status:403}),selection],
+    [fixture({status:Response.json([historic],{status:206})}),selection],
+    [fixture({status:Response.json([historic],{headers:{'Content-Range':'bytes 0-150/300'}})}),selection],
+  ] as const;
+  for(const [f,query] of examples){
+    assert.doesNotMatch(await f.render(query),/recorded-attendance-summary|recorded marks in this view/);
+    assert.equal(f.calls.length,2);
+  }
+  assert.match(await fixture({rows:many}).render(),/>Next page<[/]a>/);
+  await assert.rejects(fixture({linked:false}).render(),noAccess);
 });

@@ -53,7 +53,9 @@ export default async function MyStaffLeave({ params, searchParams }: {
   const pageCategories = categories.slice(0, MY_STAFF_LEAVE_PAGE);
   const pageRecords = records.slice(0, MY_STAFF_LEAVE_PAGE);
   const chosen = view?.kind === 'category' ? pageCategories.find(({ id }) => id === view.category) : null;
-  if (view?.kind === 'category' && !chosen) notFound();
+  // The selection is already sealed to this school/session. An earlier
+  // choice may no longer be in the current page; do not render its draft.
+  const categoryUnverified = view?.kind === 'category' && !chosen;
   const categoryLinks = view?.kind === 'categories' ? await Promise.all(pageCategories.map(async ({ id, label }) => ({
     label, url: await link({ kind: 'category', category: id, after: view.after }),
   }))) : [];
@@ -87,6 +89,11 @@ export default async function MyStaffLeave({ params, searchParams }: {
           {view.after && <a href={categoriesUrl}>First page</a>}
           {nextCategory && <a href={nextCategory}>Next page</a>}
         </nav>}
+      </section>}
+      {categoryUnverified && <section className="panel" aria-labelledby="staff-leave-category-unverified">
+        <h2 id="staff-leave-category-unverified">Choose a leave category again</h2>
+        <p role="status">Could not confirm the selected leave category in the current list. No draft is ready for review.</p>
+        <a className="button secondary" href={categoriesUrl}>Choose an available category</a>
       </section>}
       {view?.kind === 'category' && selection && chosen && <section className="panel" aria-labelledby="staff-leave-draft">
         <h2 id="staff-leave-draft">Draft a leave request</h2>

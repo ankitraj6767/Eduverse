@@ -58,7 +58,7 @@ export default async function MyAttendancePage({ params, searchParams }: {
     ? familyAttendanceRange.safeParse({ from: raw.from, to: raw.to })
     : null;
   const result = confirmed && range ? await academicView(familyAttendance(token, school.id, range, child)
-    .then((rows) => ({ kind: 'available', rows } as const))
+    .then((records) => ({ kind: 'available', ...records } as const))
     .catch((error: unknown) => {
       if (error instanceof ApiError && error.status === 403) return { kind: 'unavailable' } as const;
       if ((error instanceof ApiError && error.status >= 500 && error.status < 600) ||
@@ -72,6 +72,12 @@ export default async function MyAttendancePage({ params, searchParams }: {
     : null;
   const records = result?.kind === 'available' ? result.rows : null;
   const page = records?.slice(0, FAMILY_ATTENDANCE_PAGE) ?? [];
+  // Only the first complete response without a lookahead covers the selected range.
+  const counts = range && !range.after && result?.kind === 'available' && result.completeEnvelope &&
+    page.length > 0 && result.rows.length === page.length
+    ? page.reduce((totals, { status }) => { totals[status]++; return totals; },
+      { PRESENT: 0, ABSENT: 0, LATE: 0, EXCUSED: 0 })
+    : null;
   const last = page.at(-1);
   const lastChild = children.at(-1);
   const root = familyAttendanceUrl(school.id);
@@ -129,6 +135,12 @@ export default async function MyAttendancePage({ params, searchParams }: {
       <p className="hint"><time dateTime={range.from}>{range.from}</time> to <time dateTime={range.to}>{range.to}</time> · School local dates</p>
       {selectedChild && result.kind === 'available' && <p><a className="button secondary"
         href={toOwner({ mode: 'children', childAfter }, { from: range.from, to: range.to })}>Choose another linked child for these dates</a></p>}
+      {counts && <section aria-labelledby="recorded-attendance-summary">
+        <h3 id="recorded-attendance-summary">Summary of recorded marks</h3>
+        <p>{page.length} recorded {page.length === 1 ? 'mark' : 'marks'} in this view</p>
+        <dl>{(Object.keys(counts) as Array<keyof typeof counts>).map((status) =>
+          <div key={status}><dt>{attendanceStatusLabels[status]}</dt><dd>{counts[status]}</dd></div>)}</dl>
+      </section>}
       {result.kind === 'temporary' ? <>
         <p role="status" id="family-attendance-retry-status">Recorded attendance for these dates could not be loaded right now.</p>
         <a className="button secondary" href={familyAttendanceUrl(school.id, owner.data, range)}
