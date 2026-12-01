@@ -25,7 +25,7 @@ export async function saveReviewedAttendance(token:string,context:AttendanceBatc
 export async function verifyReviewedAttendance(token:string,context:AttendanceBatchContext,input:ReviewedAttendanceInput) {
   const body=reviewedAttendanceInput.parse(input);
   const res=await response(endpoint(context)+'/verify',token,body,'POST');
-  if(res.status!==200)throw new Error('Unexpected reviewed attendance verification status.');
+  if(res.status!==200||res.headers.has('content-range'))throw new Error('Unexpected reviewed attendance verification response.');
   const {receipt}=reviewedAttendanceVerification.parse(await res.json());
   if(receipt&&!matchingReviewedReceipt(body,receipt))throw new Error('Unexpected reviewed attendance verification.');
   return receipt;

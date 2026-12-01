@@ -179,3 +179,47 @@ test('the exact reviewed editor identity changes on another class date or roster
   for(const next of [{...context,date:'2026-04-13'},{...context,classId:id(6)},{...context,after:'OTHER'}])
     assert.notEqual(await identity(next),original);
 });
+
+test('the explicit checked receipt requires a complete response for the original operation and never resends',async()=>{
+  const token='synthetic-reviewed-staff', origin='https://eduverse.example.test';
+  const endpoint='/api/v1/schools/'+context.schoolId+'/academic-years/'+context.yearId+
+    '/classes/'+context.classId+'/attendance/'+context.date+'/batch/reviewed';
+  const secret=randomBytes(32), ticket=await sealReviewedAttendance(secret,a,attempt);
+  for(const [status,range,body,expected,reads] of [
+    [200,null,{receipt},'confirmed',1],
+    [200,null,{receipt:null},'uncertain',1],
+    [206,null,{receipt},'uncertain',0],
+    [206,'bytes 0-63/128',{receipt},'uncertain',0],
+    [200,'bytes 0-63/128',{receipt},'uncertain',0],
+  ] as const){
+    const checks:unknown[][]=[], calls:unknown[][]=[];
+    let parsed=0;
+    const api=load<typeof import('../lib/reviewed-attendance-api.ts')>('../lib/reviewed-attendance-api.ts',{
+      'server-only':{}, './attendance-batch-contracts':batchContracts, './reviewed-attendance-contracts':reviewedContracts,
+      './api':{response:async(...args:unknown[])=>{
+        calls.push(args);
+        const reply=Response.json(body,{status,headers:range?{'content-range':range}:{}});
+        const read=reply.json.bind(reply);
+        reply.json=()=>{parsed++;return read();};
+        return reply;
+      }},
+    });
+    const actions=load<typeof import('../app/workspace/[schoolId]/attendance/batch/reviewed/actions.ts')>(editorPath+'actions.ts',{
+      'next/headers':{headers:async()=>new Headers({origin})},
+      [lib+'api']:{ApiError:Error},
+      [lib+'attendance-batch-api']:{proveAttendanceBatch:async(...args:unknown[])=>{checks.push(['scope',...args]);}},
+      [lib+'attendance-batch-contracts']:batchContracts,
+      [lib+'auth']:{appOrigin:()=>origin,key:()=>secret},
+      [lib+'reviewed-attendance-session']:{reviewedAttendanceSession:async()=>({token,binding:a})},
+      [lib+'reviewed-attendance-ticket']:{openReviewedAttendance,sealReviewedAttendance},
+      [lib+'reviewed-attendance-api']:{...api,requireReviewedAttendance:async(...args:unknown[])=>{checks.push(['capability',...args]);}},
+    });
+    const result=await actions.checkReviewedAttendance(ticket);
+    assert.deepEqual(checks,[['scope',token,context],['capability',token,context]]);
+    assert.deepEqual(calls,[[endpoint+'/verify',token,input,'POST']]);
+    assert.equal(result.kind,expected,'only a complete exact receipt can confirm historical application, status '+status+(range?' with range':''));
+    if(result.kind==='confirmed')assert.deepEqual(result,{kind:'confirmed',count:1,historical:true});
+    else assert.match(result.message,/nothing was resent|no changes were sent/i);
+    assert.equal(parsed,reads);
+  }
+});

@@ -65,7 +65,7 @@ function delayed<T>(){
   return {result,finish(value:T){assert.ok(complete);complete(value);}};
 }
 
-function browser(reply:()=>Promise<ReturnType<typeof pdfReply>>, brokenClick=false) {
+function browser(reply:()=>Promise<ReturnType<typeof pdfReply>>, brokenClick=false, ready=true) {
   const element=external('react/jsx-runtime');
   const requests:Array<{path:string;signal:AbortSignal|null|undefined;options?:RequestInit}>=[];
   const changes:Array<{state:string;url:string;message?:string}>=[];
@@ -88,7 +88,7 @@ function browser(reply:()=>Promise<ReturnType<typeof pdfReply>>, brokenClick=fal
   const exports={} as typeof import('../app/workspace/[schoolId]/my-report-cards/pdf-button.tsx');
   compileFunction(outputText,['require','exports','fetch','window','document'])((name:string)=>{
     if(name==='react')return {
-      useSyncExternalStore:()=>true,
+      useSyncExternalStore:()=>ready,
       useState:(initial:typeof changes[number])=>[state??=initial,(next:typeof changes[number])=>{state=next;changes.push(next);}],
       useRef:(initial:unknown)=>{const i=nextRef++; return refs[i]??=( {current:initial} );},
       useLayoutEffect:(apply:()=>()=>void,deps:unknown[])=>{if(effectUrl!==deps[0]){cleanup?.();effectUrl=deps[0];cleanup=apply();}},
@@ -333,4 +333,35 @@ test('an attempt deadline guards a stalled body read and is cleared when leaving
   assert.equal(f.deadlines.size,0);
   assert.equal(f.requests[1].signal?.aborted,true);
   assert.deepEqual(f.changes.map(({state})=>state),['pending','error','pending']);
+});
+
+
+test('an in-progress guardian download remains in the keyboard tab order while refusing repeat activation',async()=>{
+  const headers=delayed<ReturnType<typeof pdfReply>>();
+  const f=browser(()=>headers.result);
+  const firstButton=f.render(pdfPath).match(/<button[^>]*>/)?.[0]??'';
+  assert.doesNotMatch(firstButton,/disabled|tabindex/i);
+  const attempt=f.currentHandler()();
+  const pending=f.render(pdfPath),button=pending.match(/<button[^>]*>/)?.[0]??'';
+  assert.match(pending,/Preparing PDF…/);
+  assert.match(button,/ aria-disabled="true"/);
+  assert.doesNotMatch(button,/ disabled=| tabindex="-1"/i);
+  await f.currentHandler()();
+  assert.equal(f.requests.length,1,'pending activation must not start a second fetch');
+  f.expireAttempt();
+  await f.currentHandler()();
+  assert.equal(f.requests.length,1,'the pending rendered control remains inert until shown as available');
+  const failed=f.render(pdfPath);
+  assert.match(failed,/role="alert"[^>]*>The download timed out/);
+  assert.doesNotMatch(failed.match(/<button[^>]*>/)?.[0]??'',/disabled|tabindex/i);
+  headers.finish(pdfReply(async()=>pdfBlob()));
+  await attempt;
+  assert.equal(f.fired.length,0,'expired bytes must not trigger a download');
+  assert.equal(f.requests.length,1,'there is no automatic retry');
+});
+
+test('the unhydrated guardian download control remains natively disabled',()=>{
+  const f=browser(async()=>pdfReply(async()=>pdfBlob()),false,false);
+  assert.match(f.render(pdfPath),/<button[^>]* disabled=""/);
+  assert.deepEqual(f.requests,[]);
 });

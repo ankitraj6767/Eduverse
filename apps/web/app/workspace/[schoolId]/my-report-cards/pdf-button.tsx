@@ -15,6 +15,7 @@ export function ReportPdfButton({ url }: { url: string }) {
   const ready = useSyncExternalStore(subscribe, client, server);
   const [download, setDownload] = useState<DownloadState>({ url, state: 'idle' });
   const result: DownloadState = download.url === url ? download : { url, state: 'idle' };
+  const pending = result.state === 'pending';
   const active = useRef<AbortController | null>(null);
   const visibleUrl = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -28,7 +29,7 @@ export function ReportPdfButton({ url }: { url: string }) {
   }, [url]);
 
   async function start() {
-    if (active.current || visibleUrl.current !== url) return;
+    if (!ready || pending || active.current || visibleUrl.current !== url) return;
     const controller = new AbortController();
     active.current = controller;
     const current = () => visibleUrl.current === url && active.current === controller && !controller.signal.aborted;
@@ -110,8 +111,9 @@ export function ReportPdfButton({ url }: { url: string }) {
   }
 
   return <>
-    <button type="button" className="button" disabled={!ready || result.state === 'pending'} onClick={start}>
-      {result.state === 'pending' ? 'Preparing PDF…' : 'Download PDF'}
+    {/* Keep the activated control focusable while the pending attempt is guarded above. */}
+    <button type="button" className="button" disabled={!ready} aria-disabled={pending || undefined} onClick={start}>
+      {pending ? 'Preparing PDF…' : 'Download PDF'}
     </button>
     {result.message && <p role={result.state === 'error' ? 'alert' : 'status'}
       className={result.state === 'error' ? 'alert' : 'hint'}>{result.message}</p>}
