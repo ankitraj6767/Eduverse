@@ -2,6 +2,7 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {admissionPlacementReturnPath} from '../../../../../lib/academic-placement-entry';
 import {academicView,signedSchool} from '../../../../../lib/academic-view';
+import {canReviewPromotion,promotionPath} from '../../../../../lib/academic-promotion';
 import {key} from '../../../../../lib/auth';
 import {getPlacementProvenance,IncompletePlacementProvenance} from '../../../../../lib/placement-provenance-api';
 import {canReadPlacementProvenance,placementProvenancePath,placementProvenanceQuery,recordedInstantLabel} from '../../../../../lib/placement-provenance-contracts';
@@ -61,6 +62,8 @@ export default async function ExactPlacementProvenancePage({params,searchParams}
           : 'No outgoing promotion recorded for this placement.'}</dd></div>
       </dl>
       <p>Timestamps show the returned offsets, not browser-local times or effective enrollment dates.</p>
+      {!evidence.outgoingPromotionRecordedAt&&canReviewPromotion(school.permissions)&&
+        <p><a className="button secondary" href={promotionPath(school.id,query.data.selection)}>Review student promotion</a></p>}
     </section>
   </HomeworkFrame>;
 }
