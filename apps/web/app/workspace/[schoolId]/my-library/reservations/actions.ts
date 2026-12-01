@@ -25,7 +25,10 @@ export async function applyMemberLibraryReservation(raw: unknown): Promise<Libra
     if (!(await memberships(token)).some(({ id }) => id === school) ||
       !(await getMemberLibraryReservationCapability(token, school)).enabled) return unavailable();
     const outcome = await confirmLibraryReservation(token, school, review);
-    const location = await sealLibraryReservation(key(), token, school, { kind:'self' });
+    // A cancellation was reviewed on an already verified own-history page.
+    // Carry its cursor only to that read-only view, never to the mutation.
+    const location = await sealLibraryReservation(key(), token, school,
+      { kind:'self', after:review.kind === 'review-cancel' ? review.after : undefined });
     const message = review.kind === 'review-cancel' ? 'Reservation cancelled.' : outcome.replay
       ? 'Original reservation receipt confirmed. Check history for its current status.'
       : 'Reservation recorded. Check history for its current status.';

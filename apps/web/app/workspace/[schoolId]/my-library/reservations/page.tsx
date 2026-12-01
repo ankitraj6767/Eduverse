@@ -70,7 +70,8 @@ export default async function MemberReservations({ params, searchParams }: {
     canPage && view.after ? link({ ...view, after:undefined }) : null,
     canPage && history.length > rows.length ? link({ ...view, after:rows.at(-1)!.id }) : null,
     canReviewReservation ? sign({ kind:'review-reserve', book:book.cursor, operation:randomUUID() }) : null,
-    requestedCancel ? sign({ kind:'review-cancel', book:requestedCancel.bookId, reservation:requestedCancel.id, revision:0 }) : null,
+    requestedCancel && view?.kind === 'cancel' ? sign({ kind:'review-cancel', book:requestedCancel.bookId,
+      reservation:requestedCancel.id, revision:0, after:view.after }) : null,
     view?.kind === 'cancel' ? link({ kind:'self', after:view.after }) : null,
   ]);
   const rowLinks = view?.kind === 'self' ? await Promise.all(rows.map((item) => canCancelLibraryReservation(item)

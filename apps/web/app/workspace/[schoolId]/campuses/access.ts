@@ -29,7 +29,7 @@ export async function campusMutationAccess(schoolId:string,required:'create'|'ed
   if(!school||!eligible(school.permissions))throw new ApiError(403);
   const grants=campusGrants(school.permissions,await getCampusDirectoryCapabilities(token,schoolId));
   if(!available(grants,required))throw new ApiError(403);
-  return {school,token};
+  return {school,token,canRead:grants.canRead};
 }
 export async function campusReviewSession(){
   return (await cookies()).get(cookieName('session'))?.value??'';

@@ -40,21 +40,33 @@ const data=Array.from({length:pageSize+3},(_,i)=>campus.campusRow.parse({
 const earliestEnd=data[pageSize-1].id;
 const active=data[pageSize],retired=data[pageSize+1];
 const endpoint='/api/v1/schools/'+schoolId+'/campuses';
+const created=campus.campusRow.parse({id:id(pageSize+4),code:'FRESH_SITE',label:'Synthetic fresh campus',state:'ACTIVE',revision:0});
 type Query=Record<string,string|string[]|undefined>;
 class ApiError extends Error{
   readonly status:number;
   constructor(status:number){super('Synthetic private response');this.status=status;}
 }
-function fixture({grants,caps={canRead:true,canManage:true},rangedRows,listStatus=200}:{
+function fixture({grants,caps={canRead:true,canManage:true},rangedRows,listStatus=200,createStatus=201,createRevision=0,rangedReceipt=false}:{
   grants:string[];caps?:campus.CampusCapabilities;rangedRows?:campus.CampusRow[];listStatus?:number;
+  createStatus?:number;createRevision?:number;rangedReceipt?:boolean;
 }){
-  const calls:string[]=[],reviews:string[]=[];
+  const calls:string[]=[],reviews:string[]=[],writes:string[]=[];
+  let stored=false;
   const api={
     ApiError,
     memberships:async()=>[{id:schoolId,displayName:'Synthetic School',permissions:grants}],
-    async response(path:string,token:string){
+    async response(path:string,token:string,body?:unknown,method='GET'){
       assert.equal(token,syntheticToken);
       calls.push(path);
+      if(method==='POST'){
+        assert.equal(path,endpoint);
+        assert.deepEqual(body,{code:created.code,label:created.label});
+        writes.push(method);
+        stored=createStatus===201&&createRevision===0&&!rangedReceipt;
+        return Response.json({id:created.id,revision:createRevision},{status:createStatus,headers:{
+          'cache-control':'private, no-store',...(rangedReceipt?{'content-range':'bytes 0-34/100'}:{})}});
+      }
+      assert.equal(method,'GET');
       const url=new URL(path,origin);
       const details=url.pathname.slice(endpoint.length);
       let result:unknown;
@@ -68,20 +80,20 @@ function fixture({grants,caps={canRead:true,canManage:true},rangedRows,listStatu
         if(rangedRows!==undefined){
           headers.set('Content-Range','items 0-0/2');
           result=rangedRows;
-        }else result=data.filter(row=>!query.after||row.id>query.after).slice(0,pageSize+1);
+        }else result=(stored?[...data,created]:data).filter(row=>!query.after||row.id>query.after).slice(0,pageSize+1);
       }else{
-        result=data.find(row=>'/'+row.id===details);
+        result=(stored?[...data,created]:data).find(row=>'/'+row.id===details);
         if(!result)throw new ApiError(404);
       }
       return {status:200,headers,json:async()=>result};
     },
   };
-  const auth={sessionToken:async()=>syntheticToken,cookieName:()=> 'fixture-session',key:()=>key};
+  const auth={sessionToken:async()=>syntheticToken,cookieName:()=> 'fixture-session',key:()=>key,appOrigin:()=>origin};
   const navigate={notFound:()=>{throw Error('fixture-not-found');},redirect:(path:string)=>{throw Error('fixture-redirect '+path);}};
   const academic=load('../lib/academic-view.ts',{'server-only':{},'next/navigation':navigate,'./api':api,
     './auth':auth,'./contracts':{schoolIdSchema}});
   const campusApi=load('../lib/campus-directory-api.ts',{'server-only':{},'./api':api,'./campus-directory-contracts':campus});
-  const access=load(root+'access.ts',{
+  const access=load<typeof import('../app/workspace/[schoolId]/campuses/access.ts')>(root+'access.ts',{
     'server-only':{},'next/navigation':navigate,'next/headers':{cookies:async()=>({get:()=>({value:'fixture-cookie'})})},
     '../../../../lib/academic-view':academic,'../../../../lib/api':api,'../../../../lib/auth':auth,
     '../../../../lib/campus-directory-api':campusApi,'../../../../lib/campus-directory-contracts':campus,
@@ -104,7 +116,33 @@ function fixture({grants,caps={canRead:true,canManage:true},rangedRows,listStatu
       });
     return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId,campusId:selected}),searchParams:Promise.resolve(query)}));
   }
-  return {page,calls,reviews};
+  async function create(){
+    type Result=import('../app/workspace/[schoolId]/campuses/actions.ts').CampusResult;
+    type Submit=(previous:Result,form:FormData)=>Promise<Result>;
+    const actions=load(root+'actions.ts',{
+      'next/headers':{headers:async()=>new Headers({origin})},'../../../../lib/api':api,
+      '../../../../lib/auth':auth,'../../../../lib/campus-directory-api':campusApi,
+      '../../../../lib/campus-directory-contracts':campus,'../../../../lib/campus-directory-review':review,'./access':access,
+    });
+    let result:Result={kind:'idle'},submit:Submit|undefined,index=0;
+    const editor=load<typeof import('../app/workspace/[schoolId]/campuses/campus-controls.tsx')>(root+'campus-controls.tsx',{
+      'react/jsx-runtime':external('react/jsx-runtime'),'../homework/homework.module.css':{},
+      '../../../../lib/campus-directory-contracts':campus,'./actions':actions,
+      react:{useSyncExternalStore:()=>{index=0;return true;},
+        useState:()=>[[created.code,created.label,'create',true][index++],()=>{}],
+        useActionState:(callback:Submit)=>{submit=callback;return [result,()=>{},false];}},
+    });
+    const props={schoolName:'Synthetic School',returnPath:campus.campusPath(schoolId),
+      ticket:await access.campusReviewTicket(schoolId,'Synthetic School',null)};
+    const render=()=>renderToStaticMarkup(editor.ReviewedCampusEditor(props));
+    assert.match(render(),/Create reviewed campus/);
+    assert.ok(submit);
+    const payload=new FormData();
+    payload.set('confirm','yes');payload.set('code',created.code);payload.set('label',created.label);
+    result=await submit(result,payload);
+    return {result,html:render()};
+  }
+  return {page,calls,reviews,create,writes};
 }
 const reader=[campus.CAMPUS_DIRECTORY_READ];
 const manage=[campus.CAMPUS_DIRECTORY_MANAGE];
@@ -214,5 +252,52 @@ test('a successful-looking ranged campus list cannot assert an empty inventory o
   for(const status of [401,403,404]){
     const f=fixture({grants:reader,listStatus:status});
     await assert.rejects(f.page({after:earliestEnd,state:'retired'}),status===401?/fixture-redirect/:/fixture-not-found/);
+  }
+});
+
+test('a verified created campus beyond page one has an exact authenticated read continuation',async()=>{
+  const caps={canRead:true,canManage:true};
+  const f=fixture({grants:[...reader,...manage],caps});
+  const {result,html}=await f.create();
+  assert.equal(result.kind,'saved');
+  assert.match(html,/Campus directory entry created/);
+  const first=await f.page();
+  assert.doesNotMatch(first,/Synthetic fresh campus/);
+  assert.match(first,/Next campus page/);
+  const detail=urlByLabel(html,'Open created campus');
+  assert.equal(detail.pathname,campus.campusPath(schoolId,created.id));
+  assert.equal(detail.search,'');
+  assert.match(await f.page({},created.id),/Synthetic fresh campus/);
+  assert.deepEqual(f.calls,[endpoint+'/capabilities',endpoint,endpoint+'/capabilities',endpoint+'?limit='+String(pageSize+1),
+    endpoint+'/capabilities',endpoint+'/'+created.id]);
+  caps.canRead=false;
+  await assert.rejects(f.page({},created.id),/fixture-not-found/);
+  assert.deepEqual(f.calls.slice(-1),[endpoint+'/capabilities']);
+  assert.deepEqual(f.writes,['POST']);
+});
+
+test('create-only or currently nonreading actors get the same receipt without a detail affordance',async()=>{
+  for(const {grants,caps} of [
+    {grants:manage,caps:{canRead:true,canManage:true}},
+    {grants:[...reader,...manage],caps:{canRead:false,canManage:true}},
+  ]){
+    const f=fixture({grants,caps});
+    const {result,html}=await f.create();
+    assert.equal(result.kind,'saved');
+    assert.match(html,/Campus directory entry created/);
+    assert.doesNotMatch(html,/Open created campus/);
+    assert.deepEqual(f.calls,[endpoint+'/capabilities',endpoint]);
+    assert.deepEqual(f.writes,['POST']);
+  }
+});
+
+test('incomplete, mismatched or pending create response provides no created campus link',async()=>{
+  for(const config of [{createStatus:202},{createRevision:1},{rangedReceipt:true}]){
+    const f=fixture({grants:[...reader,...manage],...config});
+    const {result,html}=await f.create();
+    assert.equal(result.kind,'uncertain');
+    assert.doesNotMatch(html,/Open created campus|Campus directory entry created/);
+    assert.deepEqual(f.calls,[endpoint+'/capabilities',endpoint]);
+    assert.deepEqual(f.writes,['POST']);
   }
 });

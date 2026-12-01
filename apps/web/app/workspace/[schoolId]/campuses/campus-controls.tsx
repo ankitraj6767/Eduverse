@@ -66,6 +66,7 @@ export function ReviewedCampusEditor({schoolName,returnPath,ticket,prior}:{schoo
       </fieldset>
       {result.message&&<p role={result.kind==='saved'?'status':'alert'}>{result.message}</p>}
       {result.receipt&&<p>Campus reference: <code>{result.receipt.id}</code> · Revision {result.receipt.revision}.</p>}
+      {result.createdCampusPath&&<p><a href={result.createdCampusPath}>Open created campus</a></p>}
       {locked&&<p><a href={returnPath}>Reload {prior?'this campus':'the campus directory workspace'}</a></p>}
     </form>}
   </>;

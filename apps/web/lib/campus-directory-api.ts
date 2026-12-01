@@ -37,7 +37,13 @@ export async function getSchoolCampus(token:string,school:string,id:string){
   return row;
 }
 export async function createSchoolCampus(token:string,school:string,input:unknown){
-  const receipt=campusReceipt.parse(await wire(201,base(school),token,campusCreateInput.parse(input),'POST'));
+  const result=await response(base(school),token,campusCreateInput.parse(input),'POST');
+  requireCampusWire(201,result);
+  if(result.headers.has('Content-Range')){
+    await result.body?.cancel().catch(()=>{});
+    throw Error('Incomplete campus directory creation confirmation');
+  }
+  const receipt=campusReceipt.parse(await result.json());
   if(receipt.revision!==0)throw Error('Campus directory creation not confirmed');
   return receipt;
 }

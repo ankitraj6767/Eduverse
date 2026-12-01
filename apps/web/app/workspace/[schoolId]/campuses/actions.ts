@@ -3,13 +3,13 @@ import {headers} from 'next/headers';
 import {ApiError} from '../../../../lib/api';
 import {appOrigin,key} from '../../../../lib/auth';
 import {createSchoolCampus,getSchoolCampus,renameSchoolCampus,retireSchoolCampus} from '../../../../lib/campus-directory-api';
-import {campusCreateInput,campusLabelInput,canEditCampus,canRetireCampus,sameCampusSnapshot,type CampusReceipt}
+import {campusCreateInput,campusLabelInput,campusPath,canEditCampus,canRetireCampus,sameCampusSnapshot,type CampusReceipt}
   from '../../../../lib/campus-directory-contracts';
 import {openCampusReview} from '../../../../lib/campus-directory-review';
 import {campusMutationAccess,campusReviewSession} from './access';
 
 type Change='create'|'rename'|'retire';
-export type CampusResult={kind:'idle'|'invalid'|'stale'|'uncertain'|'saved';message?:string;receipt?:CampusReceipt};
+export type CampusResult={kind:'idle'|'invalid'|'stale'|'uncertain'|'saved';message?:string;receipt?:CampusReceipt;createdCampusPath?:string};
 const invalid:CampusResult={kind:'invalid',message:'Choose valid campus details and confirm the exact review.'};
 const stale:CampusResult={kind:'stale',message:'The exact school or campus review changed. Reload before making another decision. No change was confirmed.'};
 const field=(form:FormData,name:string)=>form.getAll(name).length===1?form.get(name):null;
@@ -27,7 +27,8 @@ export async function saveReviewedCampus(operation:Change,ticket:string,form:For
     if(access.school.displayName!==review.schoolLabel)return stale;
     if(creation?.success){
       const receipt=await createSchoolCampus(access.token,review.school,creation.data);
-      return {kind:'saved',message:'Campus directory entry created.',receipt};
+      return {kind:'saved',message:'Campus directory entry created.',receipt,
+        ...(access.canRead?{createdCampusPath:campusPath(review.school,receipt.id)}:{})};
     }
     const prior=review.prior!;
     if(!canEditCampus(prior)||(operation==='retire'&&!canRetireCampus(prior)))return stale;

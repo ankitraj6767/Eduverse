@@ -29,7 +29,7 @@ export const libraryReservationChoice = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('reserve'), book: id, ...catalogue }),
   z.object({ kind: z.literal('cancel'), ...exact, after: id.optional() }),
   z.object({ kind: z.literal('review-reserve'), book: id, operation: id }),
-  z.object({ kind: z.literal('review-cancel'), ...exact }),
+  z.object({ kind: z.literal('review-cancel'), ...exact, after: id.optional() }),
 ]);
 export const libraryReservationConfirm = z.strictObject({ school: id, selection: opaque, confirmed: z.literal(true) });
 export type LibraryReservationChoice = z.output<typeof libraryReservationChoice>;
