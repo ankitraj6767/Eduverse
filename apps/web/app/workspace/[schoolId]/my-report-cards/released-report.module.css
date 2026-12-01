@@ -21,7 +21,7 @@
   .sheetHeader dd { margin-bottom:.25rem; }
 }
 @media print {
-  .chrome,.controls,.screenHeading { display:none !important; }
+  .chrome,.controls,.screenHeading,.sectionNavigation { display:none !important; }
   .frame,.content { display:block; max-width:none; margin:0; padding:0; }
   .sheet { color:#000; background:#fff; border:0; border-radius:0; padding:0; margin:0; }
   .sheetHeader,.results li,.counts > div { break-inside:avoid; }

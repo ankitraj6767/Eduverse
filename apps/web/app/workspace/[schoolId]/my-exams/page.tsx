@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { personalExams } from '../../../../lib/personal-exam-api';
-import { PERSONAL_EXAM_PAGE, groupExamsOnPage, personalExamQuery } from '../../../../lib/personal-exam-contracts';
+import { PERSONAL_EXAM_PAGE, groupExamsOnPage, personalExamCalendarHeadingId, personalExamQuery } from '../../../../lib/personal-exam-contracts';
 import { personalExamResultUrl } from '../../../../lib/personal-exam-result-contracts';
 import { ownStudent } from '../../../../lib/student-homework-api';
 import { HomeworkFrame } from '../homework/frame';
@@ -37,7 +37,7 @@ export default async function ExamCalendar({ params, searchParams }: {
       {groups.length ? groups.map(([date, sessions]) => <section key={date} aria-label={'Exams on ' + date}>
         <h3><time dateTime={date}>{date}</time></h3>
         <ul className={styles.items}>{sessions.map((item) => <li key={item.id} className={styles.item}>
-          <h4>{item.title}</h4>
+          <h4 id={personalExamCalendarHeadingId(item.id)} tabIndex={-1}>{item.title}</h4>
           <p>{item.subjectLabel} · {item.classLabel} · Section {item.section}</p>
           <p><time dateTime={item.startsAt}>{item.startsAt}</time> to <time dateTime={item.endsAt}>{item.endsAt}</time></p>
           {item.room && <p>Room: {item.room}</p>}

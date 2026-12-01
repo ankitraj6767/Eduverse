@@ -6,7 +6,7 @@ import { schoolIdSchema } from '../../../../../../lib/contracts';
 import { linkedChildren } from '../../../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../../../lib/guardian-contracts';
 import { personalExams } from '../../../../../../lib/personal-exam-api';
-import { PERSONAL_EXAM_PAGE } from '../../../../../../lib/personal-exam-contracts';
+import { PERSONAL_EXAM_PAGE, personalExamCalendarHeadingId } from '../../../../../../lib/personal-exam-contracts';
 import { releasedExamResult } from '../../../../../../lib/personal-exam-result-api';
 import { personalExamResultUrl, pointsText, resultQuerySchema } from '../../../../../../lib/personal-exam-result-contracts';
 import { ownStudent } from '../../../../../../lib/student-homework-api';
@@ -46,7 +46,7 @@ export default async function LinkedExamResult({ params, searchParams }: {
   if (!session) notFound();
 
   const base = '/workspace/' + school.id + '/my-exams';
-  const back = query.after ? base + '?' + new URLSearchParams({ after: query.after }) : base;
+  const calendarPage = query.after ? base + '?' + new URLSearchParams({ after: query.after }) : base;
   const choice = (studentId?: string, childAfter?: string) => personalExamResultUrl(school.id, session.id, {
     view: 'family', after: query.after, child: studentId, childAfter,
   });
@@ -60,6 +60,8 @@ export default async function LinkedExamResult({ params, searchParams }: {
     }) : null;
   const temporaryFailure = resultRead?.kind === 'temporarily-unavailable';
   const result = resultRead?.kind === 'loaded' ? resultRead.result : null;
+  // Only a confirmed result carries the verified session position back to the calendar.
+  const back = result ? calendarPage + '#' + personalExamCalendarHeadingId(session.id) : calendarPage;
   // An unavailable exact child result does not reprove the earlier calendar or learner context.
   const selectedResultUnavailable = child !== undefined && result === null;
   const lastChild = visibleChildren.at(-1);

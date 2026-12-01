@@ -16,6 +16,10 @@ export const personalExam = z.object({
 export const personalExamQuery = z.object({ after: z.uuid().optional() });
 type PersonalExam = z.output<typeof personalExam>;
 
+export function personalExamCalendarHeadingId(id: string) {
+  return 'exam-' + id;
+}
+
 export function groupExamsOnPage(exams: readonly PersonalExam[]) {
   const byDate = new Map<string, PersonalExam[]>();
   for (const exam of [...exams].sort((a, b) =>

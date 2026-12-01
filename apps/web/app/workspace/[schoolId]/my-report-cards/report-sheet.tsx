@@ -1,4 +1,5 @@
 import type { FamilyReportCard } from '../../../../lib/family-report-card-contracts';
+import { reportSections } from '../../../../lib/report-template-contracts';
 import styles from './released-report.module.css';
 
 const statusName = { SCORED: 'Scored', ABSENT: 'Absent', EXEMPT: 'Exempt' } as const;
@@ -16,8 +17,14 @@ export function ReportSheet({ report, schoolName }: { report: FamilyReportCard; 
         <dt>Term</dt><dd>{report.termLabel}</dd>
       </dl>
     </header>
+    {report.sections.length > 1 && <nav className={styles.sectionNavigation} aria-label="Jump to a report section">
+      <p><strong>Jump to a report section</strong></p>
+      <ol>{report.sections.map(({ kind, heading }) => <li key={kind}>
+        <a href={'#report-' + kind}>{heading === reportSections[kind] ? heading : heading + ' · ' + reportSections[kind]}</a>
+      </li>)}</ol>
+    </nav>}
     {report.sections.map((section) => <section className={styles.reportSection} key={section.kind} aria-labelledby={'report-' + section.kind}>
-      <h3 id={'report-' + section.kind}>{section.heading}</h3>
+      <h3 id={'report-' + section.kind} tabIndex={-1}>{section.heading}</h3>
       {section.kind === 'EXAM_RESULTS' && (report.exams.length ? <ul className={styles.results}>
         {report.exams.map((row, index) => <li key={index}>
           <strong>{row.examTitle}</strong><p>{row.subjectLabel} · {statusName[row.status]}</p>

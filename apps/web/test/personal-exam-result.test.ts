@@ -212,3 +212,48 @@ test('denied, invalid and unexpected exact result failures do not become a tempo
       ['result',resultBase+'/children/'+child+'/result',token]]);
   }
 });
+
+test('reading a released result returns to the exact session heading on the same exam calendar page',async()=>{
+  const cursor='12e8267a-be35-4db9-a9a6-55a710048e4f';
+  const childCursor='15c2977a-ce45-4de9-9964-10db12229d05';
+  const result=await renderResult('family',true,true,{route:{view:'family',after:cursor,child,childAfter:childCursor}});
+  const href=result.html.match(/href="([^"]+)">Back to exam calendar<\/a>/)?.[1];
+  assert.ok(href);
+  const back=new URL(href.replaceAll('&amp;','&'),'https://fixture.example');
+  assert.equal(back.pathname,'/workspace/'+id+'/my-exams');
+  assert.deepEqual(Object.fromEntries(back.searchParams),{after:cursor});
+  assert.ok(back.hash.startsWith('#exam-'), 'The calendar return must retain the exact verified session');
+  assert.ok(!href.includes(child) && !href.includes(childCursor));
+
+  const page='../app/workspace/[schoolId]/my-exams/page.tsx';
+  const calendarLib='../../../../lib/';
+  const exact={id,title:examTitle,subjectLabel:'Mathematics',classLabel:'Grade 7',section:'A',
+    examOn:examDate,startsAt:'10:00',endsAt:'11:00',room:null};
+  const other={...exact,id:'23a28e9a-5591-4dc9-9bc4-bc67cde84660',section:'B',startsAt:'09:00',endsAt:'10:00'};
+  const calendarReads:Array<string|undefined>=[];
+  const {default:Calendar}=load<typeof import('../app/workspace/[schoolId]/my-exams/page.tsx')>(page,{
+    'next/link':({href,children}:{href:string;children:ReactNode})=>createElement('a',{href},children),
+    'next/navigation':{notFound:()=>{throw missingPage;}},
+    [calendarLib+'academic-view']:{academicView:(r:Promise<unknown>)=>r,signedSchool:async(school:string)=>{
+      assert.equal(school,id);return {school:{id,displayName:'Fixture school'},token};
+    }},
+    [calendarLib+'guardian-api']:{linkedChildren:async()=>[{studentId:child}]},
+    [calendarLib+'personal-exam-api']:{personalExams:async(key:string,school:string,cursor?:string)=>{
+      assert.equal(key,token);assert.equal(school,id);calendarReads.push(cursor);return [other,exact];
+    }},
+    [calendarLib+'personal-exam-contracts']:examContracts,
+    [calendarLib+'personal-exam-result-contracts']:resultContracts,
+    [calendarLib+'student-homework-api']:{ownStudent:async()=>{throw new FixtureApiError(404);}},
+    '../homework/frame':{HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)},
+    '../homework/homework.module.css':{},
+  });
+  const html=renderToStaticMarkup(await Calendar({params:Promise.resolve({schoolId:id}),
+    searchParams:Promise.resolve(Object.fromEntries(back.searchParams))}));
+  const headings=[...html.matchAll(/<h4 id="(exam-[^"]+)" tabindex="-1">Synthetic exact exam title<\/h4>/g)];
+  assert.equal(headings.length,2);
+  assert.notEqual(headings[0]![1],back.hash.slice(1));
+  assert.equal(headings[1]![1],back.hash.slice(1));
+  assert.deepEqual(calendarReads,[cursor]);
+  assert.deepEqual(result.calls,[['children',token,id,childCursor],['calendar',token,id,cursor],
+    ['result',resultBase+'/children/'+child+'/result',token]]);
+});

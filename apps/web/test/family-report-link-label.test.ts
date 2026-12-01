@@ -712,3 +712,36 @@ test('a ranged 200 guardian detail cannot certify a matching released report eve
   await assert.rejects(revoked.render(retryQuery),denied);
   assert.deepEqual(revoked.paths(),[member,linkedApi]);
 });
+
+test('the exact released report links directly to each included section before the long result list',async()=>{
+  const detail={...detailFor(),sections:[
+    {kind:'EXAM_RESULTS',heading:'Assessment results'},
+    {kind:'ATTENDANCE_SUMMARY',heading:'School record'},
+    {kind:'TEACHER_REMARKS',heading:'School record'},
+  ],exams:Array.from({length:100},(_,index)=>({examTitle:'Synthetic exam '+(index+1),subjectLabel:'Mathematics',
+    status:'SCORED',points:9,maximumPoints:10})),attendance:[{status:'PRESENT',recordedDays:10}]};
+  const f=fixture({rows:[subject],detail:Response.json(detail)});
+  const html=await f.render(childLink);
+  const navigation=html.match(/<nav[^>]*aria-label="Jump to a report section"[^>]*>(.*?)<\/nav>/)?.[1];
+  assert.ok(navigation);
+  assert.ok(html.indexOf(navigation)<html.indexOf('Synthetic exam 1</strong>'));
+  assert.match(html,/Synthetic exam 100<\/strong>/);
+  assert.deepEqual(Array.from(navigation.matchAll(/<a href="(#report-[A-Z_]+)">([^<]+)<\/a>/g),([,href,label])=>[href,label]),[
+    ['#report-EXAM_RESULTS','Assessment results · Exam results'],
+    ['#report-ATTENDANCE_SUMMARY','School record · Attendance summary'],
+    ['#report-TEACHER_REMARKS','School record · Teacher remarks'],
+  ]);
+  for(const {kind,heading} of detail.sections){
+    const target='report-'+kind;
+    assert.equal(html.split('id="'+target+'"').length,2);
+    assert.ok(html.includes('aria-labelledby="'+target+'"'));
+    assert.ok(html.includes('<h3 id="'+target+'" tabindex="-1">'+heading+'</h3>'));
+  }
+  assert.doesNotMatch(html,/report-PRINCIPAL_REMARKS/);
+  assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId,detailApi+'/children/'+child.studentId]);
+  const oneSection=await fixture({rows:[subject]}).render(childLink);
+  assert.doesNotMatch(oneSection,/Jump to a report section/);
+  const unverified=await fixture({rows:[subject],detail:503}).render(childLink);
+  assert.doesNotMatch(unverified,/Jump to a report section|School record|Synthetic exam/);
+  await assert.rejects(fixture({rows:[subject],linked:false}).render(childLink),denied);
+});
