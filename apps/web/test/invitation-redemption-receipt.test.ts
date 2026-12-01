@@ -20,7 +20,7 @@ const selectedSchool={id:school,slug:'synthetic-selected',displayName:'Synthetic
 const otherSchool={id:other,slug:'synthetic-other',displayName:'Synthetic other school',permissions:[]};
 const ready={kind:'ready',message:''} as JoinState;
 
-function fixture(reply:Response|Error, options:{origin?:string; noSession?:boolean; memberships?:typeof selectedSchool[]; membershipStatus?:number}={}) {
+function fixture(reply:Response|Error, options:{origin?:string; noSession?:boolean; memberships?:typeof selectedSchool[]; membershipStatus?:number; membershipReplies?: (Response | Error)[]}={}) {
   const fetches:string[]=[], landings:string[]=[];
   const redirected=new Error('Ordinary workspace handoff');
   let rendered=ready;
@@ -35,6 +35,9 @@ function fixture(reply:Response|Error, options:{origin?:string; noSession?:boole
       assert.equal(request?.method,'GET');
       assert.equal(request?.body,undefined);
       fetches.push(url.pathname);
+      const reply = options.membershipReplies?.shift();
+      if (reply instanceof Error) throw reply;
+      if (reply) return reply;
       return options.membershipStatus?new Response(null,{status:options.membershipStatus}):Response.json(options.memberships??[]);
     }
     assert.equal(url.pathname,exact);
@@ -180,4 +183,54 @@ test('a stale, expired, invalid or repeated invitation landing never claims or s
   }
   assert.deepEqual(noSession.fetches,[]);
   assert.deepEqual(expired.fetches,[member]);
+});
+
+
+test('a temporary membership failure after verified redemption retains only a manual same-chooser access check',async()=>{
+  for (const failure of [
+    new Response('Private membership response',{status:502}), new Response('Private membership response',{status:503}),
+    new Response('Private membership response',{status:504}), new DOMException('Private timeout diagnostic','TimeoutError'),
+  ]) {
+    const f=fixture(new Response(null,{status:204}),{membershipReplies:[failure,Response.json([otherSchool,selectedSchool])]});
+    await assert.rejects(f.submit(),f.redirected);
+    const handoff = new URL(f.landings[0]!,origin);
+    const html = await f.workspace(handoff.searchParams.get('joined')??undefined);
+    assert.match(html, /<h1>School access could not be checked<[/]h1>/);
+    assert.match(html, /id="school-access-unavailable" role="alert"/);
+    const retry = html.match(/<a [^>]*aria-describedby="school-access-unavailable" href="([^"]+)"[^>]*>Check school access again<[/]a>/)?.[1];
+    assert.equal(retry,handoff.pathname+handoff.search);
+    assert.doesNotMatch(html, /Synthetic (?:selected|other) school|Selected school|No schools are linked|Invitation (?:used|confirmed)|Private (?:membership|timeout)|Sign in to Eduverse|name="token"/);
+    assert.ok(!html.includes(code));
+    assert.doesNotMatch(html, /href="\/join-school"/);
+    assert.deepEqual(f.fetches,[exact,member]);
+    const restored = await f.workspace(new URL(retry!,origin).searchParams.get('joined')??undefined);
+    assert.match(restored,/>Selected school<[/]span>/);
+    assert.ok(restored.indexOf(selectedSchool.displayName)<restored.indexOf(otherSchool.displayName));
+    assert.deepEqual(f.fetches,[exact,member,member]);
+    assert.deepEqual(f.landings,[handoff.pathname+handoff.search]);
+  }
+});
+
+test('the manual chooser check never establishes membership or catches invalid scope, denial or malformed data',async()=>{
+  const revoked=fixture(new Response(null,{status:204}),{membershipReplies:[
+    new Response(null,{status:503}),Response.json([otherSchool]),
+  ]});
+  assert.match(await revoked.workspace(school),/Check school access again/);
+  const restored = await revoked.workspace(school);
+  assert.doesNotMatch(restored, /Selected school|Synthetic selected school/);
+  assert.match(restored,/Synthetic other school/);
+  assert.deepEqual(revoked.fetches,[member,member]);
+  for (const query of [undefined,'https://foreign.example',[school,school]]) {
+    const ordinary=fixture(new Response(null,{status:204}),{membershipStatus:503});
+    await assert.rejects(ordinary.workspace(query),{status:503});
+    assert.deepEqual(ordinary.fetches,[member]);
+  }
+  for (const status of [403,404,500]) {
+    const rejected=fixture(new Response(null,{status:204}),{membershipStatus:status});
+    await assert.rejects(rejected.workspace(school),{status});
+    assert.deepEqual(rejected.fetches,[member]);
+  }
+  const invalid=fixture(new Response(null,{status:204}),{membershipReplies:[Response.json({private:'Malformed response'})]});
+  await assert.rejects(invalid.workspace(school),{name:'ZodError'});
+  assert.deepEqual(invalid.fetches,[member]);
 });
