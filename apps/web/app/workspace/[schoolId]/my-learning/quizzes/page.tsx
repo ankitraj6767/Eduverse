@@ -5,6 +5,7 @@ import { key } from '../../../../../lib/auth';
 import { linkedChildren } from '../../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../../lib/guardian-contracts';
 import { memberLearningEnabled } from '../../../../../lib/member-learning-api';
+import { memberLearningUrl } from '../../../../../lib/member-learning-contracts';
 import { readMemberQuizList, readMemberQuizPaper, readMemberQuizScore } from '../../../../../lib/member-quiz-api';
 import { MEMBER_QUIZ_PAGE, exactQuizAnswers, memberQuizQuery, memberQuizUrl, type MemberQuizSelection } from '../../../../../lib/member-quiz-contracts';
 import { openMemberQuiz, quizFingerprint, sealMemberQuiz } from '../../../../../lib/member-quiz-ticket';
@@ -62,10 +63,14 @@ export default async function MemberQuizzes({ params, searchParams }: {
       (!exactQuizAnswers(paper, scope.picks) || quizFingerprint(paper) !== scope.fingerprint)) notFound();
   const paperHref = scope.kind === 'student-review' ? await seal({ kind: 'student-paper', course: scope.course, quiz: scope.quiz }) : null;
 
+  const courseBack = scope.kind === 'guardian-list' && selected
+    ? memberLearningUrl(school.id, { view: 'children', child: selected.studentId, childAfter: scope.childAfter, course: scope.course })
+    : null;
+
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal"
     title={guardian ? 'Course quiz scores' : 'Course quizzes'}>
     <RevalidatePrivatePage />
-    <p><a href={'/workspace/' + school.id + '/my-learning'}>Back to school learning</a></p>
+    <p><a href={courseBack ?? memberLearningUrl(school.id)}>{courseBack ? 'Back to this course' : 'Back to school learning'}</a></p>
     <p className="lead">{guardian ? 'View only published quiz scores for the selected linked child.' :
       'Choose one answer per question. Review all answers before one scored submission. There is no proctoring or external service.'}</p>
     {listing && <section className="panel" aria-labelledby="member-quiz-list">

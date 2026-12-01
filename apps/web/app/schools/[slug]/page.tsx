@@ -32,7 +32,8 @@ export default async function SchoolPage({ params }: Props) {
   const school = await loadSchool((await params).slug);
   const [admissions, homepage] = await Promise.all([
     publishedForms(school.slug).catch((error: unknown) => {
-      if (error instanceof ApiError && error.status >= 500 && error.status < 600) return null;
+      if ((error instanceof ApiError && error.status >= 500 && error.status < 600) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')) return null;
       throw error;
     }),
     publishedHomepage(school.slug).catch((error: unknown) => {

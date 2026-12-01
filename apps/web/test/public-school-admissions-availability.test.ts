@@ -175,3 +175,26 @@ test('the same jump target exists once when the school relies on the default sec
   assert.match(html,/<h2 id="school-admissions">Open applications<\/h2>/);
   assert.match(html,/href="\/schools\/orchard-school\/apply\/first-grade"/);
 });
+
+test('a native form-list timeout preserves verified school information without advertising an unverified application',async()=>{
+  const expected=[schoolPath,schoolPath+'/admission-forms',schoolPath+'/homepage'];
+  for(const homepage of [[about,admissions,faq],[about,faq]]){
+    const timeout=new DOMException('Synthetic fetch deadline','TimeoutError');
+    const f=fixture({homepage,admission:timeout});
+    const html=await f.render();
+    assert.match(html,/<h1 id="school-title">Orchard School<\/h1>/);
+    assert.match(html,/About Orchard/);
+    assert.match(html,/Common questions/);
+    assert.match(html,/Open school workspace/);
+    assert.equal(html.split(notice).length-1,1);
+    assert.ok(!html.includes(shortcut)&&!html.includes(target));
+    assert.doesNotMatch(html,/\/apply\/|No online application forms|Synthetic fetch deadline/);
+    assert.deepEqual(f.received,expected);
+  }
+  const hidden=fixture({admission:new DOMException('Synthetic fetch deadline','TimeoutError'),homepage:404});
+  await assert.rejects(hidden.render(),error=>error===notFound);
+  assert.deepEqual(hidden.received,expected);
+  for(const error of [new DOMException('Synthetic abort','AbortError'),Object.assign(new Error('Synthetic named error'),{name:'TimeoutError'})]){
+    await assert.rejects(fixture({admission:error}).render(),failure=>failure===error);
+  }
+});

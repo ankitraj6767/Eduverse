@@ -22,6 +22,8 @@ const list = courseRoot + '/quiz-scores?limit=25', score = courseRoot + '/quizze
 const rows = Array.from({ length: 25 }, (_, i) => ({ id: id(i + 101), title: 'Published quiz ' + (i + 1), score: 2, total: 3 }));
 const selectorDenied = new Error('synthetic notFound');
 const noForm = () => assert.fail('linked quiz scores are read-only');
+const lesson = {id:id(31),position:1,title:'Fictional ordered lesson',body:'Fictional plain-text lesson'};
+const coursePage='/workspace/'+school+'/my-learning';
 
 function fixture() {
   const reads: string[] = [];
@@ -40,6 +42,9 @@ function fixture() {
     if (request === root + '/my-learning/capabilities' || request === '/api/v1/schools/' + otherSchool + '/my-learning/capabilities')
       return Response.json({ enabled: true });
     if (request === picker) return Response.json(allowed ? [{ studentId: child, displayName: 'Fictional child' }] : []);
+    if (request === courseRoot) return Response.json({course:{id:course,title:'Fictional course',summary:'Course summary',
+      subjectLabel:'Fictional studies',state:'PUBLISHED'},lessons:[lesson]});
+    if (request === courseRoot+'/progress') return Response.json({lessonCount:1,completed:[]});
     if (request === list) return Response.json(rows);
     if (request === list + '&after=' + id(124)) return Response.json(rows.slice(-1));
     assert.equal(request, score, 'exact score never receives a cursor or a different child');
@@ -63,6 +68,14 @@ function fixture() {
       const target = resolve(dirname(file), name);
       if (target === resolve(web, 'lib/auth')) return { sessionToken: async () => current, key: () => key };
       if (target.endsWith('/quizzes/answer-form')) return { ConfirmQuiz: noForm, QuizAnswers: noForm };
+      if (target.endsWith('/quizzes/entry')) return { MemberQuizEntry: () => null };
+      if (target.endsWith('/completion-view')) return {
+        CourseCompletion: ({ children, editable }: { children: ReactNode; editable: boolean }) => {
+          assert.equal(editable,false);
+          return children;
+        },
+        LessonCompletion: () => null,
+      };
       return load([target, target + '.ts', target + '.tsx'].find(existsSync) ?? target);
     };
     compileFunction(outputText, ['require', 'module', 'exports', 'fetch', 'process'], { filename: file })(
@@ -70,7 +83,8 @@ function fixture() {
     return module.exports;
   }
   const render = (url: URL, schoolId = school) => {
-    const { default: Page } = load(resolve(web, 'app/workspace/[schoolId]/my-learning/quizzes/page.tsx')) as {
+    const { default: Page } = load(resolve(web, 'app/workspace/[schoolId]/my-learning',
+      url.pathname===coursePage?'page.tsx':'quizzes/page.tsx')) as {
       default: (input: { params: Promise<{ schoolId: string }>; searchParams: Promise<Record<string, string>> }) => Promise<ReactNode>;
     };
     return Page({ params: Promise.resolve({ schoolId }), searchParams: Promise.resolve(Object.fromEntries(url.searchParams)) })
@@ -154,4 +168,28 @@ test('old or out-of-order guardian score tickets retain canonical first-page nav
   tampered.searchParams.set('selection', (sealed[0] === 'A' ? 'B' : 'A') + sealed.slice(1));
   await assert.rejects(f.render(tampered), selectorDenied);
   assert.equal(f.reads.filter((read) => read === score).length, 2);
+});
+
+test('guardian score-list exit returns to the verified original course and its linked child',async()=>{
+  const f=fixture();
+  const entry=route(await sealMemberQuiz(key,token,school,{...scope,kind:'guardian-list'}));
+  const markup=await f.render(entry);
+  assert.match(markup,/Quiz scores for Fictional child/);
+  const back=link(markup,markup.includes('Back to this course')?'Back to this course':'Back to school learning');
+  assert.equal(back.pathname,coursePage);
+  assert.deepEqual(Object.fromEntries(back.searchParams),{view:'children',...scope});
+  assert.deepEqual(f.reads.splice(0),['/api/v1/me/schools',root+'/my-learning/capabilities',picker,list]);
+  const courseView=await f.render(back);
+  assert.match(courseView,/Fictional course/);
+  assert.match(courseView,/Fictional ordered lesson/);
+  assert.doesNotMatch(courseView,/Choose whose courses to view/);
+  assert.deepEqual(f.reads.splice(0),['/api/v1/me/schools',root+'/my-learning/capabilities',picker,courseRoot,courseRoot+'/progress']);
+
+  f.revoke();
+  await assert.rejects(f.render(back),selectorDenied);
+  await assert.rejects(f.render(entry),selectorDenied);
+  assert.deepEqual(f.reads,[
+    '/api/v1/me/schools',root+'/my-learning/capabilities',picker,
+    '/api/v1/me/schools',root+'/my-learning/capabilities',picker,
+  ]);
 });
