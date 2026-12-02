@@ -78,7 +78,8 @@ test('an unavailable exact timetable stays private until manual same-scope retry
     await useMode(request, 'unavailable');
     await page.goto(printPath);
     await expect(page.getByRole('heading', { name: 'Complete timetable unavailable', exact: true })).toBeVisible();
-    await expect(page.getByRole('alert')).toHaveText(
+    const unavailable = page.getByRole('region', { name: 'Complete timetable unavailable', exact: true });
+    await expect(unavailable.getByRole('alert')).toHaveText(
       'A complete set of periods could not be verified. No periods are shown in this preview.',
     );
     await expect(page.getByRole('table')).toHaveCount(0);
