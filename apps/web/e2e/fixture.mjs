@@ -7,6 +7,7 @@ import { createMemberEventRegistrationFixture } from './member-event-registratio
 import { createMyStaffSurveyFixture } from './my-staff-survey-fixture.mjs';
 import { createMemberRecognitionFixture } from './member-recognition-fixture.mjs';
 import { createMemberCanteenFixture } from './member-canteen-fixture.mjs';
+import { createTimetablePrintFixture } from './timetable-print-fixture.mjs';
 import { createOwnTimetableCoverFixture } from './my-timetable-cover-fixture.mjs';
 import { createPublicSchoolHomepageFixture } from './public-school-homepage-fixture.mjs';
 import { createReviewedAttendanceFixture } from './reviewed-attendance-fixture.mjs';
@@ -313,6 +314,9 @@ homeworkRecords.push(...Array.from({length:31}, (_, i) => ({
 const instructorTerm = {id: '49a2ba43-f560-472a-a6e3-87d6c9e1cb29', label: 'Assigned Term', startsOn: '2025-07-01', endsOn: '2025-09-30'};
 const instructorPeriod = {id: 'f8dc08d3-1d27-4225-8dac-0dbdddc981ab', subjectId: '1ffda674-a297-42ef-b19d-3493b046eb82',
   subjectCode: 'FIX', subjectLabel: 'Fixture Teacher Subject', weekday: 3, startsAt: '11:00', endsAt: '12:00', room: null};
+const timetablePrintFixture = createTimetablePrintFixture({
+  school: instructorSchool, year: instructorYear, classId: instructorClasses[1].classId, term: instructorTerm.id,
+});
 const curriculumTerms = new Map();
 const curriculumSubjects = new Map();
 const calendarPeriods = [];
@@ -950,6 +954,8 @@ const requestHandler = async (request, response) => {
   const path = new URL(request.url, issuer);
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
+  if (path.pathname === '/health/timetable-print') return timetablePrintFixture.health(request, read, json);
+  timetablePrintFixture.observe(path, request);
   if (request.headers.authorization === 'Bearer ' + guardianSwitchToken)
     return guardianSchoolSwitch.route(path, request.method, json);
   if (path.pathname === guardianSwitchHealth)
@@ -3723,6 +3729,7 @@ const requestHandler = async (request, response) => {
       if (!instructorClasses.some((group) => group.yearId === yearId && group.classId === cls) || request.method !== 'GET') return json(403, {});
       if (kind === 'timetable-terms') return json(200, [instructorTerm]);
       if (termId !== instructorTerm.id) return json(404, {});
+      if (timetablePrintFixture.unavailable(path, request)) return json(429, {});
       return json(200, [instructorPeriod]);
     }
     if (tenant !== school) return json(403, {});
