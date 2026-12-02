@@ -25,8 +25,8 @@ function selected(operation:Operation){
   return form;
 }
 
-function fixture({action='claim',guided=false,status=200,ranged=false,uncertain=false,lookup}:{
-  action?:Operation;guided?:boolean;status?:number;ranged?:boolean;uncertain?:boolean;lookup?:()=>Response;
+function fixture({action='claim',guided=false,status=200,ranged=false,uncertain=false,browserLoss,lookup}:{
+  action?:Operation;guided?:boolean;status?:number;ranged?:boolean;uncertain?:boolean;browserLoss?:'fetch'|'timeout'|'abort';lookup?:()=>Response;
 }={}){
   const permissions=guided?['helpdesk.queue.read','helpdesk.queue.manage']:['helpdesk.queue.manage'];
   let permitted=true,readable=true,seen=0,session='synthetic-ticket-actor';
@@ -75,6 +75,15 @@ function fixture({action='claim',guided=false,status=200,ranged=false,uncertain=
       };
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
+      if(browserLoss&&name==='./actions'&&file.endsWith('/forms.tsx')){
+        const original=load(path+'.ts') as typeof import('../app/workspace/[schoolId]/helpdesk/actions.ts');
+        return {...original,performReviewedHelpdeskAction:async(...args:Parameters<typeof original.performReviewedHelpdeskAction>)=>{
+          await original.performReviewedHelpdeskAction(...args);
+          if(browserLoss==='fetch')throw new TypeError('Synthetic browser action response lost; do not display raw error');
+          throw new DOMException('Synthetic browser action response lost; do not display raw error',
+            browserLoss==='timeout'?'TimeoutError':'AbortError');
+        }};
+      }
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>session,appOrigin:()=>origin,key:()=>signingKey};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
@@ -251,4 +260,34 @@ test('different context or revoked authority does not read ticket data or permit
   }
   const conflict=fixture({action:'resolution',guided:true,status:409});
   assert.equal((await conflict.submit()).resolutionCheck,undefined);
+});
+
+
+test('a lost guided browser action receipt blocks queued resends and keeps the authorized exact read link',async()=>{
+  for(const action of ['claim','resolution'] as const) {
+    for(const browserLoss of ['fetch','timeout','abort'] as const) {
+      const f=fixture({action,guided:true,browserLoss});
+      const outcome=await f.submit();
+      assert.equal(outcome.kind,'stale');
+      assert.equal(outcome.receipt,undefined);
+      assert.equal(outcome.resolutionCheck,undefined);
+      assert.equal(await f.submit(),outcome);
+      const markup=f.render();
+      assert.match(markup,/Nothing was retried/);
+      assert.ok(markup.includes('href="/workspace/'+schoolId+'/helpdesk/queue/'+ticketId+'">Reload exact helpdesk work'));
+      assert.doesNotMatch(markup,/assigned to your account|Synthetic browser action|Check whether this resolution was recorded/i);
+      assert.deepEqual(f.events.map(({method,path})=>[method,path]),[
+        ['GET',membership],['GET',api+'/capabilities'],['GET',ticket],['PUT',ticket+'/'+action],
+      ]);
+    }
+  }
+});
+
+test('a manage-only browser response failure does not acquire an exact read or guided recovery',async()=>{
+  const f=fixture({browserLoss:'fetch'});
+  await assert.rejects(f.submit(),TypeError);
+  assert.deepEqual(f.events.map(({method,path})=>[method,path]),[
+    ['GET',membership],['GET',api+'/capabilities'],['PUT',ticket+'/claim'],
+  ]);
+  assert.doesNotMatch(f.render(),/Reload exact helpdesk work|Check whether this resolution was recorded/);
 });
