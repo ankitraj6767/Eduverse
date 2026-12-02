@@ -127,3 +127,25 @@ test('absence, denial and malformed answers never render the retry or an empty e
   assert.doesNotMatch(first, /Reload latest answer/);
   assert.ok(!f.reads.includes(exact));
 });
+
+test('mismatched list and exact answer revisions require a manual same-assignment reload', async () => {
+  const f = fixture();
+  const pageReads = [member, own, listing + '?limit=31&after=' + after, exact];
+  for (const revision of [2, 4]) {
+    f.change(() => Response.json({ ...answer, answer: 'Unverified snapshot answer', revision }));
+    const markup = await f.page({ after, work });
+    assert.match(markup, /Fictional exact assignment/);
+    assert.match(markup, /role="status">Your saved answer changed while this assignment was loading/);
+    const retry = markup.match(/href="([^"]+)">Reload latest answer<\/a>/)?.[1]?.replaceAll('&amp;', '&');
+    assert.equal(retry, anchor);
+    assert.doesNotMatch(markup, /Unverified snapshot answer|Submit revised answer|View feedback|Last submitted|textarea/);
+    assert.deepEqual(f.reads.splice(0), pageReads);
+
+    f.change(() => Response.json(answer));
+    const resumed = await f.page(Object.fromEntries(new URL(retry!, origin).searchParams));
+    assert.match(resumed, /Fictional saved answer/);
+    assert.match(resumed, /name="expectedRevision" value="3"/);
+    assert.match(resumed, /Submit revised answer/);
+    assert.deepEqual(f.reads.splice(0), pageReads);
+  }
+});

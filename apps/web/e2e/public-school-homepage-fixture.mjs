@@ -1,5 +1,6 @@
 // TEST ONLY: anonymous, synthetic public website projection.
 export function createPublicSchoolHomepageFixture() {
+  const catalogue = createCatalogueFixture();
   let mode = 'published';
   let calls = [];
   const slug = 'homepage-example';
@@ -11,6 +12,7 @@ export function createPublicSchoolHomepageFixture() {
   ];
   return {
     async health(request, read, json) {
+      if (request.url === '/health/public-school-homepage?scope=catalogue') return catalogue.health(request,read,json);
       if (request.method === 'POST') {
         let input;
         try { input = JSON.parse(await read(request)); } catch { return json(400, {}); }
@@ -21,6 +23,7 @@ export function createPublicSchoolHomepageFixture() {
       return json(200, calls);
     },
     handle({path,request,json,orchard}) {
+      if (catalogue.handle({path,request,json})) return true;
       const match=path.pathname.match(/^\/api\/v1\/public\/schools\/(homepage-example|orchard|summit)(?:\/(homepage|admission-forms))?$/);
       if (!match || request.method !== 'GET') return false;
       if (match[1] !== slug) {
@@ -37,6 +40,63 @@ export function createPublicSchoolHomepageFixture() {
       } else if (match[2] === 'admission-forms') {
         json(200,mode === 'closed' ? [] : [{formKey:'primary-intake',title:'Primary school application'}]);
       } else json(200,brand);
+      return true;
+    },
+  };
+}
+
+const catalogueSchools = [
+  {slug:'catalogue-river',displayName:'River Example School',brandColor:'#245EA8',timezone:'Asia/Kolkata',locale:'hi-IN',
+    forms:[{formKey:'new-intake',title:'Primary intake',guidance:'River intake guidance for the blue school.'}]},
+  {slug:'catalogue-sky',displayName:'Sky Example School',brandColor:'#613879',timezone:'America/New_York',locale:'en-US',
+    forms:[
+      {formKey:'new-intake',title:'Primary intake',guidance:'Sky West Campus intake guidance.'},
+      {formKey:'east-intake',title:'Primary intake',guidance:'Sky East Campus intake guidance.'},
+    ]},
+  {slug:'catalogue-grove',displayName:'Grove Example Preschool',brandColor:'#2B674A',timezone:'Europe/London',locale:'en-GB',
+    forms:[{formKey:'new-intake',title:'Preschool intake',guidance:'Grove early years intake guidance.'}]},
+];
+
+// These are only synthetic responses to the existing anonymous API. Campus
+// names are descriptive text, not a simulated campus authorization field.
+function createCatalogueFixture() {
+  let state = 'open';
+  let calls = [];
+  return {
+    async health(request, read, json) {
+      if (request.method === 'POST') {
+        let input;
+        try { input = JSON.parse(await read(request)); } catch { return json(400,{}); }
+        if (!['open','closed','partial','unlisted'].includes(input.state)) return json(400,{});
+        state = input.state;
+        calls = [];
+      }
+      return json(200,calls);
+    },
+    handle({path,request,json}) {
+      const route=path.pathname.match(/^\/api\/v1\/public\/schools\/(catalogue-(?:river|sky|grove))(?:\/(homepage|admission-forms)(?:\/([a-z0-9-]+))?)?$/);
+      if (!route || request.method !== 'GET') return false;
+      const [,,resource,key] = route;
+      const {forms,...brand} = catalogueSchools.find(school=>school.slug===route[1]);
+      const {slug} = brand;
+      calls.push({slug,resource:resource ?? 'branding',formKey:key ?? null,
+        credential:!!(request.headers.authorization || request.headers.cookie)});
+      const sky = slug==='catalogue-sky';
+      const open = sky && state==='closed' ? forms.filter(form=>form.formKey!=='east-intake') : forms;
+      if (sky && state==='unlisted') json(404,{});
+      else if (!resource) json(200,brand);
+      else if (resource==='homepage' && !key) json(200,{slug,blocks:[
+        {kind:'ADMISSIONS',heading:'Applications at '+brand.displayName,body:'Read the guidance for the application you choose.'},
+      ]});
+      else if (resource==='admission-forms' && !key) {
+        const summaries = open.map(({formKey,title})=>({formKey,title}));
+        if (sky && state==='partial') json(206,summaries.slice(0,1));
+        else json(200,summaries);
+      } else if (resource==='admission-forms') {
+        const form = open.find(entry=>entry.formKey===key);
+        if (form) json(200,{...form,questions:[]});
+        else json(404,{});
+      } else json(404,{});
       return true;
     },
   };

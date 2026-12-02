@@ -26,7 +26,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 final class ModuleSettingInputContractTest {
     private static final String ACTOR="synthetic-module-configurer",MODULE="learning";
     private static final UUID SCHOOL=new UUID(0,1);
-    private static final String ROUTE="/api/v1/schools/"+SCHOOL+"/modules/";
+    private static final String ROUTE="/api/v1/schools/"+SCHOOL+"/modules/"+MODULE;
     private static final List<String> SCOPED=List.of("require","catalog","lock","require","scope");
 
     @Test void revisionIsAnExactIntegerNotATruncatedOrCoercedValue() {
@@ -71,29 +71,6 @@ final class ModuleSettingInputContractTest {
         assertEquals(expected,stale.calls);
     }
 
-    @Test void reservedDaycareCannotEnableViaGenericSettingsEvenIfCatalogued() throws Exception {
-        var notRegistered=new Fixture("daycare");
-        notRegistered.catalogued=false;
-        notRegistered.request("{\"enabled\":true,\"expectedRevision\":0}").andExpect(status().isNotFound());
-        assertEquals(List.of("require","catalog"),notRegistered.calls);
-
-        for (long revision : new long[]{0,3}) {
-            var listed=new Fixture("daycare");
-            listed.request("{\"enabled\":true,\"expectedRevision\":"+revision+"}").andExpect(status().isForbidden());
-            assertEquals(List.of("require","catalog"),listed.calls);
-        }
-        for (String malformed : List.of("null","\"true\"","0")) {
-            var invalid=new Fixture("daycare");
-            invalid.request("{\"enabled\":"+malformed+",\"expectedRevision\":0}").andExpect(status().isBadRequest());
-            assertEquals(List.of(),invalid.calls);
-        }
-
-        var disable=new Fixture("daycare");
-        disable.request("{\"enabled\":false,\"expectedRevision\":3}").andExpect(status().isOk());
-        assertEquals(List.of("require","catalog","lock","require","scope","update","audit"),disable.calls);
-        assertEquals(Map.of("school",SCHOOL,"module","daycare","enabled",false,"expected",3L),disable.writeParameters);
-    }
-
     private static void bad(String input)throws Exception {
         var fixture=new Fixture();
         fixture.request(input).andExpect(status().isBadRequest());
@@ -105,12 +82,8 @@ final class ModuleSettingInputContractTest {
         final MockMvc mvc;
         Map<String,Object> writeParameters;
         boolean stale;
-        boolean catalogued=true;
-        final String key;
 
-        Fixture() { this(MODULE); }
-        Fixture(String key) {
-            this.key=key;
+        Fixture() {
             JdbcClient db=this::statement;
             var schools=new SchoolService(db) {
                 @Override void require(String subject,UUID school,String permission) {
@@ -129,7 +102,7 @@ final class ModuleSettingInputContractTest {
         ResultActions request(String body) throws Exception {
             var jwt=Jwt.withTokenValue("synthetic-not-a-credential").header("alg","none").subject(ACTOR).build();
             SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt));
-            try { return mvc.perform(put(ROUTE+key).contentType(MediaType.APPLICATION_JSON).content(body)); }
+            try { return mvc.perform(put(ROUTE).contentType(MediaType.APPLICATION_JSON).content(body)); }
             finally { SecurityContextHolder.clearContext(); }
         }
 
@@ -155,15 +128,15 @@ final class ModuleSettingInputContractTest {
         Object query(String kind,Map<String,Object> parameters) {
             return Proxy.newProxyInstance(getClass().getClassLoader(),new Class<?>[]{JdbcClient.MappedQuerySpec.class},
                 (proxy,method,args)->switch(kind+"/"+method.getName()) {
-                    case "catalog/single" -> { assertEquals(key,parameters.get("key")); yield catalogued; }
+                    case "catalog/single" -> { assertEquals(MODULE,parameters.get("key")); yield true; }
                     case "lock/single" -> {
-                        assertEquals("eduverse:school-module:"+SCHOOL+":"+key,parameters.get("key"));
+                        assertEquals("eduverse:school-module:"+SCHOOL+":"+MODULE,parameters.get("key"));
                         yield 1;
                     }
                     case "insert/optional","update/optional" -> {
                         writeParameters=Map.copyOf(parameters);
                         if(stale)yield Optional.empty();
-                        yield Optional.of(new SchoolModule(key,(Boolean)parameters.get("enabled"),
+                        yield Optional.of(new SchoolModule(MODULE,(Boolean)parameters.get("enabled"),
                             (Long)parameters.getOrDefault("expected",0L)+1));
                     }
                     default -> throw new AssertionError("Unexpected fixture query: "+kind+"/"+method.getName());

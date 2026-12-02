@@ -28,12 +28,23 @@ const admission={id:id(8),pipelineId:id(9),reference:'CASE-PLACEMENT',applicantN
 const admissionTime='2026-11-27T10:20:00Z';
 const stageTime=(revision:number)=>new Date(Date.UTC(2026,10,27,10,revision)).toISOString();
 const admissionGrants=['admissions.read',...['academics.read','academics.manage','students.read']];
+const reportGrants=[...admissionGrants,'reports.cards.draft'];
+const term=id(104), termIdOther=id(102), reportClassOther=id(106);
+const reportCohort=(termId=term,classId=classroom.id,yearId=year.id,termLabel='Fixture midyear')=>({
+  cursor:termId+'~'+classId,yearId,yearLabel:year.label,termId,termLabel,classId,classLabel:classroom.label,section:classroom.section,
+});
+const reportTarget={classId:classroom.id, classLabel:classroom.label, section:classroom.section, studentName:student.displayName,
+  termLabel:'Fixture midyear', startsOn:'2026-03-01', endsOn:'2026-06-30'};
+
 
 const placed=(room=classroom)=>({classId:room.id,yearId:room.yearId,classLabel:room.label,section:room.section});
 
 const member='/api/v1/me/schools',root='/api/v1/schools/'+school.id;
 const years=root+'/academic-years',classes=years+'/'+year.id+'/classes',students=root+'/students',detail=students+'/'+student.id;
 const placements=detail+'/placements';
+const reportCohortsPath=root+'/report-card-cohorts';
+const reportContextPath=years+'/'+year.id+'/terms/'+term+'/students/'+student.id+'/report-card/context';
+
 const caseApi=root+'/admission-cases/'+admission.id,pipelineApi=root+'/admission-pipelines/'+admission.pipelineId;
 
 const roster=classes+'/'+classroom.id+'/students',apply=years+'/'+year.id+'/students/'+student.id+'/placement';
@@ -51,10 +62,11 @@ const pagedRoster=academicRows('ROSTER',600),pagedCandidates=academicRows('OPTIO
 const denied=new Error('Synthetic unavailable');
 const full=['academics.read','academics.manage','students.read','attendance.read'];
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
-function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,caseReply,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision}:{
+function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,caseReply,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision,reportCohortReply,reportContextReply,extraReportSchool}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
   classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error|(() => Response);writeStatus?:number|Response;
   enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;caseReply?:()=>Response;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;attendanceRosterFailures?:readonly (number|Error)[];academicPaging?:boolean;provenanceRoster?:boolean;stageEventCount?:number;caseRevision?:number;
+  reportCohortReply?:(query:URLSearchParams)=>Response;reportContextReply?:()=>Response;extraReportSchool?:string;
 }={}){
   const calls:{path:string;query:Record<string,string>;method:string;body?:string}[]=[],revalidated:string[]=[],prepared:Change[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -76,7 +88,7 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
     }
     assert.equal(options?.method,'GET');
     assert.equal(options?.body,undefined);
-    if(path===member)return Response.json([{...school,permissions}]);
+    if(path===member)return Response.json([{...school,permissions},...(extraReportSchool?[{...school,id:extraReportSchool,permissions}]:[])]);
     if(path===caseApi)return caseReply?caseReply():caseStatus===200?Response.json({...admission,outcome:caseOutcome,revision:caseRevision,
       stageKey:caseOutcome==='ADMITTED'?'approved':'intake'}):new Response(null,{status:caseStatus});
     if(path===caseApi+'/enrollment')return enrollmentStatus===200?Response.json({
@@ -111,6 +123,11 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       const limit=Number(url.searchParams.get('limit'));
       return Response.json((path===roster ? pagedRoster : pagedCandidates).filter(row=>row.studentNumber>after).slice(0,limit));
     }
+    if(path===reportCohortsPath) {
+      assert.equal(url.searchParams.get('limit'),'25');
+      return reportCohortReply?.(url.searchParams) ?? Response.json([reportCohort()]);
+    }
+    if(path===reportContextPath)return reportContextReply?.()??Response.json(reportTarget);
     if(path===roster||path===classes+'/'+assignedElsewhere.id+'/students')return Response.json(provenanceRoster?[student,other]:[other]);
     if(provenanceRoster&&(path===provenanceApi(student.id)||path===provenanceApi(other.id)||
       (academicPaging&&path===provenanceApi(pagedRoster[24].id))))return Response.json({
@@ -169,15 +186,16 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       from,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}},{location:{reload:()=>{reloadCount++;}}});
     return module.exports;
   }
-  const page=async(filepath:string,query:Query={})=>{
+  const page=async(filepath:string,query:Query={},routeSchool=school.id)=>{
     const route=load(resolve(web,'app/workspace/[schoolId]',filepath,'page.tsx')) as {
       default:(props:{params:Promise<{schoolId:string;studentId:string;caseId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
     };
-    return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school.id,studentId:student.id,caseId:admission.id}),
+    return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:routeSchool,studentId:student.id,caseId:admission.id}),
       searchParams:Promise.resolve(query)}));
   };
   return {calls,revalidated,prepared,paths:()=>calls.map(({path})=>path),student:(query?:Query)=>page('students/[studentId]',query),academics:(query:Query)=>page('academics',query),
     attendance:(query:Query)=>page('attendance',query),admission:(query?:Query)=>page('admissions/[caseId]',query),
+    reports:(query:Query,routeSchool?:string)=>page('report-cards',query,routeSchool),
     provenance:(query:Query)=>page('academics/placement-provenance',query),
     renderPlacementForm(change:Change,state:AcademicState={kind:'idle'}){
       placementView=state;reducer=undefined;
@@ -1227,4 +1245,122 @@ test('the primary case retry never converts denials, rate limit or contradictory
   const contradictory=fixture({permissions:admissionGrants,caseReply:()=>Response.json({...admission,id:id(346)})});
   await assert.rejects(contradictory.admission(),/Unexpected admission case/);
   assert.deepEqual(contradictory.paths(),[member,caseApi]);
+});
+
+
+const reportPreviewPath=directory+'/report-cards';
+async function reportPlacementLink(f:ReturnType<typeof fixture>) {
+  const selection=extract(await f.admission(),'Continue to class placement');
+  const yearChoice=extract(await f.academics(selection.query),'View classes');
+  return extract(await f.academics(yearChoice.query),'Check report-card terms for this placement');
+}
+
+test('admission placement opens its own report-term choices and verifies one exact read-only context',async()=>{
+  const f=fixture({permissions:reportGrants,existingPlacements:[placed()],reportCohortReply:()=>Response.json([
+    reportCohort(termIdOther,reportClassOther,year.id,'Other class term'),
+    reportCohort(id(103),classroom.id,id(200),'Other year term'),
+    reportCohort(),
+  ])});
+  const link=await reportPlacementLink(f);
+  assert.equal(link.path,reportPreviewPath);
+  assert.deepEqual(Object.keys(link.query),['reportPlacement']);
+  for(const value of [student.id,classroom.id,year.id,admission.id])assert.ok(!link.query.reportPlacement.includes(value));
+  const chooser=await f.reports(link.query);
+  assert.match(chooser,/Choose a term for this placement/);
+  assert.doesNotMatch(chooser,/Other class term|Other year term|Synthetic enrolled learner/);
+  assert.ok(!f.paths().includes(reportContextPath));
+  const choice=extract(chooser,'Check report context');
+  assert.deepEqual(choice.query,{cohort:reportCohort().cursor,reportPlacement:link.query.reportPlacement});
+  const before=f.calls.length;
+  const verified=await f.reports(choice.query);
+  assert.match(verified,/Verified report context/);
+  assert.match(verified,/Synthetic enrolled learner/);
+  assert.match(verified,/Fixture midyear/);
+  assert.match(verified,/No draft was opened, saved, or published/);
+  assert.doesNotMatch(verified,/<form|Open private report draft/);
+  assert.deepEqual(f.calls.slice(before).map(({path,method})=>[path,method]),[
+    [member,'GET'],[placements,'GET'],[reportCohortsPath,'GET'],[reportContextPath,'GET']]);
+  assert.deepEqual(extract(verified,'Leave this check and open the regular class report roster'),
+    {path:reportPreviewPath,query:{cohort:reportCohort().cursor}});
+});
+
+test('report preview requires origin grants and exact school/session placement before term reads',async()=>{
+  const base=fixture({permissions:reportGrants,existingPlacements:[placed()]});
+  const link=await reportPlacementLink(base);
+  const ordinary=await exactPlacement();
+  await assert.rejects(base.reports({reportPlacement:ordinary}),denied);
+  await assert.rejects(base.reports({...link.query,cohort:reportCohort().cursor,after:student.id}),denied);
+  await assert.rejects(base.reports({reportPlacement:[link.query.reportPlacement]}),denied);
+  await assert.rejects(base.reports({...link.query,student:other.id}),denied);
+  const shifted=link.query.reportPlacement.split('.');
+  shifted[3]=(shifted[3][0]==='A'?'B':'A')+shifted[3].slice(1);
+  await assert.rejects(base.reports({reportPlacement:shifted.join('.')}),denied);
+  const extraReportSchool=id(190);
+  const cross=fixture({permissions:reportGrants,extraReportSchool,existingPlacements:[placed()]});
+  await assert.rejects(cross.reports(link.query,extraReportSchool),denied);
+  assert.deepEqual(cross.paths(),[member]);
+
+  for(const options of [
+    {token:'other-synthetic-session',permissions:reportGrants,existingPlacements:[placed()]},
+    {permissions:[...admissionGrants,'reports.cards.approve'],existingPlacements:[placed()]},
+    {permissions:reportGrants.filter((permission)=>permission!=='admissions.read'),existingPlacements:[placed()]},
+    {permissions:reportGrants,existingPlacements:[placed(assignedElsewhere)]},
+    {permissions:reportGrants,existingPlacements:[]},
+    {permissions:reportGrants,existingPlacements:[placed()],placementStatus:206},
+  ]) {
+    const f=fixture(options);
+    await assert.rejects(f.reports(link.query),denied);
+    assert.ok(!f.paths().includes(reportCohortsPath));
+  }
+  const nonAdmission=await base.academics({year:year.id,placement:ordinary});
+  assert.doesNotMatch(nonAdmission,/Check report-card terms for this placement/);
+  const wrongClass=fixture({permissions:reportGrants,existingPlacements:[placed()],classOptions:[classroom,assignedElsewhere]});
+  const fromCase=extract(await wrongClass.admission(),'Continue to class placement');
+  assert.doesNotMatch(await wrongClass.academics({...fromCase.query,year:year.id,class:assignedElsewhere.id}),
+    /Check report-card terms for this placement/);
+});
+
+test('tampered term, partial cohort and wrong or inaccessible native context cannot open the report preview',async()=>{
+  const original=fixture({permissions:reportGrants,existingPlacements:[placed()]});
+  const link=await reportPlacementLink(original);
+  const choice={...link.query,cohort:reportCohort().cursor};
+  await assert.rejects(original.reports({...choice,cohort:reportCohort(termIdOther).cursor}),denied);
+  assert.ok(!original.paths().includes(reportContextPath));
+  for(const reportCohortReply of [
+    ()=>Response.json([reportCohort()],{status:206}),
+    ()=>Response.json([reportCohort()],{headers:{'Content-Range':'items 0-0/2'}}),
+    ()=>Response.json([reportCohort(),reportCohort()]),
+  ]) {
+    const f=fixture({permissions:reportGrants,existingPlacements:[placed()],reportCohortReply});
+    await assert.rejects(f.reports(choice),denied);
+    assert.ok(!f.paths().includes(reportContextPath));
+  }
+  for(const reportContextReply of [
+    ()=>Response.json({...reportTarget,classId:assignedElsewhere.id}),
+    ()=>Response.json(reportTarget,{status:202}),
+    ()=>Response.json(reportTarget,{headers:{'Content-Range':'bytes 0-7/100'}}),
+    ()=>new Response(null,{status:403}),
+    ()=>new Response(null,{status:404}),
+  ]) {
+    const f=fixture({permissions:reportGrants,existingPlacements:[placed()],reportContextReply});
+    await assert.rejects(f.reports(choice),denied);
+    assert.equal(f.paths().filter((path)=>path===reportContextPath).length,1);
+    assert.ok(f.calls.every(({method})=>method==='GET'));
+  }
+});
+
+test('placement term filtering keeps ordinary pagination without scanning or using the lookahead as a choice',async()=>{
+  const unrelated=Array.from({length:24},(_,i)=>reportCohort(id(i+10),reportClassOther));
+  const f=fixture({permissions:reportGrants,existingPlacements:[placed()],reportCohortReply:(query)=>Response.json(
+    query.has('after') ? [reportCohort()] : [...unrelated,reportCohort()])});
+  const link=await reportPlacementLink(f);
+  const first=await f.reports(link.query);
+  assert.match(first,/No terms for this placement are shown on this page/);
+  assert.doesNotMatch(first,/Check report context/);
+  assert.equal(f.paths().filter((path)=>path===reportCohortsPath).length,1);
+  const next=extract(first,'Next page');
+  assert.deepEqual(next.query,{cohortAfter:unrelated.at(-1)?.cursor,reportPlacement:link.query.reportPlacement});
+  assert.match(await f.reports(next.query),/Check report context/);
+  assert.equal(f.paths().filter((path)=>path===reportCohortsPath).length,2);
+  assert.ok(!f.paths().includes(reportContextPath));
 });

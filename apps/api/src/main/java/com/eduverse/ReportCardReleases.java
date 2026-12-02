@@ -82,18 +82,6 @@ class ReportCardReleases {
         return response(reports.released(SchoolDirectory.subject(jwt),school,year,term,child));
     }
 
-    // A distinct endpoint prevents a version-only reader from ignoring exact selection.
-    @GetMapping("/academic-years/{year}/terms/{term}/my-report-card/children/{child}/exact")
-    ResponseEntity<FamilyReportCard> exactChild(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
-            @PathVariable UUID year,@PathVariable UUID term,@PathVariable UUID child,
-            HttpServletRequest request,HttpServletResponse output) {
-        output.setHeader(HttpHeaders.CACHE_CONTROL,CacheControl.noStore().getHeaderValue());
-        var expected=ExactOwnReportSelection.from(request);
-        var card=reports.releasedChildExact(SchoolDirectory.subject(jwt),school,year,term,child,expected);
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-            .header("X-Eduverse-Report-Selection","exact-v1").body(card);
-    }
-
     private static <T> ResponseEntity<T> response(T body) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
     }
@@ -315,13 +303,6 @@ class ReportCardReleaseService {
     }
 
     @Transactional
-    FamilyReportCard releasedChildExact(String actor,UUID school,UUID year,UUID term,UUID child,
-            ExactOwnReportSelection expected) {
-        return readReleased(actor,school,year,term,java.util.Objects.requireNonNull(child),
-            java.util.Objects.requireNonNull(expected)).card();
-    }
-
-    @Transactional
     DeliveryProjection releasedForDelivery(String actor,UUID school,UUID year,UUID term,UUID child) {
         return readReleased(actor,school,year,term,child,null);
     }
@@ -332,7 +313,7 @@ class ReportCardReleaseService {
         var version=drafts.version(school,new ReportCardIdentity(ref.id(),ref.revision()),ref.releasedVersion());
         if(!sourcesCurrent(school,ref.id(),ref.studentId(),version,false)) throw notFound();
         // Reading the immutable snapshot and the source settings must not replace current authority.
-        if(expected!=null)findReleased(actor,school,year,term,child,expected);
+        if(expected!=null)findReleased(actor,school,year,term,null,expected);
         var content=version.content();
         var exams=content.exams().stream().map(e->new FamilyExamMark(e.examTitle(),e.subjectLabel(),e.status(),e.points(),
             e.maximumPoints(),e.gradeLabel())).toList();

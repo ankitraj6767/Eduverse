@@ -53,6 +53,7 @@ export default async function StudentWorkspace({ params, searchParams }: {
       throw error;
     })
     : undefined;
+  const answerChanged = saved != null && saved.revision !== selected?.submissionRevision;
   const returnUrl = after ? base + '?' + new URLSearchParams({ after }) : base;
   const open = (id: string) => base + '?' + new URLSearchParams({ ...(after ? { after } : {}), work: id }) + '#written-answer';
 
@@ -63,9 +64,11 @@ export default async function StudentWorkspace({ params, searchParams }: {
       <h2 id="assignment-answer">{selected.title}</h2>
       <p>Due <time dateTime={selected.dueOn}>{selected.dueOn}</time> (school local date)</p>
       <p className={styles.instructions}>{selected.instructions}</p>
-      {saved === null ? <section aria-labelledby="written-answer">
+      {saved === null || answerChanged ? <section aria-labelledby="written-answer">
         <h2 id="written-answer">Your written answer</h2>
-        <p role="status">We couldn’t check your saved answer. Editing is unavailable until it can be loaded.</p>
+        <p role="status">{answerChanged
+          ? 'Your saved answer changed while this assignment was loading. Reload the latest answer before editing.'
+          : 'We couldn’t check your saved answer. Editing is unavailable until it can be loaded.'}</p>
         <p><a className="button secondary" href={open(selected.id)}>Reload latest answer</a></p>
       </section> : <StudentAnswerForm key={selected.id} schoolId={school.id} workId={selected.id} initial={saved} feedbackBase={base}
         assignmentFingerprint={studentAssignmentFingerprint(selected)} after={after} />}
