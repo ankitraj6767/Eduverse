@@ -48,23 +48,41 @@ test('module-gated workspace keeps independent grants, active paging, and exact 
   expect(calls.filter(call=>call.tenant===id.writer&&call.tail!=='inventory-capabilities').map(call=>call.method+':'+call.tail)).toEqual(['POST:buildings']);
   expect(calls.filter(call=>call.tenant===id.reader&&call.includeInactive==='true')).toEqual([]);
 });
-test('scoped manager creates an exact room and bed, rejects stale revision and separates inactive review',async({page,context})=>{
+test('scoped manager creates an exact room and bed, rejects stale revision and separates inactive review',async({page,context,browser,request,baseURL})=>{
   await signIn(page);
+  const callsBefore=(await(await request.get(stats)).json() as unknown[]).length;
   await page.goto(inventory('manager'));
   expect((await page.goto(inventory('manager')+inactive))?.status()).toBe(404);
   await page.goto(inventory('manager')+hidden);
   await expect(page.getByRole('link',{name:'Fictional closed wing'})).toBeVisible();
   await page.goto(inventory('manager')+building);
+  // Same authenticated route as the manager, with React handlers unavailable.
+  const preHydration=await browser.newContext({baseURL,storageState:await context.storageState(),javaScriptEnabled:false});
+  try{
+    const html=await preHydration.newPage();
+    await html.goto(page.url());
+    const serverRoom=html.getByRole('region',{name:'Add room'});
+    await expect(serverRoom.getByLabel('Room code')).toBeVisible();
+    await expect(serverRoom.getByLabel('Room code')).toBeDisabled();
+    await expect(serverRoom.getByRole('checkbox')).toBeDisabled();
+    await expect(serverRoom.getByRole('checkbox')).not.toBeChecked();
+    await expect(serverRoom.getByRole('button',{name:'Create active room'})).toBeDisabled();
+  }finally{await preHydration.close();}
   const add=page.getByRole('region',{name:'Add room'});
+  await expect(add.getByLabel('Room code')).toBeEnabled();
+  await expect(add.getByRole('button',{name:'Create active room'})).toBeDisabled();
   await add.getByLabel('Room code').fill('EAST-02');
   await add.getByLabel('Display label').fill('Fictional new room');
   await add.getByLabel('Floor label').fill('Floor 2');
   await add.getByLabel('Bed capacity').fill('2');
   await add.getByRole('checkbox').check();
+  await expect(add.getByRole('button',{name:'Create active room'})).toBeEnabled();
   await add.getByRole('button',{name:'Create active room'}).click();
   await expect(add.getByRole('status')).toContainText('Active room created');
   await page.getByRole('link',{name:'Fictional new room'}).click();
   await expect(page.getByText('Floor: Floor 2 · Bed capacity: 2',{exact:true})).toBeVisible();
+  const createdRoomId=new URL(page.url()).pathname.split('/').at(-1);
+  expect(createdRoomId).toMatch(/^[a-f0-9-]{36}$/);
   const addBed=page.getByRole('region',{name:'Add bed'});
   await addBed.getByLabel('Bed code').fill('B-02');
   await addBed.getByRole('checkbox').check();
@@ -94,4 +112,10 @@ test('scoped manager creates an exact room and bed, rejects stale revision and s
   await page.goto(exact+bed+hidden);
   await expect(page.getByText('Hidden by inactive parent',{exact:false})).toBeVisible();
   await expect(page.getByRole('region',{name:'Update bed'})).toHaveCount(0);
+  const writes=(await(await request.get(stats)).json() as {tenant:string;tail:string;method:string}[])
+    .slice(callsBefore).filter(call=>call.tenant===id.manager&&['POST','PUT'].includes(call.method));
+  const roomsPath='buildings'+building+'/rooms';
+  expect(writes.map(call=>call.method+':'+call.tail)).toEqual([
+    'POST:'+roomsPath, 'POST:'+roomsPath+'/'+createdRoomId+'/beds', 'PUT:'+roomsPath+room,
+  ]);
 });

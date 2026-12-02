@@ -5,6 +5,7 @@ import { academicClasses, academicYears, ApiError, classRoster, DIRECTORY_LIMIT,
 import { key, sessionToken } from '../../../../lib/auth';
 import { admissionPlacementReturnPath, academicPlacementToken, canOpenAcademicPlacement, openAcademicPlacement, sealAcademicPlacement } from '../../../../lib/academic-placement-entry';
 import { exactYearPlacement } from '../../../../lib/academic-placement-api';
+import { canPreviewPlacementReport, placementReportUrl, sealPlacementReport } from '../../../../lib/placement-report-preview';
 import { studentRecord } from '../../../../lib/student-record-api';
 import { classAgendaPath } from '../../../../lib/class-agenda-contracts';
 import { sealClassAgenda } from '../../../../lib/class-agenda-ticket';
@@ -146,6 +147,11 @@ export default async function AcademicSetup({ params, searchParams }: {
   const attendanceReturn = canViewAttendance && classQuery && placement && currentClass?.classId === classQuery.class
     ? await sealAttendancePlacementReturn(key(), token, {school:school.id, year:classQuery.year, classId:classQuery.class}, placement)
     : null;
+  const placementReport = admissionReturn && placementStudent && year && currentClassChoice && !viewingDifferentClass &&
+      canPreviewPlacementReport(school.permissions)
+    ? placementReportUrl(school.id, await sealPlacementReport(key(), token, {
+      school: school.id, year: year.id, classId: currentClassChoice.id, student: placementStudent.id,
+    })) : null;
 
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
@@ -166,6 +172,7 @@ export default async function AcademicSetup({ params, searchParams }: {
           : !placementTemporarilyUnavailable && <p>Choose an existing academic year and class, then confirm the placement. Nothing is changed by choosing a class.</p>}
         <p><Link className="text-link" prefetch={false} href={'/workspace/' + school.id + '/students/' + placementStudent.id}>Back to this student record</Link></p>
         {admissionReturn && <p><Link className="text-link" prefetch={false} href={admissionReturn}>Back to this admission case</Link></p>}
+        {placementReport && <p><Link className="text-link" prefetch={false} href={placementReport}>Check report-card terms for this placement</Link></p>}
       </section>}
       {classQuery && (selectedAgendaLink || canViewAttendance) && <nav className="workspace-tools" aria-label="Class tools">
         {canViewAttendance && <Link className="button secondary" prefetch={attendanceReturn ? false : undefined}

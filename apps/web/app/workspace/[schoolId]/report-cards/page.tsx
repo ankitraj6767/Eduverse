@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { key } from '../../../../lib/auth';
 import { reportCardCohorts, reportCardRoster } from '../../../../lib/report-card-discovery-api';
+import { canPreviewPlacementReport, exactPlacementReportContext, hasCurrentReportPlacement, openPlacementReport, placementReportChoices, placementReportCohorts, placementReportToken, placementReportUrl } from '../../../../lib/placement-report-preview';
 import { REPORT_CARD_COHORT_PAGE, REPORT_CARD_ROSTER_PAGE, reportCardDiscoveryQuery, reportCardDiscoveryUrl, withDraftRosterSource } from '../../../../lib/report-card-discovery-contracts';
 import { REPORT_CARD_DRAFT, reportCardDraftUrl } from '../../../../lib/report-card-draft-contracts';
 import { REPORT_CARD_REVIEW_READ, reportCardReviewUrl } from '../../../../lib/report-card-review-contracts';
@@ -11,19 +12,63 @@ import { sealReportReviewReturn } from '../../../../lib/report-card-review-retur
 import { HomeworkFrame } from '../homework/frame';
 import styles from './[yearId]/[termId]/[studentId]/draft.module.css';
 
-export const metadata: Metadata = { title: 'Report card drafts', robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: 'Report card drafts', robots: { index: false, follow: false }, referrer: 'no-referrer' };
 export const dynamic = 'force-dynamic';
 
 export default async function ReportCardDiscovery({ params, searchParams }: {
   params: Promise<{ schoolId: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const query = reportCardDiscoveryQuery.safeParse(await searchParams);
-  if (!query.success) notFound();
+  const raw = await searchParams;
+  const query = reportCardDiscoveryQuery.safeParse(raw);
+  const fromPlacement = placementReportToken.optional().safeParse(raw.reportPlacement);
+  if (!query.success || !fromPlacement.success || (fromPlacement.data &&
+      Object.keys(raw).some((name) => !['reportPlacement', 'cohort', 'cohortAfter'].includes(name)))) notFound();
   const { cohort, cohortAfter, after } = query.data;
   const { school, token } = await signedSchool((await params).schoolId);
   const canDraft = school.permissions.includes(REPORT_CARD_DRAFT);
   if (!REPORT_CARD_REVIEW_READ.some((key) => school.permissions.includes(key))) notFound();
+  const selection = fromPlacement.data;
+  if (selection) {
+    if (!canPreviewPlacementReport(school.permissions)) notFound();
+    const placement = await openPlacementReport(key(), token, school.id, selection);
+    if (!placement || !await academicView(hasCurrentReportPlacement(token, placement))) notFound();
+    const page = await academicView(placementReportCohorts(token, school.id, cohortAfter));
+    if (!page) notFound();
+    const { choices, next } = placementReportChoices(placement, page);
+    const selected = cohort ? choices.find((item) => item.cursor === cohort) : undefined;
+    if (cohort && !selected) notFound();
+    const target = selected ? await academicView(exactPlacementReportContext(token, placement, selected.termId)) : null;
+    if (selected && !target) notFound();
+    const handoff = (options?: Parameters<typeof placementReportUrl>[2]) => placementReportUrl(school.id, selection, options);
+
+    return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Report-card placement check">
+      <p className="lead">Check which term belongs to the recorded placement before opening the regular report workflow.</p>
+      {selected && target ? <section className={'panel ' + styles.panel} aria-labelledby="placement-report-verified">
+        <h2 id="placement-report-verified">Verified report context</h2>
+        <p><strong>{target.studentName}</strong> · {target.classLabel} · Section {target.section}</p>
+        <p>{selected.yearLabel} · {target.termLabel}</p>
+        <p className="hint"><time dateTime={target.startsOn}>{target.startsOn}</time> to <time dateTime={target.endsOn}>{target.endsOn}</time></p>
+        <p className="hint">This is a read-only check. No draft was opened, saved, or published.</p>
+        <nav className="pagination" aria-label="Placement report options">
+          <Link className="button secondary" href={handoff({ cohortAfter })} prefetch={false}>Choose another term</Link>
+          <Link className="button secondary" href={reportCardDiscoveryUrl(school.id, { cohort, cohortAfter })} prefetch={false}>Leave this check and open the regular class report roster</Link>
+        </nav>
+      </section> : <section className={'panel ' + styles.panel} aria-labelledby="placement-report-terms">
+        <h2 id="placement-report-terms">Choose a term for this placement</h2>
+        {choices.length ? <ul className={styles.list}>{choices.map((item) => <li className={styles.item} key={item.cursor}>
+          <strong>{item.termLabel}</strong><p className="hint">{item.yearLabel} · {item.classLabel} · Section {item.section}</p>
+          <Link className="text-link" href={handoff({ cohort: item.cursor, cohortAfter })} prefetch={false}
+            aria-label={`Check report context for ${item.termLabel}`}>Check report context</Link>
+        </li>)}</ul> : <p className="hint">No terms for this placement are shown on this page.</p>}
+        {(cohortAfter || next) && <nav className="pagination" aria-label="Placement report term pages">
+          {cohortAfter && <Link className="button secondary" href={handoff()} prefetch={false}>First page</Link>}
+          {next && <Link className="button secondary" href={handoff({ cohortAfter: next })} prefetch={false}>Next page</Link>}
+        </nav>}
+        <p><Link className="text-link" href={reportCardDiscoveryUrl(school.id)} prefetch={false}>Leave this check and open regular report cards</Link></p>
+      </section>}
+    </HomeworkFrame>;
+  }
 
   const cohorts = await academicView(reportCardCohorts(token, school.id, cohortAfter));
   const visibleCohorts = cohorts.slice(0, REPORT_CARD_COHORT_PAGE);
