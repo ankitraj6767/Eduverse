@@ -6,7 +6,9 @@ import {compileFunction} from 'node:vm';
 import {createElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
+import * as jose from 'jose';
 import * as homework from '../lib/homework-contracts.ts';
+import * as draftDigest from '../lib/homework-draft-digest.ts';
 import * as review from '../lib/homework-review-contracts.ts';
 import { gradeInputSchema, homeworkFeedbackSchema, releaseInputSchema, reviewedSubmissionSchema } from '../lib/homework-review-contracts.ts';
 
@@ -57,6 +59,7 @@ async function renderReview(feedbackSubmissionRevision:number){
     '/homework/'+scope.homeworkId+'/submissions';
   const shared=(name:string):unknown=>{
     if(name==='server-only')return {};
+    if(name==='./homework-draft-digest')return draftDigest;
     if(name==='./api')return {response:async(path:string,key:string)=>{
       calls.push([path,key]);
       if(path===apiBase+'?'+new URLSearchParams({limit:'21',after}))
@@ -139,20 +142,31 @@ function reviewActionFixture(payload=verifiedDraft,receiptStatus=200,prior:typeo
   const backend=load<typeof import('../lib/homework-review-api.ts')>('../lib/homework-review-api.ts',name=>{
     if(name==='server-only')return {};
     if(name==='./api')return api;
+    if(name==='./homework-draft-digest')return draftDigest;
     if(name==='./homework-review-contracts')return review;
     return external(name);
   });
+  const readback=load<typeof import('../lib/homework-draft-readback.ts')>('../lib/homework-draft-readback.ts',name=>{
+    if(name==='server-only')return {};
+    if(name==='jose')return jose;
+    if(name==='./homework-review-contracts')return review;
+    if(name==='./homework-draft-digest')return draftDigest;
+    return external(name);
+  });
+  const readbackKey = new Uint8Array(32).fill(79);
   const actions=load<typeof import('../app/workspace/[schoolId]/homework/[homeworkId]/submissions/actions.ts')>(actionPath,name=>{
     if(name==='next/headers')return {headers:async()=>new Headers({origin:'https://eduverse.invalid'})};
     if(name==='next/cache')return {revalidatePath:(path:string)=>invalidated.push(path)};
     if(name===libPath+'api')return api;
-    if(name===libPath+'auth')return {appOrigin:()=> 'https://eduverse.invalid',sessionToken:async()=>token};
+    if(name===libPath+'auth')return {appOrigin:()=> 'https://eduverse.invalid',sessionToken:async()=>token,key:()=>readbackKey};
     if(name===libPath+'homework-review-api')return backend;
+    if(name===libPath+'homework-draft-digest')return draftDigest;
+    if(name===libPath+'homework-draft-readback')return readback;
     if(name===libPath+'homework-review-contracts')return review;
     if(name===libPath+'contracts')return {schoolIdSchema:review.homeworkReviewScope.shape.schoolId};
     return external(name);
   });
-  return {calls,invalidated,async save(comment='  '+verifiedDraft.comment+'  '){
+  return {calls,invalidated,async check(proof:string){return actions.checkReviewDraft(scope,student,proof);},async save(comment='  '+verifiedDraft.comment+'  '){
     const fields=new FormData();
     for(const [key,value] of Object.entries({submissionRevision:'2',expectedRevision:'7',score:'4',maxScore:'10',comment})){
       fields.set(key,value);
@@ -176,10 +190,18 @@ test('an exact reviewed homework draft needs its exact saved score, maximum and 
   ] as const){
     const f=reviewActionFixture(response,status);
     const result=await f.save();
-    assert.equal(result.kind,'error');
-    assert.match(result.message??'',/could not be confirmed/);
+    assert.equal(result.kind,'unconfirmed');
+    assert.match(result.message??'',/not confirmed/);
     assert.doesNotMatch(result.message??'',/Untrusted upstream|Keep this|Feedback saved/);
     assert.equal(f.calls.length,2);
+    assert.deepEqual(f.invalidated,[]);
+    if (result.kind !== 'unconfirmed') assert.fail('No exact readback proof');
+    assert.match(result.proof,/^[A-Za-z0-9_-]+\.\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+    const checked=await f.check(result.proof);
+    assert.equal(checked.kind,'checked');
+    assert.match(checked.message??'',/does not currently confirm this draft/);
+    assert.deepEqual(f.calls[2],[feedbackApi,token,undefined,undefined]);
+    assert.equal(f.calls.length,3);
     assert.deepEqual(f.invalidated,[]);
   }
 });

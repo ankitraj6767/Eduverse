@@ -8,6 +8,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 import * as contracts from '../lib/contracts.ts';
 import * as resultContracts from '../lib/personal-exam-result-contracts.ts';
+import * as ownPrintResponse from '../lib/personal-exam-print-response.ts';
 import * as examContracts from '../lib/personal-exam-contracts.ts';
 import * as guardianContracts from '../lib/guardian-contracts.ts';
 import { personalExamResultUrl, pointsText, releasedExamResultSchema, resultQuerySchema } from '../lib/personal-exam-result-contracts.ts';
@@ -73,6 +74,7 @@ async function renderResult(view:'family'|'self',selected:boolean,available:bool
   const source='../app/workspace/[schoolId]/my-exams/[examId]/result/page.tsx';
   const resultApi=load<typeof import('../lib/personal-exam-result-api.ts')>('../lib/personal-exam-result-api.ts',{
     'server-only':{},'./personal-exam-result-contracts':resultContracts,
+    './personal-exam-print-response':ownPrintResponse,
     './api':{ApiError:FixtureApiError,response:async(path:string,key:string)=>{
       calls.push(['result',path,key]);
       if(options.resultFailure)throw options.resultFailure;
