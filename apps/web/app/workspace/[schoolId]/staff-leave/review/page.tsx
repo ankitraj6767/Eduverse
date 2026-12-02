@@ -20,6 +20,7 @@ export default async function StaffLeaveReviewQueue({params,searchParams}:{
   return <HomeworkFrame title="Pending staff leave requests" caption="Private reviewer queue" schoolId={school.id} schoolName={school.displayName}>
     <p><a href={staffLeaveAdminPath(school.id)}>Back to staff leave administration</a></p>
     <p className="lead">Only pending requests from other staff appear here. Dates are school local; there are no reasons or attachments.</p>
+    <p><a className="button secondary" href={staffLeaveAdminPath(school.id,'review')+'/known'}>Open a known request</a></p>
     <section className={'panel '+styles.panel} aria-label="Pending requests from other staff">
       <h2>Requests awaiting review</h2>
       {rows.length?<ul className={styles.items}>{rows.map(row=><li className={styles.item} key={row.id}>

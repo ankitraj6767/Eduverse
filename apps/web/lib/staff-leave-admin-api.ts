@@ -42,7 +42,12 @@ export async function listStaffLeaveReview(token:string,school:string,after?:str
   return ordered(rows,after);
 }
 export async function exactStaffLeaveReview(token:string,school:string,id:string){
-  const row=staffLeaveReviewItem.parse(await(await response(item(school,id),token)).json());
+  const res=await response(item(school,id),token);
+  if(res.status!==200||res.headers.has('Content-Range')){
+    void res.body?.cancel().catch(()=>{});
+    throw new Error('Incomplete exact staff leave request');
+  }
+  const row=staffLeaveReviewItem.parse(await res.json());
   if(row.id!==id)throw new Error('Unexpected exact staff leave request');
   return row;
 }

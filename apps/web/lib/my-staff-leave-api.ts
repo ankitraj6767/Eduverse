@@ -31,7 +31,12 @@ export async function listMyStaffLeave(token: string, school: string, after?: st
   return rows;
 }
 export async function readMyStaffLeave(token: string, school: string, leave: string) {
-  const item = myStaffLeaveRecord.parse(await (await response(exact(school, leave), token)).json());
+  const result = await response(exact(school, leave), token);
+  if (result.status !== 200 || result.headers.has('Content-Range')) {
+    void result.body?.cancel().catch(() => {});
+    throw new Error('Incomplete private leave request');
+  }
+  const item = myStaffLeaveRecord.parse(await result.json());
   if (item.id !== leave) throw new Error('Unexpected private leave request');
   return item;
 }

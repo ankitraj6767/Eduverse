@@ -3,11 +3,18 @@ import { NextRequest, NextResponse } from 'next/server';
 import { appOrigin, callbackUrl, cookieName, cookieOptions, flowTtl, key, oidcConfig } from '../../../lib/auth';
 import { seal } from '../../../lib/session-crypto';
 import { formRoute } from '../../../lib/applicant-contracts';
+import { joinSchoolId } from '../../../lib/invitation-join-contracts';
 
 export async function POST(request: NextRequest) {
   try {
     if (request.headers.get('origin') !== appOrigin()) return new NextResponse('Forbidden', { status: 403 });
-    const join = request.nextUrl.searchParams.get('join') === '1';
+    const query=request.nextUrl.searchParams;
+    const join = query.get('join') === '1';
+    const selections=query.getAll('joinSchool');
+    const selected=joinSchoolId.safeParse(selections[0]);
+    if(selections.length!==0&&(!join||query.getAll('join').length!==1||selections.length!==1||!selected.success||
+      query.has('applySchool')||query.has('applyForm')))
+      return new NextResponse('Invalid school invitation sign-in selection.',{status:400});
     const application = formRoute.safeParse({
       slug: request.nextUrl.searchParams.get('applySchool'), formKey: request.nextUrl.searchParams.get('applyForm'),
     });
@@ -22,7 +29,7 @@ export async function POST(request: NextRequest) {
     });
     const response = NextResponse.redirect(location, 303);
     const ttl = flowTtl();
-    response.cookies.set(cookieName('flow'), await seal({ verifier, state, nonce, join, application: application.success ? application.data : undefined }, 'flow', ttl, key()), cookieOptions(ttl));
+    response.cookies.set(cookieName('flow'), await seal({ verifier, state, nonce, join, joinSchool:selected.data, application: application.success ? application.data : undefined }, 'flow', ttl, key()), cookieOptions(ttl));
     return response;
   } catch {
     return new NextResponse('School sign-in is unavailable. Contact your school administrator.', { status: 503 });

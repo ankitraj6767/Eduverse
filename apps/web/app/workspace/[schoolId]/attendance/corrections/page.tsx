@@ -6,7 +6,7 @@ import {
   attendanceCorrectionCapabilities, attendanceCorrections, attendanceCorrectionSourceMarks,
 } from '../../../../../lib/attendance-correction-api';
 import {
-  CORRECTION_PAGE, CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionQuery, correctionsUrl,
+  CORRECTION_PAGE, CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionQuery, correctionReceiptPath, correctionsUrl,
 } from '../../../../../lib/attendance-correction-contracts';
 import { attendanceStatusLabels, canAccessAttendance } from '../../../../../lib/attendance-contracts';
 import { HomeworkFrame } from '../../homework/frame';
@@ -95,6 +95,8 @@ export default async function AttendanceCorrectionsPage({ params, searchParams }
             {row.decisionReason && <><dt>Decision reason</dt><dd>{row.decisionReason}</dd></>}
           </dl>
           {row.state === 'PENDING' && !row.canDecide && <p className="hint">Another authorized staff member must review this request.</p>}
+          <p><a className="button secondary" aria-label={'Check saved correction for ' + row.studentName}
+            href={correctionReceiptPath(scope, row.id, after)}>Check saved correction</a></p>
           <DecideMarkCorrection scope={scope} correction={row} allow={mayDecide}
             approvalUnavailable={(visibleMarkRevisions.get(row.studentId.toLowerCase()) ?? 0) > row.originalRevision} />
         </li>)}</ul> : <p>No correction requests are available on this page.</p>}

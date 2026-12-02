@@ -25,6 +25,7 @@ function LeaveDates({ startsOn, endsOn }: Pick<MyStaffLeaveRecord, 'startsOn' | 
 function LeaveDetail({ item }: { item: MyStaffLeaveRecord }) {
   const count = staffLeaveDayCount(item.startsOn, item.endsOn);
   return <dl>
+    <dt>Request reference</dt><dd><code>{item.id}</code></dd>
     <dt>Category</dt><dd>{item.categoryLabel}</dd>
     <dt>School-local dates</dt><dd><LeaveDates {...item} /> ({count} {count === 1 ? 'day' : 'days'})</dd>
     <dt>Status</dt><dd>{myStaffLeaveStates[item.state]}</dd>

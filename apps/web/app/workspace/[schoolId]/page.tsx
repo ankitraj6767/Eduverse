@@ -91,6 +91,7 @@ import { REPORT_CARD_DRAFT } from '../../../lib/report-card-draft-contracts';
 import { REPORT_CARD_REVIEW_READ } from '../../../lib/report-card-review-contracts';
 import { EduverseMark } from '../../mark';
 import { NewStudent } from './new-student';
+import {canOpenSchoolSetupReview,schoolSetupReviewPath} from '../../../lib/school-setup-review-contracts';
 
 export const metadata: Metadata = { title: 'School workspace', robots: { index: false, follow: false } };
 
@@ -229,6 +230,7 @@ export default async function Directory({ params, searchParams }: {
       {school.permissions.includes(WORKSPACE_QUICK_LINKS_CONFIGURE) &&
         <p><a className="text-link" href={quickLinkConfigPath(school.id)}>Workspace quick link settings</a></p>}
       <nav className="workspace-tools" aria-label="Workspace tools">
+        {canOpenSchoolSetupReview(school.permissions)&&<Link className="button secondary" href={schoolSetupReviewPath(school.id)}>Review school setup <span aria-hidden="true">→</span></Link>}
         {hasLibraryCatalog && <a className="button secondary" href={base + '/my-library'}>School library catalog <span aria-hidden="true">→</span></a>}
         <a className="button secondary" href={base + '/my-calendar'}>My school calendar <span aria-hidden="true">→</span></a>
         {[FEES_READ, FEES_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/fees'}>Fee plans <span aria-hidden="true">→</span></Link>}

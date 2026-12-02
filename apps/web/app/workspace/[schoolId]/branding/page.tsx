@@ -24,6 +24,7 @@ export default async function BrandingSettings({ params }: { params: Promise<{ s
     if (error instanceof ApiError && (error.status === 403 || error.status === 404)) notFound();
     throw error;
   });
+  if (brand.slug !== school.slug) notFound();
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
       <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>

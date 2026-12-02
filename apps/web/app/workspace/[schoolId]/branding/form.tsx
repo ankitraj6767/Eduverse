@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useActionState, useState } from 'react';
 import type { z } from 'zod';
 import type { brandConfigurationSchema } from '../../../../lib/contracts';
+import { BrandingDraftPreview } from './draft-preview';
 import { saveBranding, type SaveState } from './actions';
 
 export function BrandingForm({ initial, schoolId }: { initial: z.infer<typeof brandConfigurationSchema>, schoolId: string }) {
@@ -17,7 +18,7 @@ export function BrandingForm({ initial, schoolId }: { initial: z.infer<typeof br
     }
     return result;
   }, { kind: 'idle' });
-  return <form className="panel branding-form" action={action} aria-label="School branding">
+  return <><form className="panel branding-form" action={action} aria-label="School branding">
     <fieldset disabled={pending} className="branding-fields">
       <legend className="branding-legend">Appearance and defaults</legend>
       <input type="hidden" name="expectedRevision" value={draft.brandRevision} />
@@ -51,5 +52,7 @@ export function BrandingForm({ initial, schoolId }: { initial: z.infer<typeof br
       {state.kind === 'conflict' && <button type="button" className="button secondary" onClick={() => window.location.reload()}>Reload latest settings</button>}
     </div>
     {state.message && <p className={state.kind === 'success' ? 'success' : 'alert'} role={state.kind === 'success' ? 'status' : 'alert'}>{state.message}</p>}
-  </form>;
+  </form>
+    <BrandingDraftPreview draft={draft} published={published} />
+  </>;
 }

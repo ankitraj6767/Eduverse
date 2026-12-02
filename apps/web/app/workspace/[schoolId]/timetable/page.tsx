@@ -9,6 +9,7 @@ import { subjects, timetablePeriods, timetableTerms } from '../../../../lib/curr
 import { getTeacherSubstitutionCapabilities } from '../../../../lib/teacher-substitution-capability-api';
 import { SUBSTITUTIONS_DRAFT, SUBSTITUTIONS_READ, teacherSubstitutionGrants } from '../../../../lib/teacher-substitution-capability-contracts';
 import { staffSubstitutionPath } from '../../../../lib/staff-substitution-contracts';
+import {schoolTimetablePath,timetableProposal} from '../../../../lib/timetable-preflight-contracts';
 import { termWeekdays, WEEKDAYS } from '../../../../lib/curriculum-contracts';
 import { key } from '../../../../lib/auth';
 import { canDiscoverLessonPlan, lessonPlanPath } from '../../../../lib/dated-lesson-plan-contracts';
@@ -17,7 +18,7 @@ import { EduverseMark } from '../../../mark';
 import { PeriodForm } from './form';
 
 export const metadata: Metadata = { title: 'Weekly timetable', robots: { index: false, follow: false } };
-type Query = { year?: string; class?: string; term?: string };
+type Query = { year?: string; class?: string; term?: string; weekday?:string;startsAt?:string;endsAt?:string };
 
 export default async function TimetablePage({ params, searchParams }: {
   params: Promise<{ schoolId: string }>; searchParams: Promise<Query>;
@@ -62,6 +63,8 @@ export default async function TimetablePage({ params, searchParams }: {
           school:school.id,year:group.yearId,cls:group.classId,term:term.id,period:row.id,
           startsOn:term.startsOn,endsOn:term.endsOn,weekday:row.weekday,
         }}))] as const))) : new Map<string,string>();
+  const picked=timetableProposal.safeParse({weekday:query.weekday,startsAt:query.startsAt,endsAt:query.endsAt});
+  const proposal=canManage&&term&&picked.success&&termWeekdays(term).some(day=>String(day.value)===picked.data.weekday)?picked.data:undefined;
   const workspace = '/workspace/' + school.id;
   const base = workspace + '/timetable';
   const selection = (year: string, cls?: string, term?: string) => base + '?' + new URLSearchParams({
@@ -112,6 +115,7 @@ export default async function TimetablePage({ params, searchParams }: {
       </section>}
       {group && term && <div className="academic-layout attendance-roster">
         <section className="panel" aria-labelledby="weekly-periods"><h2 id="weekly-periods">Periods for {term.label}</h2>
+          {canManage&&<p><a className="button secondary" href={schoolTimetablePath(school.id,{year:group.yearId,class:group.classId,term:term.id},proposal,true)}>Check proposed class time</a></p>}
           {!canManage && <p className="hint">Your account can view this timetable but cannot schedule periods.</p>}
           {periods.length ? <div className="table-scroll academic-table" tabIndex={0} role="region" aria-label="Weekly timetable periods">
             <table><thead><tr><th scope="col">Day</th><th scope="col">Local time</th><th scope="col">Subject</th><th scope="col">Room</th>{canOpenSubstitutions&&<th scope="col">Dated cover</th>}{lessonPlanLinks.size>0&&<th scope="col">Dated planning</th>}</tr></thead>
@@ -128,7 +132,7 @@ export default async function TimetablePage({ params, searchParams }: {
         {canManage && (yearSubjects === null ?
           <section className="panel"><h2>Schedule a period</h2>
             <p role="status">Scheduling unavailable: subject options could not be loaded. The timetable remains visible.</p></section> :
-          yearSubjects.length ? <PeriodForm key={group.classId + ':' + term.id} subjects={yearSubjects} weekdays={termWeekdays(term)}
+          yearSubjects.length ? <PeriodForm key={group.classId + ':' + term.id + ':' + (proposal?Object.values(proposal).join(':'):'fresh')} subjects={yearSubjects} weekdays={termWeekdays(term)} proposal={proposal}
           context={{ schoolId: school.id, yearId: group.yearId, classId: group.classId, termId: term.id }} /> :
           <section className="panel"><h2>No subjects to schedule</h2><p className="hint">Add a subject in <Link
             href={workspace + '/curriculum?' + new URLSearchParams({ year: group.yearId })}>Curriculum</Link> first.</p></section>)}

@@ -2,7 +2,7 @@ import 'server-only';
 import { z } from 'zod';
 import { ApiError, response } from './api';
 import {
-  CORRECTION_PAGE, correctionCapabilities, correctionScope, correctionView, sourceMark, type CorrectionScope, type CorrectionRequest, type CorrectionDecision,
+  CORRECTION_PAGE, correctionExactCursor, correctionCapabilities, correctionScope, correctionView, officialCorrectionMark, sourceMark, type CorrectionScope, type CorrectionRequest, type CorrectionDecision,
 } from './attendance-correction-contracts';
 
 function path(input: CorrectionScope) {
@@ -70,4 +70,32 @@ export async function decideCorrection(token: string, scope: CorrectionScope, id
       row.decisionReason !== body.reason || row.canDecide)
     throw new Error('Unexpected attendance correction decision');
   return row;
+}
+
+export class CorrectionReadResponseError extends Error {
+  constructor() { super('Exact attendance response could not be verified'); }
+}
+
+async function exactRow<T>(token: string, endpoint: string, rawId: string, schema: z.ZodType<T>, rowId: (row: T) => string) {
+  const id = z.uuid().parse(rawId).toLowerCase();
+  const after = correctionExactCursor(id);
+  const query = new URLSearchParams({ limit: '1', ...(after ? { after } : {}) });
+  const result = await response(endpoint + '?' + query, token);
+  if (result.status !== 200 || result.headers.has('content-range')) {
+    void result.body?.cancel().catch(() => {});
+    throw new CorrectionReadResponseError();
+  }
+  const [row] = z.array(schema).max(1).parse(await result.json());
+  if (!row) return null;
+  const actual = rowId(row).toLowerCase();
+  if (after !== null && actual <= after) throw new CorrectionReadResponseError();
+  return actual === id ? row : null;
+}
+
+export function exactAttendanceCorrection(token: string, scope: CorrectionScope, id: string) {
+  return exactRow(token, path(scope), id, correctionView, (row) => row.id);
+}
+
+export function exactOfficialCorrectionMark(token: string, scope: CorrectionScope, studentId: string) {
+  return exactRow(token, path(scope).slice(0, -'/corrections'.length), studentId, officialCorrectionMark, (row) => row.studentId);
 }

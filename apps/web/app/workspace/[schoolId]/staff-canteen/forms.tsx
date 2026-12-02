@@ -4,7 +4,7 @@ import {canteenCategoryInput,canteenDateAllowed,canteenLastDay,canteenMenuDraft,
   sameCanteenContents,type CanteenCapability,type CanteenCategory,type CanteenCategoryContext,type CanteenDraft,type CanteenMenu,
   type CanteenMenuTarget,type CanteenScope} from '../../../../lib/staff-canteen-contracts';
 import styles from '../homework/homework.module.css';
-import {changeMenuState,saveCategory,saveMenuDraft,type CanteenSave} from './actions';
+import {changeMenuState,saveCategory,saveMenuDraft,saveMenuDraftFromPublished,type CanteenSave} from './actions';
 
 const subscribe=()=>()=>{};
 const clientReady=()=>true;
@@ -81,32 +81,37 @@ export function CategoryForm({school,prior}:{school:string;prior:CanteenCategory
   </form>;
 }
 
-export function CanteenMenuDraftForm({scope,category,prior,caps,canRead}:{scope:CanteenScope;category:CanteenCategoryContext;prior:CanteenMenu|null;
-  caps:CanteenCapability;canRead:boolean}){
+export function CanteenMenuDraftForm({scope,category,prior,caps,canRead,foodSource}:{scope:CanteenScope;category:CanteenCategoryContext;
+  caps:CanteenCapability;canRead:boolean}&({prior:CanteenMenu;foodSource?:never}|{prior:null;foodSource?:CanteenMenu})){
   const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [day,setDay]=useState(prior?.servingOn??'');
   const [startsAt,setStart]=useState(prior?.startsAt??'');
   const [endsAt,setEnd]=useState(prior?.endsAt??'');
-  const [foodsText,setFoods]=useState(prior?.foods.join('\n')??'');
+  const [foodsText,setFoods]=useState((prior??foodSource)?.foods.join('\n')??'');
   const [preview,setPreview]=useState<CanteenDraft|null>(null);
   const [checked,setChecked]=useState(false);
   const sharedReview=useContext(ExactMenuReviewContext);
   const [result,submit,busy]=useActionState<CanteenSave,FormData>(async(before,form)=>{
     const save=async()=>{
-      const next=await saveMenuDraft(scope,category,prior,caps.timezone,preview,form);setChecked(false);return next;
+      const next=foodSource?await saveMenuDraftFromPublished(scope,category,foodSource,caps.timezone,preview,form):
+        await saveMenuDraft(scope,category,prior,caps.timezone,preview,form);
+      setChecked(false);return next;
     };
-    return sharedReview?sharedReview.run(before,save):save();
+    return sharedReview?sharedReview.run(before,save):locked(before)?before:save();
   },{kind:'idle'});
   const reviewLocked=Boolean(sharedReview&&sharedReview.phase!=='ready');
   const valid=canteenMenuDraft.safeParse({servingOn:day,startsAt,endsAt,foods:foodsText.split(/\r?\n/)});
-  const canPreview=valid.success&&canteenDateAllowed(valid.data.servingOn,caps.schoolToday)&&
+  const repeatedDay=Boolean(foodSource&&day===foodSource.servingOn);
+  const canPreview=valid.success&&!repeatedDay&&canteenDateAllowed(valid.data.servingOn,caps.schoolToday)&&
     (!prior||prior.timezone!==caps.timezone||prior.categoryLabel!==category.label||!sameCanteenContents(prior,valid.data));
   return <>
     {!preview&&<fieldset className={styles.form} disabled={!ready||busy||reviewLocked||locked(result)}>
       <legend>{prior?'Edit exact draft schedule':'Draft food names and service time'}</legend>
       <p>{caps.guidance}</p>
+      {foodSource&&<p>Food names start from the published menu for {foodSource.servingOn}. Review and adjust the names, then choose a different date and enter new times below.</p>}
       {prior?<p>Serving date is fixed at {prior.servingOn}; only draft times and food names can change.</p>:
         <label>Serving date<input type="date" min={caps.schoolToday} max={canteenLastDay(caps.schoolToday)} required value={day} onChange={e=>setDay(e.target.value)}/></label>}
+      {repeatedDay&&<p role="alert">Choose a different serving date from the source menu.</p>}
       <label>Serving start<input type="time" required value={startsAt} onChange={e=>setStart(e.target.value)}/></label>
       <label>Serving end<input type="time" required value={endsAt} onChange={e=>setEnd(e.target.value)}/></label>
       <label>Food names, one per line<textarea rows={5} required maxLength={971} value={foodsText} onChange={e=>setFoods(e.target.value)}/></label>
@@ -123,6 +128,7 @@ export function CanteenMenuDraftForm({scope,category,prior,caps,canRead}:{scope:
         <p className={styles.instructions}>{category.label} ({category.id}) · {preview.servingOn} · {preview.startsAt} to {preview.endsAt} ({caps.timezone})
           {prior?' · Current revision '+prior.revision:''}</p>
         <ul>{preview.foods.map(food=><li key={food}>{food}</li>)}</ul>
+        {foodSource&&<p>Only the food names started from the source. The published menu for {foodSource.servingOn} stays unchanged.</p>}
         <p>Saving does not publish the menu or send a notice.</p>
         <label className="role-checkbox"><input type="checkbox" name="confirmed" value="yes" checked={checked} required
           onChange={e=>setChecked(e.target.checked)}/> I confirm this exact category, school-local schedule and list of food names.</label>
@@ -131,7 +137,8 @@ export function CanteenMenuDraftForm({scope,category,prior,caps,canRead}:{scope:
       </fieldset>
       {status(result)}
       {result.receipt&&canRead&&<p><a href={canteenPath(scope.schoolId,scope.categoryId,result.receipt.id)}>Open saved menu draft</a></p>}
-      {locked(result)&&!result.receipt&&<p><a href={canteenPath(scope.schoolId,scope.categoryId,prior?.id)}>Verify this category or menu first</a></p>}
+      {locked(result)&&!result.receipt&&<p><a href={canteenPath(scope.schoolId,scope.categoryId,prior?.id)}>
+        {foodSource?'Check this category before trying again':'Verify this category or menu first'}</a></p>}
     </form>}
   </>;
 }

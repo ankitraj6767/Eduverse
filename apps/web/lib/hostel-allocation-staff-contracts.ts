@@ -29,3 +29,19 @@ export function staffHostelAllocationPath(school:string,student:string,raw?:z.in
   const params=new URLSearchParams({...(query.after?{after:query.after}:{}),...(query.bed?{bed:query.bed}:{})});
   return params.size?path+'?'+params:path;
 }
+
+export const hostelAllocationCheckQuery=z.discriminatedUnion('operation',[
+  z.strictObject({operation:z.literal('allocate'),...hostelBedSelection.shape}),
+  z.strictObject({operation:z.literal('release'),allocationId:schoolIdSchema}),
+]);
+export type HostelAllocationCheck=z.output<typeof hostelAllocationCheckQuery>;
+export function hostelAllocationCheckPath(school:string,student:string,selection:HostelAllocationCheck){
+  const query=hostelAllocationCheckQuery.parse(selection);
+  return staffHostelAllocationPath(school,student)+'/allocation-check?'+new URLSearchParams(query);
+}
+export function currentHostelAllocationState(selection:HostelAllocationCheck,current:HostelStaffAllocation|null){
+  if(!current)return 'none';
+  if(selection.operation==='release')return current.id===selection.allocationId?'reviewed-active':'different-active';
+  return current.buildingId===selection.buildingId&&current.roomId===selection.roomId&&current.bedId===selection.bedId
+    ?'reviewed-bed-active':'different-active';
+}

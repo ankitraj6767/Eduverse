@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {existsSync,readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {compileFunction} from 'node:vm';
+import {createElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+
+const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url),origin='http://127.0.0.1:8080';
+const id=(n:number)=>'8bf764f4-dc8a-475d-8dd5-'+n.toString(16).padStart(12,'0');
+const school=id(1),caseId=id(2),studentId=id(3),pipelineId=id(4),caseListAfter=id(5),other=id(6);
+const token='synthetic-admission-guardian-session',returnContext={caseId,caseListAfter,revisionAfter:0};
+const denied=new Error('not-found'),signedOut=new Error('sign-in');
+const prefix='/api/v1/schools/'+school,casePath=prefix+'/admission-cases/'+caseId,studentPath=prefix+'/students/'+studentId;
+const enrollmentPath=casePath+'/enrollment',guardianPath=studentPath+'/guardians?limit=25',invitePath=studentPath+'/guardian-invites';
+const enrolledAt='2090-05-01T23:15:00-02:00';
+const applicant={id:caseId,pipelineId,reference:'CASE-A',applicantName:'Synthetic applicant',stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED',revision:2};
+const enrolled={caseId,studentId,studentNumber:'STUDENT-A',enrolledAt};
+const student={id:studentId,studentNumber:'STUDENT-A',displayName:'Synthetic enrolled student',revision:1};
+const rawJwtKey=Buffer.alloc(32,45);
+const savedCode='A'.repeat(43),grants=['admissions.read','students.read','students.guardians.manage'];
+const reads=['GET /api/v1/me/schools','GET '+casePath,'GET '+enrollmentPath,'GET '+studentPath,'GET '+guardianPath];
+const paths:Record<string,unknown>={
+  [casePath]:applicant,[enrollmentPath]:enrolled,[studentPath]:student,
+  [guardianPath]:[{subject:'private-guardian-identity',verifiedAt:enrolledAt}],
+};
+function fixture({permissions=grants,payload={},session=token,headerOrigin=origin}:{
+  permissions?:string[];payload?:Record<string,unknown>;session?:string;headerOrigin?:string;
+}={}){
+  const trace:string[]=[], cache=new Map<string,Record<string,unknown>>();
+  const fetchFixture:typeof fetch=async(url,options)=>{
+    assert.ok(url instanceof URL);assert.equal(url.origin,origin);
+    assert.equal(options?.cache,'no-store');
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+session);
+    const path=url.pathname+url.search;trace.push(options?.method+' '+path);
+    if(path==='/api/v1/me/schools')return Response.json([{id:school,slug:'synthetic-admissions',displayName:'Synthetic School',permissions}]);
+    if(path===invitePath){
+      assert.equal(options?.method,'POST');
+      assert.deepEqual(JSON.parse(String(options.body)),{email:'verified.guardian@example.test'});
+      if(payload[path] instanceof Error)throw payload[path];
+      if(payload[path] instanceof Response)return payload[path];
+      return Response.json({id:id(7),expiresAt:'2090-06-01T00:00:00Z',token:savedCode},{status:201});
+    }
+    assert.equal(options?.method,'GET');
+    if(payload[path] instanceof Error)throw payload[path];
+    if(payload[path] instanceof Response)return payload[path];
+    assert.ok(path in payload||path in paths,'unexpected '+path);
+    return Response.json(payload[path]??paths[path]);
+  };
+  function load(file:string):Record<string,unknown>{
+    const memoized=cache.get(file);
+    if(memoized)return memoized;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,ignoreDeprecations:'6.0'}});
+    assert.deepEqual(diagnostics,[]);
+    const module={exports:{}};cache.set(file,module.exports);
+    const lookup=(name:string):unknown=>{
+      if(name==='server-only'||name.endsWith('.module.css'))return {};
+      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw signedOut;}};
+      if(name==='next/headers')return {headers:async()=>new Headers({origin:headerOrigin})};
+      if(name==='next/cache')return {revalidatePath:()=>{}};
+      if(name==='next/link')return ({children,href}:{children:ReactNode;href:string})=>createElement('a',{href},children);
+      if(name.endsWith('/print-controls'))return {RevalidatePrivatePage:()=>null};
+      if(!name.startsWith('.'))return external(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>session,key:()=>rawJwtKey,appOrigin:()=>origin};
+      return load([path+'.ts',path+'.tsx',path].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      lookup,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
+    return module.exports;
+  }
+  const {sealAdmissionGuardianHandoff}=load(resolve(web,'lib/admission-guardian-handoff.ts')) as typeof import('../lib/admission-guardian-handoff');
+  const route=resolve(web,'app/workspace/[schoolId]/admissions/[caseId]');
+  const {default:Page}=load(resolve(route,'guardian-access/page.tsx')) as typeof import('../app/workspace/[schoolId]/admissions/[caseId]/guardian-access/page');
+  const {default:Case}=load(resolve(route,'page.tsx')) as typeof import('../app/workspace/[schoolId]/admissions/[caseId]/page');
+  const {changeGuardianAccess}=load(resolve(web,'app/workspace/[schoolId]/students/[studentId]/guardians/actions.ts')) as
+    typeof import('../app/workspace/[schoolId]/students/[studentId]/guardians/actions');
+  const seal=(owner=token,student=studentId)=>sealAdmissionGuardianHandoff(rawJwtKey,owner,{
+    school,student,source:returnContext,caseRevision:2,enrolledAt,
+  });
+  return {trace,seal,async render(selection?:string,requestedCase=caseId){
+    return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:school,caseId:requestedCase}),
+      searchParams:Promise.resolve({selection:selection??await seal()})}));
+  },async renderCase(){
+    return renderToStaticMarkup(await Case({params:Promise.resolve({schoolId:school,caseId}),
+      searchParams:Promise.resolve({caseListAfter,revisionAfter:'0'})}));
+  },async submit({selection,confirmed=true,student=studentId,ordinary=false}:{
+    selection?:string;confirmed?:boolean;student?:string;ordinary?:boolean;
+  }={}){
+    const form=new FormData();form.set('email','verified.guardian@example.test');
+    if(confirmed)form.set('confirmEnrollment','yes');
+    return changeGuardianAccess({schoolId:school,studentId:student,...(ordinary?{}:{admission:selection??await seal()})},{kind:'invite'},form);
+  }};
+}
+const caseEvidence={
+  [prefix+'/admission-pipelines/'+pipelineId]:{id:pipelineId,label:'Fictional workflow',createdAt:enrolledAt,
+    stages:[{key:'received',label:'Received',entryPoint:true,outcome:'OPEN'},{key:'approved',label:'Approved',entryPoint:false,outcome:'ADMITTED'}],
+    transitions:[{fromStage:'received',toStage:'approved'}]},
+  [casePath+'/history?limit=25&after=0']:[{previousStage:'received',nextStage:'approved',revision:2,occurredAt:enrolledAt}],
+  [casePath+'/form-answers']:new Response(null,{status:404}),
+};
+test('approved case offers a first-class guardian handoff without academic rights and preserves private queue/history origin',async()=>{
+  const f=fixture({payload:caseEvidence});
+  const html=await f.renderCase();
+  assert.doesNotMatch(html,/Continue to class placement/);
+  const link=html.match(/href="([^"]+)"[^>]*>Set up guardian access for this enrolled student/)?.[1];
+  assert.ok(link);
+  const landing=new URL(link,origin),ticket=landing.searchParams.get('selection');
+  assert.equal(landing.pathname,'/workspace/'+school+'/admissions/'+caseId+'/guardian-access');
+  assert.ok(ticket);
+  assert.doesNotMatch(ticket,new RegExp(studentId));
+  f.trace.length=0;
+  const continued=await f.render(ticket);
+  assert.match(continued,/Synthetic enrolled student/);
+  assert.match(continued,/1 active guardian account was returned/);
+  assert.match(continued,/does not determine legal custody/);
+  assert.match(continued,/2090-05-02 UTC/);
+  assert.match(continued,/confirmEnrollment/);
+  assert.ok(continued.includes('caseListAfter='+caseListAfter+'&amp;revisionAfter=0'));
+  assert.doesNotMatch(continued,/private-guardian-identity|verified.guardian@example.test|Private invitation code/);
+  assert.deepEqual(f.trace,reads);
+});
+
+test('view refuses untrusted, stale, expired-role, or wrong-context selections before showing any guardian control',async()=>{
+  const no=fixture({permissions:['admissions.read','students.read']});
+  await assert.rejects(no.render(),denied);
+  assert.deepEqual(no.trace,reads.slice(0,1));
+  const otherActor=fixture();
+  await assert.rejects(otherActor.render(await otherActor.seal('another-owner')),denied);
+  await assert.rejects(otherActor.render(await otherActor.seal(),other),denied);
+  assert.deepEqual(otherActor.trace,[reads[0],reads[0]]);
+  for(const payload of [
+    {[casePath]:{...applicant,outcome:'OPEN'}},{[enrollmentPath]:{...enrolled,studentId:other}},
+    {[studentPath]:{...student,studentNumber:'UNRELATED'}},
+  ]){
+    const f=fixture({payload});
+    await assert.rejects(f.render(),denied);
+    assert.doesNotMatch(f.trace.join(' '),/guardians\?/);
+  }
+});
+
+test('an incomplete approved case or guardian list cannot imply no links or offer an invitation',async()=>{
+  for(const payload of [{[casePath]:Response.json(applicant,{status:206})},
+    {[enrollmentPath]:Response.json(enrolled,{headers:{'Content-Range':'items 0-0/2'}})},
+    {[guardianPath]:new Response(null,{status:503})},
+  ]){
+    const f=fixture({payload});
+    const html=await f.render();
+    assert.match(html,/Could not verify the exact enrollment or current guardian access/);
+    assert.match(html,/Check this guardian setup again/);
+    assert.doesNotMatch(html,/Synthetic enrolled student|No active guardian accounts were returned|Issue guardian invitation|confirmEnrollment/);
+  }
+});
+
+test('exact action requires explicit current review and sends one native student-specific invitation only',async()=>{
+  const f=fixture();
+  assert.equal((await f.submit({confirmed:false})).kind,'error');
+  assert.deepEqual(f.trace,reads.slice(0,1));
+  f.trace.length=0;
+  assert.equal((await f.submit({student:other})).kind,'error');
+  assert.deepEqual(f.trace,reads.slice(0,1));
+  f.trace.length=0;
+  const issued=await f.submit();
+  assert.equal(issued.kind,'success');
+  assert.equal(issued.invite?.token,savedCode);
+  assert.deepEqual(f.trace,[...reads,'POST '+invitePath]);
+  const ordinary=fixture({permissions:['students.read','students.guardians.manage']});
+  assert.equal((await ordinary.submit({confirmed:false,ordinary:true})).kind,'success');
+  assert.deepEqual(ordinary.trace,[reads[0],'POST '+invitePath]);
+});
+
+test('revoked admission rights, unavailable evidence and an incomplete write never produce a receipt',async()=>{
+  const revoked=fixture({permissions:['students.read','students.guardians.manage']});
+  assert.equal((await revoked.submit()).kind,'error');
+  assert.deepEqual(revoked.trace,reads.slice(0,1));
+  const unavailable=fixture({payload:{[guardianPath]:new DOMException('late','TimeoutError')}});
+  assert.equal((await unavailable.submit()).kind,'error');
+  assert.deepEqual(unavailable.trace,reads);
+  for(const lost of [new Response(null,{status:503}),Response.json({id:id(7),expiresAt:enrolledAt,token:savedCode},{status:201,headers:{'Content-Range':'0-0/2'}})]){
+    const f=fixture({payload:{[invitePath]:lost}});
+    const result=await f.submit();
+    assert.equal(result.kind,'unconfirmed');
+    assert.equal(result.invite,undefined);
+    assert.doesNotMatch(JSON.stringify(result),new RegExp(savedCode));
+    assert.deepEqual(f.trace,[...reads,'POST '+invitePath]);
+  }
+});

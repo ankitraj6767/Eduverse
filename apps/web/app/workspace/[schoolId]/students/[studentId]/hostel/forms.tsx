@@ -19,7 +19,7 @@ export function ReviewedHostelBed(props:ReviewFormProps){
     <p><strong>Bed:</strong> {bed.buildingLabel} · {bed.roomLabel} · {bed.bedCode}</p>
     <p style={{overflowWrap:'anywhere'}}><strong>Inventory reference:</strong> {bed.bedId}</p>
     {release&&<p>This releases only the selected student’s bed. It does not close inventory or change any other allocation.</p>}
-    <fieldset disabled={busy||state.kind==='stale'||state.kind==='saved'} className={styles.form}>
+    <fieldset disabled={busy||state.kind==='stale'||state.kind==='saved'||state.kind==='unconfirmed'} className={styles.form}>
       <label className="role-checkbox"><input type="checkbox" name="confirmed" value="yes" required checked={checked}
         onChange={event=>setChecked(event.target.checked)}/>
         {release?' I confirm release of this exact student’s bed.':' I confirm this exact student and bed.'}</label>
@@ -29,5 +29,6 @@ export function ReviewedHostelBed(props:ReviewFormProps){
     </fieldset>
     {state.message&&<p role={state.kind==='saved'?'status':'alert'}>{state.message}</p>}
     {state.kind==='stale'&&<p><a href={url}>Reload exact hostel allocation</a></p>}
+    {state.kind==='unconfirmed'&&state.checkHref&&<p><a href={state.checkHref}>Check the current allocation without resending</a></p>}
   </form>;
 }

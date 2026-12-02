@@ -8,7 +8,7 @@ import { rotateOwnerCode } from '../../../../lib/platform-invitation-api';
 import { rotateInputSchema, type RotatedInvitation } from '../../../../lib/platform-invitation-contracts';
 
 export type RotateState = { kind: 'idle' | 'error'; message?: string };
-type RotateResult = RotateState | { kind: 'success'; invitation: RotatedInvitation };
+type RotateResult = RotateState | { kind: 'success'; invitation: RotatedInvitation; schoolId:string };
 const failure = (message: string): RotateState => ({ kind: 'error', message });
 
 export async function replacePendingOwnerCode(form: FormData): Promise<RotateResult> {
@@ -20,7 +20,7 @@ export async function replacePendingOwnerCode(form: FormData): Promise<RotateRes
   if (form.get('confirm') !== 'on') return failure('Confirm that any earlier unused owner code will be invalidated.');
   try {
     await platformAccess(token);
-    return { kind: 'success', invitation: await rotateOwnerCode(token, fields.data) };
+    return { kind: 'success', invitation: await rotateOwnerCode(token, fields.data), schoolId:fields.data.schoolId.toLowerCase() };
   } catch (cause) {
     if (cause instanceof ApiError) {
       if (cause.status === 400) return failure('Check the school ID and verified owner email.');

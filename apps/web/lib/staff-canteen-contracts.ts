@@ -72,6 +72,9 @@ export function canteenPath(school:string,category?:string,menu?:string,after?:s
   const base='/workspace/'+canteenId.parse(school)+'/staff-canteen'+(category?'/'+canteenId.parse(category):'')+(menu?'/'+canteenId.parse(menu):'');
   return after?base+'?'+new URLSearchParams({after:canteenId.parse(after)}):base;
 }
+export function copyCanteenMenuPath(scope:CanteenScope,menu:string){
+  return canteenPath(scope.schoolId,scope.categoryId,menu)+'/copy-draft';
+}
 export function canteenLastDay(today:string){
   const day=Date.parse(calendarDay.parse(today))+90*86400000;
   return new Date(Math.min(day,Date.parse('9999-12-31'))).toISOString().slice(0,10);

@@ -2,7 +2,7 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../lib/academic-view';
 import {readCanteenCategoryContext,readCanteenMenu,readCanteenMenuActions} from '../../../../../../lib/staff-canteen-api';
-import {canteenId,canteenMenuStateLabel,canteenPath,canteenScope} from '../../../../../../lib/staff-canteen-contracts';
+import {canteenId,canteenMenuStateLabel,canteenPath,canteenScope,copyCanteenMenuPath} from '../../../../../../lib/staff-canteen-contracts';
 import {HomeworkFrame} from '../../../homework/frame';
 import {staffCanteenAccess} from '../../access';
 import {CanteenExactMenuReview,CanteenMenuDraftForm,CanteenTransitionForm} from '../../forms';
@@ -35,6 +35,8 @@ export default async function CanteenMenuDetail({params,searchParams}:{
       <p>Original school serving time: {menu.startsAt} to {menu.endsAt} ({menu.timezone})</p>
       <ul>{menu.foods.map(food=><li key={food}>{food}</li>)}</ul>
       {menu.state!=='DRAFT'&&<p>This saved snapshot cannot be edited. Renaming or disabling the category does not alter it.</p>}
+      {menu.state==='PUBLISHED'&&category.enabled&&grants.canDraft&&
+        <p><a className="button secondary" href={copyCanteenMenuPath(scope.data,menu.id)}>Use these foods in a new menu draft</a></p>}
       {menu.state==='DRAFT'&&menu.timezone!==caps.timezone&&<p>The school timezone changed to {caps.timezone}. Review and save a draft edit before publishing.</p>}
       {!edit&&!publish&&!withdraw&&<p>No change is available to this signed-in staff account for this exact menu.</p>}
       {publish&&<CanteenTransitionForm scope={scope.data} category={category} menu={menu} target="PUBLISHED"/>}

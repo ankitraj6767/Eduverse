@@ -51,17 +51,29 @@ export async function saveCategory(rawSchool:unknown,rawPrior:unknown,form:FormD
   }catch(cause){return failure(cause,true);}
 }
 export async function saveMenuDraft(rawScope:unknown,rawCategory:unknown,rawMenu:unknown,rawZone:unknown,rawBody:unknown,form:FormData):Promise<CanteenSave>{
+  return saveDraft(rawScope,rawCategory,rawMenu,rawZone,rawBody,form);
+}
+export async function saveMenuDraftFromPublished(rawScope:unknown,rawCategory:unknown,rawSource:unknown,rawZone:unknown,rawBody:unknown,form:FormData):Promise<CanteenSave>{
+  return saveDraft(rawScope,rawCategory,null,rawZone,rawBody,form,{menu:rawSource});
+}
+async function saveDraft(rawScope:unknown,rawCategory:unknown,rawMenu:unknown,rawZone:unknown,rawBody:unknown,form:FormData,copy?:{menu:unknown}):Promise<CanteenSave>{
   if(!await confirmed(form))return invalid;
   const scope=canteenScope.safeParse(rawScope),category=canteenCategoryContext.safeParse(rawCategory),
     before=canteenMenu.nullable().safeParse(rawMenu),input=canteenMenuDraft.safeParse(rawBody);
   if(!scope.success||!category.success||!before.success||!input.success||scope.data.categoryId!==category.data.id)return invalid;
+  const parsedSource=copy?canteenMenu.safeParse(copy.menu):null;
+  if(parsedSource&&!parsedSource.success)return invalid;
+  const source=parsedSource?.data;
+  if(source&&(source.state!=='PUBLISHED'||source.servingOn===input.data.servingOn))return invalid;
   const prior=before.data,access=await staffCanteenAccess(scope.data.schoolId,'canDraft');
+  if(source&&!access.grants.canRead)return invalid;
   if(access.caps.timezone!==rawZone||!canteenDateAllowed(input.data.servingOn,access.caps.schoolToday))return stale;
   if(prior&&(!access.grants.canRead||prior.state!=='DRAFT'||prior.servingOn!==input.data.servingOn||prior.revision>=Number.MAX_SAFE_INTEGER||
     (prior.timezone===access.caps.timezone&&prior.categoryLabel===category.data.label&&sameCanteenContents(prior,input.data))))return invalid;
   try{
     const fresh=await readCanteenCategoryContext(access.token,scope.data);
     if(!sameCanteenContext(category.data,fresh)||!prior&&!fresh.enabled)return stale;
+    if(source&&!sameCanteenReview(source,await readCanteenMenu(access.token,scope.data,source.id)))return stale;
     if(prior&&(!sameCanteenReview(prior,await readCanteenMenu(access.token,scope.data,prior.id))||
       !(await readCanteenMenuActions(access.token,scope.data,prior.id)).canEdit))return stale;
   }catch(cause){return failure(cause,false);}
@@ -69,7 +81,9 @@ export async function saveMenuDraft(rawScope:unknown,rawCategory:unknown,rawMenu
     const {servingOn:_day,...definition}=input.data;
     const receipt=prior?await editCanteenMenu(access.token,scope.data,prior.id,{...definition,expectedRevision:prior.revision}):
       await createCanteenMenu(access.token,scope.data,input.data);
-    return {kind:'saved',receipt,message:'Menu draft saved. It has not been published.'};
+    if(source&&receipt.id===source.id)throw Error('A separate menu draft was not confirmed');
+    return {kind:'saved',receipt,message:source?'A separate menu draft was saved. The source menu was not changed and the new draft was not published.':
+      'Menu draft saved. It has not been published.'};
   }catch(cause){return failure(cause,true);}
 }
 export async function changeMenuState(rawScope:unknown,rawCategory:unknown,rawReview:unknown,form:FormData):Promise<CanteenSave>{

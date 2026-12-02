@@ -1,7 +1,7 @@
 'use client';
 
 import {useActionState,useState} from 'react';
-import {conferencePlanForm,conferencePlanForSchool,type StaffConferenceOperation,type StaffConferenceScope,type StaffConferenceSlot} from '../../../../lib/staff-conference-contracts';
+import {conferencePlanForm,conferencePlanForSchool,conferenceSlotCheckPath,type StaffConferenceOperation,type StaffConferenceScope,type StaffConferenceSlot} from '../../../../lib/staff-conference-contracts';
 import styles from '../homework/homework.module.css';
 import {changeReviewedConference,planReviewedConference,type ConferenceSave} from './actions';
 import {ConferenceTimes} from './times';
@@ -68,6 +68,7 @@ export function ChangeConferenceForm({scope,audience,url,slot,after,operation}:
         </button>
       </fieldset>
       <Result state={state} url={url}/>
+      {state.kind==='stale'&&<p><a href={conferenceSlotCheckPath(scope,slot.id,after)}>Check this exact slot before doing anything else</a></p>}
     </form>
   </details>;
 }

@@ -1,6 +1,7 @@
 'use client';
 
 import { useActionState, useState, useSyncExternalStore } from 'react';
+import {schoolJoinPath} from '../../../../../../lib/invitation-join-contracts';
 import type { GuardianInvite } from '../../../../../../lib/guardian-contracts';
 import { changeGuardianAccess, type GuardianState } from './actions';
 
@@ -13,11 +14,11 @@ function Message({ state }: { state: GuardianState }) {
   return state.message ? <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p> : null;
 }
 
-export function GuardianInviteForm({ schoolId, studentId }: { schoolId: string; studentId: string }) {
+export function GuardianInviteForm({ schoolId, studentId, admission }: { schoolId: string; studentId: string; admission?:{selection:string;retry:string} }) {
   const hydrated = useSyncExternalStore(subscribe, hydratedSnapshot, serverSnapshot);
   const [invite, setInvite] = useState<GuardianInvite>();
   const [state, action, pending] = useActionState<GuardianState, FormData>(async (_previous, form) => {
-    const result = await changeGuardianAccess({ schoolId, studentId }, { kind: 'invite' }, form);
+    const result = await changeGuardianAccess({ schoolId, studentId, ...(admission?{admission:admission.selection}:{}) }, { kind: 'invite' }, form);
     setInvite(result.invite);
     return { kind: result.kind, message: result.message };
   }, initial);
@@ -31,15 +32,19 @@ export function GuardianInviteForm({ schoolId, studentId }: { schoolId: string; 
   return <section className="panel" aria-labelledby="guardian-invite-heading">
     <h2 id="guardian-invite-heading">Create guardian invitation</h2>
     <p className="hint">Use the email for the recipient’s verified sign-in account. Eduverse does not send an email or determine custody.</p>
+    {admission&&state.kind==='unconfirmed'?<p><a className="button secondary" href={admission.retry}>Check this enrollment and current guardian access</a></p>:
     <form className="academic-fields" action={action} aria-label="Issue guardian invitation">
       <label htmlFor="guardian-email">Verified account email</label>
       <input id="guardian-email" name="email" type="email" autoComplete="off" maxLength={254} required disabled={!hydrated || pending || !!invite} />
+      {admission&&<label className="role-checkbox"><input type="checkbox" name="confirmEnrollment" value="yes" required
+        disabled={!hydrated||pending||!!invite}/> I confirm this enrolled student and intended guardian account.</label>}
       <button className="button" type="submit" disabled={!hydrated || pending || !!invite}>{pending ? 'Creating…' : 'Create invitation'}</button>
-    </form>
+    </form>}
     {!invite && revoked.kind !== 'success' && <Message state={state} />}
     {revoked.kind === 'success' && <Message state={revoked} />}
     {invite && <div className="empty" aria-label="Private invitation credentials">
       <p className="success" role="status">Invitation created. Share the one-time code privately with the intended person.</p>
+      {admission&&<p><a href={schoolJoinPath(schoolId)}>Join link for this exact school</a>. Share it separately from the private code.</p>}
       <label htmlFor="guardian-invite-code">Private invitation code</label>
       <input id="guardian-invite-code" type="text" value={invite.token} readOnly spellCheck={false} autoComplete="off" style={{ width: '100%', minWidth: 0 }} />
       <p className="hint">Expires <time dateTime={invite.expiresAt}>{new Date(invite.expiresAt).toUTCString()}</time>. The code is only shown here. Refreshing or hiding it does not revoke it.</p>

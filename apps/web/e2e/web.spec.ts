@@ -71,13 +71,20 @@ test('school administrator can revise or unpublish branding but cannot overwrite
   await page.getByLabel('Brand color').fill('#384962');
   await page.getByLabel('Timezone').fill('Not/A_Timezone');
   await page.getByLabel('Language tag').fill('en-GB');
+  await page.getByText('Preview draft branding', { exact:true }).click();
+  const preview = page.locator('details').filter({hasText:'Preview draft branding'});
+  await expect(preview.getByRole('heading', { name:'Orchard Academy' })).toBeVisible();
+  await expect(preview.getByText('en-GB', { exact:true })).toBeVisible();
+  await expect(preview.getByRole('link')).toHaveCount(0);
+  const publicPage = await context.newPage();
+  expect((await publicPage.goto('/schools/orchard'))?.status()).toBe(200);
+  await expect(publicPage.getByRole('heading', { name:'Orchard Learning School' })).toBeVisible();
   await page.getByRole('button', { name: 'Save branding' }).click();
   await expect(page.getByRole('form', { name: 'School branding' }).getByRole('alert')).toContainText('timezone and language tag');
   await expect(page.getByLabel('School display name')).toHaveValue('Orchard Academy');
   await page.getByLabel('Timezone').fill('Europe/London');
   await page.getByRole('button', { name: 'Save branding' }).click();
   await expect(page.getByRole('status')).toHaveText('Branding settings saved.');
-  const publicPage = await context.newPage();
   expect((await publicPage.goto('/schools/orchard'))?.status()).toBe(200);
   await expect(publicPage.getByRole('heading', { name: 'Orchard Academy' })).toBeVisible();
   await expect(publicPage.getByText('Europe/London')).toBeVisible();
@@ -92,6 +99,8 @@ test('school administrator can revise or unpublish branding but cannot overwrite
   await expect(second.getByLabel('School display name')).toHaveValue('Orchard Academy');
 
   await page.getByLabel('Publish public school page').uncheck();
+  await expect(preview.getByText('This visibility change is not yet saved.')).toBeVisible();
+  await expect(page.getByRole('link', { name:'View public page' })).toBeVisible();
   await page.getByRole('button', { name: 'Save branding' }).click();
   await expect(page.getByRole('status')).toHaveText('Branding settings saved.');
   await expect(page.getByRole('link', { name: 'View public page' })).toHaveCount(0);

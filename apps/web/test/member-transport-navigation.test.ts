@@ -133,6 +133,7 @@ function fixture(options: Options={}) {
       'next/navigation':navigation,'react/jsx-runtime':external('react/jsx-runtime'),
       'next/link':({href,children}:{href:string;children:ReactNode})=>createElement('a',{href},children),
       '../../../mark':{EduverseMark:()=>null},
+      './history-guard':{LinkedChildrenHistoryGuard:()=>null},
       [p+'contracts']:{schoolIdSchema},
       [p+'member-library-reservation-api']:{getMemberLibraryReservationCapability:async()=>{
         calls.push(['optional library']);return {canReadLinkedChildren:false};}},

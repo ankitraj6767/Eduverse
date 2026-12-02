@@ -1,5 +1,4 @@
 import { cache } from 'react';
-import type { CSSProperties } from 'react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -7,8 +6,9 @@ import { ApiError, schoolBrand } from '../../../lib/api';
 import { publishedForms } from '../../../lib/applicant-api';
 import { publishedHomepage } from '../../../lib/school-homepage-api';
 import { SCHOOL_ADMISSION_LIST_ID, SchoolAdmissionLinks, SchoolHomepageBlocks } from '../school-homepage-blocks';
-import { publicSchoolReadableAccent, slugSchema } from '../../../lib/contracts';
-import { EduverseMark, OrbitArtwork } from '../../mark';
+import { slugSchema } from '../../../lib/contracts';
+import { EduverseMark } from '../../mark';
+import { SchoolBrandArtwork, SchoolBrandDetails, SchoolWordmark, schoolBrandStyle } from '../school-brand-identity';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,11 +43,9 @@ export default async function SchoolPage({ params }: Props) {
   ]);
   const hasAdmissionsBlock = homepage?.some((block) => block.kind === 'ADMISSIONS');
   const hasOpenApplications = (admissions?.length ?? 0) > 0;
-  const brand = publicSchoolReadableAccent(school.brandColor);
-  const initials = school.displayName.split(/\s+/u).slice(0, 2).map((word) => [...word][0]).join('').toLocaleUpperCase();
-  return <div className="page-shell" style={{ '--brand': brand, '--school-color': school.brandColor } as CSSProperties}>
+  return <div className="page-shell" style={schoolBrandStyle(school.brandColor)}>
     <header className="masthead">
-      <Link className="wordmark school-wordmark" href={'/schools/' + school.slug}><span className="monogram" aria-hidden="true">{initials}</span><span>{school.displayName}</span></Link>
+      <Link className="wordmark school-wordmark" href={'/schools/' + school.slug}><SchoolWordmark name={school.displayName} /></Link>
       <Link className="text-link" href="/workspace">School workspace <span aria-hidden="true">↗</span></Link>
     </header>
     <main id="content" tabIndex={-1}>
@@ -61,7 +59,7 @@ export default async function SchoolPage({ params }: Props) {
             <Link href="/workspace" className={hasOpenApplications ? 'button secondary' : 'button'}>Open school workspace <span aria-hidden="true">→</span></Link>
           </nav>
         </div>
-        <div className="art-panel school-art"><OrbitArtwork /><span className="art-label">{school.displayName}</span></div>
+        <SchoolBrandArtwork name={school.displayName} />
       </section>
       {homepage === null
         ? <p role="status">School website content is temporarily unavailable.</p>
@@ -72,7 +70,7 @@ export default async function SchoolPage({ params }: Props) {
       </section>}
       <section className="school-information" aria-labelledby="school-info">
         <div><p className="eyebrow">School information</p><h2 id="school-info">Local details</h2></div>
-        <dl><div><dt>Time zone</dt><dd>{school.timezone.replaceAll('_', ' ')}</dd></div><div><dt>Language region</dt><dd>{school.locale}</dd></div></dl>
+        <SchoolBrandDetails timezone={school.timezone} locale={school.locale} />
       </section>
     </main>
     <footer className="footer"><Link className="wordmark footermark" href="/"><EduverseMark />Powered by Eduverse</Link><span>{school.displayName}</span></footer>

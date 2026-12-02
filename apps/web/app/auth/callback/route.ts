@@ -2,6 +2,7 @@ import * as oidc from 'openid-client';
 import { NextRequest, NextResponse } from 'next/server';
 import { appOrigin, callbackUrl, cookieName, cookieOptions, key, oidcConfig, readFlow, sessionTtl } from '../../../lib/auth';
 import { seal } from '../../../lib/session-crypto';
+import { schoolJoinPath } from '../../../lib/invitation-join-contracts';
 
 export async function GET(request: NextRequest) {
   try {
@@ -22,7 +23,7 @@ export async function GET(request: NextRequest) {
       response.cookies.set(cookieName('session'), wrapped, cookieOptions(ttl));
       const landing = flow.application
         ? '/schools/' + flow.application.slug + '/apply/' + flow.application.formKey
-        : flow.join ? '/join-school' : '/workspace';
+        : flow.join ? schoolJoinPath(flow.joinSchool) : '/workspace';
       response.headers.set('Location', new URL(landing, appOrigin()).href);
     } catch {
       // Never return callback query data, OAuth errors or tokens to the browser.

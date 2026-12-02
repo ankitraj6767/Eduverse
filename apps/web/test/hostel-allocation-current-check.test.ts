@@ -1,0 +1,226 @@
+import assert from 'node:assert/strict';
+import {existsSync,readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {compileFunction} from 'node:vm';
+import {createElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+
+type Actions=typeof import('../app/workspace/[schoolId]/students/[studentId]/hostel/actions.ts');
+type Page=typeof import('../app/workspace/[schoolId]/students/[studentId]/hostel/allocation-check/page.tsx');
+type State=Awaited<ReturnType<Actions['allocateReviewedBed']>>;
+const web=fileURLToPath(new URL('../',import.meta.url)),nativeRequire=createRequire(import.meta.url);
+const prefix='app/workspace/[schoolId]/students/[studentId]/hostel';
+const id=(n:number)=>'a410f4f6-4d25-4811-835b-'+String(n).padStart(12,'0');
+const origin='http://127.0.0.1:8080';
+const school={id:id(101),displayName:'Synthetic School',slug:'synthetic-school'};
+const learner={displayName:'Synthetic Learner',studentNumber:'FIX-001',revision:7};
+const student={id:id(102),...learner};
+const selection={buildingId:id(103),roomId:id(104),bedId:id(105)};
+const bed={...selection,buildingLabel:'North Hall',roomLabel:'Room Ten',bedCode:'A-4'};
+const exact={...bed,id:id(106),active:true,releasedOn:null,allocatedOn:'2026-12-02'};
+const base='/workspace/'+school.id+'/students/'+student.id+'/hostel';
+const api='/api/v1/schools/'+school.id+'/hostel';
+const currentRoute=api+'/students/'+student.id+'/allocation';
+const allocateQuery={operation:'allocate',...selection};
+const releaseQuery={operation:'release',allocationId:exact.id};
+const checkHref=(query:Record<string,string>)=>base+'/allocation-check?'+new URLSearchParams(query);
+const notFound=new Error('Exact record not found'),signIn=new Error('Sign in required');
+const absent=()=>new Response(null,{status:404});
+const timeout=()=>{throw new DOMException('Synthetic private timeout detail','TimeoutError');};
+
+function fixture({permissions=['students.read','hostel.allocations.manage'],signed=true,canManage=true,studentId=student.id,
+  current=absent,write=timeout,formState,referrerOrigin=origin}:{
+  permissions?:string[];signed?:boolean;canManage?:boolean;studentId?:string;current?:()=>Response;write?:()=>Response;
+  formState?:State;referrerOrigin?:string;
+}={}){
+  const calls:{method:string;path:string;body:unknown}[]=[],invalidations:string[]=[];
+  const modules=new Map<string,Record<string,unknown>>();
+  const stubFetch:typeof fetch=async(url,options)=>{
+    assert(url instanceof URL);
+    assert.equal(url.origin,origin);
+    assert.equal(options?.cache,'no-store');
+    assert.equal(options?.redirect,'error');
+    assert.equal(new Headers(options?.headers).get('authorization'),'Bearer synthetic-only');
+    const method=options?.method??'GET',path=url.pathname,body=options?.body?JSON.parse(String(options.body)):undefined;
+    calls.push({method,path,body});
+    if(method!=='GET'){
+      if(method==='POST'){
+        assert.equal(path,currentRoute);
+        assert.deepEqual(body,selection);
+      }else{
+        assert.equal(method,'PUT');
+        assert.equal(path,currentRoute+'/'+exact.id+'/release');
+        assert.equal(body,undefined);
+      }
+      return write();
+    }
+    if(path==='/api/v1/me/schools')return Response.json([{...school,permissions}]);
+    if(path===api+'/allocation-capabilities')return Response.json({canManage});
+    if(path==='/api/v1/schools/'+school.id+'/students/'+student.id)return Response.json({...student,id:studentId});
+    if(path===currentRoute)return current();
+    if(path===currentRoute+'-options')return Response.json({eligible:true});
+    if(path===api+'/available-beds'){
+      assert.equal(url.searchParams.get('limit'),'21');
+      return Response.json([bed]);
+    }
+    throw new Error('Unexpected native path '+path);
+  };
+  function load(file:string):Record<string,unknown>{
+    const cached=modules.get(file);
+    if(cached)return cached;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{
+      fileName:file,reportDiagnostics:true,compilerOptions:{
+        module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,
+        esModuleInterop:true,ignoreDeprecations:'6.0',
+      },
+    });
+    assert.deepEqual(diagnostics,[]);
+    const module={exports:{}};
+    modules.set(file,module.exports);
+    const importPath=(name:string):unknown=>{
+      if(name==='server-only')return {};
+      if(name==='next/headers')return {headers:async()=>new Headers({origin:referrerOrigin})};
+      if(name==='next/cache')return {revalidatePath:(p:string)=>invalidations.push(p)};
+      if(name==='next/navigation')return {notFound:()=>{throw notFound;},redirect:()=>{throw signIn;}};
+      if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
+      if(name.endsWith('.module.css'))return {panel:'panel',form:'form'};
+      if(name==='react'&&file.endsWith('/forms.tsx')&&formState)
+        return {useState:()=>[true,()=>{}],useActionState:()=>[formState,()=>{},false]};
+      if(!name.startsWith('.'))return nativeRequire(name);
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>signed?'synthetic-only':null,appOrigin:()=>origin};
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    };
+    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
+      importPath,module,module.exports,stubFetch,{env:{EDUVERSE_API_ORIGIN:origin}});
+    return module.exports;
+  }
+  async function submit(mode:'allocate'|'release',confirmed=true){
+    const action=load(resolve(web,prefix,'actions.ts')) as Actions;
+    const form=new FormData();
+    if(confirmed)form.set('confirmed','yes');
+    return mode==='allocate'?action.allocateReviewedBed(school.id,student.id,learner,bed,undefined,form):
+      action.releaseReviewedBed(school.id,student.id,learner,exact,form);
+  }
+  async function render(query:Record<string,string|string[]|undefined>=allocateQuery,ids={schoolId:school.id,studentId:student.id}){
+    const page=load(resolve(web,prefix,'allocation-check/page.tsx')) as Page;
+    return renderToStaticMarkup(await page.default({params:Promise.resolve(ids),searchParams:Promise.resolve(query)}));
+  }
+  function form(){
+    const forms=load(resolve(web,prefix,'forms.tsx')) as typeof import('../app/workspace/[schoolId]/students/[studentId]/hostel/forms.tsx');
+    return renderToStaticMarkup(createElement(forms.ReviewedHostelBed,{school:school.id,student:student.id,learner,url:base,mode:'release',bed:exact}));
+  }
+  return {calls,invalidations,submit,render,form,writes:()=>calls.filter(call=>call.method!=='GET')};
+}
+
+test('an uncertain allocation or release offers an exact manual check and never resends or automatically reads afterward',async()=>{
+  for(const mode of ['allocate','release'] as const){
+    for(const write of [timeout,()=>new Response(null,{status:409}),()=>Response.json({wrong:'synthetic body'},{status:mode==='allocate'?201:200})]){
+      const f=fixture({current:mode==='allocate'?absent:()=>Response.json(exact),write});
+      const result=await f.submit(mode);
+      assert.equal(result.kind,'unconfirmed');
+      assert.equal(result.checkHref,checkHref(mode==='allocate'?allocateQuery:releaseQuery));
+      assert.equal(f.writes().length,1);
+      assert.equal(f.calls.at(-1)?.method,mode==='allocate'?'POST':'PUT');
+      assert.deepEqual(f.invalidations,[]);
+    }
+  }
+});
+
+test('the form disables all further writes until staff deliberately opens the GET-only check',()=>{
+  const f=fixture({formState:{kind:'unconfirmed',checkHref:checkHref(releaseQuery),message:'The response did not confirm this change.'}});
+  const html=f.form();
+  assert.match(html,/<fieldset disabled=""/);
+  assert.match(html,/Check the current allocation without resending/);
+  assert.match(html,new RegExp(checkHref(releaseQuery).replace(/[?]/g,'\\?').replaceAll('&','&amp;')));
+  assert.deepEqual(f.calls,[]);
+});
+
+test('unconfirmed input and access errors do not provide a link from the write path',async()=>{
+  const unconfirmed=fixture();
+  const wrongOrigin=fixture({referrerOrigin:'https://synthetic.invalid'});
+  const denied=fixture({write:()=>new Response(null,{status:403})});
+  for(const [f,confirmed] of [[unconfirmed,false],[wrongOrigin,true],[denied,true]] as const){
+    const result=await f.submit('allocate',confirmed);
+    assert.equal(result.kind,'error');
+    assert.equal(result.checkHref,undefined);
+  }
+  assert.deepEqual(unconfirmed.writes(),[]);
+  assert.deepEqual(wrongOrigin.writes(),[]);
+  assert.equal(denied.writes().length,1);
+});
+
+test('confirmed or stale preconditions preserve current behavior; a replacement is never released',async()=>{
+  const confirmed=fixture({write:()=>Response.json(exact,{status:201})});
+  assert.equal((await confirmed.submit('allocate')).kind,'saved');
+  assert.deepEqual(confirmed.invalidations,[base]);
+  const released=fixture({current:()=>Response.json(exact),
+    write:()=>Response.json({...exact,active:false,releasedOn:'2026-12-02'})});
+  assert.equal((await released.submit('release')).kind,'saved');
+  assert.deepEqual(released.invalidations,[base]);
+  assert.equal(released.writes().length,1);
+  const old=fixture({current:()=>Response.json({...exact,id:id(107)})});
+  assert.equal((await old.submit('release')).kind,'stale');
+  assert.deepEqual(old.writes(),[]);
+});
+
+test('explicit readback makes one authorized exact GET and distinguishes current match, replacement and absence without reporting history',async()=>{
+  for(const c of [
+    {query:allocateQuery,current:()=>Response.json(exact),message:/current allocation is to the bed you reviewed/},
+    {query:releaseQuery,current:()=>Response.json(exact),message:/reviewed allocation is still active/},
+    {query:releaseQuery,current:()=>Response.json({...exact,id:id(107)}),message:/A different allocation is now active/},
+    {query:allocateQuery,current:()=>Response.json({...exact,roomId:id(110)}),message:/A different allocation is now active/},
+    {query:releaseQuery,current:absent,message:/No current allocation was returned/},
+  ]){
+    const f=fixture({current:c.current});
+    const html=await f.render(c.query);
+    assert.match(html,c.message);
+    assert.match(html,/does not establish whether your earlier request succeeded/);
+    assert.doesNotMatch(html,/Release reviewed bed|Allocate reviewed bed|Available beds/);
+    assert.deepEqual(f.calls.map(x=>x.path),['/api/v1/me/schools',api+'/allocation-capabilities',
+      '/api/v1/schools/'+school.id+'/students/'+student.id,currentRoute]);
+    assert.deepEqual(f.writes(),[]);
+  }
+});
+
+test('unavailable, partial, inactive and malformed current responses never assert missing or show a returned label',async()=>{
+  for(const current of [
+    timeout,()=>new Response(null,{status:500}),()=>new Response(null,{status:429}),
+    ()=>Response.json(exact,{status:206}),()=>Response.json(exact,{headers:{'Content-Range':'bytes 0-2/10'}}),
+    ()=>Response.json({...exact,active:false,releasedOn:'2026-12-02'}),
+    ()=>Response.json({...exact,extraPrivateValue:'synthetic private detail'}),
+  ]){
+    const f=fixture({current});
+    const html=await f.render();
+    assert.match(html,/Its status is unknown/);
+    assert.doesNotMatch(html,/No current allocation|North Hall|Synthetic private timeout detail|extraPrivateValue/);
+    assert.deepEqual(f.writes(),[]);
+    assert.equal(f.calls.filter(call=>call.path===currentRoute).length,1);
+  }
+});
+
+test('bad deep links and lost access never expose the readback; unauthorized current response redirects or fails closed',async()=>{
+  for(const query of [{...allocateQuery,bedId:[selection.bedId,selection.bedId]},
+    {...releaseQuery,bedId:selection.bedId},{...releaseQuery,allocationId:'untrusted'}]){
+    const f=fixture();
+    await assert.rejects(f.render(query),value=>value===notFound);
+    assert.deepEqual(f.calls,[]);
+  }
+  for(const f of [fixture({permissions:['students.read']}),fixture({canManage:false})]){
+    await assert.rejects(f.render(),value=>value===notFound);
+    assert(!f.calls.some(call=>call.path===currentRoute));
+  }
+  const foreign=fixture();
+  await assert.rejects(foreign.render(allocateQuery,{schoolId:id(144),studentId:student.id}),value=>value===notFound);
+  assert.deepEqual(foreign.calls.map(call=>call.path),['/api/v1/me/schools']);
+  const mismatch=fixture({studentId:id(145)});
+  await assert.rejects(mismatch.render(),/Unexpected student record response/);
+  assert(!mismatch.calls.some(call=>call.path===currentRoute));
+  await assert.rejects(fixture({signed:false}).render(),value=>value===signIn);
+  await assert.rejects(fixture({current:()=>new Response(null,{status:401})}).render(),value=>value===signIn);
+  await assert.rejects(fixture({current:()=>new Response(null,{status:403})}).render(),value=>value===notFound);
+});

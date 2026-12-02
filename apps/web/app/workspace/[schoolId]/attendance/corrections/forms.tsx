@@ -17,6 +17,7 @@ function Message({ state }: { state: CorrectionReply }) {
   return <>
     {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>
       {state.message}</p>}
+    {state.receiptPath && <p><a className="button secondary" href={state.receiptPath}>Open saved correction request</a></p>}
     {needsReload(state) && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload current attendance</button>}
   </>;
 }

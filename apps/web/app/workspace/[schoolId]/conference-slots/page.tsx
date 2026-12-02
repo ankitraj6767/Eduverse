@@ -2,7 +2,7 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../lib/academic-view';
 import {staffConferenceSlots} from '../../../../lib/staff-conference-api';
-import {CONFERENCE_PAGE,conferenceOperationAllowed,conferenceFilters,conferencePath} from '../../../../lib/staff-conference-contracts';
+import {CONFERENCE_PAGE,conferenceOperationAllowed,conferenceFilters,conferencePath,conferenceSlotCheckPath} from '../../../../lib/staff-conference-contracts';
 import {HomeworkFrame} from '../homework/frame';
 import styles from '../homework/homework.module.css';
 import {conferenceChoices,exactConferenceClass,staffConferenceAccess} from './access';
@@ -52,6 +52,7 @@ export default async function ConferenceSlotsPage({params,searchParams}:{
         {rows.length?<ul className={styles.items}>{rows.map(row=><li key={row.id} className={styles.item}>
           <h3>{row.label}</h3><p>Facilitator: {row.facilitatorLabel}</p>
           <ConferenceTimes start={row.startsAt} end={row.endsAt} timezone={row.timezone}/>
+          <p><a className="text-link" href={conferenceSlotCheckPath(scope,row.id,after)}>Check exact status</a></p>
           <p>{row.state==='CANCELLED'?'Cancelled':row.reserved?'Reserved':Date.parse(row.startsAt)<=now?'Past':'Open and unreserved'}</p>
           {conferenceOperationAllowed(row,'cancel',canManageReservations,now)&&<ChangeConferenceForm key={row.id+':'+row.revision}
             scope={scope} operation="cancel" audience={audience} url={url} slot={row} after={after}/>}

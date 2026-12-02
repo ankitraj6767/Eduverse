@@ -19,6 +19,7 @@ export const staffConferenceSlot=z.strictObject({
 export const staffConferenceScope=z.strictObject({school:schoolIdSchema,year:schoolIdSchema,cls:schoolIdSchema});
 export const conferenceFilters=z.strictObject({year:schoolIdSchema.optional(),class:schoolIdSchema.optional(),after:schoolIdSchema.optional()})
   .refine(item=>(!item.class||!!item.year)&&(!item.after||!!item.class));
+export const conferenceSlotCheckQuery=z.strictObject({year:schoolIdSchema,class:schoolIdSchema,after:schoolIdSchema.optional()});
 export const conferencePlanForm=z.strictObject({label,facilitatorLabel:label,day,start:clock,end:clock,startOffset:offset,
   endOffset:z.union([z.literal(''),offset])});
 export type ConferencePlanForm=z.output<typeof conferencePlanForm>;
@@ -30,6 +31,21 @@ export function conferencePath(school:string,filter?:z.input<typeof conferenceFi
   const {year,class:cls,after}=conferenceFilters.parse(filter??{});
   const query=new URLSearchParams({...(year?{year}:{}),...(cls?{class:cls}:{}),...(after?{after}:{})});
   return query.size?root+'?'+query:root;
+}
+export function conferenceSlotCheckPath(scope:StaffConferenceScope,slotId:string,after?:string){
+  const {school,year,cls}=staffConferenceScope.parse(scope);
+  const id=schoolIdSchema.parse(slotId).toLowerCase();
+  const query=new URLSearchParams({year,class:cls,...(after?{after:schoolIdSchema.parse(after)}:{})});
+  return conferencePath(school)+'/'+id+'?'+query;
+}
+export function staffConferenceSlotLowerBound(slotId:string){
+  const id=schoolIdSchema.parse(slotId).toLowerCase();
+  const value=BigInt('0x'+id.replaceAll('-',''));
+  if(value===0n)return null;
+  // The native list uses PostgreSQL UUID byte ordering. A cursor is a wire UUID
+  // rather than a record ID: the predecessor may not keep the target's variant.
+  const hex=(value-1n).toString(16).padStart(32,'0');
+  return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
 }
 function schoolMinute(moment:number,zone:string){
   const fmt=new Intl.DateTimeFormat('en-GB',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',

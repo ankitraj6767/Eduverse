@@ -40,6 +40,8 @@ test('operator creates an unpublished school and reveals the owner code only onc
 
   await expect(page.getByRole('heading', { name: 'Private school created' })).toBeFocused();
   await expect(page.getByText('Fixture Private School is unpublished. You have not been added to this school.')).toBeVisible();
+  await expect(page.getByRole('link',{name:'Join link for this exact school'}))
+    .toHaveAttribute('href','/join-school?school=56a96001-6125-4a35-9b90-103856790a37');
   const code = page.getByLabel('Private owner invitation code');
   await expect(code).toHaveCount(0);
   expect(await page.content()).not.toContain(ownerCode);

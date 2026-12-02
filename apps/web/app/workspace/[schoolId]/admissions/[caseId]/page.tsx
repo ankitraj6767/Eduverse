@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { academicPlacementPath, canOpenAcademicPlacement, sealAdmissionPlacement } from '../../../../../lib/academic-placement-entry';
 import { ApiError } from '../../../../../lib/api';
+import {admissionGuardianHandoffPath,canUseAdmissionGuardianHandoff,sealAdmissionGuardianHandoff} from '../../../../../lib/admission-guardian-handoff';
 import { admissionInvoiceReviewPath,canReviewAdmissionInvoices,sealAdmissionInvoiceReview } from '../../../../../lib/admission-invoice-review';
 import { key } from '../../../../../lib/auth';
 import { hasSyntheticDocuments } from '../../../../../lib/admission-document-content-api';
@@ -84,6 +85,11 @@ export default async function AdmissionCasePage({params, searchParams}: {
         ...(after>=0 ? {revisionAfter:after}: {})},
       revision:record.revision,student:enrolled.studentId,enrolledAt:enrolled.enrolledAt,
     })) : null;
+  const guardianHandoff=!historyUnavailable&&!newerHistory&&enrolled&&canUseAdmissionGuardianHandoff(school.permissions)
+    ?admissionGuardianHandoffPath(school.id,record.id,await sealAdmissionGuardianHandoff(key(),token,{
+      school:school.id,student:enrolled.studentId,caseRevision:record.revision,enrolledAt:enrolled.enrolledAt,
+      source:{caseId:record.id,caseListAfter:returnCursor.success?returnCursor.data:undefined,...(after>=0?{revisionAfter:after}:{})},
+    })):null;
   const {stages, moveStatus, enrollmentStatus: verifiedEnrollmentStatus} = admissionNextSteps(record, workflow, user, enrolled !== null);
   const enrollmentStatus = enrollmentRead?.kind === 'unavailable' ? 'unavailable' : verifiedEnrollmentStatus;
   const labels = new Map(workflow.stages.map((stage) => [stage.key, stage.label]));
@@ -131,6 +137,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
               (placementSelection ? '?' + new URLSearchParams({placement:placementSelection}) : '')}>{enrolled.studentNumber}</Link>.</p>
             <p className="hint">Enrollment recorded at <time dateTime={enrolled.enrolledAt}>{date(enrolled.enrolledAt, 'medium')}</time>.</p>
           </>}
+          {guardianHandoff&&<p><a className="button secondary" href={guardianHandoff}>Set up guardian access for this enrolled student</a></p>}
           {invoiceReview && <p><a className="button secondary" href={invoiceReview}>Review this student's issued invoices</a></p>}
           {placementLink && <p><Link className="button secondary" href={placementLink} prefetch={false}>Continue to class placement</Link></p>}
           {moveStatus === 'no-moves' && record.outcome === 'OPEN' && <p className="hint">No next stage is configured for this case.</p>}

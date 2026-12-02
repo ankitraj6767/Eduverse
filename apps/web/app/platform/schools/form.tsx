@@ -3,6 +3,7 @@
 import { useActionState, useState, useSyncExternalStore } from 'react';
 import { createPrivateSchool, type ProvisionState } from './actions';
 import type { ProvisionedSchool } from '../../../lib/platform-contracts';
+import {schoolJoinPath} from '../../../lib/invitation-join-contracts';
 import styles from './platform.module.css';
 
 const subscribe = () => () => {};
@@ -35,7 +36,8 @@ export function ProvisionSchoolForm() {
       <div><dt>School ID</dt><dd>{receipt.id}</dd></div>
     </dl>
     <h3 className={styles.subtitle}>One-time owner invitation</h3>
-    <p className="hint">Share the code privately with the intended owner. They can enter it on the Join a school page and redeem it only with the matching verified account. No email was sent.</p>
+    <p><a href={schoolJoinPath(receipt.id)}>Join link for this exact school</a></p>
+    <p className="hint">Share this link and the separately revealed code privately with the intended owner. The link contains only the School ID. The code can be redeemed only with the matching verified account. No email was sent.</p>
     <p className="hint">Expires <time dateTime={receipt.expiresAt}>{new Date(receipt.expiresAt).toUTCString()}</time>. Reloading, leaving, or permanently hiding the code removes it from this screen without revoking it.</p>
     {code ? revealed ? <div className={styles.fields}>
       <div><label htmlFor="platform-owner-code">Private owner invitation code</label>

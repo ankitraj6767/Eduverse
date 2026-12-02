@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { schoolMemberSchema, schoolMemberSubject } from '../lib/member-contracts.ts';
 import { attendanceDateSchema, attendanceInputSchema, attendanceRosterRowSchema, canAccessAttendance } from '../lib/attendance-contracts.ts';
 import { newAcademicYearSchema, newAcademicClassSchema, roleAssignmentSchema, brandConfigurationSchema, brandSchema, publicSchoolReadableAccent, readableAccent, reviseBrandSchema, slugSchema } from '../lib/contracts.ts';
-import { seal, sessionKey, sessionSchema, unseal } from '../lib/session-crypto.ts';
+import { flowSchema, seal, sessionKey, sessionSchema, unseal } from '../lib/session-crypto.ts';
 
 test('public tenant slug and brand exclude injection, PII, and arbitrary CSS', () => {
   assert.equal(slugSchema.safeParse('../other-school').success, false);
@@ -114,4 +114,19 @@ test('member list carries only exact subjects and validates the page cursor', ()
   assert.equal(schoolMemberSubject.safeParse(' ').success, false);
   assert.equal(schoolMemberSubject.safeParse('!').success, true);
   assert.equal(schoolMemberSubject.safeParse('Y'.repeat(256)).success, false);
+});
+
+test('a sealed join flow only carries the exact opaque school hint for invitation sign-in',async()=>{
+  const school='c924c358-da6a-47ec-a02e-15ef456f610a',key=Buffer.alloc(32,77);
+  const fields={verifier:'x'.repeat(43),state:'y'.repeat(20),nonce:'z'.repeat(20)};
+  const valid={...fields,join:true,joinSchool:school};
+  const sealed=await seal(valid,'flow',300,key);
+  assert.ok(!sealed.includes(school));
+  assert.deepEqual(await unseal(sealed,'flow',key,flowSchema),valid);
+  for (const invalid of [
+    {...fields,joinSchool:school},{...fields,join:false,joinSchool:school},
+    {...valid,joinSchool:'https://foreign.example'},
+    {...valid,application:{slug:'sample-school',formKey:'application'}},
+  ])assert.equal(await unseal(await seal(invalid,'flow',300,key),'flow',key,flowSchema),null);
+  assert.deepEqual(await unseal(await seal({...fields,join:true},'flow',300,key),'flow',key,flowSchema),{...fields,join:true});
 });

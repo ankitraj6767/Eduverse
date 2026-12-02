@@ -54,3 +54,34 @@ export function correctionsUrl(scope: CorrectionScope, state: { after?: string; 
     ...(state.student ? { student: state.student } : {}),
   });
 }
+
+export const correctionReceiptQuery = correctionQuery.pick({ year: true, class: true, date: true, after: true }).strict();
+
+export function correctionReceiptPath(scope: CorrectionScope, correctionId: string, after?: string) {
+  const valid = correctionScope.parse(scope);
+  const id = correctionView.shape.id.parse(correctionId).toLowerCase();
+  const query = correctionReceiptQuery.parse({ year: valid.yearId, class: valid.classId, date: valid.date, after });
+  return '/workspace/' + valid.schoolId + '/attendance/corrections/' + id + '?' + new URLSearchParams({
+    year: query.year, class: query.class, date: query.date, ...(query.after ? { after: query.after } : {}),
+  });
+}
+
+export function correctionExactCursor(rawId: string) {
+  const id = correctionView.shape.id.parse(rawId).toLowerCase();
+  const value = BigInt('0x' + id.replaceAll('-', ''));
+  if (value === 0n) return null;
+  // The two native lists use PostgreSQL UUID byte order. The immediate
+  // predecessor is a cursor, not a resource ID and need not share its variant.
+  const hex = (value - 1n).toString(16).padStart(32, '0');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
+export const officialCorrectionMark = attendanceMarkSchema;
+
+export function correctionAppliedMark(correction: Correction, mark: z.output<typeof attendanceMarkSchema> | null) {
+  if (correction.state !== 'APPROVED' || !mark || mark.studentId.toLowerCase() !== correction.studentId.toLowerCase())
+    return 'unverified';
+  const applied = correction.originalRevision + 1;
+  if (mark.revision > applied) return 'later';
+  return mark.revision === applied && mark.status === correction.requestedStatus ? 'matches' : 'unverified';
+}

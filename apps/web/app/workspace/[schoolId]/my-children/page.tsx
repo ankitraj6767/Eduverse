@@ -1,5 +1,4 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { ApiError, memberships } from '../../../../lib/api';
 import { sessionToken } from '../../../../lib/auth';
@@ -20,8 +19,10 @@ import { sealTransportSelection } from '../../../../lib/member-transport-ticket'
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import { EduverseMark } from '../../../mark';
+import { LinkedChildrenHistoryGuard } from './history-guard';
 
-export const metadata: Metadata = { title: 'My children', robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: 'My children', robots: { index: false, follow: false }, referrer: 'no-referrer' };
+export const dynamic = 'force-dynamic';
 const recognitionAction = 'View positive recognition';
 const reservationAction = 'View library reservations';
 const conferenceAction = 'View conferences';
@@ -80,11 +81,13 @@ export default async function ChildrenPage({ params, searchParams }: {
   }
   const base = '/workspace/' + school.id + '/my-children';
   return <div className="page-shell">
-    <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
+    <header className="masthead"><a className="wordmark" href="/"><EduverseMark />Eduverse</a>
       <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
+    <LinkedChildrenHistoryGuard />
+    <p id="checking-linked-children-access" className="workspace-main" role="status" hidden>Checking current school access…</p>
     <main id="content" tabIndex={-1} className="workspace-main">
-      <nav className="breadcrumb" aria-label="Breadcrumb"><Link href="/workspace">School workspaces</Link>
-        <span aria-hidden="true">/</span><Link href={'/workspace/' + school.id}>{school.displayName}</Link></nav>
+      <nav className="breadcrumb" aria-label="Breadcrumb"><a href="/workspace">School workspaces</a>
+        <span aria-hidden="true">/</span><a href={'/workspace/' + school.id}>{school.displayName}</a></nav>
       <p className="eyebrow">{school.displayName}</p><h1>My children</h1>
       <section className="panel" aria-labelledby="children-heading">
         <h2 id="children-heading">Linked students</h2>
@@ -109,8 +112,8 @@ export default async function ChildrenPage({ params, searchParams }: {
         })}</ul> :
           <p className="hint">{after ? 'No additional students are linked on this page.' : 'No students are linked to your account in this school.'}</p>}
         {children !== null && (after || children.length > CHILD_PAGE_SIZE) && <nav className="workspace-tools academic-pages" aria-label="Linked student pages">
-          {after && <Link className="button secondary" href={base}>First page</Link>}
-          {children.length > CHILD_PAGE_SIZE && <Link className="button secondary" href={base + '?' + new URLSearchParams({ after: children[CHILD_PAGE_SIZE - 1].studentId })}>Next page</Link>}
+          {after && <a className="button secondary" href={base}>First page</a>}
+          {children.length > CHILD_PAGE_SIZE && <a className="button secondary" href={base + '?' + new URLSearchParams({ after: children[CHILD_PAGE_SIZE - 1].studentId })}>Next page</a>}
         </nav>}
       </section>
     </main>

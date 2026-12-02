@@ -24,9 +24,9 @@ const slots=classes+'/'+cls+'/conference-slots',release=slots+'/'+slotId+'/relea
 const exactReads=[membership,capability,assigned,years,classes,slots+'?limit=21'].map(path=>'GET '+path);
 const denied=new Error('synthetic page not found'),signIn=new Error('synthetic sign-in');
 
-function fixture({assignment=503,manage=true,catalogue=true,broad=manage,listed=true,member=true,slotStatus=200,current=slot}:{
+function fixture({assignment=503,manage=true,catalogue=true,broad=manage,listed=true,member=true,slotStatus=200,current=slot,exactStatus=200,exactPayload=[current]}:{
   assignment?:number|Error|unknown[];manage?:boolean;catalogue?:boolean;broad?:boolean;listed?:boolean;member?:boolean;
-  slotStatus?:number;current?:typeof slot;
+  slotStatus?:number;current?:typeof slot;exactStatus?:number;exactPayload?:unknown;
 }={}){
   const calls:string[]=[],invalidations:string[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -53,6 +53,8 @@ function fixture({assignment=503,manage=true,catalogue=true,broad=manage,listed=
     if(url.pathname===years)return Response.json([{id:year,label:'Synthetic year',...window}]);
     if(url.pathname===classes)return Response.json(listed?[{id:cls,yearId:year,label:'Configured class',section:'A'}]:[]);
     assert.equal(url.pathname,slots);
+    if(url.searchParams.get('limit')==='1')
+      return exactStatus===200?Response.json(exactPayload):new Response(null,{status:exactStatus});
     assert.equal(url.search,'?limit=21');
     return slotStatus===200?Response.json([current]):new Response(null,{status:slotStatus});
   };
@@ -84,6 +86,9 @@ function fixture({assignment=503,manage=true,catalogue=true,broad=manage,listed=
   const {default:Page}=load(resolve(directory,'page.tsx')) as {
     default:(props:{params:Promise<{schoolId:string}>;searchParams:Promise<Record<string,string>>})=>Promise<ReactNode>;
   };
+  const {default:ExactPage}=load(resolve(directory,'[slotId]/page.tsx')) as {
+    default:(props:{params:Promise<{schoolId:string;slotId:string}>;searchParams:Promise<Record<string,string>>})=>Promise<ReactNode>;
+  };
   const {changeReviewedConference,planReviewedConference}=load(resolve(directory,'actions.ts')) as {
     changeReviewedConference:(scope:unknown,operation:string,slot:unknown,after:undefined,form:FormData)=>Promise<unknown>;
     planReviewedConference:(scope:unknown,zone:string,form:FormData)=>Promise<unknown>;
@@ -95,6 +100,8 @@ function fixture({assignment=503,manage=true,catalogue=true,broad=manage,listed=
   }
   return {calls,invalidations,render:(query:Record<string,string>={year,class:cls})=>
     Page({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(query)}).then(renderToStaticMarkup),
+    exact:(query:Record<string,string>={year,class:cls},target=slotId,tenant=school)=>
+      ExactPage({params:Promise.resolve({schoolId:tenant,slotId:target}),searchParams:Promise.resolve(query)}).then(renderToStaticMarkup),
     release:()=>changeReviewedConference(scope,'release-reservation',slot,undefined,confirmed()),
     plan:()=>{const form=confirmed();for(const [name,value] of Object.entries({label:'Synthetic slot',facilitatorLabel:'Synthetic facilitator',
       day:'2098-11-26',start:'11:00',end:'11:30',startOffset:'+00:00',endOffset:''}))form.set(name,value);
@@ -171,4 +178,80 @@ test('a verified own assignment still enables planning and a valid empty assignm
   assert.match(html,/Planning a slot here requires your own exact class assignment/);
   assert.doesNotMatch(html,/Could not check your own class assignment|Plan a slot for yourself/);
   assert.deepEqual(absent.calls,exactReads);
+});
+
+const previous='e2b560e9-d725-4763-a365-000000000004';
+const exactSlotGet='GET '+slots+'?limit=1&after='+previous;
+const exactSlotPath='/workspace/'+school+'/conference-slots/'+slotId+'?year='+year+'&class='+cls;
+
+test('staff can follow a class row into independently checked exact current state without mutation or a full slot list',async()=>{
+  const f=fixture();
+  assert.ok((await f.render()).includes(exactSlotPath.replaceAll('&','&amp;')));
+  f.calls.length=0;
+  const html=await f.exact({year,class:cls,after:other});
+  assert.match(html,/Upcoming and reserved.*Recorded revision 4/);
+  assert.match(html,/No change was resent/);
+  assert.match(html,/Synthetic reserved slot/);
+  assert.match(html,/Synthetic facilitator/);
+  assert.ok(html.includes('?year='+year+'&amp;class='+cls+'&amp;after='+other));
+  assert.doesNotMatch(html.split('<main')[1],/<form|Release reviewed reservation|Cancel reviewed slot/);
+  assert.deepEqual(f.calls,[...exactReads.slice(0,-1),exactSlotGet]);
+  assert.deepEqual(f.invalidations,[]);
+});
+
+test('historical time is not proof of attendance; exact cancelled state replaces a stale list',async()=>{
+  const ended=fixture({exactPayload:[{...slot,startsAt:'2000-01-01T08:00:00Z',endsAt:'2000-01-01T08:30:00Z'}]});
+  assert.match(await ended.exact(),/Ended with a reservation recorded/);
+  const cancelled=fixture({exactPayload:[{...slot,reserved:false,revision:5,state:'CANCELLED'}]});
+  const html=await cancelled.exact();
+  assert.match(html,/Cancelled.*Recorded revision 5/);
+  assert.doesNotMatch(html,/Upcoming and reserved|was cancelled by you/);
+  assert.deepEqual(cancelled.calls,[...exactReads.slice(0,-1),exactSlotGet]);
+});
+
+test('missing, foreign, reassigned and denied slot requests never display a neighboring row or fetch an unauthorized class',async()=>{
+  for(const exactPayload of [[],[{...slot,id:'e2b560e9-d725-4763-a365-000000000006',label:'Never display a neighbor'}]]){
+    const invisible=fixture({exactPayload});
+    await assert.rejects(invisible.exact(),denied);
+    assert.equal(invisible.calls.at(-1),exactSlotGet);
+  }
+  for(const exactStatus of [401,403,404]){
+    const deniedRead=fixture({exactStatus});
+    await assert.rejects(deniedRead.exact(),exactStatus===401?signIn:denied);
+    assert.equal(deniedRead.calls.at(-1),exactSlotGet);
+  }
+  const sibling=fixture();
+  await assert.rejects(sibling.exact({year,class:other}),denied);
+  assert.deepEqual(sibling.calls,exactReads.slice(0,-1));
+  const unassigned=fixture({assignment:[],manage:false,catalogue:false});
+  await assert.rejects(unassigned.exact(),denied);
+  assert.deepEqual(unassigned.calls,exactReads.slice(0,3));
+  const invalid=fixture();
+  const invalidQueries:Record<string,string>[]=[{year,class:cls,bad:'extra'},{year,class:cls,after:'not-a-uuid'}];
+  for(const query of invalidQueries)await assert.rejects(invalid.exact(query),denied);
+  await assert.rejects(invalid.exact({year,class:cls},'invalid'),denied);
+  assert.deepEqual(invalid.calls,[]);
+});
+
+test('transport or malformed exact reads remain explicitly unknown without row or mutation',async()=>{
+  for(const input of [{exactStatus:429},{exactStatus:503},{exactStatus:206},
+    {exactPayload:[slot,slot]},{exactPayload:[{...slot,id:previous}]},{exactPayload:[{...slot,revision:'4'}]}]){
+    const f=fixture(input);
+    const html=await f.exact();
+    assert.match(html,/status is unknown/);
+    assert.match(html,/Check this slot again/);
+    assert.doesNotMatch(html,/Synthetic reserved slot|Synthetic facilitator|Recorded revision/);
+    assert.deepEqual(f.calls,[...exactReads.slice(0,-1),exactSlotGet]);
+  }
+});
+
+test('exact keyset lookup handles unsigned UUID byte ordering, including nil and variant boundaries',async()=>{
+  const variantEdge='e2b560e9-d725-4763-8000-000000000000';
+  const v=fixture({exactPayload:[{...slot,id:variantEdge}]});
+  assert.match(await v.exact({year,class:cls},variantEdge),/Recorded revision 4/);
+  assert.equal(v.calls.at(-1),'GET '+slots+'?limit=1&after=e2b560e9-d725-4763-7fff-ffffffffffff');
+  const nil='00000000-0000-0000-0000-000000000000';
+  const n=fixture({exactPayload:[{...slot,id:nil}]});
+  assert.match(await n.exact({year,class:cls},nil),/Recorded revision 4/);
+  assert.equal(n.calls.at(-1),'GET '+slots+'?limit=1');
 });

@@ -72,15 +72,19 @@ function fixture(reply:Response|Error, options:{origin?:string; noSession?:boole
   }
   const {joinSchool}=load(resolve(web,scope,'actions.ts')) as typeof import('../app/join-school/actions');
   const {JoinForm}=load(resolve(web,scope,'form.tsx')) as typeof import('../app/join-school/form');
+  const {default:JoinSchoolPage}=load(resolve(web,scope,'page.tsx')) as typeof import('../app/join-school/page');
   const {default:Workspace}=load(resolve(web,'app/workspace/page.tsx')) as typeof import('../app/workspace/page');
   return {fetches,landings,redirected,async workspace(joined?:string|string[]){
     const page=await Workspace({searchParams:Promise.resolve({joined} as Awaited<Parameters<typeof Workspace>[0]['searchParams']>)});
     return renderToStaticMarkup(page);
-  },async submit(previous=ready,schoolId=school){
+  },async submit(previous=ready,schoolId=school,selection?:string){
     const fields=new FormData();
     fields.set('school',schoolId);
     fields.set('token',code);
-    return joinSchool(previous,fields);
+    return joinSchool(selection,previous,fields);
+  },async page(query:Record<string,string|string[]>={}){
+    const page=await JoinSchoolPage({searchParams:Promise.resolve(query)});
+    return renderToStaticMarkup(page);
   },render(state:JoinState){
     rendered=state;
     return renderToStaticMarkup(JoinForm());
@@ -233,4 +237,41 @@ test('the manual chooser check never establishes membership or catches invalid s
   const invalid=fixture(new Response(null,{status:204}),{membershipReplies:[Response.json({private:'Malformed response'})]});
   await assert.rejects(invalid.workspace(school),{name:'ZodError'});
   assert.deepEqual(invalid.fetches,[member]);
+});
+
+test('a school-ID-only join link survives account selection without fetching school data or containing an invitation secret',async()=>{
+  const anonymous=fixture(new Response(null,{status:204}),{noSession:true});
+  const html=await anonymous.page({school:school.toUpperCase()});
+  assert.match(html,/School ID selected/);
+  assert.match(html,/separately shared invitation code is still required/);
+  assert.ok(html.includes('/auth/login?join=1&amp;joinSchool='+school));
+  assert.doesNotMatch(html,/name="token"|Synthetic selected school|School access is active/);
+  assert.ok(!html.includes(code));
+  assert.deepEqual(anonymous.fetches,[]);
+  const signed=fixture(new Response(null,{status:204}));
+  const ready=await signed.page({school});
+  assert.match(ready,/readonly=""[^>]*value="/i);
+  assert.ok(ready.includes('value="'+school+'"'));
+  assert.match(ready,/<input[^>]*type="password"[^>]*name="token"/);
+  assert.ok(!ready.includes(code));
+  assert.deepEqual(signed.fetches,[]);
+});
+
+test('a different or malformed selection neither sends a code to a different school nor reflects arbitrary query data',async()=>{
+  const rejected=fixture(new Response(null,{status:204}));
+  assert.match((await rejected.submit(ready,school,other)).message,/link is for a different school/);
+  assert.match((await rejected.submit(ready,school,'https://foreign.example')).message,/Check the school ID/);
+  for(const query of [
+    {school:[school,other]},{school:'//foreign.example'},{school,token:code},
+  ] as Record<string,string|string[]>[]){
+    const html=await rejected.page(query);
+    assert.match(html,/school selection was not recognized/);
+    assert.doesNotMatch(html,/joinSchool=|foreign.example|School ID selected/);
+    assert.ok(!html.includes(code));
+  }
+  assert.deepEqual(rejected.fetches,[]);
+  const confirmed=fixture(new Response(null,{status:204}),{memberships:[selectedSchool]});
+  await assert.rejects(confirmed.submit(ready,school,school.toUpperCase()),confirmed.redirected);
+  assert.deepEqual(confirmed.fetches,[exact]);
+  assert.deepEqual(confirmed.landings,['/workspace?joined='+school]);
 });

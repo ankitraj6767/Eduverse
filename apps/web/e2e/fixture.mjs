@@ -65,9 +65,10 @@ const reportCardSourceReviewFixture = createReportCardSourceReviewFixture();
 const familyReportAvailabilityFixture = createFamilyReportAvailabilityFixture();
 const applicantCancellationFixture = createApplicantCancellationFixture();
 const applicantSubmissionFocusFixture = createApplicantSubmissionFocusFixture();
-const port = 8024;
+const homeworkLifecycle = process.env.EDUVERSE_HOMEWORK_ACCEPTANCE === '1';
+const port = homeworkLifecycle ? 8347 : 8024;
 const issuer = 'http://127.0.0.1:' + port;
-const origin = 'http://127.0.0.1:3024';
+const origin = 'http://127.0.0.1:' + (homeworkLifecycle ? 3347 : 3024);
 const callback = origin + '/auth/callback';
 const school = '4b015a56-bceb-48ae-bdcd-536e529ee9e6';
 const foreign = '18fb5383-c059-4782-b33f-052a73d8f850';
@@ -296,6 +297,9 @@ const reviewAnswers = [adminReviewHomeworkId, readerReviewHomeworkId].map((workI
   revision: 1, submittedAt: '2026-11-27T08:15:00Z', unrelatedEmail: 'private-review-fixture@example.test',
 }));
 const homeworkTerm = { id: '09f89d00-680d-4c44-833c-731258061060', label: 'Homework Term', startsOn: '2025-07-01', endsOn: '2025-09-30' };
+// Use an open term in the synthetic school year only for the dedicated acceptance scenario.
+const lifecycleTerm = { ...homeworkTerm, startsOn: '2026-12-01', endsOn: '2026-12-31' };
+const activeHomeworkTerm = homeworkLifecycle ? lifecycleTerm : homeworkTerm;
 const homeworkSubject = { id: 'a1a3fed4-4ca2-4d02-a147-68e517d67f5a', code: 'MAT', label: 'Homework Mathematics' };
 const homeworkRecords = ['Reader published work', 'Hidden reader-tenant draft'].map((title, index) => ({
   schoolId: homeworkReader, yearId: instructorYear, classId: instructorClasses[0].classId, id: crypto.randomUUID(), title,
@@ -692,6 +696,14 @@ const studentAssignments = [
     instructions: 'Write a short answer.', subjectLabel: 'Reading', classLabel: 'Grade 1', section: 'A', dueOn: '2000-01-01' },
 ];
 const studentAnswers = new Map();
+// One linked synthetic learner is placed in this one class. This shares the staff-owned row;
+// the separate learner/grade fixture rows above are intentionally unchanged.
+const lifecycleOwn = (row) => homeworkLifecycle && studentFixtureAccountActive &&
+  row.schoolId === school && row.yearId === seedYear && row.classId === seedGrade;
+const lifecycleStudentAssignments = () => homeworkRecords.filter((row) => row.published && lifecycleOwn(row))
+  .map(({ id, title, instructions, subjectLabel, dueOn }) => ({
+    id, title, instructions, subjectLabel, dueOn, classLabel: 'Grade 1', section: 'A',
+  }));
 let memberLoanMode = null;
 const memberLoanCalls = [];
 const memberLoanRows = Array.from({ length: 25 }, (_, i) => ({
@@ -1956,7 +1968,16 @@ const requestHandler = async (request, response) => {
   if (studentFeedbackPath) {
     studentFeedbackCalls.push({method: request.method, school: studentFeedbackPath[1], work: studentFeedbackPath[2]});
     if (request.method !== 'GET') return json(405, {});
-    if (!student || studentFeedbackPath[1] !== school || studentFeedbackPath[2] !== studentFeedbackAssignment) return json(403, {});
+    if (!student || studentFeedbackPath[1] !== school) return json(403, {});
+    const work = studentFeedbackPath[2];
+    if (homeworkLifecycle && work !== studentFeedbackAssignment) {
+      const assignment = lifecycleStudentAssignments().some(({ id }) => id === work);
+      const current = studentAnswers.get(work);
+      const feedback = reviewGrades.get(school + ':' + work + ':' + fixtureStudentId);
+      return assignment && feedback?.published && current?.revision === feedback.submissionRevision
+        ? json(200, feedback) : json(404, {});
+    }
+    if (work !== studentFeedbackAssignment) return json(403, {});
     const current = studentAnswers.get(studentFeedbackAssignment);
     if (studentFeedbackMode === 'denied') return json(403, {});
     if (!current || studentFeedbackMode === 'absent') return json(404, {});
@@ -1973,10 +1994,12 @@ const requestHandler = async (request, response) => {
       if (request.method !== 'GET') return json(405, {});
       const after = path.searchParams.get('after') || '';
       const limit = Number(path.searchParams.get('limit') || '50');
-      const visible = studentAssignments.filter(({ id }) => id > after).slice(0, limit);
+      const eligible = homeworkLifecycle ? [...studentAssignments, ...lifecycleStudentAssignments()]
+        .sort((a,b) => a.id.localeCompare(b.id)) : studentAssignments;
+      const visible = eligible.filter(({ id }) => id > after).slice(0, limit);
       return json(200, visible.map((row) => ({ ...row, submissionRevision: studentAnswers.get(row.id)?.revision ?? null })));
     }
-    const assignment = studentAssignments.find(({ id }) => id === work);
+    const assignment = [...studentAssignments, ...lifecycleStudentAssignments()].find(({ id }) => id === work);
     if (!assignment) return json(404, {});
     const current = studentAnswers.get(work);
     if (request.method === 'GET') return current ? json(200, current) : json(404, {});
@@ -2141,7 +2164,7 @@ const requestHandler = async (request, response) => {
     const after = path.searchParams.get('after') || '';
     const limit = Number(path.searchParams.get('limit') || '50');
     const records = homeworkRecords.filter((row) => family && row.schoolId === school && row.yearId === seedYear &&
-      row.classId === seedGrade && row.published && row.id > after);
+      row.classId === seedGrade && (!homeworkLifecycle || familyReportLinked) && row.published && row.id > after);
     return json(200, records.sort((a,b) => a.id.localeCompare(b.id)).slice(0,limit).map(({ id, title, instructions, subjectLabel, dueOn }) => ({
       id, title, instructions, subjectLabel, dueOn, classLabel: 'Grade 1', section: 'A',
       studentId: 'Fixture private student id', contact: 'private-homework-fixture@example.test',
@@ -3600,9 +3623,13 @@ const requestHandler = async (request, response) => {
     const belongs = (row) => row.workId === work;
     if (!student && request.method === 'GET') {
       const after = path.searchParams.get('after') || '';
-      return json(200, reviewAnswers.filter((row) => belongs(row) && row.studentId > after));
+      const saved = homeworkLifecycle && tenant === school && yearId === seedYear && classId === seedGrade && studentAnswers.get(work);
+      const retained = saved ? [{ ...saved, workId: work, studentId: fixtureStudentId, studentName: 'Fixture Student' }] : [];
+      return json(200, [...reviewAnswers, ...retained].filter((row) => belongs(row) && row.studentId > after));
     }
-    const answer = reviewAnswers.find((row) => belongs(row) && row.studentId === student);
+    const answer = reviewAnswers.find((row) => belongs(row) && row.studentId === student) ??
+      (homeworkLifecycle && tenant === school && yearId === seedYear && classId === seedGrade && student === fixtureStudentId
+        ? studentAnswers.get(work) : undefined);
     if (!answer) return json(404, {});
     const key = tenant + ':' + work + ':' + student;
     const current = reviewGrades.get(key);
@@ -3638,7 +3665,7 @@ const requestHandler = async (request, response) => {
     const matchClass = (item) => item.schoolId === tenant && item.yearId === yearId && item.classId === classId;
     const publicRecord = ({ schoolId: _school, yearId: _year, classId: _class, ...record }) => record;
     if (route === 'homework-options' && request.method === 'GET' && !id)
-      return json(200, { terms: [homeworkTerm], subjects: [homeworkSubject], canManage });
+      return json(200, { terms: [activeHomeworkTerm], subjects: [homeworkSubject], canManage });
     if (route !== 'homework') return json(404, {});
     if (request.method === 'GET' && !id) {
       const after = path.searchParams.get('after') || '';
@@ -3649,8 +3676,8 @@ const requestHandler = async (request, response) => {
     if (!canManage) return json(403, {});
     if (request.method === 'POST' && !id) {
       const { termId, subjectId, dueOn, title, instructions } = JSON.parse(await read(request));
-      if (termId !== homeworkTerm.id || subjectId !== homeworkSubject.id) return json(404, {});
-      if (!title?.trim() || !instructions?.trim() || !dueOn || dueOn < homeworkTerm.startsOn || dueOn > homeworkTerm.endsOn) return json(400, {});
+      if (termId !== activeHomeworkTerm.id || subjectId !== homeworkSubject.id) return json(404, {});
+      if (!title?.trim() || !instructions?.trim() || !dueOn || dueOn < activeHomeworkTerm.startsOn || dueOn > activeHomeworkTerm.endsOn) return json(400, {});
       const item = { schoolId: tenant, yearId, classId, termId, subjectId, subjectLabel: homeworkSubject.label,
         dueOn, title, instructions, id: crypto.randomUUID(), published: false, revision: 0 };
       homeworkRecords.push(item);

@@ -36,6 +36,8 @@ test('pending owner-code rotation requires confirmation and cannot replace a cla
   await expect(page.getByText('Any earlier unused owner code is now invalid.', { exact: false })).toBeVisible();
   expect(await (await request.get(stats)).json()).toEqual({ previousUnusedCodeActive: false, requests: 3 });
   expect(await page.content()).not.toContain(code);
+  await expect(page.getByRole('link',{name:'Join link for this exact school'}))
+    .toHaveAttribute('href','/join-school?school='+pendingSchool);
   const credential = page.getByLabel('Private replacement owner code');
   await expect(credential).toHaveCount(0);
   await page.getByRole('button', { name: 'Reveal replacement code once' }).click();

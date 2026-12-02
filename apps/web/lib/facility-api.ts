@@ -36,6 +36,45 @@ export async function getFacilityReservations(token: string, school: string, tar
   if (!orderedFacilities(rows, after)) throw new Error('Unexpected exact facility schedule');
   return rows;
 }
+export type FacilityOverlapPreview = 'overlap' | 'none-returned' | 'unverified';
+
+const exactStoredMinute = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::00(?:\.0+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** A bounded ordinary schedule observation, never approval, a hold, or proof the facility is open. */
+export async function readFacilityOverlap(token: string, school: string, draft:
+    Pick<Extract<FacilityReview, { kind: 'book' }>, 'category' | 'facility' | 'startsAt' | 'endsAt'>): Promise<FacilityOverlapPreview> {
+  // Exact booking proposals end on their start day, or at next midnight (exclusive).
+  const day = draft.startsAt.slice(0, 10);
+  const res = await response(paged(reservations(school, draft), undefined, { from: day, to: day }), token);
+  const reader = res.body?.getReader();
+  if (!reader) return 'unverified';
+  try {
+    const contentType = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+    if (res.status !== 200 || res.headers.has('content-range') || contentType !== 'application/json' ||
+      !res.headers.get('cache-control')?.split(',').some((flag) => flag.trim().toLowerCase() === 'no-store')) return 'unverified';
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let bytes = 0, body = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > 16_384) return 'unverified';
+      body += decoder.decode(value, { stream: true });
+    }
+    const rows = z.array(facilityReservation).max(FACILITY_PAGE + 1).parse(JSON.parse(body + decoder.decode()));
+    if (!orderedFacilities(rows) || rows.some(({ startsAt, endsAt }) =>
+      !exactStoredMinute.test(startsAt) || !exactStoredMinute.test(endsAt))) return 'unverified';
+    const start = Date.parse(draft.startsAt), end = Date.parse(draft.endsAt);
+    if (rows.some((row) => row.state === 'BOOKED' && Date.parse(row.startsAt) < end && Date.parse(row.endsAt) > start))
+      return 'overlap';
+    return rows.length > FACILITY_PAGE ? 'unverified' : 'none-returned';
+  } catch {
+    return 'unverified';
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
 export async function submitFacilityChange(token: string, school: string, change: FacilityReview) {
   const res = change.kind === 'category-new'
     ? await response(categories(school), token, { code: change.code, label: change.label }, 'POST')

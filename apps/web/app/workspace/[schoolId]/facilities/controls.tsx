@@ -18,6 +18,12 @@ function References({ exact }: { exact?: KnownFacility }) {
     <p><label>Facility reference <input name="facility" required maxLength={36} defaultValue={exact?.facility} readOnly={!!exact} /></label></p>
   </>;
 }
+const schedulePreviewText = {
+  overlap: 'An active reservation overlapped this time when the schedule was checked. Consider changing your time.',
+  'none-returned': 'The schedule check returned no active overlap for the reviewed time.',
+  unverified: 'The schedule check could not rule out an overlap for the reviewed time.',
+} as const;
+
 function DraftReview({ school, ready, restart }: {
   school: string; ready: Extract<FacilityPrepared, { kind: 'ready' }>; restart: () => void;
 }) {
@@ -45,6 +51,9 @@ function DraftReview({ school, ready, restart }: {
         <dt>Ends</dt><dd>{facilityTimeText(draft.endsAt, ready.timezone)}</dd></>}
     </dl>
     {draft.kind === 'facility-state' && draft.state === 'RETIRED' && <p>Retirement is permanent. This does not dispose of or repurpose the room.</p>}
+    {draft.kind === 'book' && ready.schedulePreview && !outcome && <section aria-label="Schedule check">
+      <p role="status">{schedulePreviewText[ready.schedulePreview]} This is not a hold or confirmation of availability.</p>
+    </section>}
     {draft.kind === 'book' && <p>This reserves only the selected facility. It sends no invitations or notifications.</p>}
     <form onSubmit={(event) => {
       event.preventDefault();

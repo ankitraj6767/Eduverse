@@ -1,0 +1,114 @@
+import type {Metadata} from 'next';
+import {notFound} from 'next/navigation';
+import {academicView,signedSchool} from '../../../../lib/academic-view';
+import {ACADEMICS_MANAGE,ACADEMICS_READ,BRAND_PERMISSION} from '../../../../lib/contracts';
+import {CAMPUS_DIRECTORY_MANAGE,CAMPUS_DIRECTORY_READ,campusPath} from '../../../../lib/campus-directory-contracts';
+import {canHomepageManage,homepageCmsPath} from '../../../../lib/homepage-cms-contracts';
+import {schoolModuleLabel} from '../../../../lib/school-module-contracts';
+import {setupBrand,setupCampus,setupHomepage,setupModules,setupYearDetails,setupYears} from '../../../../lib/school-setup-review-api';
+import {canOpenSchoolSetupReview,schoolSetupReviewPath,schoolSetupReviewQuery,SETUP_MODULES_MANAGE} from '../../../../lib/school-setup-review-contracts';
+import {HomeworkFrame} from '../homework/frame';
+
+export const metadata:Metadata={title:'Review school setup',robots:{index:false,follow:false},referrer:'no-referrer'};
+export const dynamic='force-dynamic';
+
+function Unconfirmed({kind}:{kind:'forbidden'|'unavailable'|undefined}){
+  if(kind==='forbidden')return <p>Unavailable to this account or disabled for this school. No status was inferred.</p>;
+  if(kind==='unavailable')return <p>Could not verify the saved settings. No status was inferred.</p>;
+  return <p>This account cannot verify these settings.</p>;
+}
+function yearCount(count:number,singular:string,label:string,limit:number){
+  return count===0?'No '+label+' returned for this year.':
+    (count>=limit?'At least ':'')+count+' '+(count===1?singular:label)+' recorded for this year.';
+}
+
+export default async function SchoolSetupReview({params,searchParams}:{
+  params:Promise<{schoolId:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>;
+}){
+  const query=schoolSetupReviewQuery.safeParse(await searchParams);
+  if(!query.success)notFound();
+  const {school,token}=await signedSchool((await params).schoolId);
+  const grants=school.permissions;
+  if(!canOpenSchoolSetupReview(grants))notFound();
+  const has=(grant:string)=>grants.includes(grant);
+  const canAcademic=has(ACADEMICS_READ);
+  if(query.data.year&&!canAcademic)notFound();
+
+  const base='/workspace/'+school.id;
+  const brandAllowed=has(BRAND_PERMISSION),homepageAllowed=canHomepageManage(grants);
+  const modulesAllowed=has(SETUP_MODULES_MANAGE),campusRead=has(CAMPUS_DIRECTORY_READ),campusManage=has(CAMPUS_DIRECTORY_MANAGE);
+  const [years,brand,homepage,modules,campus]=await academicView(Promise.all([
+    canAcademic?setupYears(token,school.id):undefined,
+    brandAllowed?setupBrand(token,school.id,school.slug):undefined,
+    homepageAllowed?setupHomepage(token,school.id):undefined,
+    modulesAllowed?setupModules(token,school.id):undefined,
+    campusRead?setupCampus(token,school.id):undefined,
+  ]));
+  const selected=years?.kind==='available'?years.data.find(row=>row.id===query.data.year):undefined;
+  if(query.data.year&&years?.kind==='available'&&!selected)notFound();
+  const academic=selected?await academicView(setupYearDetails(token,school.id,selected)):undefined;
+
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school onboarding" title="Review school setup">
+    <p className="lead">Review saved setup for this school, then continue to the authorized editor. This page makes no changes, publishes nothing and is not a launch-readiness checklist.</p>
+    <nav className="pagination" aria-label="School setup review sections">
+      <a href="#setup-academic">Academic year</a><a href="#setup-website">Website and branding</a>
+      <a href="#setup-campus">Campuses</a><a href="#setup-modules">Modules</a>
+    </nav>
+    <section className="panel" aria-labelledby="setup-academic">
+      <h2 id="setup-academic">Academic year</h2>
+      {years?.kind==='available'?<>
+        {selected?<><h3>{selected.label}</h3>
+          <p><time dateTime={selected.startsOn}>{selected.startsOn}</time> to <time dateTime={selected.endsOn}>{selected.endsOn}</time></p>
+          <dl>
+            {[{heading:'Terms',singular:'term',noun:'terms',limit:100},{heading:'Classes and sections',singular:'class/section record',noun:'class/section records',limit:400},
+              {heading:'Subjects',singular:'subject',noun:'subjects',limit:400}].map(({heading,singular,noun,limit},i)=>{
+              const value=academic?.[i];
+              return <div key={heading}><dt>{heading}</dt><dd>{value?.kind==='available'?yearCount(value.data,singular,noun,limit):
+                value?.kind==='forbidden'?'Unavailable for this account and year.':'Could not verify these records.'}</dd></div>;
+            })}
+          </dl>
+          <p><a href={schoolSetupReviewPath(school.id)}>Review another academic year</a></p>
+        </>:years.data.length?<><p>Choose the recorded year you want to review. This does not change the school’s current year.</p>
+          <ul>{years.data.map(year=><li key={year.id}><a href={schoolSetupReviewPath(school.id,year.id)}>{year.label} · {year.startsOn} to {year.endsOn}</a></li>)}</ul>
+          {years.data.length===200&&<p>This review returned at most 200 years. The absence of a year is not proof that it has no record.</p>}
+        </>:<p>No academic-year records were returned.</p>}
+      </>:<Unconfirmed kind={years?.kind}/>}
+      {(has(ACADEMICS_MANAGE)||canAcademic)&&<p><a href={base+'/academics'+(selected?'?year='+selected.id:'')}>Open academic setup</a>
+        {selected&&<> · <a href={base+'/curriculum?year='+selected.id}>Open terms and subjects</a></>}</p>}
+    </section>
+    <section className="panel" aria-labelledby="setup-website">
+      <h2 id="setup-website">Website and branding</h2>
+      {brand?.kind==='available'?<>
+        <p>Brand settings revision {brand.data.brandRevision}. Public school page setting: <strong>{brand.data.publicEnabled?'Enabled':'Disabled'}</strong>.</p>
+        <p>Saved timezone: {brand.data.timezone}. Saved locale: {brand.data.locale}. Saved brand colour: {brand.data.brandColor}.</p>
+        {brand.data.publicEnabled&&<p><a href={'/schools/'+school.slug}>Open this school’s configured Eduverse page</a></p>}
+      </>:<Unconfirmed kind={brand?.kind}/>}
+      {brandAllowed&&<p><a href={base+'/branding'}>Open branding settings</a></p>}
+      <h3>Custom school homepage</h3>
+      {homepage?.kind==='available'?<>
+        <p>{homepage.data.hasDraft?(homepage.data.draftBlocks?homepage.data.draftBlocks+(homepage.data.draftBlocks===1?' section':' sections')+' in the saved draft.':'Saved draft has no sections.'):'No saved homepage draft.'}</p>
+        <p>{homepage.data.publishedBlocks?homepage.data.publishedBlocks+(homepage.data.publishedBlocks===1?' section':' sections')+' in the published snapshot.':'No published custom snapshot.'}
+          {homepage.data.draftMatches?' The saved draft matches that snapshot.':''}</p>
+        <p>A snapshot does not prove that the public page or a custom domain is reachable.</p>
+        <p><a href={homepageCmsPath(school.id)}>Open homepage content and preview</a></p>
+      </>:<Unconfirmed kind={homepage?.kind}/>}
+    </section>
+    <section className="panel" aria-labelledby="setup-campus">
+      <h2 id="setup-campus">Campuses</h2>
+      {campus?.kind==='available'?<p>{campus.data.someActive?'At least one active campus was verified.':campus.data.more?
+        'No active campus was found on the checked page. More campus records remain unchecked.':campus.data.recordCount?
+        'No active campus is recorded in the returned directory.':'No campus records were returned.'}</p>:<Unconfirmed kind={campus?.kind}/>}
+      {(campus?.kind==='available'||campusManage&&campus?.kind!=='forbidden')&&<p><a href={campusPath(school.id)}>Open campus directory</a></p>}
+    </section>
+    <section className="panel" aria-labelledby="setup-modules">
+      <h2 id="setup-modules">Optional modules</h2>
+      {modules?.kind==='available'?<>
+        {modules.data.length?<ul>{modules.data.map(row=><li key={row.key}>{schoolModuleLabel(row.key)}: <strong>{row.enabled?'Enabled':'Disabled'}</strong> · {row.revision===0?'Catalog default':'School setting'}</li>)}</ul>:
+          <p>No module settings were returned.</p>}
+        <p>These settings do not grant people access to a module.</p>
+        <p><a href={base+'/modules'}>Open module settings</a></p>
+      </>:<Unconfirmed kind={modules?.kind}/>}
+    </section>
+    <p className="hint">This review does not verify institution profile details, workflow configuration, communications or delivery, data imports, or domain activation.</p>
+  </HomeworkFrame>;
+}

@@ -7,6 +7,7 @@ import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import * as contracts from '../lib/platform-contracts.ts';
+import * as joinContracts from '../lib/invitation-join-contracts.ts';
 import { platformAccessSchema, provisionedSchoolSchema, provisionSchoolSchema } from '../lib/platform-contracts.ts';
 
 test('platform can only initialize a private school and a precisely scoped owner credential', () => {
@@ -88,6 +89,7 @@ function mountedProvisioning(scenario:'success'|'denied'|'malformed'|'unconfirme
       useSyncExternalStore:()=>true,
     };
     if(name==='./actions')return actions;
+    if(name.endsWith('/invitation-join-contracts'))return joinContracts;
     if(name.endsWith('.module.css'))return {};
     return external(name);
   });
@@ -124,6 +126,8 @@ test('confirmed school creation focuses the mounted receipt even if the animatio
   assert.match(html,/Fixture school is unpublished. You have not been added to this school/);
   assert.doesNotMatch(html,new RegExp(fixtureReceipt.ownerInvitation.token+'|Private owner invitation code'));
   assert.match(html,/Reveal owner code once/);
+  assert.ok(html.includes('href="/join-school?school='+fixtureReceipt.id+'"'));
+  assert.doesNotMatch(html,/owner.fixture@example.test|[?&](?:token|email)=/);
   assert.equal(f.focused(),1);
   f.commit();
   f.flushFrames();
@@ -142,7 +146,7 @@ test('unconfirmed, mismatched, denied and unreviewed creates never mount or focu
     f.flushFrames();
     const html=f.commit();
     assert.match(html,message);
-    assert.doesNotMatch(html,/Private school created|Reveal owner code once/);
+    assert.doesNotMatch(html,/Private school created|Reveal owner code once|Join link for this exact school/);
     assert.equal(f.focused(),0);
     assert.equal(f.calls.filter(([, ,method])=>method==='POST').length,posts);
   }

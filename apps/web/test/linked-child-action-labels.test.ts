@@ -44,6 +44,7 @@ function fixture(linked: Child[], config: {recognition?: boolean; reservations?:
     },
     'next/link': ({children, ...attributes}: {children?: ReactNode;href: string}) => createElement('a', attributes, children),
     '../../../mark': {EduverseMark: () => null},
+    './history-guard': {LinkedChildrenHistoryGuard: () => null},
     '../../../../lib/api': {
       ApiError,
       async memberships(token: string) {

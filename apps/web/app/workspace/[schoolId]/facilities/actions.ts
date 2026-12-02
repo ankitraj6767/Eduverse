@@ -4,14 +4,14 @@ import { randomUUID } from 'node:crypto';
 import { headers } from 'next/headers';
 import { ApiError, memberships } from '../../../../lib/api';
 import { appOrigin, key, sessionToken } from '../../../../lib/auth';
-import { getFacilityCapabilities, getFacilityReservations, submitFacilityChange } from '../../../../lib/facility-api';
+import { getFacilityCapabilities, getFacilityReservations, readFacilityOverlap, submitFacilityChange, type FacilityOverlapPreview } from '../../../../lib/facility-api';
 import { FACILITY_PAGE, canFacilityWrite, facilityConfirm, facilityDateForm, facilityOffsetForm, facilityPrepare,
   facilityUrl, type FacilityDraft } from '../../../../lib/facility-contracts';
 import { openFacility, sealFacility } from '../../../../lib/facility-ticket';
 import { validFacilityOffsets, validFacilitySchedule, verifyFacilityBooking } from '../../../../lib/facility-time';
 
 type Failure = { kind: 'denied' | 'error'; message: string };
-export type FacilityPrepared = Failure | { kind: 'ready'; selection: string; draft: FacilityDraft; timezone: string };
+export type FacilityPrepared = Failure | { kind: 'ready'; selection: string; draft: FacilityDraft; timezone: string; schedulePreview?: FacilityOverlapPreview };
 export type FacilityOutcome = Failure | { kind: 'saved'; id: string; revision: number; message: string };
 const deny = (message: string): Failure => ({ kind: 'denied', message });
 const fail = (message: string): Failure => ({ kind: 'error', message });
@@ -76,8 +76,21 @@ export async function prepareFacilityChange(raw: unknown): Promise<FacilityPrepa
     const { schoolToday, timezone } = actor.caps;
     if (draft.kind === 'book' && !verifyFacilityBooking(draft.startsAt, draft.endsAt, schoolToday, timezone))
       return fail('Use verified school offsets, a future date within 90 days, and 15 minutes to 8 hours ending the same day or at next midnight.');
+    let schedulePreview: FacilityOverlapPreview | undefined;
+    if (draft.kind === 'book' && actor.caps.canReadReservations) {
+      // An optional observation cannot make book-only users reveal schedule data or block the underlying booking.
+      const observed = await readFacilityOverlap(actor.token, school, draft).catch(() => 'unverified' as const);
+      const latest = await getFacilityCapabilities(actor.token, school).catch((error: unknown) => {
+        if (accessFailure(error)) throw error;
+        return null;
+      });
+      if (latest && !latest.canBook) return unavailable();
+      if (latest && (latest.timezone !== timezone || latest.schoolToday !== schoolToday))
+        return fail('The school date or time zone changed. Review the booking time again.');
+      schedulePreview = latest === null ? 'unverified' : latest.canReadReservations ? observed : undefined;
+    }
     const change = draft.kind === 'book' ? { ...draft, operation: randomUUID() } : draft;
-    return { kind: 'ready', draft, timezone, selection: await sealFacility(key(), actor.token, school, { kind: 'review', change }) };
+    return { kind: 'ready', draft, timezone, ...(schedulePreview === undefined ? {} : { schedulePreview }), selection: await sealFacility(key(), actor.token, school, { kind: 'review', change }) };
   } catch (error) { return accessFailure(error) ?? fail('We could not prepare a review. No change was submitted.'); }
 }
 export async function confirmFacilityChange(raw: unknown): Promise<FacilityOutcome> {

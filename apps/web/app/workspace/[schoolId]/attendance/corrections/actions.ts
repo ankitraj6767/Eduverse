@@ -7,10 +7,10 @@ import { appOrigin, sessionToken } from '../../../../../lib/auth';
 import { schoolIdSchema } from '../../../../../lib/contracts';
 import { proposeCorrection, decideCorrection } from '../../../../../lib/attendance-correction-api';
 import {
-  CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionDecision, correctionRequest, correctionScope, correctionUnconfirmed, type CorrectionScope,
+  CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionDecision, correctionRequest, correctionScope, correctionUnconfirmed, correctionReceiptPath, type CorrectionScope,
 } from '../../../../../lib/attendance-correction-contracts';
 
-export type CorrectionReply = { kind: 'idle' | 'error' | 'conflict' | 'unconfirmed' | 'success'; message?: string };
+export type CorrectionReply = { kind: 'idle' | 'error' | 'conflict' | 'unconfirmed' | 'success'; message?: string; receiptPath?: string };
 const invalid = (message: string): CorrectionReply => ({ kind: 'error', message });
 async function authorize(rawScope: CorrectionScope, required: string) {
   if ((await headers()).get('origin') !== appOrigin()) return { error: invalid('Request not permitted.') };
@@ -49,9 +49,9 @@ export async function submitCorrection(scope: CorrectionScope, studentId: string
     });
     if (!value.success) return invalid('Choose a different status and enter a plain-text reason of up to 400 characters.');
     attempted = true;
-    await proposeCorrection(auth.token, auth.scope, value.data);
+    const saved = await proposeCorrection(auth.token, auth.scope, value.data);
     refresh(auth.scope);
-    return { kind: 'success', message: 'Correction requested. The official attendance mark did not change.' };
+    return { kind: 'success', message: 'Correction requested. The official attendance mark did not change.', receiptPath: correctionReceiptPath(auth.scope, saved.id) };
   } catch (cause) { return failure(cause, attempted); }
 }
 export async function resolveCorrection(scope: CorrectionScope, rawId: string, expectedRevision: number, form: FormData): Promise<CorrectionReply> {

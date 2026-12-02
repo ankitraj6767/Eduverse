@@ -22,9 +22,13 @@ export async function studentGuardians(token: string, school: string, student: s
     await (await response(studentPath(school, student) + '/guardians?' + query, token)).json(),
   );
 }
-export async function issueGuardianInvite(token: string, school: string, student: string, email: string) {
+export async function issueGuardianInvite(token: string, school: string, student: string, email: string,
+    options?:{requireCompleteReceipt:boolean}) {
   const result = await response(studentPath(school, student) + '/guardian-invites', token, { email }, 'POST');
-  if (result.status !== 201) throw new ApiError(result.status);
+  if(result.status!==201||options?.requireCompleteReceipt&&result.headers.has('Content-Range')){
+    if(options?.requireCompleteReceipt)await result.body?.cancel().catch(()=>{});
+    throw new ApiError(result.status);
+  }
   return guardianInviteSchema.parse(await result.json());
 }
 export async function revokeGuardian(token: string, school: string, student: string, subject: string) {

@@ -23,7 +23,12 @@ export async function availableHostelBeds(token:string,school:string,after?:stri
 }
 export async function currentHostelAllocation(token:string,school:string,student:string){
   try{
-    const row=hostelStaffAllocation.parse(await(await response(allocation(school,student),token)).json());
+    const result=await response(allocation(school,student),token);
+    if(result.status!==200||result.headers.has('content-range')){
+      void result.body?.cancel().catch(()=>{});
+      throw new Error('Incomplete current hostel allocation');
+    }
+    const row=hostelStaffAllocation.parse(await result.json());
     if(!row.active)throw new Error('Current allocation is not active');
     return row;
   }catch(error){
@@ -35,13 +40,13 @@ export async function createHostelAllocation(token:string,school:string,student:
   const expected=hostelBedSelection.parse(selection);
   const result=await response(allocation(school,student),token,expected,'POST');
   const row=hostelStaffAllocation.parse(await result.json());
-  if(result.status!==201||!row.active||row.buildingId!==expected.buildingId||row.roomId!==expected.roomId||row.bedId!==expected.bedId)
+  if(result.status!==201||result.headers.has('content-range')||!row.active||row.buildingId!==expected.buildingId||row.roomId!==expected.roomId||row.bedId!==expected.bedId)
     throw new Error('Exact hostel allocation not confirmed');
   return row;
 }
 export async function releaseHostelAllocation(token:string,school:string,student:string,assignment:string){
   const result=await response(allocation(school,student)+'/'+id.parse(assignment)+'/release',token,undefined,'PUT');
   const row=hostelStaffAllocation.parse(await result.json());
-  if(result.status!==200||row.active||row.id!==assignment)throw new Error('Exact hostel release not confirmed');
+  if(result.status!==200||result.headers.has('content-range')||row.active||row.id!==assignment)throw new Error('Exact hostel release not confirmed');
   return row;
 }
