@@ -34,6 +34,53 @@ export async function timetableTerms(token: string, school: string, year: string
 export async function timetablePeriods(token: string, school: string, year: string, cls: string, term: string) {
   return z.array(periodSchema).max(500).parse(await (await response(timetablePath(school, year, cls, term), token)).json());
 }
+export class IncompletePrintableTimetable extends Error {
+  constructor() { super('Complete recurring periods could not be verified'); }
+}
+const timetablePrintTransportCodes = new Set([
+  'UND_ERR_SOCKET','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT',
+  'ECONNREFUSED','ECONNRESET','EPIPE','ETIMEDOUT','ENETUNREACH','EHOSTUNREACH','ENOTFOUND','EAI_AGAIN',
+]);
+function timetablePrintTransportFailure(error: unknown) {
+  if (!(error instanceof TypeError)) return false;
+  const cause = error.cause;
+  return typeof cause === 'object' && cause !== null && 'code' in cause &&
+    typeof cause.code === 'string' && timetablePrintTransportCodes.has(cause.code);
+}
+export async function printableTimetablePeriods(token: string, school: string, year: string, cls: string, term: string) {
+  const path = timetablePath(school, year, cls, term);
+  let result: Response;
+  try { result = await response(path, token); }
+  catch (error) {
+    // Do not change access-denied, invalid scope or other callers of the shared fetch.
+    if (timetablePrintTransportFailure(error) || (error instanceof ApiError && error.status === 429))
+      throw new IncompletePrintableTimetable();
+    throw error;
+  }
+  if (result.status !== 200 || result.headers.has('content-range')) {
+    void result.body?.cancel().catch(() => {});
+    throw new IncompletePrintableTimetable();
+  }
+  let payload: unknown;
+  try { payload = await result.json(); }
+  catch (error) {
+    if (error instanceof SyntaxError || timetablePrintTransportFailure(error)) throw new IncompletePrintableTimetable();
+    throw error;
+  }
+  // The native list stops at 500. At that cap the response cannot certify that no rows were omitted.
+  const rows = z.array(periodSchema).max(499).safeParse(payload);
+  if (!rows.success) throw new IncompletePrintableTimetable();
+  const unique = new Set<string>();
+  let previous = '';
+  for (const row of rows.data) {
+    const id = row.id.toLowerCase();
+    const order = row.weekday + ':' + row.startsAt + ':' + id;
+    if (unique.has(id) || order <= previous) throw new IncompletePrintableTimetable();
+    unique.add(id);
+    previous = order;
+  }
+  return rows.data;
+}
 export async function createTimetablePeriod(token: string, school: string, year: string, cls: string, term: string, fields: z.output<typeof newPeriodSchema>) {
   const period = periodSchema.parse(await post(timetablePath(school, year, cls, term), token, fields));
   if (period.subjectId.toLowerCase() !== fields.subjectId.toLowerCase() || period.weekday !== fields.weekday ||

@@ -21,13 +21,14 @@ const actor = 'synthetic-authorized-session';
 const noAccess = new Error('Synthetic not-found'), signIn = new Error('Synthetic sign-in redirect');
 const notice = /Scheduling unavailable: subject options could not be loaded/;
 
-type TimetableQuery = {year?:string;class?:string;term?:string};
+type TimetableQuery = {year?:string;class?:string;term?:string;view?:string};
 type ClassChoice = {id:string;yearId:string;label:string;section:string};
-function fixture({ mode='manage', subjectResult, periodStatus=200, termWindow, renderEditor=false,
+function fixture({ mode='manage', subjectResult, periodStatus=200, periodResult, termWindow, renderEditor=false,
   classChoices, classStatus=200, assignmentAvailable=true, termResult }: {
   mode?: 'manage' | 'read' | 'assigned',
   subjectResult?: number | object[] | Error,
   periodStatus?: number,
+  periodResult?: () => Response,
   termWindow?: { startsOn: string; endsOn: string },
   renderEditor?: boolean,
   classChoices?: ClassChoice[],
@@ -54,7 +55,7 @@ function fixture({ mode='manage', subjectResult, periodStatus=200, termWindow, r
       responder(termResult??[{id:term,label:'Autumn term',startsOn:'2025-07-01',endsOn:'2025-10-01',...termWindow}]);
     if(url===path+'/'+year+'/terms')return responder([]);
 
-    if(url===periods)return periodStatus!==200 ? new Response(null,{status:periodStatus}) : responder([
+    if(url===periods)return periodResult ? periodResult() : periodStatus!==200 ? new Response(null,{status:periodStatus}) : responder([
       {id:id(6),subjectId:subject,subjectCode:'MATH',subjectLabel:'Mathematics',weekday:2,startsAt:'08:00',endsAt:'09:00',room:'Room 4'},
     ]);
     assert.equal(url,subjects);assert.equal(mode,'manage');
@@ -77,6 +78,7 @@ function fixture({ mode='manage', subjectResult, periodStatus=200, termWindow, r
       if(name==='next/navigation')return {notFound:()=>{throw noAccess;},redirect:(to:string)=>{assert.equal(to,'/workspace');throw signIn;}};
       if(name==='next/link')return ({children,href,className}: {children?:ReactNode;href:string;className?:string})=>createElement('a',{href,className},children);
       if(!name.startsWith('.'))return external(name);
+      if(name.endsWith('.module.css'))return {sheet:'sheet',heading:'heading',controls:'controls',tableScroll:'tableScroll',periods:'periods',incomplete:'incomplete'};
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor,key:unexpected};
       if(path===resolve(web,'lib/assigned-class-api'))return {assignedClasses:async(token:string,tenant:string)=>{
@@ -265,5 +267,111 @@ test('term setup continuation is absent for read-only, assigned, nonempty, denie
     const f=fixture({termResult:status});
     await assert.rejects(f.render(school,{year,class:group}),reason);
     assert.ok(!f.calls.includes(subjects));
+  }
+});
+
+
+test('the exact selected class and term open a semantic printable view without scheduling or secondary reads',async()=>{
+  const query={year,class:group,term};
+  const f=fixture({mode:'manage'});
+  const regular=await f.render(school,query);
+  const anchor=regular.match(/<a[^>]*href="([^"]+)"[^>]*>Open print view<\/a>/);
+  assert.ok(anchor);
+  const href=new URL(anchor[1].replaceAll('&amp;','&'),'https://synthetic.test');
+  assert.equal(href.pathname,'/workspace/'+school+'/timetable');
+  assert.deepEqual(Object.fromEntries(href.searchParams),{...query,view:'print'});
+  const print=fixture({mode:'manage',subjectResult:new Error('subject options must not be read')});
+  const html=await print.render(school,{...query,view:'print'});
+  assert.match(html,/<h1>Weekly class timetable<\/h1>/);
+  assert.match(html,/<caption>Recurring periods for Autumn term · Grade 4 · Section A<\/caption>/);
+  assert.match(html,/<th scope="row">Tuesday<\/th>/);
+  assert.match(html,/dateTime="08:00">08:00<\/time>/);
+  assert.match(html,/MATH · Mathematics/);
+  assert.match(html,/Not a publication or a dated schedule/);
+  assert.match(html,/Print this class timetable/);
+  assert.doesNotMatch(html,/Synthetic period editor|Check proposed class time|Dated cover|Dated planning|<form/);
+  assert.deepEqual(print.calls,['/api/v1/me/schools',path,path+'/'+year+'/classes',terms,periods]);
+});
+
+test('assigned staff may print only the selected authorized class; stale or ambiguous selectors never print',async()=>{
+  const exact={year,class:group,term,view:'print'};
+  const assigned=fixture({mode:'assigned'});
+  assert.match(await assigned.render(school,exact),/Print this class timetable/);
+  assert.deepEqual(assigned.calls,['/api/v1/me/schools',terms,periods]);
+  for(const query of [{...exact,class:id(83)},{...exact,term:id(88)},{year,class:group,view:'print'},
+    {...exact,weekday:'1'},{...exact,view:'anything'}]){
+    const bad=fixture();
+    await assert.rejects(bad.render(school,query),noAccess);
+    assert.ok(!bad.calls.includes(periods));
+  }
+  const revoked=fixture({mode:'assigned',assignmentAvailable:false});
+  await assert.rejects(revoked.render(school,exact),noAccess);
+  assert.ok(!revoked.calls.includes(periods));
+  const duplicate=fixture({mode:'assigned'});
+  await assert.rejects(duplicate.render(school,{...exact,term:[term,term]} as unknown as TimetableQuery),noAccess);
+  assert.ok(!duplicate.calls.includes(periods));
+});
+
+test('unverified, duplicate, capped, incomplete or unavailable periods do not create a printable partial timetable',async()=>{
+  const exact={year,class:group,term,view:'print'};
+  const row={id:id(6),subjectId:subject,subjectCode:'MATH',subjectLabel:'Mathematics',weekday:2,startsAt:'08:00',endsAt:'09:00',room:'Room 4'};
+  const rows=Array.from({length:500},(_,i)=>({...row,id:id(i+6)}));
+  for(const response of [
+    ()=>Response.json([row],{status:206}),
+    ()=>Response.json([row],{status:202}),
+    ()=>Response.json([row],{headers:{'content-range':'bytes 0-199/400'}}),
+    ()=>Response.json([row,row]),
+    ()=>Response.json([{...row,id:id(63)},row]),
+    ()=>Response.json(rows),
+    ()=>Response.json([{...row,subjectLabel:null}]),
+    ()=>new Response('not json'),
+    ()=>new Response(null,{status:503}),
+  ]){
+    const f=fixture({periodResult:response});
+    const html=await f.render(school,exact);
+    assert.match(html,/Complete timetable unavailable/);
+    assert.match(html,/Check this timetable again/);
+    assert.doesNotMatch(html,/Mathematics|Print this class timetable|<table/);
+    assert.deepEqual(f.calls,['/api/v1/me/schools',path,path+'/'+year+'/classes',terms,periods]);
+  }
+  const empty=fixture({periodResult:()=>Response.json([])});
+  const html=await empty.render(school,exact);
+  assert.match(html,/No weekly periods are scheduled for this exact term and class/);
+  assert.doesNotMatch(html,/Check this timetable again|Print this class timetable/);
+});
+
+test('interrupted print transport and throttling preserve a single exact manual retry without changing ordinary reads',async()=>{
+  const exact={year,class:group,term,view:'print'};
+  const socket=()=>new TypeError('Synthetic read interruption',{cause:Object.assign(new Error('synthetic socket'),{code:'UND_ERR_SOCKET'})});
+  for(const periodResult of [
+    ()=>{throw socket();},
+    ()=>new Response(new ReadableStream({start(controller){controller.error(socket());}}),{status:200}),
+    ()=>new Response(null,{status:429,headers:{'retry-after':'15'}}),
+  ]){
+    const f=fixture({periodResult});
+    const html=await f.render(school,exact);
+    assert.match(html,/Complete timetable unavailable/);
+    const retry=html.match(/<a[^>]*href="([^"]+)"[^>]*>Check this timetable again<\/a>/)?.[1];
+    assert.ok(retry);
+    const target=new URL(retry.replaceAll('&amp;','&'),'https://synthetic.test');
+    assert.equal(target.pathname,'/workspace/'+school+'/timetable');
+    assert.deepEqual(Object.fromEntries(target.searchParams),exact);
+    assert.doesNotMatch(html,/Mathematics|Print this class timetable|<table/);
+    assert.deepEqual(f.calls,['/api/v1/me/schools',path,path+'/'+year+'/classes',terms,periods]);
+  }
+  const brokenConfiguration=new TypeError('Synthetic configuration failure',{cause:{code:'ERR_INVALID_URL'}});
+  await assert.rejects(fixture({periodResult:()=>{throw brokenConfiguration;}}).render(school,exact),
+    (error:unknown)=>error===brokenConfiguration);
+  const ordinaryFailure=socket();
+  await assert.rejects(fixture({periodResult:()=>{throw ordinaryFailure;}}).render(),
+    (error:unknown)=>error===ordinaryFailure);
+});
+
+test('print retry does not mask authentication redirects, forbidden reads or missing scopes',async()=>{
+  const exact={year,class:group,term,view:'print'};
+  for(const [periodStatus,expected] of [[401,signIn],[403,noAccess],[404,noAccess]] as const){
+    const f=fixture({periodStatus});
+    await assert.rejects(f.render(school,exact),(error:unknown)=>error===expected);
+    assert.deepEqual(f.calls,['/api/v1/me/schools',path,path+'/'+year+'/classes',terms,periods]);
   }
 });

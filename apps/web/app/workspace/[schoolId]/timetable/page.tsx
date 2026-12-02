@@ -5,7 +5,7 @@ import { academicClasses, academicYears, ApiError } from '../../../../lib/api';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { assignedClasses } from '../../../../lib/assigned-class-api';
 import { ACADEMICS_MANAGE, ACADEMICS_READ, schoolIdSchema } from '../../../../lib/contracts';
-import { subjects, timetablePeriods, timetableTerms } from '../../../../lib/curriculum-api';
+import { IncompletePrintableTimetable, printableTimetablePeriods, subjects, timetablePeriods, timetableTerms } from '../../../../lib/curriculum-api';
 import { getTeacherSubstitutionCapabilities } from '../../../../lib/teacher-substitution-capability-api';
 import { SUBSTITUTIONS_DRAFT, SUBSTITUTIONS_READ, teacherSubstitutionGrants } from '../../../../lib/teacher-substitution-capability-contracts';
 import { staffSubstitutionPath } from '../../../../lib/staff-substitution-contracts';
@@ -18,13 +18,16 @@ import { EduverseMark } from '../../../mark';
 import { PeriodForm } from './form';
 
 export const metadata: Metadata = { title: 'Weekly timetable', robots: { index: false, follow: false } };
-type Query = { year?: string; class?: string; term?: string; weekday?:string;startsAt?:string;endsAt?:string };
+type Query = { year?: string; class?: string; term?: string; view?: string; weekday?:string;startsAt?:string;endsAt?:string };
 
 export default async function TimetablePage({ params, searchParams }: {
   params: Promise<{ schoolId: string }>; searchParams: Promise<Query>;
 }) {
   const { school, token } = await signedSchool((await params).schoolId);
   const query = await searchParams;
+  const printing = query.view === 'print';
+  if (query.view !== undefined && (!printing || !query.year || !query.class || !query.term ||
+    Object.keys(query).some(name => !['view','year','class','term'].includes(name)))) notFound();
   if ([query.year, query.class, query.term].some((id) => id !== undefined && !schoolIdSchema.safeParse(id).success) ||
       (query.class && !query.year) || (query.term && !query.class)) notFound();
   const academicRead = school.permissions.includes(ACADEMICS_READ);
@@ -45,6 +48,20 @@ export default async function TimetablePage({ params, searchParams }: {
   const terms = group ? await academicView(timetableTerms(token, school.id, group.yearId, group.classId)) : [];
   const term = terms.find(({ id }) => id === query.term);
   if (query.term && !term && !recoverClassChoice) notFound();
+  if (printing) {
+    if (!group || !term || recoverClassChoice) notFound();
+    const periods = await academicView(printableTimetablePeriods(token, school.id, group.yearId, group.classId, term.id).catch((error: unknown) => {
+      if (error instanceof IncompletePrintableTimetable ||
+          (error instanceof ApiError && [502,503,504].includes(error.status)) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+      throw error;
+    }));
+    const scope={year:group.yearId,class:group.classId,term:term.id};
+    const back=schoolTimetablePath(school.id,scope);
+    const {ClassTimetablePrintView}=await import('./print-view');
+    return <ClassTimetablePrintView school={school.displayName} group={group} term={term} periods={periods}
+      back={back} retry={back+'&view=print'} />;
+  }
   const [periods, yearSubjects] = group && term ? await academicView(Promise.all([
     timetablePeriods(token, school.id, group.yearId, group.classId, term.id),
     canManage ? subjects(token, school.id, group.yearId).catch((error: unknown) => {
@@ -115,6 +132,8 @@ export default async function TimetablePage({ params, searchParams }: {
       </section>}
       {group && term && <div className="academic-layout attendance-roster">
         <section className="panel" aria-labelledby="weekly-periods"><h2 id="weekly-periods">Periods for {term.label}</h2>
+          {periods.length > 0 && periods.length < 500 && <p><a className="button secondary"
+            href={schoolTimetablePath(school.id,{year:group.yearId,class:group.classId,term:term.id})+'&view=print'}>Open print view</a></p>}
           {canManage&&<p><a className="button secondary" href={schoolTimetablePath(school.id,{year:group.yearId,class:group.classId,term:term.id},proposal,true)}>Check proposed class time</a></p>}
           {!canManage && <p className="hint">Your account can view this timetable but cannot schedule periods.</p>}
           {periods.length ? <div className="table-scroll academic-table" tabIndex={0} role="region" aria-label="Weekly timetable periods">

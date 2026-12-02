@@ -1,0 +1,18 @@
+.sheet { max-width: 60rem; margin-inline: auto; }
+.heading p { margin: .55rem 0; overflow-wrap: anywhere; }
+.controls { display: flex; gap: .65rem; flex-wrap: wrap; margin-block: 1.25rem; }
+.tableScroll { max-width: 100%; overflow-x: auto; }
+.periods { width: 100%; border-collapse: collapse; }
+.periods caption { text-align: start; font-weight: 650; margin-bottom: .65rem; }
+.periods th, .periods td { border: 1px solid var(--line); padding: .55rem; text-align: start; vertical-align: top; }
+.periods td, .periods th { overflow-wrap: anywhere; }
+
+@media print {
+  .sheet .controls, .sheet .incomplete a { display: none; }
+  .sheet { max-width: none; padding: 0; margin: 0; background: white; color: black; }
+  .sheet .tableScroll { overflow: visible; }
+  .sheet .periods th, .sheet .periods td { border-color: #333; }
+  .sheet .periods thead { display: table-header-group; }
+  .sheet .periods tr { break-inside: avoid; }
+  .sheet .heading { break-after: avoid; }
+}
