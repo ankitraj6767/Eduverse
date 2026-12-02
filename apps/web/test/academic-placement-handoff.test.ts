@@ -51,10 +51,10 @@ const pagedRoster=academicRows('ROSTER',600),pagedCandidates=academicRows('OPTIO
 const denied=new Error('Synthetic unavailable');
 const full=['academics.read','academics.manage','students.read','attendance.read'];
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
-function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision}:{
+function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,caseReply,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
   classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error|(() => Response);writeStatus?:number|Response;
-  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;attendanceRosterFailures?:readonly (number|Error)[];academicPaging?:boolean;provenanceRoster?:boolean;stageEventCount?:number;caseRevision?:number;
+  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;caseReply?:()=>Response;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;attendanceRosterFailures?:readonly (number|Error)[];academicPaging?:boolean;provenanceRoster?:boolean;stageEventCount?:number;caseRevision?:number;
 }={}){
   const calls:{path:string;query:Record<string,string>;method:string;body?:string}[]=[],revalidated:string[]=[],prepared:Change[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -77,7 +77,7 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
     assert.equal(options?.method,'GET');
     assert.equal(options?.body,undefined);
     if(path===member)return Response.json([{...school,permissions}]);
-    if(path===caseApi)return caseStatus===200?Response.json({...admission,outcome:caseOutcome,revision:caseRevision,
+    if(path===caseApi)return caseReply?caseReply():caseStatus===200?Response.json({...admission,outcome:caseOutcome,revision:caseRevision,
       stageKey:caseOutcome==='ADMITTED'?'approved':'intake'}):new Response(null,{status:caseStatus});
     if(path===caseApi+'/enrollment')return enrollmentStatus===200?Response.json({
       caseId:receiptCase,studentId:enrolledStudentId,studentNumber:student.studentNumber,enrolledAt:admissionTime,
@@ -1185,4 +1185,46 @@ test('an incomplete reviewed placement reply cannot establish a saved placement 
   const complete=fixture({permissions:admissionGrants,writeStatus:Response.json(body)});
   assert.equal((await complete.submit(review)).kind,'success');
   assert.deepEqual(complete.revalidated,[academics]);
+});
+
+
+test('incomplete or temporarily unavailable case detail preserves exact case and cursor without running case-linked reads',async()=>{
+  const context={caseListAfter:id(84),revisionAfter:'1'};
+  const replies=[
+    ()=>Response.json(admission,{status:202}),
+    ()=>Response.json(admission,{status:206}),
+    ()=>Response.json(admission,{headers:{'Content-Range':'items 0-0/1'}}),
+    ...[502,503,504].map(status=>()=>new Response('Private upstream incident details',{status})),
+    ()=>{throw new DOMException('Private upstream incident details','TimeoutError');},
+  ];
+  for(const response of replies){
+    let unavailable=true;
+    const f=fixture({permissions:admissionGrants,stageEventCount:4,
+      caseReply:()=>unavailable?response():Response.json(admission)});
+    const html=await f.admission(context);
+    assert.match(html,/Admission case temporarily unavailable/);
+    assert.match(html,/role="alert"[^>]*>The selected case could not be verified. No changes were made./);
+    assert.doesNotMatch(html,/Synthetic admitted applicant|CASE-PLACEMENT|Private upstream|Current stage|Enrolled as|Continue to class placement|Stage history|Application form answers/);
+    assert.deepEqual(f.paths(),[member,caseApi]);
+    const retry=extract(html,'Check this admission case again');
+    assert.deepEqual(retry,{path:directory+'/admissions/'+admission.id,query:context});
+    assert.deepEqual(extract(html,'Admissions'),{path:directory+'/admissions',query:{after:context.caseListAfter}});
+    unavailable=false;
+    const recovered=await f.admission(retry.query);
+    assert.match(recovered,/Synthetic admitted applicant/);
+    assert.match(recovered,/Continue to class placement/);
+    assert.ok(f.calls.some(call=>call.path===caseApi+'/history'&&call.query.after===context.revisionAfter));
+    assert.ok(f.calls.every(call=>call.method==='GET'));
+  }
+});
+
+test('the primary case retry never converts denials, rate limit or contradictory case identity into temporary recovery',async()=>{
+  for(const status of [401,403,404,429]){
+    const f=fixture({permissions:admissionGrants,caseStatus:status});
+    await assert.rejects(f.admission({revisionAfter:'1'}));
+    assert.deepEqual(f.paths(),[member,caseApi]);
+  }
+  const contradictory=fixture({permissions:admissionGrants,caseReply:()=>Response.json({...admission,id:id(346)})});
+  await assert.rejects(contradictory.admission(),/Unexpected admission case/);
+  assert.deepEqual(contradictory.paths(),[member,caseApi]);
 });

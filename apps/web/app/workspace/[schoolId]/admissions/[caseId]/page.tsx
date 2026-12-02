@@ -1,13 +1,15 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
+import type { ReactNode } from 'react';
 import { academicPlacementPath, canOpenAcademicPlacement, sealAdmissionPlacement } from '../../../../../lib/academic-placement-entry';
 import { ApiError } from '../../../../../lib/api';
 import {admissionGuardianHandoffPath,canUseAdmissionGuardianHandoff,sealAdmissionGuardianHandoff} from '../../../../../lib/admission-guardian-handoff';
 import { admissionInvoiceReviewPath,canReviewAdmissionInvoices,sealAdmissionInvoiceReview } from '../../../../../lib/admission-invoice-review';
 import { key } from '../../../../../lib/auth';
 import { hasSyntheticDocuments } from '../../../../../lib/admission-document-content-api';
-import { CASE_PAGE, enrollment, history, IncompleteEnrollmentReceipt, loadCase, pipeline } from '../../../../../lib/admissions';
+import { ADMISSION_DOCUMENTS_MANAGE, documentRegisterPaths } from '../../../../../lib/admission-document-register';
+import { CASE_PAGE, enrollment, history, IncompleteAdmissionCaseReceipt, IncompleteEnrollmentReceipt, loadCase, pipeline } from '../../../../../lib/admissions';
 import { admissionStageAnchor, outcomeLabels } from '../../../../../lib/admission-contracts';
 import { admissionNextSteps } from '../../../../../lib/admission-next-steps';
 import { schoolIdSchema } from '../../../../../lib/contracts';
@@ -24,6 +26,18 @@ const temporarilyUnavailable = (error: unknown) =>
   (error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
   (error instanceof DOMException && error.name === 'TimeoutError');
 
+function AdmissionCaseFrame({returnToCases, children}: {returnToCases: string; children: ReactNode}) {
+  return <div className="page-shell">
+    <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
+      <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form>
+    </header>
+    <main id="content" tabIndex={-1} className="workspace-main">
+      <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={returnToCases}>Admissions</Link></nav>
+      {children}
+    </main>
+  </div>;
+}
+
 export default async function AdmissionCasePage({params, searchParams}: {
   params: Promise<{schoolId: string; caseId: string}>; searchParams: Promise<{revisionAfter?: string | string[]; caseListAfter?: string | string[]}>;
 }) {
@@ -34,8 +48,32 @@ export default async function AdmissionCasePage({params, searchParams}: {
   const after = raw === undefined ? -1 : (typeof raw === 'string' && /^(0|[1-9]\d{0,15})$/.test(raw) ? Number(raw) : NaN);
   if (!id.success || !Number.isSafeInteger(after)) notFound();
   const {token, school, url} = await schoolForAdmissions(routing.schoolId);
-  const record = await loadCase(token, school.id, id.data).catch(onAdmissionError);
+  const href = url + '/' + id.data;
+  const returnToCases = returnCursor.success ? url + '?' + new URLSearchParams({after: returnCursor.data}) : url;
+  function historyUrl(revisionAfter?: number) {
+    const params = new URLSearchParams();
+    if (returnCursor.success) params.set('caseListAfter', returnCursor.data);
+    if (revisionAfter !== undefined) params.set('revisionAfter', String(revisionAfter));
+    return params.size ? href + '?' + params : href;
+  }
+  const record = await loadCase(token, school.id, id.data).catch((error: unknown) => {
+    const retryableStatus = error instanceof ApiError && [502, 503, 504].includes(error.status);
+    if (retryableStatus || error instanceof IncompleteAdmissionCaseReceipt ||
+        (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+    return onAdmissionError(error);
+  });
+  if (!record) return <AdmissionCaseFrame returnToCases={returnToCases}>
+    <p className="eyebrow">Admissions</p>
+    <h1>Admission case temporarily unavailable</h1>
+    <p role="alert" className="alert">The selected case could not be verified. No changes were made.</p>
+    <a className="button secondary" href={historyUrl(after >= 0 ? after : undefined)}>Check this admission case again</a>
+  </AdmissionCaseFrame>;
   const user = new Set(school.permissions);
+  const documentRegister = user.has(ADMISSION_DOCUMENTS_MANAGE)
+    ? documentRegisterPaths(school.id,record.id,{
+      caseListAfter:returnCursor.success ? returnCursor.data : undefined,
+      revisionAfter:after >= 0 ? String(after) : undefined,
+    }).documentPage() : null;
   const approved = record.outcome === 'ADMITTED';
   const [workflow, historyPage, enrollmentRead, answersRead, syntheticDocumentsEnabled] = await Promise.all([
     pipeline(token, school.id, record.pipelineId),
@@ -98,24 +136,11 @@ export default async function AdmissionCasePage({params, searchParams}: {
   // History is ascending and exclusive. The case revision is the latest
   // recorded stage; use it only to jump forward past the ordinary next page.
   const recentHistoryAfter = record.revision - CASE_PAGE;
-  const href = url + '/' + record.id;
-  const returnToCases = returnCursor.success ? url + '?' + new URLSearchParams({after: returnCursor.data}) : url;
-  function historyUrl(revisionAfter?: number) {
-    const params = new URLSearchParams();
-    if (returnCursor.success) params.set('caseListAfter', returnCursor.data);
-    if (revisionAfter !== undefined) params.set('revisionAfter', String(revisionAfter));
-    return params.size ? href + '?' + params : href;
-  }
   const workflowHref = url + '/pipelines/' + workflow.id +
     (returnCursor.success ? '?' + new URLSearchParams({caseListAfter: returnCursor.data}) : '') +
     (labels.has(record.stageKey) ? '#' + admissionStageAnchor(record.stageKey) : '');
 
-  return <div className="page-shell">
-    <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
-      <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form>
-    </header>
-    <main id="content" tabIndex={-1} className="workspace-main">
-      <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={returnToCases}>Admissions</Link></nav>
+  return <AdmissionCaseFrame returnToCases={returnToCases}>
       <p className="eyebrow">{historyUnavailable ? 'Admissions' : 'Case ' + record.reference}</p>
       <h1>{historyUnavailable ? 'Admission case' : record.applicantName}</h1>
       {historyUnavailable ? <section className="panel" aria-labelledby="case-history-unavailable">
@@ -131,6 +156,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
         <section className="panel" aria-labelledby="case-stage">
           <h2 id="case-stage">Current stage</h2><p><strong>{record.stageLabel}</strong> · {outcomeLabels[record.outcome]}</p>
           <p>Pipeline: <Link href={workflowHref} prefetch={false}>{workflow.label}</Link></p>
+          {documentRegister && <p><a className="text-link" href={documentRegister}>Open case document status</a></p>}
           {syntheticDocumentsEnabled && <p><Link href={href + '/test-documents' + (returnCursor.success ? '?' + new URLSearchParams({caseListAfter: returnCursor.data}) : '')} prefetch={false}>Synthetic document testing</Link></p>}
           {enrolled && <>
             <p>Enrolled as <Link prefetch={placementSelection ? false : undefined} href={'/workspace/' + school.id + '/students/' + enrolled.studentId +
@@ -182,6 +208,5 @@ export default async function AdmissionCasePage({params, searchParams}: {
         </nav>}
       </section>
       </>}
-    </main>
-  </div>;
+  </AdmissionCaseFrame>;
 }

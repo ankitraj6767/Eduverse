@@ -35,8 +35,17 @@ export async function cases(token: string, school: string, after: string | null)
   }
   return rows;
 }
+export class IncompleteAdmissionCaseReceipt extends Error {
+  constructor() { super('Incomplete admission case receipt'); }
+}
+
 export async function loadCase(token: string, school: string, id: string) {
-  const value = admissionCaseSchema.parse(await (await response(item(school, id), token)).json());
+  const result = await response(item(school, id), token);
+  if (result.status !== 200 || result.headers.has('content-range')) {
+    void result.body?.cancel().catch(() => {});
+    throw new IncompleteAdmissionCaseReceipt();
+  }
+  const value = admissionCaseSchema.parse(await result.json());
   if (value.id !== id) throw new Error('Unexpected admission case');
   return value;
 }
