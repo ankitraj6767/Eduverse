@@ -44,6 +44,15 @@ test('teacher gets exact assigned classes, while read-only staff cannot see draf
   await page.goto(path(pine) + '/my-classes');
   await page.getByRole('link', { name: 'Open homework for Write Class section A' }).click();
   await draft(page, 'Synthetic teacher exercise', 'Complete the practice problems.');
+  await page.getByRole('link', { name: 'Review the exact saved draft' }).click();
+  await expect(page.getByRole('heading', { name: 'Review saved homework draft' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Synthetic teacher exercise' })).toBeVisible();
+  await expect(page.getByText('Complete the practice problems.')).toBeVisible();
+  await expect(page.getByRole('form', { name: 'Publication for Synthetic teacher exercise' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Withdraw homework' })).toHaveCount(0);
+  const exactDraft = new URL(page.url());
+  exactDraft.pathname = path(reader) + '/homework/saved-draft';
+  expect((await page.goto(exactDraft.href))?.status()).toBe(404);
   await page.goto(staff(reader, pineYear, pineClass));
   await expect(page.getByRole('heading', { name: 'Reader published work' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Hidden reader-tenant draft' })).toHaveCount(0);

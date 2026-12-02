@@ -24,22 +24,23 @@ const subjectRow={id:subject,code:'MATH',label:'Synthetic subject'};
 const requiredOptions={canManage:true,terms:[termRow],subjects:[subjectRow]};
 const member='/api/v1/me/schools',origin='https://eduverse.example';
 
-function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|'browser-loss';optionsStatus?:number;writeStatus?:number;existingDraft?:boolean;listReplies?:(Response|Error)[];after?:string;optionsAfterPublicationStatus?:number;assignedReader?:boolean}={}){
+function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|'browser-loss';optionsStatus?:number;writeStatus?:number;existingDraft?:boolean;listReplies?:(Response|Error)[];after?:string;optionsAfterPublicationStatus?:number;assignedReader?:boolean;reviewSubmissions?:boolean;draftRead?:Response;draftWrite?:Response;publicationWrite?:Response;canManage?:boolean}={}){
   const calls:{path:string;method:string;body?:string}[]=[],invalidations:string[]=[];
   const modules=new Map<string,Record<string,unknown>>();
   let row:typeof saved|undefined=options.existingDraft?saved:undefined, current:HomeworkState={kind:'idle'},pending=false,stateIndex=0,clientCalls=0;
   type Dispatch = (previous:HomeworkState,data:FormData)=>Promise<HomeworkState>;
   let dispatch:Dispatch|undefined;
   const mode=options.mode??'success';
+  let actor='synthetic-teacher';
   const fetchFixture:typeof fetch=async(url,request)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,'http://127.0.0.1:8080');
     assert.equal(request?.cache,'no-store');
-    assert.equal(new Headers(request?.headers).get('Authorization'),'Bearer synthetic-teacher');
+    assert.equal(new Headers(request?.headers).get('Authorization'),'Bearer '+actor);
     const path=url.pathname,method=request?.method??'GET';
     calls.push({path,method,body:typeof request?.body==='string'?request.body:undefined});
     if(path===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
-      permissions:options.assignedReader?['academics.assignments.read']:['academics.read','academics.assignments.read','academics.assignments.manage']}]);
+      permissions:options.assignedReader?['academics.assignments.read']:['academics.read','academics.assignments.read','academics.assignments.manage',...(options.reviewSubmissions?['academics.submissions.read']:[])]}]);
     if(path==='/api/v1/schools/'+school+'/my-classes'&&options.assignedReader)
       return Response.json([{yearId:year,yearLabel:'Synthetic year',startsOn:'2026-01-01',endsOn:'2026-12-31',
         classId:cls,label:'Synthetic class',section:'A',attendanceAvailable:false,canMarkAttendance:false}]);
@@ -47,17 +48,21 @@ function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|
     if(path===classApi)return Response.json([{id:cls,yearId:year,label:'Synthetic class',section:'A'}]);
     if(path===classApi+'/'+cls+'/homework-options'){
       const status=(row?.published&&options.optionsAfterPublicationStatus)||options.optionsStatus;
-      return status?new Response(null,{status}):Response.json({...requiredOptions,canManage:!options.assignedReader});
+      return status?new Response(null,{status}):Response.json({...requiredOptions,canManage:options.canManage??!options.assignedReader});
     }
     if(path===homeworkApi+'/'+saved.id+'/publication'){
       assert.equal(method,'PUT');
       assert.deepEqual(JSON.parse(request!.body as string),{published:true,expectedRevision:0});
       assert.ok(row&&!row.published&&row.revision===0);
       row={...row,published:true,revision:1};
-      return Response.json(row);
+      return options.publicationWrite??Response.json(row);
     }
     assert.equal(path,homeworkApi);
     if(method==='GET'){
+      if(url.searchParams.get('limit')==='1'){
+        assert.equal(url.searchParams.get('after'),id(8));
+        return options.draftRead??Response.json(row?[row]:[]);
+      }
       assert.equal(url.searchParams.get('limit'),'31');
       assert.equal(url.searchParams.get('after'),options.after??null);
       const reply=options.listReplies?.shift();
@@ -70,7 +75,7 @@ function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|
     if(options.writeStatus)return new Response(null,{status:options.writeStatus});
     row=saved;
     if(mode==='committed-timeout')throw new DOMException('Synthetic lost response after commit','TimeoutError');
-    return Response.json(mode==='invalid-receipt'?{...saved,termId:id(99)}:saved,{status:201});
+    return options.draftWrite??Response.json(mode==='invalid-receipt'?{...saved,termId:id(99)}:saved,{status:201});
   };
   function load(file:string):Record<string,unknown>{
     const prior=modules.get(file);if(prior)return prior;
@@ -87,11 +92,11 @@ function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|
       if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
       if(name==='react')return {
         useActionState:(callback:typeof dispatch)=>{dispatch=callback;return [current,()=>{},pending];},
-        useState:()=>[stateIndex++%2===0?term:0,()=>{}],useSyncExternalStore:()=>true,
+        useState:()=>[stateIndex++%2===0?term:0,()=>{}],useSyncExternalStore:()=>true,useEffect:()=>{},
       };
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>'synthetic-teacher',appOrigin:()=>origin};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor,appOrigin:()=>origin,key:()=>new Uint8Array(32).fill(29)};
       if(path===resolve(web,where,'actions')&&mode==='browser-loss')return {
         saveHomeworkDraft:async()=>{clientCalls++;throw new Error('Synthetic unreadable browser response');},
       };
@@ -131,7 +136,17 @@ function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|
     data.set('expectedRevision','0');
     return actions.setHomeworkPublication(scope,saved.id,data);
   };
-  return {view,apply,publish,render,calls,invalidations,clientCalls:()=>clientCalls,posts:()=>calls.filter(({method})=>method==='POST')};
+  const renderSaved=async(selection:string,schoolId=school)=>{
+    current={kind:'idle'};pending=false;stateIndex=0;dispatch=undefined;
+    const savedPage=load(resolve(web,where,'saved-draft','page.tsx')) as typeof import('../app/workspace/[schoolId]/homework/saved-draft/page.tsx');
+    return renderToStaticMarkup(await savedPage.default({params:Promise.resolve({schoolId}),searchParams:Promise.resolve({selection})}));
+  };
+  const capability=()=>load(resolve(web,'lib/homework-saved-draft.ts')) as typeof import('../lib/homework-saved-draft.ts');
+  return {view,apply,publish,render,renderSaved,capability,calls,invalidations,as:(value:string)=>{actor=value;},
+    clientCalls:()=>clientCalls,posts:()=>calls.filter(({method})=>method==='POST'),
+    setRow(value:typeof saved|undefined){row=value;},
+    reviewDispatch:(before:HomeworkState,form:FormData)=>{assert.ok(dispatch);return dispatch(before,form);},
+  };
 }
 
 test('an unconfirmed draft create locks actual submission and queued replay until a fresh exact class read',async()=>{
@@ -249,4 +264,130 @@ test('a read-only assigned teacher sees accurate written-answer availability on 
     [homeworkApi+'-options','GET'],[homeworkApi,'GET'],
   ]);
   assert.ok(html.includes('href="'+route+'?year='+year+'&amp;class='+cls+'">First page</a>'));
+});
+
+const nativeOptions=classApi+'/'+cls+'/homework-options';
+function extractSavedSelection(state:HomeworkState){
+  assert.equal(state.kind,'success');
+  assert.ok(state.draftPath);
+  const link=new URL(state.draftPath,origin);
+  assert.equal(link.pathname,route+'/saved-draft');
+  assert.deepEqual([...link.searchParams.keys()],['selection']);
+  assert.doesNotMatch(link.href,new RegExp(saved.id));
+  return link.searchParams.get('selection')!;
+}
+function publicationForm(next='true',revision='0'){
+  const data=new FormData();
+  data.set('published',next);data.set('expectedRevision',revision);data.set('confirm','on');
+  return data;
+}
+const names=(calls:{path:string;method:string}[])=>calls.map(({method,path})=>method+' '+path);
+
+test('complete exact native draft receipt opens the saved record on a single authorized read, then an explicit publish and submission-review handoff',async()=>{
+  const f=fixture({reviewSubmissions:true});
+  const start=f.view();
+  const savedReply=await f.apply(start.dispatch);
+  const selection=extractSavedSelection(savedReply);
+  assert.match(f.view(savedReply).html,/Review the exact saved draft/);
+  assert.match(f.view(savedReply).html,/Start another homework draft/);
+  assert.equal(await f.apply(start.dispatch,savedReply),savedReply);
+  assert.equal(f.posts().length,1);
+  const at=f.calls.length;
+  const html=await f.renderSaved(selection);
+  assert.deepEqual(names(f.calls.slice(at)),['GET '+member,'GET '+nativeOptions,'GET '+homeworkApi]);
+  assert.match(html,/Synthetic reviewed assignment|Synthetic private draft text/);
+  assert.match(html,/Publish homework/);
+  assert.equal(f.calls.filter(row=>row.method==='PUT').length,0);
+  const idle={kind:'idle'} as const;
+  assert.equal(await f.reviewDispatch(idle,publicationForm('false')),idle);
+  assert.equal(await f.reviewDispatch(idle,publicationForm('true','1')),idle);
+  const confirmed=await f.reviewDispatch(idle,publicationForm());
+  assert.equal(confirmed.kind,'success');
+  assert.equal(await f.reviewDispatch(confirmed,publicationForm()),confirmed);
+  assert.equal(f.calls.filter(row=>row.method==='PUT').length,1);
+  const current=await f.renderSaved(selection);
+  assert.match(current,/This exact assignment is currently published/);
+  assert.match(current,/Review submissions for this assignment/);
+  assert.doesNotMatch(current,/Publish homework|Withdraw homework/);
+});
+
+test('unknown, partial or wrong creation values offer no exact draft or publication action',async()=>{
+  for(const response of [
+    Response.json(saved,{status:202}),Response.json(saved,{status:206}),Response.json(saved,{status:201,headers:{'Content-Range':'bytes 0-225/300'}}),
+    Response.json({...saved,title:'Other synthetic title'},{status:201}),Response.json({...saved,instructions:'Other assignment'},{status:201}),
+    Response.json({...saved,dueOn:'2026-12-01'},{status:201}),Response.json({...saved,published:true,revision:1},{status:201}),
+  ]){
+    const f=fixture({draftWrite:response}), view=f.view();
+    const reply=await f.apply(view.dispatch);
+    assert.equal(reply.kind,'unconfirmed');
+    assert.equal(reply.draftPath,undefined);
+    assert.doesNotMatch(f.view(reply).html,/Review the exact saved draft/);
+    assert.equal(await f.apply(view.dispatch,reply),reply);
+    assert.equal(f.posts().length,1);
+  }
+});
+
+test('fresh owner/class capability, complete ordered target and exact basis are required before showing the private assignment',async()=>{
+  const source=fixture();
+  const selection=extractSavedSelection(await source.apply(source.view().dispatch));
+  for(const broken of [
+    Response.json([]),Response.json([{...saved,id:id(11),title:'Hidden following draft'}]),
+    Response.json([{...saved,instructions:'Changed hidden draft body'}]),Response.json([saved],{status:206}),
+    Response.json([saved],{status:202}),Response.json([saved,{...saved,id:id(10)}]),
+  ]){
+    const f=fixture({draftRead:broken});
+    const html=await f.renderSaved(selection);
+    assert.match(html,/The exact saved draft could not be verified/);
+    assert.doesNotMatch(html,/Synthetic private draft text|changed hidden|Hidden following|Publish homework/i);
+    assert.deepEqual(names(f.calls),['GET '+member,'GET '+nativeOptions,'GET '+homeworkApi]);
+  }
+  const wrong=fixture();
+  wrong.as('different-synthetic-teacher');
+  await assert.rejects(wrong.renderSaved(selection),/Synthetic not found/);
+  assert.deepEqual(names(wrong.calls),['GET '+member]);
+  const otherSchool=fixture();
+  await assert.rejects(otherSchool.renderSaved(selection,id(88)),/Synthetic not found/);
+  assert.deepEqual(names(otherSchool.calls),['GET '+member]);
+  const noManage=fixture({canManage:false});
+  await assert.rejects(noManage.renderSaved(selection),/Synthetic not found/);
+  assert.deepEqual(names(noManage.calls),['GET '+member,'GET '+nativeOptions]);
+  const noOptions=fixture({optionsStatus:202});
+  assert.doesNotMatch(await noOptions.renderSaved(selection),/Publish homework|Synthetic private draft text/);
+  assert.deepEqual(names(noOptions.calls),['GET '+member,'GET '+nativeOptions]);
+  const permission=fixture({assignedReader:true});
+  await assert.rejects(permission.renderSaved(selection),/Synthetic not found/);
+  assert.deepEqual(names(permission.calls),['GET '+member]);
+  const deprived=fixture({draftRead:new Response('Private denial',{status:403})});
+  await assert.rejects(deprived.renderSaved(selection),/Synthetic not found/);
+  assert.deepEqual(names(deprived.calls),['GET '+member,'GET '+nativeOptions,'GET '+homeworkApi]);
+});
+
+test('a partial publish response does not claim publication and cannot dispatch an automatic second transition',async()=>{
+  const f=fixture({publicationWrite:Response.json({...saved,published:true,revision:1},{status:206})});
+  const selection=extractSavedSelection(await f.apply(f.view().dispatch));
+  await f.renderSaved(selection);
+  const uncertain=await f.reviewDispatch({kind:'idle'},publicationForm());
+  assert.equal(uncertain.kind,'unconfirmed');
+  assert.equal(uncertain.saved,undefined);
+  assert.equal(await f.reviewDispatch(uncertain,publicationForm()),uncertain);
+  assert.equal(f.calls.filter(row=>row.method==='PUT').length,1);
+  // Independent exact GET observes current published state, not the original request's identity.
+  assert.match(await f.renderSaved(selection),/This exact assignment is currently published/);
+  assert.equal(f.calls.filter(row=>row.method==='PUT').length,1);
+});
+
+test('the internal lowercase UUID bound is exact across variant and high-bit borrow, with no underflow fallback',()=>{
+  const lower=fixture().capability().homeworkCursorBefore;
+  for(const [target,bound] of [
+    ['00000000-0000-4000-8000-000000000000','00000000-0000-4000-7fff-ffffffffffff'],
+    ['00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000000'],
+    ['80000000-0000-0000-0000-000000000000','7fffffff-ffff-ffff-ffff-ffffffffffff'],
+    ['ffffffff-ffff-ffff-ffff-ffffffffffff','ffffffff-ffff-ffff-ffff-fffffffffffe'],
+  ]){
+    assert.equal(lower(target),bound);
+    const big=(value:string)=>BigInt('0x'+value.replaceAll('-',''));
+    assert.equal(big(target),big(bound)+1n);
+  }
+  for(const bad of ['00000000-0000-0000-0000-000000000000','bad','FFFFffff-ffff-ffff-ffff-ffffffffffff'])
+    assert.equal(lower(bad),null);
 });

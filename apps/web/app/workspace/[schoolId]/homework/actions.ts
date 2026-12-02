@@ -3,14 +3,17 @@
 import { headers } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 import { ApiError, memberships } from '../../../../lib/api';
-import { appOrigin, sessionToken } from '../../../../lib/auth';
+import { appOrigin, key, sessionToken } from '../../../../lib/auth';
 import { createHomework, homeworkOptions, publishHomework } from '../../../../lib/homework-api';
+import {savedHomeworkPath,sealSavedHomework} from '../../../../lib/homework-saved-draft';
 import { HOMEWORK_MANAGE, homeworkPublicationSchema, homeworkScopeSchema, newHomeworkSchema, type HomeworkScope } from '../../../../lib/homework-contracts';
 
-export type HomeworkState = { kind: 'idle' | 'success' | 'error' | 'conflict' | 'unconfirmed'; message?: string; saved?: { published: boolean; revision: number } };
+export type HomeworkState = { kind: 'idle' | 'success' | 'error' | 'conflict' | 'unconfirmed'; message?: string; draftPath?:string; saved?: { published: boolean; revision: number } };
 const error = (message: string): HomeworkState => ({ kind: 'error', message });
 const draftUnconfirmed: HomeworkState = { kind: 'unconfirmed',
   message: 'We could not confirm the draft was saved. Check the class homework list before trying again.' };
+const publicationUnconfirmed:HomeworkState={kind:'unconfirmed',
+  message:'We could not confirm the publication change. Reload this homework to check the current status before taking another action.'};
 
 async function authorize(value: HomeworkScope) {
   if ((await headers()).get('origin') !== appOrigin()) return { error: error('Request not permitted.') };
@@ -46,24 +49,32 @@ export async function saveHomeworkDraft(scope: HomeworkScope, form: FormData): P
     if (!term || !auth.options.subjects.some(({ id }) => id === body.data.subjectId)) return error('Choose a term and subject from this class’s school year.');
     if (body.data.dueOn < term.startsOn || body.data.dueOn > term.endsOn) return error('Choose a due date within the selected term.');
     try {
-      await createHomework(auth.token, auth.scope, body.data);
+      const saved=await createHomework(auth.token, auth.scope, body.data);
       revalidatePath('/workspace/' + auth.scope.schoolId + '/homework');
-      return { kind: 'success', message: 'Homework draft saved. It is not visible to linked families.' };
+      let draftPath:string|undefined;
+      // A local navigation failure must not undo a verified creation receipt.
+      try{
+        const ticket=await sealSavedHomework(key(),auth.token,auth.scope,saved);
+        if(ticket)draftPath=savedHomeworkPath(auth.scope.schoolId,ticket);
+      }catch{}
+      return { kind: 'success', message: 'Homework draft saved. It is not visible to linked families.', ...(draftPath?{draftPath}:{}) };
     } catch (cause) { return failure(cause, draftUnconfirmed); }
   } catch (cause) { return failure(cause, error('The class or its draft options could not be checked. No draft was sent.')); }
 }
 
 export async function setHomeworkPublication(scope: HomeworkScope, rawId: string, form: FormData): Promise<HomeworkState> {
+  let attempted=false;
   try {
     const auth = await authorize(scope);
     if (auth.error) return auth.error;
     if (form.get('confirm') !== 'on') return error('Confirm that you want to change family portal visibility.');
     const body = homeworkPublicationSchema.safeParse({ id: rawId, published: form.get('published'), expectedRevision: form.get('expectedRevision') });
     if (!body.success) return error('Reload the homework before changing publication.');
+    attempted=true;
     const result = await publishHomework(auth.token, auth.scope, body.data);
     revalidatePath('/workspace/' + auth.scope.schoolId + '/homework');
     revalidatePath('/workspace/' + auth.scope.schoolId + '/my-homework');
     return { kind: 'success', saved: { published: result.published, revision: result.revision }, message: result.published ?
       'Published for linked families. No notifications were sent.' : 'Withdrawn from the family portal. No notifications were sent.' };
-  } catch (cause) { return failure(cause); }
+  } catch (cause) { return failure(cause,attempted?publicationUnconfirmed:undefined); }
 }
