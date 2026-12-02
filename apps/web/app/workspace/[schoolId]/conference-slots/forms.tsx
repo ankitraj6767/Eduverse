@@ -1,6 +1,6 @@
 'use client';
 
-import {useActionState,useState} from 'react';
+import {useActionState,useState,useSyncExternalStore} from 'react';
 import {conferencePlanForm,conferencePlanForSchool,conferenceSlotCheckPath,type StaffConferenceOperation,type StaffConferenceScope,type StaffConferenceSlot} from '../../../../lib/staff-conference-contracts';
 import styles from '../homework/homework.module.css';
 import {changeReviewedConference,planReviewedConference,type ConferenceSave} from './actions';
@@ -46,8 +46,13 @@ export function PlanOwnConferenceForm({scope,timezone,audience,url,year,now}:{ye
     <Result state={state} url={url}/>
   </form>;
 }
+const subscribeToHydration=()=>()=>{};
+const clientReady=()=>true;
+const serverReady=()=>false;
 export function ChangeConferenceForm({scope,audience,url,slot,after,operation}:
   Omit<Context,'timezone'>&{slot:StaffConferenceSlot;after?:string;operation:StaffConferenceOperation}){
+  // The native disclosure can open before React can handle checkbox changes.
+  const ready=useSyncExternalStore(subscribeToHydration,clientReady,serverReady);
   const [checked,setChecked]=useState(false);
   const release=operation==='release-reservation';
   const [state,submit,busy]=useActionState<ConferenceSave,FormData>(
@@ -59,7 +64,7 @@ export function ChangeConferenceForm({scope,audience,url,slot,after,operation}:
       <ConferenceTimes start={slot.startsAt} end={slot.endsAt} timezone={slot.timezone}/>
       <p>{release?'This releases the current reservation for this exact slot and makes the slot available again. It does not send a notice.':
         'This closes only the selected unreserved slot. It sends no notice and cannot be undone.'}</p>
-      <fieldset className={styles.form} disabled={busy||state.kind==='stale'||state.kind==='saved'}>
+      <fieldset className={styles.form} disabled={!ready||busy||state.kind==='stale'||state.kind==='saved'}>
         <label className="role-checkbox"><input type="checkbox" name="confirmed" value="yes" required checked={checked}
           onChange={e=>setChecked(e.target.checked)}/>
           {release?' I confirm release of this exact slot’s current reservation.':' I confirm cancellation of this exact unreserved slot.'}</label>

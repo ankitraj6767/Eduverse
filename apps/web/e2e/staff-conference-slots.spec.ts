@@ -51,7 +51,7 @@ test('assigned staff can plan only their own exact class and cancel only a revie
   expect(events[0].body).toEqual({label:'Fictional self-planned slot',facilitatorLabel:'Fictional educator',
     startsAt:date+'T11:00:00+05:30',endsAt:date+'T11:30:00+05:30'});
 });
-test('manager release is separate, revision-safe and reopens exactly the reserved slot without a family identity',async({page,request})=>{
+test('manager release is separate, revision-safe and reopens exactly the reserved slot without a family identity',async({page,context,browser,request,baseURL})=>{
   await signIn(page);
   await page.goto(slots(manager));
   await page.getByRole('link',{name:'Select year Fictional school year'}).click();
@@ -60,17 +60,39 @@ test('manager release is separate, revision-safe and reopens exactly the reserve
   await expect(page.getByRole('form',{name:'Plan your own exact class conference slot'})).toHaveCount(0);
   const row=page.getByRole('listitem').filter({hasText:'Synthetic reserved slot'});
   await expect(row.getByText('Reserved',{exact:true})).toBeVisible();
+  // Use the same signed browser session and exact route, but exercise the
+  // server document before any React event handlers can be attached.
+  const preHydration=await browser.newContext({baseURL,storageState:await context.storageState(),javaScriptEnabled:false});
+  try{
+    const html=await preHydration.newPage();
+    await html.goto(page.url());
+    await html.getByRole('listitem').filter({hasText:'Synthetic reserved slot'})
+      .getByText('Review reservation release',{exact:true}).click();
+    const serverRelease=html.getByRole('form',{name:'Release reservation on Synthetic reserved slot'});
+    const serverConfirmation=serverRelease.getByRole('checkbox');
+    await expect(serverConfirmation).toBeVisible();
+    await expect(serverConfirmation).toBeDisabled();
+    await expect(serverConfirmation).not.toBeChecked();
+    await expect(serverRelease.getByRole('button',{name:'Release reviewed reservation'})).toBeDisabled();
+  }finally{await preHydration.close();}
   await row.getByText('Review reservation release',{exact:true}).click();
   const release=row.getByRole('form',{name:'Release reservation on Synthetic reserved slot'});
-  await expect(release.getByRole('button',{name:'Release reviewed reservation'})).toBeDisabled();
-  await release.getByRole('checkbox').check();
+  const confirmation=release.getByRole('checkbox');
+  const submit=release.getByRole('button',{name:'Release reviewed reservation'});
+  await expect(submit).toBeDisabled();
+  await expect(confirmation).toBeEnabled();
+  await confirmation.check();
   await request.post(stats,{data:{replacement:true}});
   await release.getByRole('button',{name:'Release reviewed reservation'}).click();
   await expect(release.getByRole('alert')).toContainText('slot or reservation changed');
   await release.getByRole('link',{name:'Reload exact class slots'}).click();
   await row.getByText('Review reservation release',{exact:true}).click();
-  await release.getByRole('checkbox').check();
-  await release.getByRole('button',{name:'Release reviewed reservation'}).click();
+  await expect(confirmation).toBeEnabled();
+  await expect(confirmation).not.toBeChecked();
+  await expect(submit).toBeDisabled();
+  await confirmation.check();
+  await expect(submit).toBeEnabled();
+  await submit.click();
   await expect(row.getByText('Open and unreserved',{exact:true})).toBeVisible();
   await expect(row.getByText('Review reservation release',{exact:true})).toHaveCount(0);
   const events=(await(await request.get(stats)).json()).filter(({tenant}:{tenant:string})=>tenant===manager);
