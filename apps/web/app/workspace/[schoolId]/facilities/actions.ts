@@ -12,7 +12,7 @@ import { validFacilityOffsets, validFacilitySchedule, verifyFacilityBooking } fr
 
 type Failure = { kind: 'denied' | 'error'; message: string };
 export type FacilityPrepared = Failure | { kind: 'ready'; selection: string; draft: FacilityDraft; timezone: string; schedulePreview?: FacilityOverlapPreview };
-export type FacilityOutcome = Failure | { kind: 'saved'; id: string; revision: number; message: string };
+export type FacilityOutcome = Failure | { kind: 'saved'; id: string; revision: number; message: string; reservationUrl?: string };
 const deny = (message: string): Failure => ({ kind: 'denied', message });
 const fail = (message: string): Failure => ({ kind: 'error', message });
 const unavailable = () => deny('This facility selection or action is not available in your school workspace.');
@@ -90,7 +90,7 @@ export async function prepareFacilityChange(raw: unknown): Promise<FacilityPrepa
       schedulePreview = latest === null ? 'unverified' : latest.canReadReservations ? observed : undefined;
     }
     const change = draft.kind === 'book' ? { ...draft, operation: randomUUID() } : draft;
-    return { kind: 'ready', draft, timezone, ...(schedulePreview === undefined ? {} : { schedulePreview }), selection: await sealFacility(key(), actor.token, school, { kind: 'review', change }) };
+    return { kind: 'ready', draft, timezone, ...(schedulePreview === undefined ? {} : { schedulePreview }), selection: await sealFacility(key(), actor.token, school, { kind: 'review', change, ...(draft.kind==='book'?{bookingZone:timezone}:{}) }) };
   } catch (error) { return accessFailure(error) ?? fail('We could not prepare a review. No change was submitted.'); }
 }
 export async function confirmFacilityChange(raw: unknown): Promise<FacilityOutcome> {
@@ -109,7 +109,14 @@ export async function confirmFacilityChange(raw: unknown): Promise<FacilityOutco
     const message = booking ? receipt.replay ? 'Original booking receipt confirmed. This does not confirm its current status.' : 'Facility booked.'
       : review.change.kind === 'cancel' ? 'Reservation cancelled.'
         : receipt.unchanged ? 'These settings already match. No change was recorded.' : 'Facility register change recorded.';
-    return { kind: 'saved', id: receipt.id, revision: receipt.revision, message };
+    const change=review.change;
+    const reservationUrl=change.kind==='book'&&actor.caps.canReadReservations&&review.bookingZone
+      ? facilityUrl(school,await sealFacility(key(),actor.token,school,{
+        kind:'booked-reservation',category:change.category,facility:change.facility,reservation:receipt.id,
+        startsAt:change.startsAt,endsAt:change.endsAt,recordedZone:review.bookingZone,
+      })):undefined;
+    return { kind: 'saved', id: receipt.id, revision: receipt.revision, message,
+      ...(reservationUrl?{reservationUrl}:{}) };
   } catch (error) {
     const authorization = accessFailure(error);
     if (authorization) return authorization;

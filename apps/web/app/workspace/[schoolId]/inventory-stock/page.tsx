@@ -1,10 +1,11 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
 import { schoolStockAlertCapability } from '../../../../lib/stock-alert-api';
 import { STOCK_ALERT_MANAGE, stockAlertPath } from '../../../../lib/stock-alert-contracts';
-import { getStockCapability, getStockItem, getStockItems, getStockLedger } from '../../../../lib/stock-register-api';
+import { getExactStockMovement, getStockCapability, getStockItem, getStockItems, getStockLedger, StockMovementReadUnavailable } from '../../../../lib/stock-register-api';
 import { STOCK_REGISTER_PAGE, stockDirectionLabels, stockRegisterQuery, stockRegisterUrl, type StockRegisterChoice } from '../../../../lib/stock-register-contracts';
 import { openStockRegister, sealStockRegister } from '../../../../lib/stock-register-ticket';
 import { HomeworkFrame } from '../homework/frame';
@@ -29,7 +30,7 @@ export default async function StockRegisterPage({ params, searchParams }: {
   const { selection } = query.data;
   const view = selection ? await openStockRegister(key(), selection, token, school.id) : null;
   if (selection && (!view || view.kind === 'review' || view.kind === 'exact')) notFound();
-  if ((view?.kind === 'list' || view?.kind === 'item' || view?.kind === 'ledger') && !permissions.canRead) notFound();
+  if ((view?.kind === 'list' || view?.kind === 'item' || view?.kind === 'ledger' || view?.kind === 'movement-receipt') && !permissions.canRead) notFound();
   if (view?.kind === 'write' && !permissions.canManage) notFound();
   const sign = (choice: StockRegisterChoice) => sealStockRegister(key(), token, school.id, choice);
   const link = async (choice: StockRegisterChoice) => stockRegisterUrl(school.id, await sign(choice));
@@ -46,6 +47,14 @@ export default async function StockRegisterPage({ params, searchParams }: {
       ? stockAlertPath(school.id, item.id) + (item.active ? '' : '?view=read-only') : null).catch(() => null)
     : null;
   const ledger = item && view?.kind === 'ledger' ? await academicView(getStockLedger(token, school.id, item.id, view.after)) : [];
+  const recorded = view?.kind === 'movement-receipt'
+    ? await academicView(getExactStockMovement(token, school.id, view).catch((error: unknown) => {
+      if (error instanceof StockMovementReadUnavailable ||
+          (error instanceof ApiError && [502,503,504].includes(error.status)) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')) return undefined;
+      throw error;
+    })) : null;
+  const recordedBack = view?.kind === 'movement-receipt' ? await link({ kind:'item', item:view.item }) : null;
   const itemPage = items.slice(0, STOCK_REGISTER_PAGE);
   const ledgerPage = ledger.slice(0, STOCK_REGISTER_PAGE);
   const entries = await Promise.all(itemPage.map(async (entry) => ({ ...entry, url: await link({ kind: 'item', item: entry.id }) })));
@@ -94,6 +103,21 @@ export default async function StockRegisterPage({ params, searchParams }: {
         {history && <p><a className="button secondary" href={history}>View movement history</a></p>}
         {target && <StockWriteForm key={selection} school={school.id} mode="known"
           target={{ item: item.id, revision: item.revision, retirementAvailable: item.quantity === 0, selection: target }} />}
+      </section>}
+      {view?.kind === 'movement-receipt' && <section className="panel" aria-labelledby="recorded-stock-movement">
+        <h2 id="recorded-stock-movement">Exact recorded stock movement</h2>
+        {recorded ? <>
+          <dl>
+            <dt>Movement</dt><dd>{stockDirectionLabels[recorded.direction]} · {recorded.amount} whole units</dd>
+            <dt>School-local date</dt><dd><time dateTime={recorded.movedOn}>{recorded.movedOn}</time></dd>
+            <dt>Balance at this movement</dt><dd>{recorded.previousQuantity} → {recorded.resultingQuantity}</dd>
+            <dt>Recorded revision</dt><dd>{recorded.itemRevision}</dd>
+          </dl>
+          <p>These are the balances at this recorded movement, not current stock.</p>
+        </> : recorded === undefined ? <p role="alert">The exact recorded movement could not be checked. No change was resent.</p>
+          : <p role="status">The confirmed movement was not found in this exact read. This does not mean it was never recorded.</p>}
+        {recorded === undefined && <p><a href={stockRegisterUrl(school.id, selection)}>Recheck this exact movement</a></p>}
+        {recordedBack && <p><a href={recordedBack}>Open current item</a></p>}
       </section>}
       {item && view?.kind === 'ledger' && <section className="panel" aria-labelledby="stock-ledger">
         <h2 id="stock-ledger">Movement history</h2>

@@ -46,6 +46,7 @@ export const stockRegisterSelection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('list'), after: id.optional() }),
   z.object({ kind: z.literal('item'), item: id }),
   z.object({ kind: z.literal('ledger'), item: id, after: revision.optional() }),
+  z.strictObject({ kind: z.literal('movement-receipt'), item: id, movement: id, itemRevision: changedRevision, direction, amount }),
   z.object({ kind: z.literal('write'), mode: z.enum(['create', 'known']) }),
   z.object({ kind: z.literal('exact'), ...target }),
   z.object({ kind: z.literal('review'), value: stockReview }),

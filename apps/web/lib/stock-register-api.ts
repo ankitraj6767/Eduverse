@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { response } from './api';
 import {
   STOCK_REGISTER_PAGE, orderedStockItems, orderedStockLedger, stockCapability, stockItem, stockItemReceipt,
-  stockMovement, stockMovementReceipt, type StockReview,
+  stockMovement, stockMovementReceipt, type StockRegisterChoice, type StockReview,
 } from './stock-register-contracts';
 
 const root = (school: string) => '/api/v1/schools/' + z.uuid().parse(school) + '/inventory/stock';
@@ -30,6 +30,24 @@ export async function getStockLedger(token: string, school: string, item: string
   if (!orderedStockLedger(rows, after)) throw new Error('Unexpected private stock ledger');
   return rows;
 }
+export class StockMovementReadUnavailable extends Error {}
+export async function getExactStockMovement(token: string, school: string, choice: Extract<StockRegisterChoice, {kind:'movement-receipt'}>) {
+  const params = new URLSearchParams({ limit: '1', after: String(choice.itemRevision - 1) });
+  const reply = await response(itemPath(school, choice.item) + '/movements?' + params, token);
+  if (reply.status !== 200 || reply.headers.has('Content-Range') ||
+      !reply.headers.get('Cache-Control')?.toLowerCase().split(',').some(part => part.trim() === 'no-store') ||
+      reply.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+    void reply.body?.cancel().catch(() => {});
+    throw new StockMovementReadUnavailable();
+  }
+  const rows = z.array(stockMovement).max(1).safeParse(await reply.json().catch(() => null));
+  if (!rows.success || !orderedStockLedger(rows.data, choice.itemRevision - 1)) throw new StockMovementReadUnavailable();
+  const row = rows.data[0];
+  if (!row || row.itemRevision !== choice.itemRevision || row.id !== choice.movement) return null;
+  if (row.direction !== choice.direction || row.amount !== choice.amount) throw new StockMovementReadUnavailable();
+  return row;
+}
+
 export async function submitStockReview(token: string, school: string, review: StockReview) {
   if (review.kind === 'create') {
     const reply = await response(root(school) + '/items', token,
@@ -44,8 +62,8 @@ export async function submitStockReview(token: string, school: string, review: S
     const reply = await response(path + '/movements', token,
       { direction: review.direction, amount: review.amount, expectedRevision, operationId: review.operationId }, 'POST');
     const receipt = stockMovementReceipt.parse(await reply.json());
-    if (![200, 201].includes(reply.status) || receipt.itemRevision !== expectedRevision + 1) throw new Error('Unexpected stock movement receipt');
-    return { item: review.item, revision: receipt.itemRevision };
+    if (![200, 201].includes(reply.status) || reply.headers.has('Content-Range') || receipt.itemRevision !== expectedRevision + 1) throw new Error('Unexpected stock movement receipt');
+    return { item: review.item, revision: receipt.itemRevision, movement: receipt.id };
   }
   const reply = await response(path + (review.kind === 'retire' ? '/retirement' : '/label'), token,
     review.kind === 'retire' ? { expectedRevision } : { label: review.label, expectedRevision }, 'PUT');

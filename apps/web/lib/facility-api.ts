@@ -2,7 +2,7 @@ import 'server-only';
 import { z } from 'zod';
 import { response } from './api';
 import { FACILITY_PAGE, facilityCaps, facilityCategory, facilityId, facilityItem, facilityReceipt,
-  facilityReservation, orderedFacilities, type FacilityReview, type KnownFacility } from './facility-contracts';
+  facilityReservation, facilityReservationPredecessor, orderedFacilities, type FacilityChoice, type FacilityReview, type KnownFacility } from './facility-contracts';
 
 const base = (school: string) => '/api/v1/schools/' + facilityId.parse(school) + '/facilities';
 const categories = (school: string) => base(school) + '/categories';
@@ -35,6 +35,50 @@ export async function getFacilityReservations(token: string, school: string, tar
     paged(reservations(school, target), after, { from, to }), token)).json());
   if (!orderedFacilities(rows, after)) throw new Error('Unexpected exact facility schedule');
   return rows;
+}
+export class FacilityReservationReadUnavailable extends Error {}
+
+/** Native timetable keeps cancelled records. No scans or inference from another booking. */
+export async function readExactFacilityReservation(token:string, school:string,
+    choice:Extract<FacilityChoice,{kind:'booked-reservation'}>){
+  const day=choice.startsAt.slice(0,10), after=facilityReservationPredecessor(choice.reservation);
+  const params=new URLSearchParams({from:day,to:day,limit:'1',...(after?{after}:{})});
+  const result=await response(reservations(school,choice)+'?'+params,token);
+  const type=result.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase();
+  if(result.status!==200||result.headers.has('Content-Range')||type!=='application/json'||
+    !result.headers.get('Cache-Control')?.split(',').some(flag=>flag.trim().toLowerCase()==='no-store')){
+    void result.body?.cancel().catch(()=>{});
+    throw new FacilityReservationReadUnavailable();
+  }
+  const reader=result.body?.getReader();
+  if(!reader)throw new FacilityReservationReadUnavailable();
+  let raw:unknown;
+  try{
+    const decoder=new TextDecoder('utf-8',{fatal:true});
+    let length=0,text='';
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      length+=value.byteLength;
+      if(length>4096)throw new FacilityReservationReadUnavailable();
+      text+=decoder.decode(value,{stream:true});
+    }
+    raw=JSON.parse(text+decoder.decode());
+  }catch{
+    throw new FacilityReservationReadUnavailable();
+  }finally{
+    await reader.cancel().catch(()=>{});
+    reader.releaseLock();
+  }
+  const rows=z.array(facilityReservation).max(1).safeParse(raw);
+  if(!rows.success||!orderedFacilities(rows.data,after??undefined))throw new FacilityReservationReadUnavailable();
+  const row=rows.data[0];
+  if(!row||row.id!==choice.reservation)return null;
+  const offset=(time:string)=>time.endsWith('Z')?'+00:00':time.slice(-6);
+  const matches=(original:string,current:string)=>Date.parse(original)===Date.parse(current)&&offset(original)===offset(current);
+  if(row.timezone!==choice.recordedZone||!matches(choice.startsAt,row.startsAt)||!matches(choice.endsAt,row.endsAt))
+    throw new FacilityReservationReadUnavailable();
+  return row;
 }
 export type FacilityOverlapPreview = 'overlap' | 'none-returned' | 'unverified';
 
@@ -91,7 +135,7 @@ export async function submitFacilityChange(token: string, school: string, change
               : await response(reservations(school, change) + '/' + change.reservation + '/cancellation', token, { expectedRevision: 0 }, 'PUT');
   const receipt = facilityReceipt.parse(await res.json());
   if (change.kind === 'book') {
-    if (![200, 201].includes(res.status) || receipt.revision !== 0) throw new Error('Unexpected facility reservation receipt');
+    if (![200, 201].includes(res.status) || res.headers.has('Content-Range') || receipt.revision !== 0) throw new Error('Unexpected facility reservation receipt');
   } else if (change.kind === 'category-new' || change.kind === 'facility-new') {
     if (res.status !== 201 || receipt.revision !== 0) throw new Error('Unexpected facility creation receipt');
   } else if (change.kind === 'cancel') {

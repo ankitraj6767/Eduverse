@@ -81,6 +81,7 @@ export function StockWriteForm({ school, mode, target }: { school: string; mode:
           ? <div className="success" role="status">
             <p>{outcome.message}</p><dl><dt>Item reference</dt><dd><code>{outcome.item}</code></dd>
               <dt>Confirmed revision</dt><dd>{outcome.revision}</dd></dl>
+            {outcome.movementUrl && <p><a href={outcome.movementUrl}>Open exact recorded movement</a></p>}
             {outcome.url && <p><a href={outcome.url}>Open current item</a></p>}
           </div>
           : <p className="alert" role="alert">{outcome.message}</p>)}

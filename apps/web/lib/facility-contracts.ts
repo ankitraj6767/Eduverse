@@ -67,7 +67,8 @@ export const facilitySelection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('schedule'), ...room, ...period, after: facilityId.optional() }),
   z.object({ kind: z.literal('reservation-form'), action: z.enum(['book','cancel']), exact: knownFacility.optional() }),
   z.object({ kind: z.literal('cancel-row'), ...room, ...period, after: facilityId.optional(), reservation: facilityId }),
-  z.object({ kind: z.literal('review'), change: facilityReview }),
+  z.strictObject({ kind: z.literal('booked-reservation'), ...reservationNew, reservation:facilityId, recordedZone:zone }),
+  z.object({ kind: z.literal('review'), change: facilityReview, bookingZone:zone.optional() }),
 ]);
 export const facilityQuery = z.strictObject({ selection: opaque.optional() });
 export const facilityPrepare = z.strictObject({ school: facilityId, draft: facilityDraft, row: opaque.optional() });
@@ -107,4 +108,14 @@ export function orderedFacilities(rows: { id: string }[], after?: string) {
     after = id;
     return true;
   });
+}
+
+
+// PostgreSQL UUID keysets compare bytes. This is a cursor, not a record ID:
+// a predecessor may not retain the source UUID's variant bits.
+export function facilityReservationPredecessor(raw:string){
+  const value=BigInt('0x'+facilityId.parse(raw).replaceAll('-',''));
+  if(value===0n)return null;
+  const h=(value-1n).toString(16).padStart(32,'0');
+  return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join('-');
 }

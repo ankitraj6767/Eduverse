@@ -27,6 +27,8 @@ function elements(node:unknown):react.ReactElement<Props>[]{
 function fixture({quantity=4,canRead=true,canManage=true,exactStatus=200}:{
   quantity?:number;canRead?:boolean;canManage?:boolean;exactStatus?:number;
 }={}){
+  const movementReads:URL[]=[];
+  let customRead:Response|undefined;
   const calls:{method:string;path:string;body?:unknown}[]=[],modules=new Map<string,Record<string,unknown>>();
   const values:unknown[]=[],refs:{current:unknown}[]=[];
   let itemRevision=revision,readAllowed=canRead,stateIndex=0,refIndex=0,transition:Promise<void>=Promise.resolve();
@@ -44,7 +46,7 @@ function fixture({quantity=4,canRead=true,canManage=true,exactStatus=200}:{
     assert.equal(url.origin,origin);
     assert.equal(options?.cache,'no-store');
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
-    assert.equal(url.search,'');
+    if(url.pathname!==exact+'/movements')assert.equal(url.search,'');
     const body=typeof options?.body==='string'?JSON.parse(options.body) as Record<string,unknown>:undefined;
     const path=url.pathname,method=options?.method??'';
     calls.push({method,path,body});
@@ -52,6 +54,13 @@ function fixture({quantity=4,canRead=true,canManage=true,exactStatus=200}:{
       if(path===membership)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic stock school',
         permissions:[...(readAllowed?['inventory.stock.read']:[]),...(canManage?['inventory.stock.manage']:[])]}]);
       if(path===api+'/capabilities')return Response.json({canRead:readAllowed,canManage});
+      if(path===exact+'/movements'){
+        movementReads.push(url);
+        if(customRead)return customRead;
+        return Response.json([{id:movement,itemRevision:revision+1,direction:'USED',amount:4,
+          previousQuantity:4,resultingQuantity:0,movedOn:'2026-11-27',movedAt:'2026-11-26T20:20:00Z',
+          actorSubject:'hidden stock actor'}],{headers:{'Cache-Control':'no-store'}});
+      }
       assert.equal(path,exact);
       assert.ok(readAllowed,'a manager-only actor never reads a balance');
       return exactStatus===200?Response.json({id:item,code:'PAPER',label:'Synthetic paper',unitLabel:'boxes',
@@ -93,6 +102,12 @@ function fixture({quantity=4,canRead=true,canManage=true,exactStatus=200}:{
     assert.ok(form);
     return form.props;
   }
+  async function receiptPage(url:string) {
+    const page=load(resolve(folder,'page.tsx')) as typeof import('../app/workspace/[schoolId]/inventory-stock/page.tsx');
+    const selection=new URL(url,origin).searchParams.get('selection');
+    assert.ok(selection);
+    return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve({selection})}));
+  }
   function render(props:Props){
     stateIndex=0;refIndex=0;
     const Component=load(resolve(folder,'write-form.tsx')).StockWriteForm as (args:Props)=>react.ReactNode;
@@ -105,7 +120,7 @@ function fixture({quantity=4,canRead=true,canManage=true,exactStatus=200}:{
     (submit as (event:{preventDefault:()=>void})=>void)({preventDefault(){}});
     await transition;
   }
-  return {calls,actions,open,render,interact,posts:()=>calls.filter(({method})=>method==='POST'),
+  return {calls,actions,open,render,interact,receiptPage,movementReads,customMovement:(value:Response)=>{customRead=value;},posts:()=>calls.filter(({method})=>method==='POST'),
     editRevision:(value:number)=>{itemRevision=value;},
     revokeRead:()=>{readAllowed=false;},draft:(direction:'USED'|'RECEIPT',amount:number)=>{
       values[0]='movement';values[1]=direction;values[4]=String(amount);
@@ -217,4 +232,60 @@ test('a valid projection stays conditional; a later changed revision is not clai
   assert.match(html,/rejected this exact revision or change/);
   assert.doesNotMatch(html,/Stock movement recorded|Confirmed revision|Retry same movement/);
   assert.equal(f.calls.filter(({method})=>method==='POST').length,1);
+});
+
+async function confirmedReceipt(f:ReturnType<typeof fixture>){
+  const prepared=await f.actions.prepareStockChange({school,draft:{kind:'movement',item,expectedRevision:revision,direction:'USED',amount:4}});
+  assert.equal(prepared.kind,'ready');
+  if(prepared.kind!=='ready')throw new Error('No reviewed movement');
+  const outcome=await f.actions.confirmStockChange({school,selection:prepared.selection,confirmed:true});
+  assert.equal(outcome.kind,'success');
+  if(outcome.kind!=='success')throw new Error('No movement receipt');
+  return outcome;
+}
+
+test('one exact confirmed receipt opens historical balance with no new write, raw identifier or actor',async()=>{
+  const f=fixture(), receipt=await confirmedReceipt(f);
+  assert.ok(receipt.movementUrl);
+  const html=await f.receiptPage(receipt.movementUrl);
+  assert.match(html,/Exact recorded stock movement/);
+  assert.match(html,/Balance at this movement[^<]*<\/dt><dd>4 → 0/);
+  assert.doesNotMatch(html,new RegExp(movement+'|'+item+'|hidden stock actor'));
+  assert.equal(f.posts().length,1);
+  assert.equal(f.movementReads.length,1);
+  assert.deepEqual([...f.movementReads[0].searchParams],[['limit','1'],['after',String(revision)]]);
+});
+
+test('partial response or reviewed fields mismatch are unavailable; newer or different record is not asserted to be this receipt',async()=>{
+  const f=fixture(), receipt=await confirmedReceipt(f);
+  assert.ok(receipt.movementUrl);
+  const row={id:movement,itemRevision:revision+1,direction:'USED',amount:4,previousQuantity:4,resultingQuantity:0,
+    movedOn:'2026-11-27',movedAt:'2026-11-26T20:20:00Z'};
+  for(const response of [
+    Response.json([row],{status:206,headers:{'Cache-Control':'no-store'}}),
+    Response.json([row],{headers:{'Cache-Control':'no-store','Content-Range':'items 0-0/2'}}),
+    Response.json([row]),
+    Response.json([{...row,amount:3,resultingQuantity:1}],{headers:{'Cache-Control':'no-store'}}),
+    Response.json([row,row],{headers:{'Cache-Control':'no-store'}}),
+    new Response(null,{status:503}),
+  ]){
+    f.customMovement(response);
+    const html=await f.receiptPage(receipt.movementUrl);
+    assert.match(html,/could not be checked/);
+    assert.match(html,/Recheck this exact movement/);
+    assert.doesNotMatch(html,/Balance at this movement/);
+  }
+  f.customMovement(Response.json([{...row,itemRevision:revision+2}],{headers:{'Cache-Control':'no-store'}}));
+  assert.match(await f.receiptPage(receipt.movementUrl),/was not found in this exact read/);
+  assert.equal(f.posts().length,1);
+});
+test('management-only gets no read link and restored strict receipt access does not survive a revoke',async()=>{
+  const manager=fixture({canRead:false}), hidden=await confirmedReceipt(manager);
+  assert.equal(hidden.movementUrl,undefined);
+  assert.equal(manager.movementReads.length,0);
+  const both=fixture(), shown=await confirmedReceipt(both);
+  assert.ok(shown.movementUrl);
+  both.revokeRead();
+  await assert.rejects(both.receiptPage(shown.movementUrl),denied);
+  assert.equal(both.movementReads.length,0);
 });

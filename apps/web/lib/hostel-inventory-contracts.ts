@@ -17,7 +17,7 @@ export const hostelCapabilities=z.strictObject({canRead:z.boolean(),canManage:z.
 export const hostelBuilding=z.strictObject({...identity,label:label(120)});
 export const hostelRoom=z.strictObject({...identity,buildingId:hostelId,label:label(120),floorLabel:label(40),capacity});
 export const hostelBed=z.strictObject({...identity,buildingId:hostelId,roomId:hostelId});
-export const hostelView=z.object({after:hostelId.optional(),includeInactive:z.literal('true').optional()}).transform(value=>({...value,includeInactive:value.includeInactive==='true'}));
+export const hostelView=z.object({after:hostelId.optional(),includeInactive:z.literal('true').optional(),capacity:z.literal('check').optional()}).transform(value=>({...value,includeInactive:value.includeInactive==='true'}));
 export const hostelPathParts=z.array(hostelId).max(3);
 export const hostelKinds=['building','room','bed'] as const;
 export type HostelKind=typeof hostelKinds[number];

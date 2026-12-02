@@ -8,7 +8,7 @@ import { compileFunction } from 'node:vm';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
-import { FACILITY_PAGE, type FacilityCaps } from '../lib/facility-contracts.ts';
+import { FACILITY_PAGE, facilityReservationPredecessor, type FacilityCaps } from '../lib/facility-contracts.ts';
 import { openFacility } from '../lib/facility-ticket.ts';
 
 const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
@@ -28,6 +28,9 @@ const overlapping={id:id(90),startsAt:day+'T01:00:00-05:00',endsAt:day+'T01:30:0
 const before={...overlapping,id:id(89),startsAt:day+'T01:00:00-04:00',endsAt:draft.startsAt};
 const after={...overlapping,id:id(91),startsAt:draft.endsAt,endsAt:day+'T01:31:00-05:00'};
 const cancelled={...overlapping,state:'CANCELLED',revision:1};
+const exactPath=path+'?from='+day+'&to='+day+'&limit=1&after=5301adb5-7682-4772-a9ed-0000000000ff';
+const bookedRow={id:id(100),startsAt:draft.startsAt,endsAt:draft.endsAt,timezone:zone,state:'BOOKED',revision:0};
+const deniedView=new Error('Synthetic not found');
 const wrap=(value:unknown,status=200,headers?:HeadersInit)=>
   Response.json(value,{status,headers:{'Cache-Control':'no-store',...headers}});
 
@@ -35,7 +38,7 @@ function fixture() {
   const store=new Map<string,Record<string,unknown>>();
   const calls:{method:string;path:string;body?:unknown}[]=[];
   const state={ actor:token, origin, initial:caps, latest:undefined as FacilityCaps|undefined,
-    capsResponse:undefined as (()=>Response)|undefined, schedule:()=>wrap([overlapping]), capabilityCalls:0,
+    exact:()=>wrap([bookedRow]), replay:false, capsResponse:undefined as (()=>Response)|undefined, schedule:()=>wrap([overlapping]), capabilityCalls:0,
     hookCursor:0, prepared:undefined as Awaited<ReturnType<typeof actions.prepareFacilityChange>>|undefined };
   const fetcher:typeof fetch=async(url,opts)=>{
     assert.ok(url instanceof URL);
@@ -52,7 +55,8 @@ function fixture() {
       if (++state.capabilityCalls%2===1) return Response.json(state.initial);
       return state.capsResponse?.()??Response.json(state.latest??state.initial);
     }
-    if (opts.method==='POST') { assert.equal(sent,path); return wrap({id:id(100),revision:0},201); }
+    if (opts.method==='POST') { assert.equal(sent,path); return wrap({id:id(100),revision:0},state.replay?200:201); }
+    if(sent===exactPath)return state.exact();
     assert.ok(sent===slots || sent===path+'?from='+day+'&to='+day+'&limit=25');
     assert.equal(body,undefined);
     return state.schedule();
@@ -65,6 +69,9 @@ function fixture() {
     const mod={exports:{}}; store.set(file,mod.exports);
     compileFunction(outputText,['require','module','exports','fetch','process'])((name:string)=>{
       if(name==='server-only'||name.endsWith('.module.css'))return {};
+      if(name==='next/navigation')return {notFound:()=>{throw deniedView;},redirect:()=>{throw deniedView;}};
+      if(name.endsWith('/homework/frame'))return {HomeworkFrame:({children}:{children:unknown})=>children};
+      if(name.endsWith('/print-controls'))return {RevalidatePrivatePage:()=>null};
       if(name==='next/headers')return {headers:async()=>new Headers({origin:state.origin})};
       if(name==='react'&&file.endsWith('controls.tsx')) return {
         useSyncExternalStore:(_a:unknown,_b:unknown,ssr:()=>boolean)=>ssr(),
@@ -83,6 +90,13 @@ function fixture() {
   const ui=load(resolve(web,route,'controls.tsx')) as typeof import('../app/workspace/[schoolId]/facilities/controls.tsx');
   return { state,calls,actions,writes:()=>calls.filter(({method})=>method!=='GET'),
     async review(form={school,draft}) {state.capabilityCalls=0; return actions.prepareFacilityChange(form);},
+    async receipt(url:string) {
+      const page=load(resolve(web,route,'page.tsx')) as typeof import('../app/workspace/[schoolId]/facilities/page.tsx');
+      const selection=new URL(url,origin).searchParams.get('selection');
+      assert.ok(selection);
+      const node=await page.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve({selection})});
+      return renderToStaticMarkup(node);
+    },
     render(prepared:Awaited<ReturnType<typeof actions.prepareFacilityChange>>) {
       state.hookCursor=0; state.prepared=prepared;
       return renderToStaticMarkup(createElement(ui.BookingControls,{school,caps:state.initial,exact:{category,facility}}));
@@ -177,4 +191,77 @@ test('foreign school, missing booking access, invalid exact offsets or unauthent
   assert.equal((await f.review()).kind,'denied');
   assert.ok(f.calls.every(({path})=>path===membership||path===capsPath));
   assert.equal(f.writes().length,0);
+});
+
+
+test('database UUID predecessor can borrow across groups without assuming variant',()=>{
+  assert.equal(facilityReservationPredecessor('00000000-0000-0000-0000-000000000000'),null);
+  assert.equal(facilityReservationPredecessor('5301adb5-7682-4772-a9ed-000000000000'),
+    '5301adb5-7682-4772-a9ec-ffffffffffff');
+});
+
+async function confirmed(f:ReturnType<typeof fixture>){
+  const reviewed=await f.review();
+  if(reviewed.kind!=='ready')throw new Error('Expected ready synthetic review');
+  const result=await f.actions.confirmFacilityChange({school,selection:reviewed.selection,confirmed:true});
+  if(result.kind!=='saved')throw new Error('Expected saved synthetic booking');
+  return result;
+}
+
+test('a successful or replayed booking opens one exact current reservation and can read a later cancellation',async()=>{
+  for(const replay of [false,true]){
+    const f=fixture(); f.state.replay=replay;
+    const confirmedReceipt=await confirmed(f);
+    assert.ok(confirmedReceipt.reservationUrl);
+    if(replay)assert.match(confirmedReceipt.message,/does not confirm its current status/);
+    assert.equal(f.calls.filter(c=>c.path===exactPath).length,0);
+    const shown=await f.receipt(confirmedReceipt.reservationUrl);
+    assert.match(shown,/Booked in Eduverse/);
+    assert.doesNotMatch(shown,new RegExp(id(100)+'|Cancel a known reservation'));
+    f.state.exact=()=>wrap([{...bookedRow,state:'CANCELLED',revision:1}]);
+    assert.match(await f.receipt(confirmedReceipt.reservationUrl),/Cancelled in Eduverse/);
+    assert.equal(f.calls.filter(c=>c.path===exactPath).length,2);
+    assert.equal(f.writes().length,1);
+  }
+});
+
+test('partial and uncorroborated records hide the state; missing is never called a cancellation',async()=>{
+  const f=fixture(), result=await confirmed(f);
+  assert.ok(result.reservationUrl);
+  for(const response of [
+    ()=>wrap([bookedRow],206),
+    ()=>wrap([bookedRow],200,{'Content-Range':'items 0-0/2'}),
+    ()=>Response.json([bookedRow]),
+    ()=>wrap([bookedRow,bookedRow]),
+    ()=>wrap([{...bookedRow,extra:'a'.repeat(5000)}]),
+    ()=>wrap([{...bookedRow,startsAt:day+'T00:45:00-05:00'}]),
+    ()=>wrap([{...bookedRow,timezone:'UTC'}]),
+    ()=>wrap([] ,503),
+  ]){
+    f.state.exact=response;
+    const html=await f.receipt(result.reservationUrl);
+    assert.match(html,/could not be checked/);
+    assert.doesNotMatch(html,/Booked in Eduverse|Cancelled in Eduverse/);
+  }
+  for(const rows of [[],[{...bookedRow,id:id(101)}]]){
+    f.state.exact=()=>wrap(rows);
+    assert.match(await f.receipt(result.reservationUrl),/does not establish that it was cancelled/);
+  }
+  assert.equal(f.writes().length,1);
+});
+
+test('no links for booking-only, no reads across actor or stale window or revoked schedule grant',async()=>{
+  const b=fixture(); b.state.initial={...caps,canReadReservations:false};
+  assert.equal((await confirmed(b)).reservationUrl,undefined);
+  const f=fixture(), result=await confirmed(f);
+  assert.ok(result.reservationUrl);
+  f.state.actor='other';
+  await assert.rejects(f.receipt(result.reservationUrl),deniedView);
+  f.state.actor=token;
+  f.state.initial={...caps,canReadReservations:false};
+  await assert.rejects(f.receipt(result.reservationUrl),deniedView);
+  f.state.initial={...caps,schoolToday:'2028-01-01'};
+  assert.match(await f.receipt(result.reservationUrl),/outside the current school schedule window/);
+  assert.equal(f.calls.filter(c=>c.path===exactPath).length,0);
+  assert.equal(f.writes().length,1);
 });

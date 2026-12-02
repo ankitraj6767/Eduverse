@@ -1,10 +1,11 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { ApiError } from '../../../../lib/api';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { key } from '../../../../lib/auth';
 import { staffFacilityMaintenanceCapability } from '../../../../lib/staff-maintenance-api';
 import { MAINTENANCE_STAFF_GRANTS, maintenanceStaffGrants, staffMaintenancePath } from '../../../../lib/staff-maintenance-contracts';
-import { getFacilityCapabilities, getFacilityCategories, getFacilityItems, getFacilityItem, getFacilityReservations } from '../../../../lib/facility-api';
+import { getFacilityCapabilities, getFacilityCategories, getFacilityItems, getFacilityItem, getFacilityReservations, readExactFacilityReservation, FacilityReservationReadUnavailable } from '../../../../lib/facility-api';
 import { FACILITY_PAGE, facilityQuery, facilityStateText, hasFacilities, facilityUrl, type FacilityChoice, type FacilityReservation } from '../../../../lib/facility-contracts';
 import { openFacility, sealFacility } from '../../../../lib/facility-ticket';
 import { facilityTimeText, validFacilitySchedule } from '../../../../lib/facility-time';
@@ -38,13 +39,34 @@ export default async function SchoolFacilities({ params, searchParams }: {
   if (selection && (!view || view.kind === 'review')) notFound();
   if ((view?.kind === 'categories' || view?.kind === 'catalog' || view?.kind === 'detail') && !caps.canReadCatalogue) notFound();
   if (view?.kind === 'manage' && !caps.canManageCatalogue) notFound();
-  if ((view?.kind === 'schedule' || view?.kind === 'schedule-form') && !caps.canReadReservations) notFound();
+  if ((view?.kind === 'schedule' || view?.kind === 'schedule-form' || view?.kind === 'booked-reservation') && !caps.canReadReservations) notFound();
   if (view?.kind === 'cancel-row' && !(caps.canReadReservations && caps.canManageReservations)) notFound();
   if (view?.kind === 'reservation-form' && (view.action === 'book' ? !caps.canBook : !(caps.canBook || caps.canManageReservations))) notFound();
 
   const sign = (choice: FacilityChoice) => sealFacility(key(), token, school.id, choice);
   const link = async (choice: FacilityChoice) => facilityUrl(school.id, await sign(choice));
   const root = facilityUrl(school.id);
+  if(view?.kind==='booked-reservation'){
+    const day=view.startsAt.slice(0,10), eligible=validFacilitySchedule(caps.schoolToday,day,day);
+    const exact=eligible?await academicView(readExactFacilityReservation(token,school.id,view).catch((error:unknown)=>{
+      if(error instanceof FacilityReservationReadUnavailable||
+        (error instanceof ApiError&&[400,502,503,504].includes(error.status))||
+        (error instanceof DOMException&&error.name==='TimeoutError'))return undefined;
+      throw error;
+    })):undefined;
+    return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private staff workspace" title="Reservation status">
+      <RevalidatePrivatePage />
+      <section className="panel" aria-labelledby="exact-booked-reservation">
+        <h2 id="exact-booked-reservation">Current status of this reservation</h2>
+        {exact?<><p role="status">{exact.state==='CANCELLED'?'Cancelled in Eduverse':'Booked in Eduverse'}</p><BookingTimes item={exact}/></>
+          :!eligible?<p role="status">The booking date is outside the current school schedule window. Its status cannot be checked here.</p>
+          :exact===undefined?<p role="alert">The current status could not be checked. No booking or cancellation was sent.</p>
+          :<p role="status">This exact reservation was not returned. This does not establish that it was cancelled.</p>}
+        {eligible&&<p><a href={facilityUrl(school.id,selection)}>Recheck this exact reservation</a></p>}
+        <p><a href={root}>Facilities home</a></p>
+      </section>
+    </HomeworkFrame>;
+  }
   const [catalogue, manage, schedule, book, cancel] = await Promise.all([
     caps.canReadCatalogue ? link({kind:'categories'}) : null,
     caps.canManageCatalogue ? link({kind:'manage'}) : null,

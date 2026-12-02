@@ -77,6 +77,7 @@ function DraftReview({ school, ready, restart }: {
       {outcome && (outcome.kind === 'saved' ? <div role="status" className="success">
         <p>{outcome.message}</p><dl><dt>{draft.kind === 'book' || draft.kind === 'cancel' ? 'Reservation reference' : 'Record reference'}</dt>
           <dd><code>{outcome.id}</code></dd><dt>Receipt revision</dt><dd>{outcome.revision}</dd></dl>
+        {outcome.reservationUrl&&<p><a href={outcome.reservationUrl}>Check this reservation’s current status</a></p>}
       </div> : <p role="alert" className="alert">{outcome.message}</p>)}
     </form>
   </section>;

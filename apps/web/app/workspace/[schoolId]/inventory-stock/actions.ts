@@ -10,7 +10,7 @@ import { openStockRegister, sealStockRegister } from '../../../../lib/stock-regi
 
 type Failure = { kind: 'error' | 'denied'; message: string };
 export type ReviewedStockChange = Failure | { kind: 'ready'; selection: string; draft: StockDraft; movementBalance?: StockMovementBalance };
-export type StockChangeOutcome = Failure | { kind: 'success'; message: string; item: string; revision: number; url?: string };
+export type StockChangeOutcome = Failure | { kind: 'success'; message: string; item: string; revision: number; url?: string; movementUrl?: string };
 const denied = (message: string): Failure => ({ kind: 'denied', message });
 const failure = (message: string): Failure => ({ kind: 'error', message });
 const unavailable = () => denied('This review or exact item is not available in your school stock register.');
@@ -79,7 +79,12 @@ export async function confirmStockChange(raw: unknown): Promise<StockChangeOutco
     if (!capabilities) return unavailable();
     const receipt = await submitStockReview(token, school, reviewed.value);
     const url = capabilities.canRead ? stockRegisterUrl(school, await sealStockRegister(key(), token, school, { kind: 'item', item: receipt.item })) : undefined;
-    return { kind: 'success', ...receipt, message: successMessage[kind], url };
+    const movementUrl = capabilities.canRead && reviewed.value.kind === 'movement' && receipt.movement
+      ? stockRegisterUrl(school, await sealStockRegister(key(), token, school, {
+        kind: 'movement-receipt', item: receipt.item, movement: receipt.movement,
+        itemRevision: receipt.revision, direction: reviewed.value.direction, amount: reviewed.value.amount,
+      })) : undefined;
+    return { kind: 'success', item: receipt.item, revision: receipt.revision, message: successMessage[kind], url, movementUrl };
   } catch (cause) {
     const deniedByApi = accessDenial(cause);
     if (deniedByApi) return deniedByApi;

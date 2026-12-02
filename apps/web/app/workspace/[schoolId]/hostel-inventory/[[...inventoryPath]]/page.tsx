@@ -1,7 +1,8 @@
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
+import {ApiError} from '../../../../../lib/api';
 import {academicView} from '../../../../../lib/academic-view';
-import {exactHostelInventory,listHostelInventory} from '../../../../../lib/hostel-inventory-api';
+import {checkActiveHostelCapacity,exactHostelInventory,HostelCapacityUnavailable,listHostelInventory} from '../../../../../lib/hostel-inventory-api';
 import {HOSTEL_PAGE,hostelInventoryPath,hostelKinds,hostelPathParts,hostelView,type HostelRecord} from '../../../../../lib/hostel-inventory-contracts';
 import {roomRollCallCapability} from '../../../../../lib/hostel-attendance-api';
 import {HOSTEL_ATTENDANCE_GRANTS,rollCallGrants,roomRollCallPath} from '../../../../../lib/hostel-attendance-contracts';
@@ -23,11 +24,36 @@ export default async function Inventory({params,searchParams}:{
   const {school,token,canRead,canManage}=await staffHostelAccess(schoolId);
   const path=parts.data,{after,includeInactive}=view.data;
   if((includeInactive&&(!canRead||!canManage))||(!canRead&&(path.length||after))||(path.length===3&&after))notFound();
+  const reviewing=view.data.capacity==='check';
+  if(reviewing&&(!canRead||path.length!==2||includeInactive||after))notFound();
   const readOptions={includeInactive};
   const chain:HostelRecord[]=[];
   for(let level=1;level<=path.length;level++)
     chain.push(await academicView(exactHostelInventory(token,school.id,path.slice(0,level),includeInactive)));
   const current=chain.at(-1);
+  const roomLink=hostelInventoryPath(school.id,path);
+  const reviewLink=roomLink+'?capacity=check';
+  if(reviewing){
+    if(!current||!('capacity' in current)||!chain.every(row=>row.active))notFound();
+    const check=await academicView(checkActiveHostelCapacity(token,school.id,[path[0],path[1]],current).catch((error:unknown)=>{
+      if(error instanceof HostelCapacityUnavailable||
+         (error instanceof ApiError&&[502,503,504].includes(error.status))||
+         (error instanceof DOMException&&error.name==='TimeoutError'))return null;
+      throw error;
+    }));
+    return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Active bed capacity review" caption="Private staff inventory">
+      <section className="panel" aria-labelledby="active-bed-capacity">
+        <h2 id="active-bed-capacity">{current.label}</h2>
+        {check?<dl>
+          <dt>Configured room capacity</dt><dd>{check.configured}</dd>
+          <dt>Active bed records at this check</dt><dd>{check.active}</dd>
+          <dt>Remaining capacity for bed records</dt><dd>{check.remaining}</dd>
+        </dl>:<p role="alert">The active bed count could not be confirmed for this room. Check the same room again.</p>}
+        <p>This counts inventory records, not vacancies or occupied beds. The register can change after this check.</p>
+        <p><a href={reviewLink}>Recheck this room capacity</a> · <a href={roomLink}>Back to this room</a></p>
+      </section>
+    </HomeworkFrame>;
+  }
   const childKind=hostelKinds[path.length],kind=hostelKinds[path.length-1];
   const all=canRead&&childKind?await academicView(listHostelInventory(token,school.id,path,view.data)):[];
   const rows=all.slice(0,HOSTEL_PAGE), next=all.length>HOSTEL_PAGE&&rows.at(-1)?.id;
@@ -55,6 +81,9 @@ export default async function Inventory({params,searchParams}:{
         <h2>{labelOf(current)}</h2>
         <p>Code {current.code} · {current.active?'Active':'Inactive'}{!activeParents?' · Hidden by inactive parent':''}</p>
         {'floorLabel' in current&&<p>Floor: {current.floorLabel} · Bed capacity: {current.capacity}</p>}
+        {'capacity' in current&&activeChain&&!includeInactive&&!after&&<p>
+          <a className="button secondary" href={reviewLink}>Check active bed capacity</a>
+        </p>}
         {roomAttendanceLink&&<p><a className="button secondary" href={roomAttendanceLink}>Open exact room attendance</a></p>}
         {!activeParents&&<p>Reactivate the parent inventory before editing this {kind}.</p>}
       </section>}
