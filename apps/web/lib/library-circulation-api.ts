@@ -2,8 +2,8 @@ import 'server-only';
 import { z } from 'zod';
 import { response } from './api';
 import {
-  borrowerSchema, CIRCULATION_PAGE, lendableCopySchema, loanCapabilitySchema, staffLoanSchema,
-  strictCirculationPage, type CirculationSearch, type ReviewTicketPayload,
+  accessionLookupInput, borrowerSchema, CIRCULATION_PAGE, lendableCopySchema, loanCapabilitySchema, staffLoanSchema,
+  strictCirculationPage, type AccessionLookup, type AccessionLookupOutcome, type CirculationSearch, type ReviewTicketPayload,
 } from './library-circulation-contracts';
 
 const library = (school:string) => '/api/v1/schools/' + z.uuid().parse(school) + '/library';
@@ -33,6 +33,24 @@ export async function lendableCopies(token:string, school:string, view:Circulati
   const rows = z.array(lendableCopySchema).max(CIRCULATION_PAGE + 1).parse(await (await response(
     library(school) + '/lendable-copies' + params(view.after, view.search), token)).json());
   return strictCirculationPage(rows, ({copyId}) => copyId, view.after);
+}
+/** The backing endpoint searches both title and accession prefixes. Only exact accession is shown. */
+export async function readLendableAccession(token:string,school:string,raw:AccessionLookup):Promise<Exclude<AccessionLookupOutcome,{kind:'error'}>> {
+  const scope=accessionLookupInput.parse(raw);
+  const res=await response(library(school)+'/lendable-copies'+params(scope.after,scope.accessionCode),token);
+  if(res.status!==200||res.headers.has('Content-Range')){
+    void res.body?.cancel().catch(()=>{});
+    throw new Error('Incomplete accession lookup');
+  }
+  const rows=strictCirculationPage(
+    z.array(lendableCopySchema).max(CIRCULATION_PAGE+1).parse(await res.json()),({copyId})=>copyId,scope.after);
+  const matches=rows.filter(row=>row.accessionCode===scope.accessionCode);
+  if(matches.length>1)throw new Error('Duplicate exact school accession');
+  const visible=rows.slice(0,CIRCULATION_PAGE);
+  const exact=visible.find(row=>row.accessionCode===scope.accessionCode);
+  if(exact)return {kind:'found',row:exact,scope};
+  const last=visible.at(-1);
+  return rows.length>CIRCULATION_PAGE&&last?{kind:'more',scope:{...scope,after:last.copyId}}:{kind:'not-found'};
 }
 export async function issueReviewedLoan(token:string, payload:ReviewTicketPayload) {
   const {school,bookId,copyId,studentId,dueOn,operationId} = payload;

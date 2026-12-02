@@ -2,12 +2,12 @@
 
 import Link from 'next/link';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
-import type {Borrower,CirculationSearch,LendableCopy,LoanReviewSummary} from '../../../../../lib/library-circulation-contracts';
+import type {AccessionLookup,AccessionLookupOutcome,Borrower,CirculationSearch,CopySearch,LendableCopy,LoanReviewSummary} from '../../../../../lib/library-circulation-contracts';
 import {loanDueWindow,validLoanDue} from '../../../../../lib/library-circulation-contracts';
 import styles from '../../homework/homework.module.css';
-import {issueLibraryLoan,resumeLibraryIssue,reviewLibraryIssue,searchLibraryBorrowers,searchLibraryCopies} from '../actions';
+import {issueLibraryLoan,resumeLibraryIssue,reviewLibraryIssue,searchLibraryAccession,searchLibraryBorrowers,searchLibraryCopies} from '../actions';
 
-type Picked<T> = {row:T; scope:CirculationSearch};
+type Picked<T, Scope=CirculationSearch> = {row:T; scope:Scope};
 type Results<T> = {kind:'ok';rows:T[];more:boolean}|{kind:'error';message:string};
 function SearchBox<T>({name,label,entity,search,identify,present,select,selection}: {
   name:string; label:string; entity:string; search:(view:CirculationSearch)=>Promise<Results<T>>;
@@ -51,12 +51,60 @@ function SearchBox<T>({name,label,entity,search,identify,present,select,selectio
       onClick={()=>void run({search:result.scope.search,after:identify(result.rows.at(-1)!)})}>More {entity}</button>}
   </section>;
 }
+function ExactAccessionLookup({school,select,selected}:{
+  school:string;select:(copy:Picked<LendableCopy,CopySearch>)=>void;selected?:string;
+}) {
+  const [code,setCode]=useState('');
+  const [result,setResult]=useState<AccessionLookupOutcome>();
+  const [pending,setPending]=useState(false);
+  const [resultScopeHasCursor,setResultScopeHasCursor]=useState(false);
+  const flight=useRef(false);
+  const inputVersion=useRef(0);
+  async function run(scope:AccessionLookup) {
+    if(flight.current)return;
+    flight.current=true;
+    const version=inputVersion.current;
+    setPending(true);setResult(undefined);setResultScopeHasCursor(!!scope.after);
+    try {
+      const response=await searchLibraryAccession(school,scope);
+      if(version===inputVersion.current)setResult(response);
+    } catch {
+      if(version===inputVersion.current)setResult({kind:'error',message:'The exact accession could not be checked. Try again.'});
+    } finally {setPending(false);flight.current=false;}
+  }
+  return <section className={'panel '+styles.panel} aria-labelledby="exact-accession">
+    <h2 id="exact-accession">Find a copy by exact accession</h2>
+    <p id="accession-scan-guide">Focus the field, then scan with a keyboard-entry scanner or type the full accession code. Finding a copy does not issue it.</p>
+    <form className={styles.form} method="post" aria-label="Lookup exact library accession" onSubmit={event=>{
+      event.preventDefault();void run({mode:'accession',accessionCode:code});
+    }}>
+      <fieldset className={styles.form} disabled={pending}>
+        <label>Exact accession code<input name="accession" type="text" minLength={1} maxLength={40}
+          value={code} onChange={event=>{inputVersion.current++;setCode(event.target.value);setResult(undefined);}}
+          aria-describedby="accession-scan-guide" autoComplete="off" spellCheck={false} required/></label>
+        <div><button className="button secondary" type="submit">{pending?'Checking…':'Check accession'}</button></div>
+      </fieldset>
+    </form>
+    {result?.kind==='error'&&<p role="alert">{result.message}</p>}
+    {result?.kind==='not-found'&&<p role="status">{resultScopeHasCursor
+      ? 'No exact lendable copy was returned on this last page.' : 'No exact lendable copy was returned for this accession.'}</p>}
+    {result?.kind==='more'&&<div>
+      <p role="status">This page did not include an exact match. More results can be checked without showing similar copies.</p>
+      <button type="button" className="button secondary" disabled={pending} onClick={()=>void run(result.scope)}>Check next accession results</button>
+    </div>}
+    {result?.kind==='found'&&<div>
+      <p role="status">{result.row.title} · {result.row.accessionCode}</p>
+      <button type="button" className="button secondary" aria-pressed={selected===result.row.copyId}
+        onClick={()=>select({row:result.row,scope:result.scope})}>Select this exact copy</button>
+    </div>}
+  </section>;
+}
 type ActiveReview = {ticket:string;summary:LoanReviewSummary};
 export function ReviewIssueForm({school,base,schoolToday}: {school:string;base:string;schoolToday:string}) {
   const storageKey='eduverse-library-pending:'+school;
   const [ready,setReady]=useState(false);
   const [retry,setRetry]=useState<string>();
-  const [copy,setCopy]=useState<Picked<LendableCopy>>();
+  const [copy,setCopy]=useState<Picked<LendableCopy,CopySearch>>();
   const [borrower,setBorrower]=useState<Picked<Borrower>>();
   const [dueOn,setDueOn]=useState(schoolToday);
   const [review,setReview]=useState<ActiveReview>();
@@ -135,6 +183,7 @@ export function ReviewIssueForm({school,base,schoolToday}: {school:string;base:s
 
   return <div className={styles.layout}>
     {ready&&!review&&!retry&&reply?.kind!=='success'&&<>
+      <ExactAccessionLookup school={school} select={setCopy} selected={copy?.row.copyId}/>
       <div className={'academic-layout '+styles.layout}>
         <SearchBox name="Lendable copies" label="Title or accession starts with" entity="copies"
           search={(scope)=>searchLibraryCopies(school,scope)} identify={(row)=>row.copyId}

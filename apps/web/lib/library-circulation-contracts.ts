@@ -17,8 +17,14 @@ export const lendableCopySchema = z.object({bookId:circulationId, copyId:circula
 export const borrowerSchema = z.object({studentId:circulationId, studentName:plain(160)});
 export const circulationPageQuery = z.strictObject({after:circulationId.optional()});
 export const circulationSearchSchema = z.strictObject({search:plain(80).min(2), after:circulationId.optional()});
+export const accessionLookupInput = z.strictObject({
+  mode:z.literal('accession'),
+  accessionCode:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,39}$/).refine(value=>!/\s/u.test(value)).transform(value=>value.toUpperCase()),
+  after:circulationId.optional(),
+});
+export const copySearchSchema = z.union([circulationSearchSchema,accessionLookupInput]);
 export const loanReviewInput = z.strictObject({
-  copyPage:circulationSearchSchema, borrowerPage:circulationSearchSchema,
+  copyPage:copySearchSchema, borrowerPage:circulationSearchSchema,
   bookId:circulationId, copyId:circulationId, studentId:circulationId, dueOn:iso,
 });
 export const loanReviewSummary = z.object({
@@ -32,6 +38,13 @@ export type StaffLoan = z.output<typeof staffLoanSchema>;
 export type LendableCopy = z.output<typeof lendableCopySchema>;
 export type Borrower = z.output<typeof borrowerSchema>;
 export type CirculationSearch = z.output<typeof circulationSearchSchema>;
+export type AccessionLookup = z.output<typeof accessionLookupInput>;
+export type CopySearch = z.output<typeof copySearchSchema>;
+export type AccessionLookupOutcome =
+  | {kind:'found';row:LendableCopy;scope:AccessionLookup}
+  | {kind:'more';scope:AccessionLookup&{after:string}}
+  | {kind:'not-found'}
+  | {kind:'error';message:string};
 export type ReviewTicketPayload = z.output<typeof reviewTicketPayload>;
 export type LoanReviewSummary = z.output<typeof loanReviewSummary>;
 

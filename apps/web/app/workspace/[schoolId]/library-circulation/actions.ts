@@ -4,8 +4,8 @@ import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
 import { ApiError } from '../../../../lib/api';
 import { appOrigin } from '../../../../lib/auth';
-import { eligibleBorrowers, issueReviewedLoan, lendableCopies, markLibraryReturn, schoolLibraryLoan } from '../../../../lib/library-circulation-api';
-import { CIRCULATION_PAGE, circulationId, circulationSearchSchema, loanReviewInput, loanReviewSummary, validLoanDue } from '../../../../lib/library-circulation-contracts';
+import { eligibleBorrowers, issueReviewedLoan, lendableCopies, markLibraryReturn, readLendableAccession, schoolLibraryLoan } from '../../../../lib/library-circulation-api';
+import { accessionLookupInput, type AccessionLookupOutcome, CIRCULATION_PAGE, circulationId, circulationSearchSchema, loanReviewInput, loanReviewSummary, validLoanDue } from '../../../../lib/library-circulation-contracts';
 import { openLoanReview, sealLoanReview } from '../../../../lib/library-circulation-ticket';
 import { circulationAccess } from './access';
 
@@ -27,6 +27,15 @@ export async function searchLibraryCopies(rawSchool:string, raw:unknown) {
     return {kind:'ok' as const, rows:rows.slice(0, CIRCULATION_PAGE), more:rows.length > CIRCULATION_PAGE};
   } catch(error) { return searchFailure(error); }
 }
+export async function searchLibraryAccession(rawSchool:string, raw:unknown):Promise<AccessionLookupOutcome> {
+  if (!await originOk()) return denied;
+  const scope = accessionLookupInput.safeParse(raw);
+  if (!scope.success) return {...denied,message:'Scan or type the exact accession code printed by this school library.'};
+  try {
+    const access = await circulationAccess(rawSchool,true);
+    return await readLendableAccession(access.token,access.school.id,scope.data);
+  } catch(error) { return searchFailure(error); }
+}
 export async function searchLibraryBorrowers(rawSchool:string, raw:unknown) {
   if (!await originOk()) return denied;
   const view = circulationSearchSchema.safeParse(raw);
@@ -45,11 +54,14 @@ export async function reviewLibraryIssue(rawSchool:string, raw:unknown) {
     const access = await circulationAccess(rawSchool, true);
     if (!validLoanDue(input.data.dueOn, access.schoolToday)) return {...invalid, message:
       'Choose a due date between today and 365 days from today in the school’s time zone.'};
+    const copyPage = input.data.copyPage;
     const [copies, borrowers] = await Promise.all([
-      lendableCopies(access.token, access.school.id, input.data.copyPage),
+      'mode' in copyPage
+        ? readLendableAccession(access.token, access.school.id, copyPage).then(result=>result.kind==='found'?[result.row]:[])
+        : lendableCopies(access.token, access.school.id, copyPage).then(rows=>rows.slice(0,CIRCULATION_PAGE)),
       eligibleBorrowers(access.token, access.school.id, input.data.borrowerPage),
     ]);
-    const copy = copies.slice(0, CIRCULATION_PAGE).find((row) => row.copyId === input.data.copyId && row.bookId === input.data.bookId);
+    const copy = copies.find((row) => row.copyId === input.data.copyId && row.bookId === input.data.bookId);
     const borrower = borrowers.slice(0, CIRCULATION_PAGE).find((row) => row.studentId === input.data.studentId);
     if (!copy || !borrower) return {...invalid, message:'The copy or borrower is no longer eligible. Search and select again.'};
     const summary = {title:copy.title, accessionCode:copy.accessionCode, studentName:borrower.studentName,
