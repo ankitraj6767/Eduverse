@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { academicPlacementPath, canOpenAcademicPlacement, sealAdmissionPlacement } from '../../../../../lib/academic-placement-entry';
 import { ApiError } from '../../../../../lib/api';
+import { admissionInvoiceReviewPath,canReviewAdmissionInvoices,sealAdmissionInvoiceReview } from '../../../../../lib/admission-invoice-review';
 import { key } from '../../../../../lib/auth';
 import { hasSyntheticDocuments } from '../../../../../lib/admission-document-content-api';
 import { CASE_PAGE, enrollment, history, IncompleteEnrollmentReceipt, loadCase, pipeline } from '../../../../../lib/admissions';
@@ -77,6 +78,12 @@ export default async function AdmissionCasePage({params, searchParams}: {
       ...(after >= 0 ? {revisionAfter:after} : {}),
     }) : null;
   const placementLink = placementSelection ? academicPlacementPath(school.id, placementSelection) : null;
+  const invoiceReview = !historyUnavailable && !newerHistory && enrolled && canReviewAdmissionInvoices(school.permissions)
+    ? admissionInvoiceReviewPath(school.id,record.id,await sealAdmissionInvoiceReview(key(),token,{
+      school:school.id,caseReturn:{caseId:record.id,caseListAfter:returnCursor.success ? returnCursor.data : undefined,
+        ...(after>=0 ? {revisionAfter:after}: {})},
+      revision:record.revision,student:enrolled.studentId,enrolledAt:enrolled.enrolledAt,
+    })) : null;
   const {stages, moveStatus, enrollmentStatus: verifiedEnrollmentStatus} = admissionNextSteps(record, workflow, user, enrolled !== null);
   const enrollmentStatus = enrollmentRead?.kind === 'unavailable' ? 'unavailable' : verifiedEnrollmentStatus;
   const labels = new Map(workflow.stages.map((stage) => [stage.key, stage.label]));
@@ -124,6 +131,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
               (placementSelection ? '?' + new URLSearchParams({placement:placementSelection}) : '')}>{enrolled.studentNumber}</Link>.</p>
             <p className="hint">Enrollment recorded at <time dateTime={enrolled.enrolledAt}>{date(enrolled.enrolledAt, 'medium')}</time>.</p>
           </>}
+          {invoiceReview && <p><a className="button secondary" href={invoiceReview}>Review this student's issued invoices</a></p>}
           {placementLink && <p><Link className="button secondary" href={placementLink} prefetch={false}>Continue to class placement</Link></p>}
           {moveStatus === 'no-moves' && record.outcome === 'OPEN' && <p className="hint">No next stage is configured for this case.</p>}
           {moveStatus === 'read-only' && <p className="hint">You can review this case, but your role cannot move it to another stage.</p>}
