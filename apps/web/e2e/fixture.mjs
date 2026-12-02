@@ -186,6 +186,7 @@ const fixtureHelpdeskOff='dd11d02f-9423-4e75-bdc8-a21b1a5c3a63';
 const fixtureHelpdeskStaffSchools=[fixtureHelpdeskFull,fixtureHelpdeskRead,fixtureHelpdeskManage,fixtureHelpdeskConfig,fixtureHelpdeskOff];
 const fixtureHelpdeskTicket='b4c7274b-5dea-4239-a878-d646570955dd';
 const fixtureHelpdeskOther='dcc87656-d5fa-4f7d-873c-7c7d9022795d';
+const fixtureHelpdeskLostResolution='f6775203-436b-4f06-9802-7636cffc99ee';
 const fixtureHelpdeskCategory='11286635-08ba-45f0-8b7f-3c69369ec6c1';
 const fixtureHelpdeskRows=new Map(),fixtureHelpdeskCategories=new Map(),fixtureHelpdeskStaffCalls=[];
 for(const id of fixtureHelpdeskStaffSchools){
@@ -195,6 +196,9 @@ for(const id of fixtureHelpdeskStaffSchools){
     [fixtureHelpdeskTicket,{...seed,id:fixtureHelpdeskTicket}],
     [fixtureHelpdeskOther,{...seed,id:fixtureHelpdeskOther,title:'Fictional already assigned ticket',state:'IN_PROGRESS',revision:1}],
   ]));
+  if(id===fixtureHelpdeskFull)fixtureHelpdeskRows.get(id).set(fixtureHelpdeskLostResolution,
+    {...seed,id:fixtureHelpdeskLostResolution,title:'Fictional resolution readback ticket',
+      state:'IN_PROGRESS',assignedToMe:true,revision:4});
   fixtureHelpdeskCategories.set(id,new Map([[fixtureHelpdeskCategory,{id:fixtureHelpdeskCategory,code:'FIX-A',
     label:'Fictional Technical Support',enabled:true,revision:0}]]));
 }
@@ -2584,6 +2588,9 @@ const requestHandler = async (request, response) => {
       Object.assign(row,{state:'RESOLVED',resolution,closedAt:'2026-11-27T09:30:00Z'});
     else return json(403,{});
     row.revision++;
+    // Only this synthetic full-scope ticket changes state while withholding its normal write receipt.
+    if(tenant===fixtureHelpdeskFull&&id===fixtureHelpdeskLostResolution&&operation==='resolution')
+      return json(503,{});
     return json(200,{id:row.id,state:row.state,revision:row.revision,assignedToMe:row.assignedToMe});
   }
   const staffLeaveAdminAPI=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/staff-leave\/(capabilities|categories|review)(?:\/([0-9a-f-]+)(?:\/(decision))?)?$/);

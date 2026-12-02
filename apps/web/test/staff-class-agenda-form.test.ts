@@ -49,6 +49,13 @@ async function fixture({permission=true,tokenSchool=school.id,newActor=false,can
       return Response.json([{id:id(50),studentNumber:'SYNTHETIC-50',displayName:'Synthetic roster learner'}]);
     }
     assert.equal(path,agendaApi);
+    if(query.from==='2026-11-28'||query.from==='2026-12-29'){
+      const expected={from:query.from,to:query.from==='2026-11-28'?'2026-11-28':'2026-12-31'};
+      assert.deepEqual(query,expected);
+      return Response.json({...expected,timezone:'Asia/Kolkata',calendar:{items:query.from==='2026-11-28'?
+        [{id:id(55),title:'Synthetic class closure',kind:'CLOSURE',startsOn:'2026-11-26',endsOn:'2026-11-29'}]:[],truncated:false},
+        exams:query.from==='2026-12-29'?{items:[],truncated:false}:null});
+    }
     assert.deepEqual(query,{from,to});
     return Response.json({from,to,timezone:'Asia/Kolkata',calendar:{items:[],truncated:false},exams:null});
   };
@@ -176,4 +183,38 @@ test('after selecting school-local dates the agenda can return directly to the s
   assert.doesNotMatch(noRoster,/Synthetic roster learner/);
   assert.match(noRoster,/Your account does not have access to student records/);
   assert.deepEqual(revoked.calls.map(({path})=>path),[...safeReads,agendaApi,...safeReads]);
+});
+
+test('exact Day and clipped Week use the same authorized entry, and render different coverage states with no extra requests',async()=>{
+  const f=await fixture();
+  const day=await f.render({view:'day',on:'2026-11-28'});
+  assert.match(day,/Day view/);
+  assert.match(day,/Exam source not available for this workspace/);
+  assert.match(day,/Synthetic class closure/);
+  assert.match(day,/within these dates/);
+  assert.doesNotMatch(day,/2026-11-26|2026-11-29|No published entries from these sources/);
+  assert.deepEqual(f.calls.at(-1),{path:agendaApi,query:{from:'2026-11-28',to:'2026-11-28'}});
+  const week=await f.render({view:'week',on:'2026-12-29'});
+  assert.match(week,/Week view/);
+  assert.match(week,/id="agenda-day-2026-12-31"/);
+  assert.doesNotMatch(week,/id="agenda-day-2027-01-01"/);
+  assert.equal(week.match(/No published entries from these sources/g)?.length,3);
+  assert.deepEqual(f.calls.at(-1),{path:agendaApi,query:{from:'2026-12-29',to:'2026-12-31'}});
+  assert.deepEqual(f.calls.map(({path})=>path),[...safeReads,agendaApi,...safeReads,agendaApi]);
+});
+
+test('mixed range and date-only modes, missing/repeated dates, and ambiguous views never read agenda data',async()=>{
+  const f=await fixture();
+  for(const query of [
+    {view:'day',on:['2026-11-28','2026-11-29']},{view:'week',on:'2026-09-30'},{view:'day'},
+    {view:'week',on:'2026-11-28',from,to},{on:'2026-11-28',from,to},
+  ]){
+    const html=await f.render(query);
+    assert.match(html,/id="agenda-layout-error"/);
+    assert.doesNotMatch(html,/id="agenda-day-week"/);
+  }
+  for(const view of [['week','day'],'agenda']){
+    await assert.rejects(f.render({view,on:'2026-11-28'}),denied);
+  }
+  assert.deepEqual(f.calls.map(({path})=>path),Array.from({length:5},()=>safeReads).flat());
 });

@@ -25,24 +25,26 @@ function selected(operation:Operation){
   return form;
 }
 
-function fixture({action='claim',guided=false,status=200,ranged=false,uncertain=false}:{
-  action?:Operation;guided?:boolean;status?:number;ranged?:boolean;uncertain?:boolean;
+function fixture({action='claim',guided=false,status=200,ranged=false,uncertain=false,lookup}:{
+  action?:Operation;guided?:boolean;status?:number;ranged?:boolean;uncertain?:boolean;lookup?:()=>Response;
 }={}){
   const permissions=guided?['helpdesk.queue.read','helpdesk.queue.manage']:['helpdesk.queue.manage'];
-  let permitted=true,seen=0;
+  let permitted=true,readable=true,seen=0,session='synthetic-ticket-actor';
+  const signingKey=new Uint8Array(32).fill(35);
   let state:HelpdeskSave={kind:'idle'},reduce:Reducer|undefined;
   const events:{method:string;path:string;body?:unknown}[]=[],paths:string[]=[];
   const modules=new Map<string,Record<string,unknown>>();
   const transport:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);assert.equal(url.origin,origin);assert.equal(url.search,'');
     assert.equal(options?.cache,'no-store');assert.equal(options?.redirect,'error');
-    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer synthetic-ticket-actor');
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+session);
     const method=options?.method??'GET',body=typeof options?.body==='string'?JSON.parse(options.body) as unknown:undefined;
     events.push({method,path:url.pathname,body});
     if(url.pathname===membership)return Response.json([{id:schoolId,slug:'synthetic-school',displayName:'Synthetic school',permissions}]);
-    if(url.pathname===api+'/capabilities')return Response.json({canRead:guided,canManage:permitted,canConfigure:false});
+    if(url.pathname===api+'/capabilities')return Response.json({canRead:guided&&readable,canManage:permitted,canConfigure:false});
     if(url.pathname===ticket){
       assert.ok(guided);assert.equal(method,'GET');
+      if(seen&&lookup)return lookup();
       return Response.json({id:ticketId,categoryId:schoolId,categoryLabel:'Category',title:'Synthetic ticket',body:'Synthetic body',
         state:seen||action==='resolution'?'IN_PROGRESS':'OPEN',revision:seen||action==='resolution'?1:0,
         assignedToMe:Boolean(seen)||action==='resolution',resolution:null,createdAt:'2026-11-29T04:30:00Z',closedAt:null});
@@ -73,7 +75,7 @@ function fixture({action='claim',guided=false,status=200,ranged=false,uncertain=
       };
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=> 'synthetic-ticket-actor',appOrigin:()=>origin};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>session,appOrigin:()=>origin,key:()=>signingKey};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
     compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
@@ -87,7 +89,20 @@ function fixture({action='claim',guided=false,status=200,ranged=false,uncertain=
       ...(guided?{guided:{id:ticketId,operation:action,revision:action==='claim'?0:1}}:{})}));
   }
   render();
-  return {events,paths,render,deny:()=>{permitted=false;},keyFor:(props:Parameters<typeof form.HelpdeskActionForm>[0])=>form.HelpdeskActionForm(props).key,
+  return {events,paths,render,revokeRead:()=>{readable=false;},switchSession:()=>{session='another-synthetic-staff';},
+    async check(href:string,replacementTicket=ticketId){
+      const url=new URL(href,origin);
+      const route=load(resolve(web,'app/workspace/[schoolId]/helpdesk/queue/[ticketId]/resolution-check/page.tsx')) as
+        typeof import('../app/workspace/[schoolId]/helpdesk/queue/[ticketId]/resolution-check/page.tsx');
+      const query:Record<string,string|string[]>={};
+      for(const [key,value] of url.searchParams){
+        const prior=query[key];
+        query[key]=prior===undefined?value:[...(Array.isArray(prior)?prior:[prior]),value];
+      }
+      return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId,ticketId:replacementTicket}),
+        searchParams:Promise.resolve(query)}));
+    },
+    deny:()=>{permitted=false;},keyFor:(props:Parameters<typeof form.HelpdeskActionForm>[0])=>form.HelpdeskActionForm(props).key,
     async submit(fields=selected(action)){
       assert.ok(reduce);
       // Match action-state queue: each scheduled reducer receives the prior settled state.
@@ -162,4 +177,78 @@ test('settled form identity does not cross schools or distinct guided revisions'
   assert.notEqual(exact,f.keyFor({school:schoolId,guided:{...guided,operation:'resolution',revision:1}}));
   assert.notEqual(exact,f.keyFor({school:schoolId}));
   assert.notEqual(f.keyFor({school:schoolId}),f.keyFor({school:otherSchool}));
+});
+
+
+const note='Reviewed synthetic resolution';
+const resultTicket={id:ticketId,categoryId:schoolId,categoryLabel:'Category',title:'Hidden synthetic ticket',
+  body:'Hidden synthetic private ticket text',state:'RESOLVED',revision:2,assignedToMe:true,resolution:note,
+  createdAt:'2026-11-29T04:30:00Z',closedAt:'2026-11-29T04:31:00Z'};
+
+test('a lost guided resolution can compare exact saved text and next revision only through an explicit fresh read',async()=>{
+  const f=fixture({action:'resolution',guided:true,uncertain:true,lookup:()=>Response.json(resultTicket)});
+  const outcome=await f.submit();
+  assert.equal(outcome.kind,'stale');
+  assert.equal(outcome.receipt,undefined);
+  assert.ok(outcome.resolutionCheck);
+  assert.match(f.render(),/Check whether this resolution was recorded/);
+  assert.ok(!outcome.resolutionCheck.includes(note));
+  assert.equal(new URL(outcome.resolutionCheck,origin).pathname,'/workspace/'+schoolId+'/helpdesk/queue/'+ticketId+'/resolution-check');
+  assert.deepEqual(f.events.map(({method,path})=>[method,path]),[
+    ['GET',membership],['GET',api+'/capabilities'],['GET',ticket],['PUT',ticket+'/resolution'],
+  ]);
+  assert.equal(await f.submit(),outcome);
+  f.deny(); // existing queue read, not management, authorizes the readback.
+  const checked=await f.check(outcome.resolutionCheck);
+  assert.match(checked,/resolved at revision 2 and the saved note matches/);
+  assert.match(checked,/Recorded close time/);
+  assert.match(checked,/does not identify which request saved it or confirm delivery/);
+  assert.doesNotMatch(checked,/Reviewed synthetic resolution|Hidden synthetic private ticket text|Resolve reviewed ticket/);
+  assert.deepEqual(f.events.slice(-3).map(({method,path})=>[method,path]),[
+    ['GET',membership],['GET',api+'/capabilities'],['GET',ticket],
+  ]);
+  assert.equal(f.events.filter(event=>event.method==='PUT').length,1);
+  assert.equal(f.paths.length,0);
+});
+
+test('an unchanged, different or partial record cannot be mistaken for that resolution',async()=>{
+  const unchanged={...resultTicket,state:'IN_PROGRESS',revision:1,resolution:null,closedAt:null};
+  for(const [result,display] of [
+    [()=>Response.json(unchanged),/still in progress, assigned to you/],
+    [()=>Response.json({...resultTicket,revision:3}),/current ticket differs/],
+    [()=>Response.json({...resultTicket,assignedToMe:false}),/current ticket differs/],
+    [()=>Response.json({...resultTicket,resolution:'Another note'}),/current ticket differs/],
+    [()=>Response.json({...resultTicket,closedAt:'2026-11-29T04:29:00Z'}),/current resolution could not be verified/],
+    [()=>Response.json({...resultTicket,id:schoolId}),/current resolution could not be verified/],
+    [()=>Response.json(resultTicket,{status:206}),/current resolution could not be verified/],
+    [()=>Response.json(resultTicket,{headers:{'Content-Range':'bytes 0-128/256'}}),/current resolution could not be verified/],
+    [()=>new Response(null,{status:503}),/current resolution could not be verified/],
+  ] as const){
+    const f=fixture({action:'resolution',guided:true,ranged:true,lookup:result});
+    const outcome=await f.submit();
+    assert.ok(outcome.resolutionCheck);
+    const checked=await f.check(outcome.resolutionCheck);
+    assert.match(checked,display);
+    assert.doesNotMatch(checked,/saved note matches|Hidden synthetic private ticket text/);
+    assert.equal(f.events.filter(event=>event.method==='PUT').length,1);
+  }
+});
+
+test('different context or revoked authority does not read ticket data or permit resolution checking',async()=>{
+  const f=fixture({action:'resolution',guided:true,uncertain:true,lookup:()=>assert.fail('Out of scope read')});
+  const outcome=await f.submit();
+  assert.ok(outcome.resolutionCheck);
+  await assert.rejects(f.check(outcome.resolutionCheck,schoolId),notFound);
+  await assert.rejects(f.check(outcome.resolutionCheck+'&review=duplicate'),notFound);
+  f.switchSession();
+  await assert.rejects(f.check(outcome.resolutionCheck),notFound);
+  f.revokeRead();
+  await assert.rejects(f.check(outcome.resolutionCheck),notFound);
+  assert.equal(f.events.filter(({path})=>path===ticket).length,1);
+  for(const choice of [{action:'claim',guided:true},{action:'resolution',guided:false}] as const){
+    const other=fixture({...choice,uncertain:true});
+    assert.equal((await other.submit()).resolutionCheck,undefined);
+  }
+  const conflict=fixture({action:'resolution',guided:true,status:409});
+  assert.equal((await conflict.submit()).resolutionCheck,undefined);
 });
