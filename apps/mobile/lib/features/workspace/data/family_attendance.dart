@@ -46,6 +46,34 @@ class FamilyAttendanceCursor {
   final String _token;
 }
 
+/// A particular own row chosen from a school- and session-scoped list.
+class OwnAttendancePointSelection {
+  const OwnAttendancePointSelection._(this._scope, this._cursor, this.date);
+
+  final _FamilyAttendanceScope _scope;
+  final String _cursor;
+  final DateTime date;
+
+  String? get _upperBound {
+    final year = BigInt.parse(
+      _cursor.substring(11).replaceAll('-', ''),
+      radix: 16,
+    );
+    final next = year + BigInt.one;
+    if (next == (BigInt.one << 128)) return null;
+    final code = next.toRadixString(16).padLeft(32, '0');
+    // The native query excludes the upper bound and orders UUID bytes descending.
+    final parts = [
+      code.substring(0, 8),
+      code.substring(8, 12),
+      code.substring(12, 16),
+      code.substring(16, 20),
+      code.substring(20),
+    ];
+    return '${_schoolDatePath(date)}~${parts.join('-')}';
+  }
+}
+
 class FamilyAttendanceRecord {
   const FamilyAttendanceRecord._(
     this._cursor,
@@ -54,6 +82,7 @@ class FamilyAttendanceRecord {
     this.classLabel,
     this.section,
     this.yearLabel,
+    this.ownPoint,
   );
 
   final String _cursor;
@@ -64,11 +93,13 @@ class FamilyAttendanceRecord {
   final String classLabel;
   final String section;
   final String yearLabel;
+  final OwnAttendancePointSelection? ownPoint;
 
   static FamilyAttendanceRecord _parse(
     SchoolCalendarRange range,
-    Map<String, Object?> row,
-  ) {
+    Map<String, Object?> row, {
+    _FamilyAttendanceScope? ownScope,
+  }) {
     final date = _date(row, 'date');
     final cursor = _field(row, 'cursor', 47);
     if (date.isBefore(range.from) ||
@@ -92,16 +123,25 @@ class FamilyAttendanceRecord {
       _field(row, 'classLabel', 100),
       _field(row, 'section', 80),
       _field(row, 'yearLabel', 100),
+      ownScope == null
+          ? null
+          : OwnAttendancePointSelection._(ownScope, cursor, date),
     );
   }
 }
 
 class FamilyAttendancePage {
-  const FamilyAttendancePage._(this.verifiedChildName, this.records, this.next);
+  const FamilyAttendancePage._(
+    this.verifiedChildName,
+    this.records,
+    this.next,
+    this.sourcePageCursor,
+  );
 
   final String? verifiedChildName;
   final List<FamilyAttendanceRecord> records;
   final FamilyAttendanceCursor? next;
+  final FamilyAttendanceCursor? sourcePageCursor;
 
   /// Summary of these verified records only, not all dates in the range.
   Map<AttendanceStatus, int> get pageStatusCounts =>
@@ -187,7 +227,11 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
       },
       cancel: cancel,
       badRequest: _invalidDate,
-      parse: (row) => FamilyAttendanceRecord._parse(range, row),
+      parse: (row) => FamilyAttendanceRecord._parse(
+        range,
+        row,
+        ownScope: child == null ? scope : null,
+      ),
     );
     if (scope != _familyAttendanceScope(school)) throw _forbidden;
     if (records.length > SchoolDirectory.pageSize) throw _invalid;
@@ -215,6 +259,110 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
               records.last._cursor,
             )
           : null,
+      after,
     );
+  }
+
+  /// One fresh current-own read for that school, civil day and year, never a
+  /// retry, list scan, or claim that the person's linked student is unchanged.
+  Future<FamilyAttendanceRecord?> ownAttendancePoint(
+    SchoolMembership school,
+    OwnAttendancePointSelection selection, {
+    CancelToken? cancel,
+  }) async {
+    final request = cancel ?? CancelToken();
+    bool sameScope() => selection._scope == _familyAttendanceScope(school);
+    if (!sameScope()) throw _forbidden;
+    if (request.isCancelled) throw _unavailable;
+    final student = await myStudent(school, cancel: request);
+    if (!sameScope() || student._scope != _studentHomeworkScope(school)) {
+      throw _forbidden;
+    }
+    final AccessLease lease;
+    try {
+      lease = await _session.access();
+    } on NoWorkspaceSession {
+      throw _signedOut;
+    } catch (_) {
+      throw _unavailable;
+    }
+    void ensureCurrent() {
+      if (!sameScope() || !_session.isCurrent(lease)) {
+        if (!request.isCancelled) request.cancel();
+        throw _signedOut;
+      }
+      if (request.isCancelled) throw _unavailable;
+    }
+
+    ensureCurrent();
+    final date = _schoolDatePath(selection.date);
+    try {
+      final response = await _dio.get<ResponseBody>(
+        '/api/v1/schools/${school.id}/my-attendance',
+        queryParameters: {
+          'from': date,
+          'to': date,
+          'limit': 1,
+          'after': ?selection._upperBound,
+        },
+        cancelToken: request,
+        options: Options(
+          responseType: ResponseType.stream,
+          receiveDataWhenStatusError: false,
+          followRedirects: false,
+          headers: {
+            'Authorization': 'Bearer ${lease.token}',
+            'Accept': 'application/json',
+            'Cache-Control': 'no-store',
+          },
+        ),
+      );
+      ensureCurrent();
+      final body = response.data;
+      final contentType = response.headers[Headers.contentTypeHeader];
+      if (response.statusCode != 200 ||
+          response.headers.map.keys.any(
+            (header) => header.toLowerCase() == 'content-range',
+          ) ||
+          contentType == null ||
+          contentType.length != 1 ||
+          !RegExp(
+            r'^application/json(?:\s*;|$)',
+            caseSensitive: false,
+          ).hasMatch(contentType.single) ||
+          body == null) {
+        request.cancel();
+        throw _invalid;
+      }
+      final payload = jsonDecode(
+        await readBoundedUtf8Body(
+          body.stream,
+          maxBytes: 8192,
+          ensureCurrent: ensureCurrent,
+          abort: () {
+            if (!request.isCancelled) request.cancel();
+          },
+        ),
+      );
+      ensureCurrent();
+      if (payload is! List<Object?> || payload.length > 1) throw _invalid;
+      if (payload.isEmpty) return null;
+      final row = payload.single;
+      if (row is! Map<String, Object?>) throw _invalid;
+      final mark = FamilyAttendanceRecord._parse(
+        SchoolCalendarRange._(selection.date, selection.date),
+        row,
+      );
+      return mark._cursor == selection._cursor ? mark : null;
+    } on DioException catch (error) {
+      ensureCurrent();
+      throw switch (error.response?.statusCode) {
+        401 => _signedOut,
+        403 || 404 => _forbidden,
+        _ => _unavailable,
+      };
+    } on FormatException {
+      throw _invalid;
+    }
   }
 }

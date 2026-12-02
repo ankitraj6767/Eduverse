@@ -6,7 +6,7 @@ import { IncompletePublishedApplicationForm, privateReceipt, publishedForm } fro
 import { getApplicantCancellation } from '../../../../../lib/applicant-cancellation-api';
 import { applicantCancellationPath } from '../../../../../lib/applicant-cancellation-contracts';
 import { RevalidatePrivatePage } from '../../../../workspace/[schoolId]/my-report-cards/print-controls';
-import { formRoute } from '../../../../../lib/applicant-contracts';
+import { formRoute, verifiedApplicantStatusPath } from '../../../../../lib/applicant-contracts';
 import { sessionToken } from '../../../../../lib/auth';
 import { EduverseMark } from '../../../../mark';
 import { ApplicantForm } from './form';
@@ -58,6 +58,7 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
   // the immutable receipt facts, but do not choose either mutable outcome.
   const outcomeUnverified=receipt?.outcome==='OPEN'&&!!cancellation&&cancellation.outcome!==receipt.outcome;
   const statusUrl=applicantCancellationPath({slug,formKey});
+  const privateStatusUrl=verifiedApplicantStatusPath({slug,formKey});
   const signIn='/auth/login?'+new URLSearchParams({applySchool:slug,applyForm:formKey});
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
@@ -78,7 +79,9 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
           <dt>Application reference</dt><dd><code>{receipt.reference}</code></dd>
           <dt>Submitted at</dt><dd><time dateTime={receipt.submittedAt}>{submittedAt.format(new Date(receipt.submittedAt))} UTC</time></dd>
         </dl>
-        <p>Keep this reference. You can return here with the same account even after the form closes.</p>
+        <p>Keep this reference. You can return here with the same account even after the form closes.{' '}
+          <a className="text-link" href={privateStatusUrl}>Check verified status only</a>
+        </p>
         {published.kind==='loaded'&&!form&&<p>New applications are not currently available through this form. You can still track the application you submitted.</p>}
         {receipt.outcome==='OPEN'&&!outcomeUnverified&&<p>While your application is under review, you do not need to submit another one.{' '}
           <a className="text-link" href={statusUrl}>Refresh application status</a>
@@ -89,6 +92,7 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
         <h2 id="receipt-unavailable">Application status temporarily unavailable</h2>
         <p role="alert">We couldn’t check your application status. Check again before trying to submit an application.</p>
         <a className="button secondary" href={statusUrl}>Try checking application status again</a>
+        <p><a className="text-link" href={privateStatusUrl}>Check verified status only</a></p>
       </section>:checkFormAgain?<section className="panel" aria-labelledby="application-form-unavailable">
         <h2 id="application-form-unavailable">Application form temporarily unavailable</h2>
         <p role="alert">We couldn’t verify the complete published form. No application details were opened or submitted.</p>
@@ -96,6 +100,7 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
       </section>:<section className="panel">
         {signInAfterPublicOutage?<p className="lead">We couldn’t check whether this form is accepting applications.</p>
           :form?<p className="lead">{form.guidance}</p>:<p className="lead">This form is not currently accepting applications.{!signInAgain&&' If you already applied, sign in with the same account to check your status.'}</p>}
+        <p><a className="text-link" href={privateStatusUrl}>Check verified status only</a></p>
         {signInAgain&&<p role="status">We couldn’t check your application status. Sign in again. If you already applied, use the same account.</p>}
         {form&&token&&!signInAgain?<><p>Enter only the information requested. Do not upload or share identity documents on this page.</p>
           <ApplicantForm slug={slug} formKey={formKey} questions={form.questions} /></>:null}

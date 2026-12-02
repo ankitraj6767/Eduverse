@@ -595,6 +595,7 @@ class SchoolDirectory {
     CancelToken? cancel,
     DirectoryFailure? badRequest,
     bool retryUnauthorized = true,
+    bool requireCompleteResponse = false,
     required T Function(Map<String, Object?>) parse,
   }) => _read(
     path,
@@ -602,6 +603,7 @@ class SchoolDirectory {
     cancel: cancel,
     badRequest: badRequest,
     retryUnauthorized: retryUnauthorized,
+    requireCompleteResponse: requireCompleteResponse,
     parse: (data) {
       if (data is! List) throw _invalid;
       return List<T>.unmodifiable(
@@ -638,12 +640,23 @@ class SchoolDirectory {
     bool retryUnauthorized = true,
     bool rawJson = false,
     int? rawJsonByteLimit,
+    bool requireCompleteResponse = false,
     ExactOwnReportRead? exactOwnReport,
     required T Function(Object?) parse,
   }) async {
     if (exactOwnReport != null && exactOwnReport.path != path) {
       throw _invalid;
     }
+    void checkCompleteResponse(Response<Object?> response) {
+      if (requireCompleteResponse &&
+          (response.statusCode != 200 ||
+              response.headers.map.keys.any(
+                (header) => header.toLowerCase() == 'content-range',
+              ))) {
+        throw _invalid;
+      }
+    }
+
     AccessLease? rejected;
     for (var attempt = 0; attempt < 2; attempt++) {
       if (cancel?.isCancelled ?? false) throw _unavailable;
@@ -679,6 +692,7 @@ class SchoolDirectory {
               receiveDataWhenStatusError: false,
             ),
           );
+          checkCompleteResponse(response);
           final body = response.data;
           if (body == null) throw _invalid;
           payload = await readBoundedUtf8Body(
@@ -706,6 +720,7 @@ class SchoolDirectory {
                   cancelToken: cancel,
                   options: options,
                 );
+          checkCompleteResponse(response);
           payload = response.data;
         }
         if (!_session.isCurrent(lease)) throw _signedOut;

@@ -170,6 +170,175 @@ void main() {
   );
 
   test(
+    'an own point confirms only the chosen civil date and academic year',
+    () async {
+      var pointRows = <Map<String, Object?>>[
+        {...mark(2), 'status': 'PRESENT', 'classLabel': 'Reconfirmed class'},
+      ];
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _mine
+            ? (
+                200,
+                r.queryParameters['limit'] == 1
+                    ? pointRows
+                    : [mark(2), mark(1)],
+              )
+            : standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final own = await directory.familyAttendance(school, range);
+      final selection = own.records.first.ownPoint!;
+      final fresh = await directory.ownAttendancePoint(school, selection);
+      expect(fresh?.status, AttendanceStatus.present);
+      expect(fresh?.classLabel, 'Reconfirmed class');
+      expect(fresh?.ownPoint, isNull);
+      expect(adapter.requests.map((r) => (r.method, r.path)), [
+        ('GET', _student),
+        ('GET', _mine),
+        ('GET', _student),
+        ('GET', _mine),
+      ]);
+      final request = adapter.requests.last;
+      expect(request.headers['Authorization'], 'Bearer access-initial');
+      expect(request.headers['Cache-Control'], 'no-store');
+      expect(request.followRedirects, isFalse);
+      expect(request.queryParameters, {
+        'from': _day,
+        'to': _day,
+        'limit': 1,
+        'after': mark(3)['cursor'],
+      });
+
+      pointRows = [mark(1)]; // Same date, different academic year.
+      expect(await directory.ownAttendancePoint(school, selection), isNull);
+      pointRows = [];
+      expect(await directory.ownAttendancePoint(school, selection), isNull);
+      pointRows = [mark(2), mark(1)];
+      await expectLater(
+        directory.ownAttendancePoint(school, selection),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      pointRows = [mark(2, day: _from)];
+      await expectLater(
+        directory.ownAttendancePoint(school, selection),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      final before = adapter.requests.length;
+      await expectLater(
+        directory.ownAttendancePoint(
+          SchoolMembership.fromJson(otherMember),
+          selection,
+        ),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      session.suspendProtectedReads();
+      await expectLater(
+        directory.ownAttendancePoint(school, selection),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests, hasLength(before));
+    },
+  );
+
+  test(
+    'a max year uses the unbounded first day row but requires the exact key',
+    () async {
+      final max = {
+        ...mark(1),
+        'cursor': '$_day~ffffffff-ffff-ffff-ffff-ffffffffffff',
+      };
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _mine ? (200, [max]) : standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final page = await directory.familyAttendance(school, range);
+      expect(
+        await directory.ownAttendancePoint(
+          school,
+          page.records.single.ownPoint!,
+        ),
+        isNotNull,
+      );
+      expect(adapter.requests.last.queryParameters, {
+        'from': _day,
+        'to': _day,
+        'limit': 1,
+      });
+    },
+  );
+
+  test('point denies missing own linkage and partial envelopes', () async {
+    var proofStatus = 200;
+    var pointStatus = 200;
+    String? partialHeader;
+    final adapter = DirectoryAdapter(
+      (r) => switch (r.path) {
+        _student => (
+          proofStatus,
+          proofStatus == 200 ? {'displayName': 'Synthetic student'} : null,
+        ),
+        _mine when r.queryParameters['limit'] == 1 =>
+          (pointStatus, [mark(1)]),
+        _ => standard(r),
+      },
+    );
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final page = await directory.familyAttendance(school, range);
+    final point = page.records.single.ownPoint!;
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onResponse: (response, handler) {
+          final name = partialHeader;
+          if (name != null && response.requestOptions.path == _mine) {
+            response.headers.set(
+              name,
+              name == Headers.contentTypeHeader
+                  ? 'text/plain'
+                  : 'items 0-0/2',
+            );
+          }
+          handler.next(response);
+        },
+      ),
+    );
+
+    for (final (status, header) in <(int, String?)>[
+      (202, null),
+      (206, null),
+      (200, 'Content-Range'),
+      (200, Headers.contentTypeHeader),
+    ]) {
+      pointStatus = status;
+      partialHeader = header;
+      adapter.requests.clear();
+      await expectLater(
+        directory.ownAttendancePoint(school, point),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      expect(adapter.requests.map((r) => r.path), [_student, _mine]);
+    }
+    pointStatus = 401;
+    partialHeader = null;
+    adapter.requests.clear();
+    await expectLater(
+      directory.ownAttendancePoint(school, point),
+      failure(DirectoryFailureKind.signInRequired),
+    );
+    expect(adapter.requests.map((r) => r.path), [_student, _mine]);
+
+    proofStatus = 403;
+    adapter.requests.clear();
+    await expectLater(
+      directory.ownAttendancePoint(school, point),
+      failure(DirectoryFailureKind.forbidden),
+    );
+    expect(adapter.requests.map((r) => r.path), [_student]);
+  });
+
+  test(
     'child from exact second linked page is freshly reverified before every read',
     () async {
       var revoked = false;
@@ -434,6 +603,7 @@ void main() {
       );
       expect(find.textContaining('February 29, 2028'), findsWidgets);
       expect(find.text('Status: Excused'), findsOneWidget);
+      expect(find.text('Check this recorded mark'), findsNothing);
       expect(find.text('Synthetic class · Section A'), findsOneWidget);
       expect(find.text('Academic year: Synthetic year'), findsOneWidget);
       expect(find.text('Oak Grove · Linked child 1'), findsOneWidget);
@@ -503,6 +673,66 @@ void main() {
         'to': _day,
         'limit': 50,
       });
+    },
+  );
+
+  testWidgets(
+    'own mark check hides the list until an exact current row is verified',
+    (tester) async {
+      var matching = false;
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _mine && r.queryParameters['limit'] == 1
+            ? (
+                200,
+                matching
+                    ? [{...mark(1), 'status': 'PRESENT'}]
+                    : [mark(2)],
+              )
+            : standard(r),
+      );
+      await mount(tester, adapter, 'My attendance');
+      await enterDates(tester, _to);
+      await tapInList(tester, 'Show attendance records');
+      expect(find.textContaining('Late: 1'), findsOneWidget);
+      expect(
+        adapter.requests.where((r) => r.queryParameters['limit'] == 1),
+        isEmpty,
+      );
+
+      await tapInList(tester, 'Check this recorded mark');
+      expect(
+        find.textContaining('does not mean you were absent'),
+        findsOneWidget,
+      );
+      expect(find.text('Status: Late'), findsNothing);
+      expect(find.text('Status: Excused'), findsNothing);
+      expect(find.text('Your current recorded mark'), findsNothing);
+
+      matching = true;
+      await tapInList(tester, 'Check this mark again');
+      expect(find.text('Your current recorded mark'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Status: Present').hitTestable(),
+        80,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Status: Present'), findsOneWidget);
+      expect(
+        adapter.requests.where((r) => r.queryParameters['limit'] == 1),
+        hasLength(2),
+      );
+
+      await tapInList(tester, 'Back to attendance records');
+      expect(find.textContaining('Late: 1'), findsOneWidget);
+      expect(find.text('Your current recorded mark'), findsNothing);
+      expect(
+        adapter.requests.where((r) => r.path == _mine).map(
+          (r) => r.queryParameters['limit'],
+        ),
+        [50, 1, 1, 50],
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
     },
   );
 
