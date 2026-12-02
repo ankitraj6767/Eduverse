@@ -59,3 +59,21 @@ test('private rotation route is not available to an ordinary school member', asy
   expect((await page.goto(route))?.status()).toBe(404);
   await expect(page.getByRole('form', { name: 'Replace pending owner code' })).toHaveCount(0);
 });
+
+for (const selected of [false, true]) {
+  test(`school invitation uses the browser's normal sign-in form (${selected ? 'exact' : 'manual'} school)`, async ({ page }) => {
+    const landing = selected ? '/join-school?school=' + pendingSchool : '/join-school';
+    await page.goto(landing);
+    const signIn = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/auth/login' && response.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Sign in to use an invitation' }).click();
+    expect((await signIn).status()).toBe(303);
+    await expect(page).toHaveURL(url => url.pathname + url.search === landing);
+    await expect(page.getByRole('heading', { name: 'Join a school' })).toBeVisible();
+    const school = page.getByLabel('School ID', { exact: true });
+    await expect(school).toHaveValue(selected ? pendingSchool : '');
+    if (selected) await expect(school).not.toBeEditable();
+    else await expect(school).toBeEditable();
+    await expect(page.getByLabel('Invitation code')).toHaveValue('');
+  });
+}

@@ -5,7 +5,9 @@ import {joinSchoolQuery,schoolJoinSignInPath} from '../../lib/invitation-join-co
 import { EduverseMark } from '../mark';
 import { JoinForm } from './form';
 
-export const metadata: Metadata = { title: 'Join a school', robots: { index: false, follow: false }, referrer:'no-referrer' };
+// Match the site policy: no cross-origin referrer, without suppressing the
+// browser's Origin on the same-origin native sign-in form POST.
+export const metadata: Metadata = { title: 'Join a school', robots: { index: false, follow: false }, referrer: 'same-origin' };
 
 export default async function JoinSchoolPage({searchParams}:{searchParams:Promise<Record<string,string|string[]|undefined>>}) {
   const query=joinSchoolQuery.safeParse(await searchParams);
