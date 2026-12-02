@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -49,6 +50,26 @@ Map<String, Object?> _receipt([int revision = 4]) => {
   ('PUT', _cancel) => (200, _receipt()),
   _ => (404, null),
 };
+
+class _CancellationAdapter extends DirectoryAdapter {
+  _CancellationAdapter(super.reply);
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    final response = await super.fetch(options, data, cancel);
+    if (options.method == 'GET' &&
+        options.path == _status &&
+        response.statusCode == 200) {
+      // Match the native verified-status success envelope.
+      response.headers['cache-control'] = ['no-store'];
+    }
+    return response;
+  }
+}
 
 Iterable<RequestOptions> _puts(DirectoryAdapter wire) =>
     wire.requests.where((r) => r.method == 'PUT');
@@ -133,7 +154,7 @@ void main() {
   test(
     'exact repeated read authorization and revision, one conditional PUT, no PII',
     () async {
-      final wire = DirectoryAdapter(_ordinary);
+      final wire = _CancellationAdapter(_ordinary);
       await start(wire);
       final reviewed = await review();
       await directory.confirmApplicantCancellation(
@@ -170,7 +191,7 @@ void main() {
   test(
     'same exact address and active private scope; no remint across another directory/epoch',
     () async {
-      final wire = DirectoryAdapter(_ordinary);
+      final wire = _CancellationAdapter(_ordinary);
       await start(wire);
       final opened = await basis();
       final alternate = ApplicantStatusAddress.tryParse(
@@ -227,7 +248,7 @@ void main() {
       Map<String, Object?> context = _context();
       Map<String, Object?> outcome = _statusBody();
       var getStatus = 200;
-      final wire = DirectoryAdapter(
+      final wire = _CancellationAdapter(
         (r) => switch ((r.method, r.path)) {
           ('GET', _status) => (getStatus, outcome),
           ('GET', _cancel) => (200, context),
@@ -289,7 +310,7 @@ void main() {
       Map<String, Object?> context = _context();
       var status = 200;
       Object? receipt = _receipt();
-      final wire = DirectoryAdapter(
+      final wire = _CancellationAdapter(
         (r) => switch ((r.method, r.path)) {
           ('GET', _cancel) => (200, context),
           ('PUT', _cancel) => (status, receipt),
@@ -362,7 +383,7 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(365, 705));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       var withdrawn = false;
-      final wire = DirectoryAdapter((r) {
+      final wire = _CancellationAdapter((r) {
         if (r.method == 'PUT') withdrawn = true;
         if (r.path == _status && withdrawn) {
           return (200, _statusBody('WITHDRAWN'));
@@ -401,7 +422,7 @@ void main() {
       (tester) async {
         var denied = false;
         final blocked = blockStatus ? _status : _cancel;
-        final wire = DirectoryAdapter((r) {
+        final wire = _CancellationAdapter((r) {
           if (denied && r.method == 'GET' && r.path == blocked) {
             return (403, null);
           }
@@ -441,7 +462,7 @@ void main() {
   testWidgets(
     'ambiguous request clears review, no automatic reads/writes and only manual recheck',
     (tester) async {
-      final wire = DirectoryAdapter(
+      final wire = _CancellationAdapter(
         (r) => r.method == 'PUT' ? (503, null) : _ordinary(r),
       );
       await open(tester, wire);
@@ -465,7 +486,7 @@ void main() {
     'back abandons review; locked stale callback cannot show receipt or automatically retry',
     (tester) async {
       final pending = Completer<(int, Object?)>();
-      final wire = DirectoryAdapter(
+      final wire = _CancellationAdapter(
         (r) => r.method == 'PUT' ? pending.future : _ordinary(r),
       );
       await open(tester, wire);

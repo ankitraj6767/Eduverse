@@ -40,7 +40,7 @@ export function ReverseFeeForm({ school, invoice, payment, checkUrl }: { school:
       </fieldset>
 
       {result && <p role={result.ok ? 'status' : 'alert'} className="break-all">{result.message}</p>}
-      {awaitingReview && <p><a className="button secondary" href={checkUrl}>Check reversal status</a></p>
+      {awaitingReview && <p><a className="button secondary" href={checkUrl}>Check reversal status</a></p>}
     </form>
   </details>;
 }
