@@ -66,5 +66,47 @@ test('guardian chooses an exact linked child; altered scopes never query any rel
   await page.getByRole('link', { name: 'View result for Synthetic Learner' }).click();
   await expect(page.getByText('9.05 out of 10.00')).toBeVisible();
   await expect(page.getByText('A1', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link',{name:'Open print view for my result'})).toHaveCount(0);
   expect(await (await request.get(stats)).json()).toEqual([...before, { exam, child }]);
+  expect((await page.goto(calendar+'/'+exam+'/result/print'))?.status()).toBe(404);
+  expect(await (await request.get(stats)).json()).toEqual([...before, { exam, child }]);
+});
+
+test('own private print needs a fresh released result and a separate deliberate print action', async ({page,context,request})=>{
+  await context.addCookies([{name:'fixture-student',value:'enabled',domain:'127.0.0.1',path:'/authorize'}]);
+  await page.addInitScript(()=>{window.print=()=>document.documentElement.setAttribute('data-exam-printed','yes');});
+  await page.goto('/workspace');
+  await page.getByRole('button',{name:'Continue to school sign-in'}).click();
+  const rows=async()=>(await(await request.get(stats)).json()) as Array<{exam:string;child?:string}>;
+  const exact=calendar+'/'+exam+'/result/print';
+  const reset=(released:boolean)=>request.post(stats,{data:{released}});
+  expect((await reset(true)).ok()).toBeTruthy();
+  try{
+    await page.goto(ownPath);
+    const link=page.getByRole('link',{name:'Open print view for my result'});
+    await expect(link).toHaveAttribute('href',exact);
+    const before=await rows();
+    await link.click();
+    await expect(page.getByRole('heading',{name:'Print my released exam result'})).toBeVisible();
+    await expect(page.getByRole('article')).toContainText('8.10 out of 10.00');
+    await expect(page.getByText('Released version',{exact:true})).toBeVisible();
+    await expect(page.getByText('Fixture Student',{exact:true})).toHaveCount(0);
+    await expect(page.getByText('Hidden draft mark',{exact:true})).toHaveCount(0);
+    expect((await rows()).slice(before.length)).toEqual([{exam}]);
+    const print=page.getByRole('button',{name:'Print this released result'});
+    await expect(print).toBeEnabled();
+    await expect(page.locator('html')).not.toHaveAttribute('data-exam-printed','yes');
+    await print.click();
+    await expect(page.locator('html')).toHaveAttribute('data-exam-printed','yes');
+    expect((await rows()).slice(before.length)).toEqual([{exam}]);
+
+    expect((await reset(false)).ok()).toBeTruthy();
+    await page.reload();
+    await expect(page.getByRole('heading',{name:'No result was opened'})).toBeVisible();
+    await expect(print).toHaveCount(0);
+    await expect(page.getByText('8.10 out of 10.00')).toHaveCount(0);
+    const revoked=await rows();
+    expect((await page.goto(exact+'?child='+child))?.status()).toBe(404);
+    expect(await rows()).toEqual(revoked);
+  }finally{await reset(true);}
 });

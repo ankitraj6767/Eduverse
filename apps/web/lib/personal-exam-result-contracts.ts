@@ -28,3 +28,8 @@ export function personalExamResultUrl(school: string, exam: string, query: ExamR
   }
   return '/workspace/' + school + '/my-exams/' + exam + '/result?' + values;
 }
+
+export const ownExamPrintQuery=z.strictObject({after:z.uuid().optional()});
+export function ownExamPrintUrl(school:string,exam:string,after?:string){
+  return '/workspace/'+school+'/my-exams/'+exam+'/result/print'+(after?'?'+new URLSearchParams({after}):'');
+}

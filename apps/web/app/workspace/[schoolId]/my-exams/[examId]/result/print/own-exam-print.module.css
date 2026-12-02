@@ -1,0 +1,23 @@
+.page {
+  width: min(100% - 2rem, 46rem);
+  margin: 2rem auto;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-block-end: 1rem;
+}
+@media print {
+  .actions { display: none; }
+  .page {
+    width: auto;
+    margin: 0;
+  }
+  .page article {
+    break-inside: avoid;
+    color: #000;
+    background: #fff;
+    box-shadow: none;
+  }
+}

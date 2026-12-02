@@ -1,6 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { ApiError, response } from './api';
+import { normalizedFeedbackComment } from './homework-draft-digest';
 import {
   homeworkFeedbackSchema, homeworkReviewScope, REVIEW_PAGE, reviewedSubmissionSchema,
   type GradeInput, type HomeworkFeedback, type ReleaseInput, type ReviewScope,
@@ -11,9 +12,6 @@ function submissionsPath(scope: ReviewScope) {
   return '/api/v1/schools/' + schoolId + '/academic-years/' + yearId + '/classes/' + classId +
     '/homework/' + homeworkId + '/submissions';
 }
-// A saved draft is compared to the Java service's String.strip() normalization.
-const javaWhitespace = String.raw`[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]`;
-const stripEdges = new RegExp(`^${javaWhitespace}+|${javaWhitespace}+$`, 'gu');
 const feedbackPath = (scope: ReviewScope, student: string) => submissionsPath(scope) + '/' + z.uuid().parse(student) + '/feedback';
 
 export async function reviewSubmissions(token: string, scope: ReviewScope, after?: string) {
@@ -31,7 +29,7 @@ export async function putFeedback(token: string, scope: ReviewScope, student: st
   if (receipt.status !== 200) throw new ApiError(receipt.status);
   const current = homeworkFeedbackSchema.parse(await receipt.json());
   if (current.published || current.submissionRevision !== body.submissionRevision || current.revision !== body.expectedRevision + 1 ||
-      current.score !== body.score || current.maxScore !== body.maxScore || current.comment !== body.comment.replace(stripEdges, ''))
+      current.score !== body.score || current.maxScore !== body.maxScore || current.comment !== normalizedFeedbackComment(body.comment))
     throw new Error('Unexpected draft feedback receipt');
   return current;
 }

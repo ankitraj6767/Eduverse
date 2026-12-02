@@ -297,6 +297,12 @@ const adminReviewHomeworkId = '02f14853-f32d-4eea-ad2a-5466a065bf07';
 const readerReviewHomeworkId = '2b193867-ca82-4711-aaaf-68671af0d3e2';
 const fixtureReviewStudent = '10814656-0bd8-4a7d-9b76-64a4c694ab78';
 const reviewGrades = new Map();
+const draftReadbackWork = 'c2af2936-e58e-4583-905b-aae9727564ea';
+const draftReadbackAnswer = {
+  workId: draftReadbackWork, studentId: fixtureReviewStudent, studentName: 'Synthetic Draft Readback Learner',
+  answer: 'Synthetic answer for lost draft receipt.', revision: 1, submittedAt: '2026-11-27T08:15:00Z',
+};
+let homeworkDraftReadback = { mode: 'off', calls: [], writes: [], reply: null };
 const reviewAnswers = [adminReviewHomeworkId, readerReviewHomeworkId].map((workId) => ({
   workId, studentId: fixtureReviewStudent, studentName: 'Fixture Review Learner', answer: '<strong>Fixture answer, shown as text.</strong>',
   revision: 1, submittedAt: '2026-11-27T08:15:00Z', unrelatedEmail: 'private-review-fixture@example.test',
@@ -1863,6 +1869,28 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/platform-invitation') return json(200, { previousUnusedCodeActive, requests: rotationRequests });
   if (path.pathname === '/health/assigned-class-requests') return json(200, instructorCalls);
   if (path.pathname === '/health/role-assignments') return json(200, { active: [...assignments], requests: assignmentRequests, memberRequests });
+  if (path.pathname === '/health/homework-draft-readback') {
+    const savedKey = school + ':' + draftReadbackWork + ':' + fixtureReviewStudent;
+    if (request.method === 'GET') {
+      const saved = reviewGrades.get(savedKey);
+      return json(200, { mode: homeworkDraftReadback.mode, calls: homeworkDraftReadback.calls, writes: homeworkDraftReadback.writes,
+        saved: saved ? { revision: saved.revision, submissionRevision: saved.submissionRevision, published: saved.published } : null });
+    }
+    if (request.method !== 'POST') return json(405, {});
+    const { command } = JSON.parse(await read(request));
+    if (command === 'reply') {
+      if (homeworkDraftReadback.mode !== 'pending' || !homeworkDraftReadback.reply) return json(409, {});
+      homeworkDraftReadback.reply();
+      return json(200, { mode: homeworkDraftReadback.mode });
+    }
+    if (!['arm', 'off'].includes(command)) return json(400, {});
+    homeworkDraftReadback.reply?.();
+    reviewGrades.delete(savedKey);
+    homeworkDraftReadback = { mode: command, calls: [], writes: [], reply: null };
+    return json(200, { mode: command });
+  }
+  if (homeworkDraftReadback.mode !== 'off' && path.pathname.startsWith('/api/v1/') && request.method !== 'GET')
+    homeworkDraftReadback.writes.push({ method: request.method, path: path.pathname });
   if (path.pathname === '/health/homework-review' && request.method === 'POST') {
     const { advanceFixtureAnswer } = JSON.parse(await read(request));
     if (advanceFixtureAnswer !== true) return json(400, {});
@@ -3631,21 +3659,25 @@ const requestHandler = async (request, response) => {
     const canGrade = tenant === school && academicYears.has(yearId) && classes.get(classId)?.yearId === yearId;
     const scopedReader = tenant === homeworkReader && instructorClasses.some((row) => row.yearId === yearId && row.classId === classId);
     if (!canGrade && !scopedReader) return json(403, {});
-    if (!homeworkRecords.some((item) => item.schoolId === tenant && item.yearId === yearId && item.classId === classId && item.id === work))
+    const draftReadback = canGrade && tenant === school && yearId === seedYear && classId === staffReviewClass &&
+      work === draftReadbackWork && homeworkDraftReadback.mode !== 'off';
+    if (!draftReadback && !homeworkRecords.some((item) => item.schoolId === tenant && item.yearId === yearId && item.classId === classId && item.id === work))
       return json(404, {});
+    const answers = draftReadback ? [draftReadbackAnswer] : reviewAnswers;
     const belongs = (row) => row.workId === work;
     if (!student && request.method === 'GET') {
       const after = path.searchParams.get('after') || '';
       const saved = homeworkLifecycle && tenant === school && yearId === seedYear && classId === seedGrade && studentAnswers.get(work);
       const retained = saved ? [{ ...saved, workId: work, studentId: fixtureStudentId, studentName: 'Fixture Student' }] : [];
-      return json(200, [...reviewAnswers, ...retained].filter((row) => belongs(row) && row.studentId > after));
+      return json(200, [...answers, ...retained].filter((row) => belongs(row) && row.studentId > after));
     }
-    const answer = reviewAnswers.find((row) => belongs(row) && row.studentId === student) ??
+    const answer = answers.find((row) => belongs(row) && row.studentId === student) ??
       (homeworkLifecycle && tenant === school && yearId === seedYear && classId === seedGrade && student === fixtureStudentId
         ? studentAnswers.get(work) : undefined);
     if (!answer) return json(404, {});
     const key = tenant + ':' + work + ':' + student;
     const current = reviewGrades.get(key);
+    if (draftReadback) homeworkDraftReadback.calls.push({ method: request.method, publication: !!publication });
     if (request.method === 'GET' && !publication) return current ? json(200, current) : json(404, {});
     if (request.method !== 'PUT' || !canGrade) return json(403, {});
     const body = JSON.parse(await read(request));
@@ -3665,6 +3697,26 @@ const requestHandler = async (request, response) => {
     const changed = { submissionRevision: answer.revision, score, maxScore, comment, published: false,
       revision: (current?.revision ?? 0) + 1, gradedAt: '2026-11-27T08:20:00Z' };
     reviewGrades.set(key, changed);
+    if (draftReadback && homeworkDraftReadback.mode === 'arm') {
+      homeworkDraftReadback.mode = 'pending';
+      await new Promise((resolve) => {
+        const finish = () => {
+          response.off('close', closed);
+          homeworkDraftReadback.reply = null;
+          homeworkDraftReadback.mode = 'replied';
+          if (!response.destroyed) json(503, {});
+          resolve();
+        };
+        const closed = () => {
+          homeworkDraftReadback.reply = null;
+          homeworkDraftReadback.mode = 'disconnected';
+          resolve();
+        };
+        homeworkDraftReadback.reply = finish;
+        response.once('close', closed);
+      });
+      return;
+    }
     return json(200, changed);
   }
   const homeworkRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/(homework-options|homework)(?:\/([0-9a-f-]+)\/publication)?$/);

@@ -8,7 +8,7 @@ import { CHILD_PAGE_SIZE } from '../../../../../../lib/guardian-contracts';
 import { personalExams } from '../../../../../../lib/personal-exam-api';
 import { PERSONAL_EXAM_PAGE, personalExamCalendarHeadingId } from '../../../../../../lib/personal-exam-contracts';
 import { releasedExamResult } from '../../../../../../lib/personal-exam-result-api';
-import { personalExamResultUrl, pointsText, resultQuerySchema } from '../../../../../../lib/personal-exam-result-contracts';
+import { ownExamPrintUrl, personalExamResultUrl, pointsText, resultQuerySchema } from '../../../../../../lib/personal-exam-result-contracts';
 import { ownStudent } from '../../../../../../lib/student-homework-api';
 import { HomeworkFrame } from '../../../homework/frame';
 import styles from '../../../homework/homework.module.css';
@@ -90,6 +90,8 @@ export default async function LinkedExamResult({ params, searchParams }: {
           </>}
           {result.gradeLabel && <><dt className="hint">Grade</dt><dd>{result.gradeLabel}</dd></>}
         </dl> : <p className="hint">No released result is available for this exam.</p>}
+        {result&&query.view==='self'&&<p><a className="button secondary"
+          href={ownExamPrintUrl(school.id,session.id,query.after)}>Open print view for my result</a></p>}
         {child && <a className="text-link" href={choice(undefined, query.childAfter)}>Choose a different child</a>}
       </> : <>
         <p className="hint">Choose a linked child to view their released result.</p>

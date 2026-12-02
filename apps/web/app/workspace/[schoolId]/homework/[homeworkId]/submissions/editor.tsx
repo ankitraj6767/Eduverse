@@ -2,7 +2,7 @@
 
 import { useActionState, useSyncExternalStore } from 'react';
 import type { HomeworkFeedback, ReviewScope } from '../../../../../../lib/homework-review-contracts';
-import { changeReviewRelease, saveReviewGrade, type ReviewState } from './actions';
+import { changeReviewRelease, checkReviewDraft, saveReviewGrade, type ReviewState } from './actions';
 import styles from '../../homework.module.css';
 import review from './review.module.css';
 
@@ -14,12 +14,17 @@ export function ReviewEditor({ scope, student, revision, feedback }: {
   scope: ReviewScope; student: string; revision: number; feedback: HomeworkFeedback | null;
 }) {
   const ready = useSyncExternalStore(subscribe, client, server);
-  const [state, action, pending] = useActionState<ReviewState, FormData>((_before, fields) => {
+  const [state, action, pending] = useActionState<ReviewState, FormData>((before, fields) => {
+    if (before.kind === 'unconfirmed' || before.kind === 'checked') {
+      if (before.kind === 'unconfirmed' && fields.get('intent') === 'check-draft')
+        return checkReviewDraft(scope, student, before.proof);
+      return before;
+    }
     if (fields.get('intent') === 'draft') return saveReviewGrade(scope, student, fields);
     if (fields.get('intent') === 'visibility') return changeReviewRelease(scope, student, fields);
     return { kind: 'error', message: 'Choose a feedback action.' };
   }, { kind: 'idle' });
-  const blocked = !ready || pending || state.kind === 'conflict';
+  const blocked = !ready || pending || state.kind === 'conflict' || state.kind === 'unconfirmed' || state.kind === 'checked';
   const isCurrent = feedback?.submissionRevision === revision;
   const maxed = feedback?.revision === Number.MAX_SAFE_INTEGER;
   return <div className={review.editor}>
@@ -56,8 +61,12 @@ export function ReviewEditor({ scope, student, revision, feedback }: {
         {pending ? 'Saving…' : feedback.published ? 'Withdraw feedback' : 'Release feedback'}</button></div>
     </form>}
     {maxed && <p className="hint">This feedback has reached its revision limit and cannot be changed.</p>}
-    {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
-    {state.kind === 'conflict' && <div className={styles.buttons}><button type="button" className="button secondary"
+    {state.message && <p role={state.kind === 'success' || state.kind === 'checked' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
+    {state.kind === 'unconfirmed' && <form aria-label="Check reviewed draft feedback" action={action}>
+      <input type="hidden" name="intent" value="check-draft" />
+      <button type="submit" className="button secondary" disabled={pending}>Check saved draft feedback</button>
+    </form>}
+    {(state.kind === 'conflict' || state.kind === 'unconfirmed' || state.kind === 'checked') && <div className={styles.buttons}><button type="button" className="button secondary"
       onClick={() => window.location.reload()}>Reload submission</button></div>}
   </div>;
 }
