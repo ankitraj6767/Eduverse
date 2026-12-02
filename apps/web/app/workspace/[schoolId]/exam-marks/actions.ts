@@ -13,7 +13,8 @@ import {
 } from '../../../../lib/exam-mark-contracts';
 
 export type MarkActionReply =
-  | { kind: 'idle' | 'error' | 'access-unavailable' | 'conflict' | 'unconfirmed'; message?: string }
+  | { kind: 'idle' | 'error' | 'access-unavailable' | 'conflict'; message?: string }
+  | { kind: 'unconfirmed'; message?: string; decisionCheck?: string }
   | { kind: 'success'; message?: string; withdrawal?: { schoolId: string; examId: string; studentId: string; version: number } };
 const fail = (message: string): MarkActionReply => ({ kind: 'error', message });
 const accessUnavailable = (message: string): MarkActionReply => ({ kind: 'access-unavailable', message });

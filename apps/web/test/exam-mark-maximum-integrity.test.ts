@@ -68,7 +68,7 @@ function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approv
       if(name.endsWith('.module.css'))return {};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,key:()=>new Uint8Array(32).fill(19)};
       if(path===resolve(web,'app/workspace/[schoolId]/exam-marks/forms'))return {
         MarkEditor:({value,permissions}:{value:typeof validMark|null;permissions:string[]})=>
           createElement('p',{'data-mark-maximum':value?.maximumPoints??'none','data-editor-grants':permissions.join(',')},'Existing mark editor'),

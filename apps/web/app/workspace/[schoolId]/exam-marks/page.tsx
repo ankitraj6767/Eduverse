@@ -3,8 +3,10 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
+import { key } from '../../../../lib/auth';
+import { markDecisionLinks } from '../../../../lib/exam-mark-decision-check';
 import { EXAMS_MANAGE } from '../../../../lib/exam-contracts';
-import { currentExamMark, markRoster, markSessions } from '../../../../lib/exam-mark-api';
+import { currentExamMark, IncompleteExamMarkRead, markRoster, markSessions } from '../../../../lib/exam-mark-api';
 import { examMarksUrl, MARK_GRANTS, MARK_PAGE, markQuery } from '../../../../lib/exam-mark-contracts';
 import { HomeworkFrame, HomeworkPager } from '../homework/frame';
 import styles from '../exams/exam.module.css';
@@ -37,7 +39,7 @@ export default async function ExamMarksPage({ params, searchParams }: {
   if ((query.after && !rosterAvailable) || (query.student && !student)) notFound();
   let markUnavailable = false;
   const mark = session && student ? await academicView(currentExamMark(token, school.id, session.id, student.studentId)).catch((error: unknown) => {
-    if (!((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+    if (!(error instanceof IncompleteExamMarkRead || (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
         (error instanceof DOMException && error.name === 'TimeoutError'))) throw error;
     markUnavailable = true;
     return null;
@@ -59,6 +61,9 @@ export default async function ExamMarksPage({ params, searchParams }: {
   const reviewIssue = markUnavailable ? 'This mark could not be checked right now.' :
     conflictingMaximum ? 'This mark could not be verified against the exam’s permanent maximum.' :
       conflictingRelease ? 'This mark’s release status could not be verified.' : null;
+  const decisionChecks=mark&&session&&student&&!reviewIssue ? await markDecisionLinks(key(),token,
+    {school:school.id,exam:session.id,student:student.studentId,after:query.after,sessionAfter:query.sessionAfter},
+    markGrants,session,mark) : undefined;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption={school.displayName} title="Exam marks">
     <p className="lead">Private school records. Recording a mark, approving it, and releasing it are separate actions.</p>
     {!session && <section className={'panel ' + styles.panel}>
@@ -109,7 +114,7 @@ export default async function ExamMarksPage({ params, searchParams }: {
               <p className="hint">Released marks are not visible in linked portals while this exam is unpublished or cancelled.</p>}
           </> : <p>No mark recorded for this student.</p>}
           <MarkEditor key={session.id + ':' + student.studentId} schoolId={school.id} exam={session}
-            studentId={student.studentId} permissions={markGrants} value={mark} />
+            studentId={student.studentId} permissions={markGrants} value={mark} decisionChecks={decisionChecks} />
         </>}
       </section>}
     </div>}

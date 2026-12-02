@@ -4,6 +4,7 @@ import { useActionState, useState, useSyncExternalStore } from 'react';
 import {
   MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, unconfirmedMarkPolicy, unconfirmedMarkRecording, unconfirmedMarkTransition, type MarkSession, type StaffMark,
 } from '../../../../lib/exam-mark-contracts';
+import type { MarkDecisionLinks } from '../../../../lib/exam-mark-decision-check';
 import { changeMark, defineMarkPolicy, recordMark, type MarkActionReply } from './actions';
 import styles from '../exams/exam.module.css';
 import type { GradingScale } from '../../../../lib/grading-scale-contracts';
@@ -15,6 +16,7 @@ const needsReload = (kind: MarkActionReply['kind']) => kind === 'conflict' || ki
 
 function Feedback({ state, confirmedRefresh = false }: { state: MarkActionReply; confirmedRefresh?: boolean }) {
   return <>{state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
+    {state.kind==='unconfirmed'&&state.decisionCheck&&<a className="button secondary" href={state.decisionCheck}>Check this exact decision</a>}
     {(needsReload(state.kind) || confirmedRefresh) && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload current marks</button>}
   </>;
 }
@@ -72,8 +74,8 @@ function RecordMarkForm({ value, maximumPoints, action, blocked, pending }: {
   </form>;
 }
 
-export function MarkEditor({ schoolId, exam, studentId, permissions, value }: {
-  schoolId: string; exam: MarkSession; studentId: string; permissions: string[]; value: StaffMark | null;
+export function MarkEditor({ schoolId, exam, studentId, permissions, value, decisionChecks }: {
+  schoolId: string; exam: MarkSession; studentId: string; permissions: string[]; value: StaffMark | null; decisionChecks?:MarkDecisionLinks;
 }) {
   const ready = useSyncExternalStore(subscribe, client, server);
   const [transition, selectTransition] = useState<TransitionChoice | null>(null);
@@ -95,7 +97,10 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value }: {
       selectTransition(null);
       if (reply.withdrawal) setWithdrawal(reply.withdrawal);
     }
-    return reply;
+    const exactCheck=reply.kind==='unconfirmed'&&data.get('intent')==='transition'&&value&&
+      data.get('version')===String(value.version)&&data.get('expectedRevision')===String(value.revision)&&
+      (request==='APPROVE'||request==='RELEASE')?decisionChecks?.[request]:undefined;
+    return exactCheck?{...reply,decisionCheck:exactCheck}:reply;
   }, { kind: 'idle' });
   // The loaded mark is no longer a trustworthy edit basis after an access
   // refusal. Reopen this exact exam/learner using the current server checks.

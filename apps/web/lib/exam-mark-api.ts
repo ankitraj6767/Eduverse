@@ -11,13 +11,29 @@ const exam = (schoolId: string, examId: string) => school(schoolId) + '/exam-ses
 const mark = (schoolId: string, examId: string, studentId: string) => exam(schoolId, examId) + '/students/' + z.uuid().parse(studentId) + '/mark';
 const page = (after?: string) => '?' + new URLSearchParams({ limit: String(MARK_PAGE + 1), ...(after ? { after: z.uuid().parse(after) } : {}) });
 
+export class IncompleteExamMarkRead extends Error {}
+
+async function completeMarkRead(result: Response) {
+  if(result.status!==200||result.headers.has('Content-Range')){
+    void result.body?.cancel().catch(()=>{});
+    throw new IncompleteExamMarkRead('Incomplete exact examination mark read');
+  }
+  return result.json();
+}
 export async function markSessions(token: string, schoolId: string, after?: string) {
-  return z.array(markSessionSchema).max(MARK_PAGE + 1)
-    .parse(await (await response(school(schoolId) + '/exam-mark-sessions' + page(after), token)).json());
+  const rows=z.array(markSessionSchema).max(MARK_PAGE+1)
+    .parse(await completeMarkRead(await response(school(schoolId)+'/exam-mark-sessions'+page(after),token)));
+  let previous=after?.toLowerCase();
+  for(const row of rows){
+    const current=row.id.toLowerCase();
+    if(previous!==undefined&&current<=previous)throw new IncompleteExamMarkRead('Unexpected examination sessions page order');
+    previous=current;
+  }
+  return rows;
 }
 export async function markRoster(token: string, schoolId: string, examId: string, after?: string) {
   const rows = z.array(markRosterRowSchema).max(MARK_PAGE + 1)
-    .parse(await (await response(exam(schoolId, examId) + '/mark-roster' + page(after), token)).json());
+    .parse(await completeMarkRead(await response(exam(schoolId, examId) + '/mark-roster' + page(after), token)));
   // PostgreSQL's UUID keyset is ascending and exclusive, including lookahead.
   let previous = after?.toLowerCase();
   for (const row of rows) {
@@ -28,7 +44,7 @@ export async function markRoster(token: string, schoolId: string, examId: string
   return rows;
 }
 export async function currentExamMark(token: string, schoolId: string, examId: string, studentId: string) {
-  try { return staffMarkSchema.parse(await (await response(mark(schoolId, examId, studentId), token)).json()); }
+  try { return staffMarkSchema.parse(await completeMarkRead(await response(mark(schoolId, examId, studentId), token))); }
   catch (cause) { if (cause instanceof ApiError && cause.status === 404) return null; throw cause; }
 }
 export async function createMarkPolicy(token: string, schoolId: string, examId: string, maximumPoints: number, gradingScaleId: string | null) {
@@ -54,9 +70,9 @@ export async function transitionExamMark(token: string, schoolId: string, examId
   if (input.action === 'APPROVE' && (!previous || previous.revision !== input.expectedRevision ||
       previous.version !== input.version || previous.approvedVersion !== null)) throw new Error('Expected exact mark before approval');
   const receipt = await response(mark(schoolId, examId, studentId) + '/state', token, input, 'PUT');
-  if (input.action === 'WITHDRAW' && (receipt.status !== 200 || receipt.headers.has('Content-Range'))) {
+  if (receipt.status !== 200 || receipt.headers.has('Content-Range')) {
     void receipt.body?.cancel().catch(() => {});
-    throw new Error('Incomplete examination mark withdrawal receipt');
+    throw new Error(input.action==='WITHDRAW'?'Incomplete examination mark withdrawal receipt':'Incomplete examination mark decision receipt');
   }
   const result = staffMarkSchema.parse(await receipt.json());
   if (result.revision !== input.expectedRevision + 1 ||

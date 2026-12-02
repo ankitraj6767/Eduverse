@@ -143,6 +143,7 @@ class WorkflowApiError extends Error {
 function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
   before?:markContracts.StaffMark; after?:markContracts.StaffMark; recordStatus?:number; permissions?:readonly string[]; transitionEnvelope?:Response;
   policyEnvelope?:Response; policyStatus?:number; policyScopeFailure?:boolean;
+  decisionChecks?:Partial<Record<'APPROVE'|'RELEASE',string>>;
 }={}){
   const requests:unknown[][]=[], invalidations:string[]=[];
   let clientCalls=0,widgetHook=0,acceptedPolicy=false;
@@ -228,7 +229,7 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
     permissions:string[]=[markContracts.MARKS_ENTER,markContracts.MARKS_PUBLISH],studentId=receiptLearner)=>{
     widgetHook=0;
     viewReply=state;
-    return renderToStaticMarkup(createElement(form.MarkEditor,{schoolId:receiptSchool,exam:workflowExam,studentId,value,permissions}));
+    return renderToStaticMarkup(createElement(form.MarkEditor,{schoolId:receiptSchool,exam:workflowExam,studentId,value,permissions,decisionChecks:fixture.decisionChecks}));
   };
   const policyHtml=(state=rendered,maximumPoints:number|null=null)=>{
     viewReply=state;
@@ -642,4 +643,40 @@ test('an incomplete withdrawal acknowledgement does not establish a withdrawn re
     assert.deepEqual(f.invalidations,[]);
     assert.equal(f.requests.length,1);
   }
+});
+
+test('an accepted or partial approval/release body is not a successful decision receipt',async()=>{
+  const before={...workflowMark,approvedVersion:null}, approved={...workflowMark,revision:5};
+  const released={...workflowMark,revision:5,releasedVersion:2};
+  for(const [action,snapshot] of [['APPROVE',approved],['RELEASE',released]] as const){
+    for(const envelope of [Response.json(snapshot,{status:202}),Response.json(snapshot,{status:206}),
+      Response.json(snapshot,{headers:{'Content-Range':'bytes 0-100/140'}})]){
+      const f=workflow('success',{kind:'idle'},{before,transitionEnvelope:envelope});
+      const result=await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,transitionForm(action,2));
+      assert.equal(result.kind,'unconfirmed');
+      assert.equal(f.requests.filter(row=>row[3]==='PUT').length,1);
+      assert.deepEqual(f.invalidations,[]);
+    }
+  }
+});
+
+test('an exact unconfirmed editor action offers an independent check and cannot resend',async()=>{
+  const link='/workspace/'+receiptSchool+'/exam-marks/decision-check?selection=synthetic-reviewed-action';
+  const f=workflow('lost-client',{kind:'idle'},{decisionChecks:{RELEASE:link}});
+  assert.doesNotMatch(f.html(),/Check this exact decision/);
+  const result=await f.dispatch({kind:'idle'},releaseForm());
+  assert.equal(result.kind,'unconfirmed');
+  assert.match(f.html(workflowMark,result),/Check this exact decision/);
+  assert.ok(f.html(workflowMark,result).includes(link));
+  assert.equal(await f.dispatch(result,releaseForm()),result);
+  assert.equal(f.clientCalls(),1);
+  assert.deepEqual(f.requests,[]);
+  const wrong=workflow('lost-client',{kind:'idle'},{decisionChecks:{RELEASE:link}});
+  wrong.html();
+  const unrelated=await wrong.dispatch({kind:'idle'},transitionForm('RELEASE',1));
+  assert.doesNotMatch(wrong.html(workflowMark,unrelated),/Check this exact decision/);
+  const withdrawal=workflow('lost-client',{kind:'idle'},{decisionChecks:{RELEASE:link}});
+  withdrawal.html();
+  const unresolved=await withdrawal.dispatch({kind:'idle'},transitionForm('WITHDRAW',1));
+  assert.doesNotMatch(withdrawal.html(workflowMark,unresolved),/Check this exact decision/);
 });
