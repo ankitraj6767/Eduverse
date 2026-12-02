@@ -73,7 +73,7 @@ test('native member exact read cannot substitute another notice, audience, parti
 });
 
 
-test('notice and canteen recipient pages keep the site policy for the native sign-out form', () => {
+test('notice and canteen recipient pages keep their approved document referrer policy', () => {
   for (const route of [
     'my-announcements/page.tsx',
     'my-announcements/notice/page.tsx',

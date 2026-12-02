@@ -7,7 +7,7 @@ export function HomeworkFrame({ schoolId, schoolName, caption, title, children }
 }) {
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
-      <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
+      <a href="/auth/sign-out" rel="noreferrer" className="button secondary">Sign out</a></header>
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav className="breadcrumb" aria-label="Breadcrumb"><Link href="/workspace">School workspaces</Link>
         <span aria-hidden="true">/</span><Link href={'/workspace/' + schoolId}>{schoolName}</Link></nav>
