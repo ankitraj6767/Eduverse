@@ -1,11 +1,13 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
-import { getMyMaintenanceCaps, getMyMaintenanceDetail, getMyMaintenanceHistory } from '../../../../lib/my-facility-maintenance-api';
+import { getMyMaintenanceCaps, getMyMaintenanceDetail, getMyMaintenanceHistory, readOwnMaintenanceStatus, UnverifiedOwnMaintenanceStatus } from '../../../../lib/my-facility-maintenance-api';
 import { MY_MAINTENANCE_PAGE, canCancelMyMaintenance, maintenanceKindLabel, maintenanceStateLabel, myMaintenanceQuery,
   myMaintenanceUrl, type MyMaintenanceChoice, type MyMaintenanceItem } from '../../../../lib/my-facility-maintenance-contracts';
 import { openMyMaintenance, sealMyMaintenance } from '../../../../lib/my-facility-maintenance-ticket';
+import { compareOwnMaintenanceStatus } from '../../../../lib/my-facility-status-followup';
 import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
 import { MaintenanceCancellation, MaintenanceFacilitySelection, MaintenanceReferences, MaintenanceReport } from './forms';
@@ -39,9 +41,16 @@ export default async function OwnFacilityMaintenance({params,searchParams}:{
   const link=async(chosen:MyMaintenanceChoice)=>myMaintenanceUrl(school.id,await sign(chosen));
   const exact=view?{category:view.category,facility:view.facility}:null;
   const result=view?.kind==='history'?await academicView(getMyMaintenanceHistory(token,school.id,view,view.after)):[];
-  const report=view?.kind==='detail'||view?.kind==='cancel'?await academicView(getMyMaintenanceDetail(token,school.id,view,view.request)):null;
+  const report=view?.kind==='detail'||view?.kind==='status-check'?
+    await academicView(readOwnMaintenanceStatus(token,school.id,view,view.request)).catch((cause:unknown)=>{
+      if(cause instanceof UnverifiedOwnMaintenanceStatus ||
+         cause instanceof ApiError&&[429,502,503,504].includes(cause.status) ||
+         cause instanceof DOMException&&cause.name==='TimeoutError')return null;
+      throw cause;
+    }):view?.kind==='cancel'?await academicView(getMyMaintenanceDetail(token,school.id,view,view.request)):null;
+  const comparison=view?.kind==='status-check'&&report?compareOwnMaintenanceStatus(view.last,report):'unverified';
   const rows=result.slice(0,MY_MAINTENANCE_PAGE);
-  const [history,reportForm,detail,cancelLink,cancelReview,next]=await Promise.all([
+  const [history,reportForm,detail,cancelLink,cancelReview,next,statusLink,statusBack]=await Promise.all([
     exact?link({kind:'history',...exact}):null,
     exact?link({kind:'report',...exact}):null,
     exact&&view?.kind==='cancel'?link({kind:'detail',...exact,request:view.request}):null,
@@ -49,6 +58,9 @@ export default async function OwnFacilityMaintenance({params,searchParams}:{
     exact&&view?.kind==='cancel'&&report&&canCancelMyMaintenance(report)
       ?sign({kind:'review-cancel',...exact,request:report.id,revision:0}):null,
     exact&&result.length>rows.length?link({kind:'history',...exact,after:rows.at(-1)!.id}):null,
+    exact&&view?.kind==='detail'&&report?link({kind:'status-check',...exact,request:report.id,
+      last:{state:report.state,revision:report.revision,changedAt:report.changedAt}}):null,
+    exact&&view?.kind==='status-check'?link({kind:'detail',...exact,request:view.request}):null,
   ]);
   const entries=exact?await Promise.all(rows.map(async(row)=>({state:row.state,kind:row.kind,reportedAt:row.reportedAt,
     href:await link({kind:'detail',...exact,request:row.id})}))):[];
@@ -80,10 +92,28 @@ export default async function OwnFacilityMaintenance({params,searchParams}:{
           {view.after&&history&&<a href={history}>First page</a>}{next&&<a href={next}>Next page</a>}
         </nav>}
       </section>}
-      {exact&&report&&<section className="panel" aria-labelledby="exact-maintenance"><h2 id="exact-maintenance">
+      {exact&&view?.kind==='status-check'&&<section className="panel" aria-labelledby="status-review">
+        <h2 id="status-review">Check recorded request status</h2>
+        {comparison==='unverified'||!report?<p role="alert">Could not verify a current status for this request. No status is shown.</p>:<>
+          <p role="status">{comparison==='advanced'?'The recorded status advanced since your review.':'No later recorded status was found on this check.'}</p>
+          <dl><dt>Reviewed status</dt><dd>{maintenanceStateLabel[view.last.state]} · Revision {view.last.revision}</dd>
+            <dt>Current recorded status</dt><dd>{maintenanceStateLabel[report.state]} · Revision {report.revision}</dd>
+            <dt>Last changed</dt><dd><time dateTime={report.changedAt}>{formatter.format(Date.parse(report.changedAt))} (UTC)</time></dd></dl>
+          <p className="hint">Only the previously reviewed and current recorded states are shown. This does not verify physical repair, room availability or a booking.</p>
+        </>}
+        <p><a className="button secondary" href={myMaintenanceUrl(school.id,selection)}>Check this same request again</a></p>
+        {statusBack&&<p><a href={statusBack}>Back to current request</a></p>}
+      </section>}
+      {exact&&view?.kind==='detail'&&!report&&<section className="panel" aria-labelledby="exact-maintenance-unavailable">
+        <h2 id="exact-maintenance-unavailable">Request details unavailable</h2>
+        <p role="alert">Could not verify the current request. No request details are shown.</p>
+        <p><a className="button secondary" href={myMaintenanceUrl(school.id,selection)}>Retry this exact request</a></p>
+      </section>}
+      {exact&&report&&view?.kind!=='status-check'&&<section className="panel" aria-labelledby="exact-maintenance"><h2 id="exact-maintenance">
         {view?.kind==='cancel'?'Review exact cancellation':'Maintenance request details'}</h2>
         <MaintenanceReferences {...exact}/>
         <Issue row={report}/>
+        {statusLink&&<p><a className="button secondary" href={statusLink}>Check for status changes</a></p>}
         {cancelLink&&<a className="button secondary" href={cancelLink}>Review cancellation</a>}
         {detail&&<p><a href={detail}>Back to current request</a></p>}
         {view?.kind==='cancel'&&(cancelReview?<MaintenanceCancellation key={cancelReview} school={school.id} selection={cancelReview}/>:

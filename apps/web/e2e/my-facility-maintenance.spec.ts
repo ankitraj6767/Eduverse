@@ -107,3 +107,60 @@ test('catalogue exact entry opens only own history and a concurrently triaged re
     expect((await page.goto(first))?.status()).toBe(404);
   } finally {await other.close();await request.post(trace,{data:{mode:null}});await request.post(facilitiesTrace,{data:{mode:null}});}
 });
+
+test('reporter explicitly checks one exact status for changes without exposing history or replaying an action',async({page,request,browser,baseURL})=>{
+  await login(page);
+  const other=await browser.newContext({baseURL});
+  const choose=page.getByRole('form',{name:'Select a known facility',exact:true});
+  const status=page.getByRole('region',{name:'Check recorded request status',exact:true});
+  const detail=page.getByRole('region',{name:'Maintenance request details',exact:true});
+  const stateChange=async(mode:string,extra:Record<string,unknown>={})=>{
+    expect((await request.post(trace,{data:{mode,...extra}})).ok()).toBe(true);
+  };
+  const calls=async()=>await (await request.get(trace)).json();
+  await stateChange('on',{reset:true,seed:true});
+  try {
+    await page.goto(root);
+    await choose.getByLabel('Category reference').fill(category);
+    await choose.getByLabel('Facility reference').fill(facility);
+    await choose.getByRole('button',{name:'Continue to this facility'}).click();
+    await page.getByRole('link',{name:'View my requests',exact:true}).click();
+    await page.getByRole('link',{name:'Lighting',exact:true}).click();
+    const open=detail.getByRole('link',{name:'Check for status changes',exact:true});
+    await expect(open).toBeVisible();
+    const exactStatus=(await open.getAttribute('href'))!;
+    expect(exactStatus).not.toContain(facility);
+    expect(exactStatus).not.toContain('45c8dee2-3dc9-47a2-9ae3-000000000001');
+    expect(await calls()).toEqual([{action:'read'},{action:'read-exact'}]);
+    await open.click();
+    await expect(status.getByRole('status')).toHaveText('No later recorded status was found on this check.');
+    await expect(status.getByText('Open · Revision 0',{exact:true})).toHaveCount(2);
+    await expect(status.getByText('Synthetic physical issue 1',{exact:true})).toHaveCount(0);
+
+    await stateChange('status-outage');
+    await status.getByRole('link',{name:'Check this same request again',exact:true}).click();
+    await expect(status.getByRole('alert')).toHaveText('Could not verify a current status for this request. No status is shown.');
+    await expect(status.getByText('Open · Revision 0',{exact:true})).toHaveCount(0);
+    await stateChange('status-mismatch');
+    await status.getByRole('link',{name:'Check this same request again',exact:true}).click();
+    await expect(status.getByRole('alert')).toHaveText('Could not verify a current status for this request. No status is shown.');
+    await expect(status.getByText('Open · Revision 0',{exact:true})).toHaveCount(0);
+    await stateChange('on',{advanceOwnStatus:true});
+    await status.getByRole('link',{name:'Check this same request again',exact:true}).click();
+    await expect(status.getByRole('status')).toHaveText('The recorded status advanced since your review.');
+    await expect(status.getByText('Triaged · Revision 1',{exact:true})).toBeVisible();
+    await expect(status.getByRole('button',{name:'Confirm cancellation',exact:true})).toHaveCount(0);
+    const observed=[{action:'read'},...Array.from({length:5},()=>({action:'read-exact'}))];
+    expect(await calls()).toEqual(observed);
+
+    await other.addCookies([{name:'fixture-student',value:'enabled',domain:'127.0.0.1',path:'/authorize'}]);
+    const outsider=await other.newPage();
+    await login(outsider);
+    expect((await outsider.goto(exactStatus))?.status()).toBe(404);
+    await expect(outsider.getByText('Triaged · Revision 1',{exact:true})).toHaveCount(0);
+    expect(await calls()).toEqual(observed);
+  } finally {
+    await other.close();
+    await request.post(trace,{data:{mode:null}});
+  }
+});

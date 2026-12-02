@@ -1,6 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { response } from './api';
+import { compareOwnMaintenanceStatus } from './my-facility-status-followup';
 import { MY_MAINTENANCE_PAGE, myMaintenanceCaps, myMaintenanceItem, myMaintenanceReceipt, orderedMyMaintenance,
   type MyMaintenanceTarget, type MyMaintenanceReview } from './my-facility-maintenance-contracts';
 
@@ -21,6 +22,19 @@ export async function getMyMaintenanceDetail(token:string,school:string,target:M
   const row=myMaintenanceItem.parse(await (await response(exact(school,target,id),token)).json());
   if(row.id!==id) throw new Error('Unexpected own maintenance detail');
   return row;
+}
+export class UnverifiedOwnMaintenanceStatus extends Error {}
+export async function readOwnMaintenanceStatus(token:string,school:string,target:MyMaintenanceTarget,id:string) {
+  const result=await response(exact(school,target,id),token);
+  if(result.status!==200||result.headers.has('Content-Range')) {
+    void result.body?.cancel().catch(()=>{});
+    throw new UnverifiedOwnMaintenanceStatus();
+  }
+  const data:unknown=await result.json().catch(()=>{throw new UnverifiedOwnMaintenanceStatus();});
+  const parsed=myMaintenanceItem.safeParse(data);
+  if(!parsed.success||parsed.data.id!==id||compareOwnMaintenanceStatus(parsed.data,parsed.data)!=='unchanged')
+    throw new UnverifiedOwnMaintenanceStatus();
+  return parsed.data;
 }
 export async function changeMyMaintenance(token:string,school:string,review:MyMaintenanceReview) {
   if(review.kind==='review-report') {

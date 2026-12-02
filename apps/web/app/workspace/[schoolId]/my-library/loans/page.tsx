@@ -89,6 +89,8 @@ export default async function LibraryLoanHistory({ params, searchParams }: {
           <div><dt>Due date</dt><dd><time dateTime={loan.dueOn}>{loan.dueOn}</time></dd></div>
           <div><dt>Returned</dt><dd>{loan.returnedOn ? <time dateTime={loan.returnedOn}>{loan.returnedOn}</time> : 'No return recorded'}</dd></div>
         </dl>
+        {view === 'self' && <p><a className="button secondary" href={route() + '/' + loan.cursor}
+          aria-label={'Check due and return status for ' + loan.title}>Check due and return status</a></p>}
       </li>)}</ul> : <p>{after ? 'No additional loans are recorded on this page.' : 'No library loans have been recorded.'}</p>}
       <Pages label="Library loan pages" first={after && route({ view, child, childAfter })}
         next={results.length > MEMBER_LIBRARY_LOAN_PAGE && last ? route({ view, child, childAfter, after: last.cursor }) : undefined} />

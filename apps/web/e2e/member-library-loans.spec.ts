@@ -11,6 +11,7 @@ const trace = 'http://127.0.0.1:8024/health/member-library-loans';
 const catalogMode = 'http://127.0.0.1:8024/health/member-library';
 const familyLinks = 'http://127.0.0.1:8024/health/family-reports';
 const childPage = (id: string) => loans + '?view=children&child=' + id;
+const ownLoan = loans + '/78f319f7-0dc6-4608-adab-090000000001';
 async function login(page: Page) {
   await page.goto('/workspace');
   await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
@@ -38,6 +39,7 @@ test('one linked child must be explicitly chosen before private loan pages, and 
     expect(await (await request.get(trace)).json()).toEqual([]);
     expect((await page.goto(childPage(unlinked)))?.status()).toBe(404);
     expect((await page.goto(loans + '?view=self'))?.status()).toBe(404);
+    expect((await page.goto(ownLoan))?.status()).toBe(404);
     expect((await page.goto(invalidSchool + '/my-library/loans?view=children&child=' + child))?.status()).toBe(404);
     expect(await (await request.get(trace)).json()).toEqual([]);
     await page.goto(loans + '?view=children');
@@ -48,6 +50,7 @@ test('one linked child must be explicitly chosen before private loan pages, and 
     await expect(history.getByText('<em>Displayed literally</em>', { exact: true })).toBeVisible();
     await expect(history.locator('time[datetime="2026-11-01"]')).toHaveCount(1);
     await expect(history.getByText('No return recorded', { exact: true })).toHaveCount(23);
+    await expect(history.getByRole('link', { name: /check due and return status/i })).toHaveCount(0);
     expect(await page.content()).not.toContain('fixture-staff-loan-sensitive');
     expect(await page.getByRole('button', { name: /return|renew|reserve/i }).count()).toBe(0);
     await page.setViewportSize({ width: 320, height: 760 });
@@ -85,6 +88,7 @@ test('only a verified student sees their own loans, not a child’s or ordinary 
     await expect(page.getByRole('link', { name: 'Library loan history' })).toHaveCount(0);
     expect((await page.goto(loans))?.status()).toBe(404);
     expect((await page.goto(loans + '?view=self'))?.status()).toBe(404);
+    expect((await page.goto(ownLoan))?.status()).toBe(404);
     await student.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
     const view = await student.newPage();
     await login(view);
@@ -101,5 +105,51 @@ test('only a verified student sees their own loans, not a child’s or ordinary 
     await request.post(catalogMode, { data: { enabled: null } });
     await request.post(trace, { data: { mode: null } });
     await student.close();
+  }
+});
+
+test('learner opens exactly one own loan for a fresh due and return check, not a matching nearby row', async ({ page, context, request }) => {
+  const id = '78f319f7-0dc6-4608-adab-090000000001';
+  const previous = '78f319f7-0dc6-4608-adab-090000000000';
+  const ownStatus = loans + '/' + id;
+  await context.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await login(page);
+  try {
+    await request.post(catalogMode, { data: { enabled: true } });
+    await request.post(trace, { data: { reset: true, mode: 'normal' } });
+    await page.goto(loans + '?view=self');
+    const check = page.getByRole('link', { name: 'Check due and return status for Own synthetic loan' });
+    await expect(check).toBeVisible();
+    await check.focus();
+    expect(await (await request.get(trace)).json()).toEqual([{ child: null, after: '', limit: 25 }]);
+    await check.press('Enter');
+    await expect(page).toHaveURL(ownStatus);
+    const details = page.getByRole('region', { name: 'Own synthetic loan' });
+    await expect(details.locator('time[datetime="2026-11-06"]')).toBeVisible();
+    await expect(details.locator('time[datetime="2026-11-01"]')).toBeVisible();
+    expect(await page.content()).not.toContain('fixture-staff-loan-sensitive');
+    await expect(page.getByRole('button', { name: /return|renew|reserve/i })).toHaveCount(0);
+    expect(await (await request.get(trace)).json()).toEqual([
+      { child: null, after: '', limit: 25 }, { child: null, after: previous, limit: 1 },
+    ]);
+    await page.getByRole('link', { name: 'Check current status again' }).click();
+    await expect(details).toBeVisible();
+    expect((await (await request.get(trace)).json()).slice(-1)).toEqual([{ child: null, after: previous, limit: 1 }]);
+    const current = await page.goto(ownStatus);
+    expect(current?.headers()['cache-control']).toContain('no-store');
+
+    expect((await page.goto(loans + '/' + previous))?.status()).toBe(404);
+    await expect(details).toHaveCount(0);
+    expect((await (await request.get(trace)).json()).slice(-1)).toEqual([
+      { child: null, after: '78f319f7-0dc6-4608-adab-08ffffffffff', limit: 1 },
+    ]);
+
+    await request.post(trace, { data: { reset: true, mode: 'backend-revoked' } });
+    expect((await page.goto(ownStatus))?.status()).toBe(404);
+    await expect(details).toHaveCount(0);
+    expect(await (await request.get(trace)).json()).toEqual([{ child: null, after: previous, limit: 1 }]);
+  } finally {
+    await request.post(catalogMode, { data: { enabled: null } });
+    await request.post(trace, { data: { mode: null } });
   }
 });

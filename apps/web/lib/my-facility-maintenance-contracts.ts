@@ -21,6 +21,8 @@ export const myMaintenanceChoice = z.discriminatedUnion('kind',[
   z.object({ kind:z.literal('target'), ...exact }),
   z.object({ kind:z.literal('history'), ...exact, after:id.optional() }),
   z.object({ kind:z.literal('detail'), ...exact, request:id }),
+  z.object({ kind:z.literal('status-check'), ...exact, request:id,
+    last:z.strictObject({ state:maintenanceState, revision, changedAt:dateTime }) }),
   z.object({ kind:z.literal('report'), ...exact }),
   z.object({ kind:z.literal('cancel'), ...exact, request:id }),
   z.object({ kind:z.literal('review-report'), ...exact, issue:maintenanceKind, summary:physicalMaintenanceSummary, operation:id }),
