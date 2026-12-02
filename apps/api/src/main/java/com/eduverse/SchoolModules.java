@@ -87,6 +87,9 @@ class SchoolModuleService {
         schools.require(actor,school,MANAGE);
         if (!db.sql("select exists(select 1 from school_module_catalog where module_key=:key)")
             .param("key",module).query(Boolean.class).single()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        // Weekly Daycare needs separate reviewed activation; generic managers may still disable it.
+        if ("daycare".equals(module) && !Boolean.FALSE.equals(body.enabled()))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         lock(db,school,module,false);
         schools.require(actor,school,MANAGE);
         schools.scope(school);

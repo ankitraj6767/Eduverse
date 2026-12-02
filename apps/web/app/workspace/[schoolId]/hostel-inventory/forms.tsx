@@ -1,14 +1,20 @@
 'use client';
-import {useActionState,useState} from 'react';
+import {useActionState,useState,useSyncExternalStore} from 'react';
 import {hostelInventoryPath,type HostelKind,type HostelRecord} from '../../../../lib/hostel-inventory-contracts';
 import styles from '../homework/homework.module.css';
 import {saveReviewedHostelInventory,type HostelSave} from './actions';
 
+const subscribeToHydration=()=>()=>{};
+const clientReady=()=>true;
+const serverReady=()=>false;
+
 export function HostelInventoryForm({school,parts,kind,row,includeInactive}:{school:string;parts:string[];kind:HostelKind;row?:HostelRecord;includeInactive:boolean}){
+  // Native input can change before React attaches the exact review handlers.
+  const ready=useSyncExternalStore(subscribeToHydration,clientReady,serverReady);
   const [state,submit,pending]=useActionState<HostelSave,FormData>(
     (_state,data)=>saveReviewedHostelInventory(school,parts,row?'update':'create',includeInactive,data),{kind:'idle'});
   const [confirmed,setConfirmed]=useState(false);
-  const disabled=pending||state.kind==='reload'||state.kind==='saved';
+  const disabled=!ready||pending||state.kind==='reload'||state.kind==='saved';
   return <section className={'panel '+styles.panel} aria-label={row?'Update '+kind:'Add '+kind}>
     <h2>{row?'Update '+kind:'Add '+kind}</h2>
     {row?<p>Code <strong>{row.code}</strong> is permanent.</p>:<p>Use a permanent inventory code. Do not enter a person’s name.</p>}
