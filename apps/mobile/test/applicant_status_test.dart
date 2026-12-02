@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -40,6 +41,26 @@ Map<String, Object?> _answer([String outcome = 'OPEN']) => {
   'submittedAt': _submitted,
 };
 
+final class _StatusAdapter extends DirectoryAdapter {
+  _StatusAdapter(super.reply);
+
+  Map<String, List<String>> envelope = {
+    Headers.contentTypeHeader: ['application/json'],
+    'cache-control': ['no-store'],
+  };
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final (code, value) = await reply(options);
+    return ResponseBody.fromString(jsonEncode(value), code, headers: envelope);
+  }
+}
+
 final class _RawStatusAdapter extends DirectoryAdapter {
   _RawStatusAdapter() : super((_) => throw StateError('Unexpected request'));
   String wire = '{"outcome":"OPEN","submittedAt":"$_submitted"}';
@@ -56,6 +77,7 @@ final class _RawStatusAdapter extends DirectoryAdapter {
       200,
       headers: {
         Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-store'],
       },
     );
   }
@@ -150,7 +172,7 @@ void main() {
   test(
     'exact private read after signed-in lease, no membership/public discovery; closed outcomes only',
     () async {
-      final adapter = DirectoryAdapter((_) => (200, _answer('ADMITTED')));
+      final adapter = _StatusAdapter((_) => (200, _answer('ADMITTED')));
       await start(adapter);
       await expectLater(
         directory.verifiedApplicantStatus(address),
@@ -179,7 +201,7 @@ void main() {
     () async {
       Object data = _answer();
       int code = 200;
-      final adapter = DirectoryAdapter((_) => (code, data));
+      final adapter = _StatusAdapter((_) => (code, data));
       await start(adapter, signed: true);
       for (final wrong in [
         {..._answer(), 'reference': 'Hidden'},
@@ -220,6 +242,76 @@ void main() {
       );
       expect(adapter.requests, hasLength(count + 1));
       expect(auth.refreshes, isEmpty);
+    },
+  );
+
+  test('valid status JSON still requires a complete no-store 200', () async {
+    var status = 200;
+    final adapter = _StatusAdapter((_) => (status, _answer()));
+    await start(adapter, signed: true);
+    final valid = adapter.envelope;
+    for (final (code, headers) in <(int, Map<String, List<String>>)>[
+      (202, valid),
+      (206, valid),
+      (200, {...valid, 'content-range': ['bytes 0-10/100']}),
+      (200, {Headers.contentTypeHeader: ['application/json']}),
+      (200, {...valid, 'cache-control': ['public, max-age=60']}),
+      (200, {...valid, 'cache-control': ['no-store=false']}),
+      (200, {...valid, 'cache-control': ['private="x,no-store,y"']}),
+      (200, {...valid, Headers.contentTypeHeader: ['text/plain']}),
+    ]) {
+      status = code;
+      adapter.envelope = headers;
+      final caller = CancelToken();
+      final before = adapter.requests.length;
+      await expectLater(
+        directory.verifiedApplicantStatus(address, cancel: caller),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      expect(caller.isCancelled, isFalse);
+      expect(adapter.requests.skip(before).map((r) => (r.method, r.path)), [
+        ('GET', _status),
+      ]);
+    }
+
+    adapter.envelope = {
+      Headers.contentTypeHeader: ['application/json; charset=UTF-8'],
+      'cache-control': ['private, NO-STORE'],
+    };
+    expect(
+      (await directory.verifiedApplicantStatus(address))?.outcome,
+      ApplicantStatusOutcome.open,
+    );
+    expect(auth.refreshes, isEmpty);
+  });
+
+  testWidgets(
+    'an incomplete response hides earlier status and can only be checked again manually',
+    (tester) async {
+      var status = 200;
+      var outcome = 'ADMITTED';
+      final adapter = _StatusAdapter((_) => (status, _answer(outcome)));
+      await open(tester, adapter, signed: true);
+      await tap(tester, _manual);
+      expect(find.text('Approved'), findsOneWidget);
+      expect(find.textContaining(_submitted), findsOneWidget);
+
+      status = 206;
+      await tap(tester, 'Refresh status');
+      expect(
+        find.text('The application status could not be checked. Try again.'),
+        findsOneWidget,
+      );
+      expect(find.text('Approved'), findsNothing);
+      expect(find.textContaining(_submitted), findsNothing);
+      expect(adapter.requests, hasLength(2));
+
+      status = 200;
+      outcome = 'OPEN';
+      await tap(tester, _manual);
+      expect(find.text('Under review'), findsOneWidget);
+      expect(adapter.requests.map((r) => r.path), [_status, _status, _status]);
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -321,7 +413,7 @@ void main() {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       await tester.binding.setSurfaceSize(const Size(365, 705));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      final adapter = DirectoryAdapter(
+      final adapter = _StatusAdapter(
         (r) =>
             r.path == _status &&
                 r.headers['Authorization'] == 'Bearer access-initial'
@@ -363,7 +455,7 @@ void main() {
     (tester) async {
       final pending = Completer<(int, Object?)>();
       var calls = 0;
-      final adapter = DirectoryAdapter((r) {
+      final adapter = _StatusAdapter((r) {
         if (r.path != _status) return (404, null);
         return ++calls == 1 ? pending.future : (403, null);
       });
@@ -393,7 +485,7 @@ void main() {
   testWidgets(
     'previously visible status stays cleared after immediate relock and resume',
     (tester) async {
-      final adapter = DirectoryAdapter((_) => (200, _answer('WITHDRAWN')));
+      final adapter = _StatusAdapter((_) => (200, _answer('WITHDRAWN')));
       await open(tester, adapter, signed: true);
       await tap(tester, _manual);
       expect(find.text('Withdrawn'), findsOneWidget);
@@ -415,7 +507,7 @@ void main() {
       final anonymous = DirectoryAdapter((_) => (404, null));
       public.httpClientAdapter = anonymous;
       final repo = _ReadySchoolRepository();
-      final private = DirectoryAdapter((_) => (200, _answer()));
+      final private = _StatusAdapter((_) => (200, _answer()));
       await open(
         tester,
         private,
@@ -440,7 +532,7 @@ void main() {
   testWidgets(
     'unconfigured builds do not request private data or show sign-in',
     (tester) async {
-      final adapter = DirectoryAdapter((_) => (200, _answer()));
+      final adapter = _StatusAdapter((_) => (200, _answer()));
       await open(tester, adapter, configured: false);
       expect(
         find.text('Private sign-in is unavailable in this build.'),

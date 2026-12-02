@@ -1,8 +1,9 @@
 import 'server-only';
 import { z } from 'zod';
 import { response } from './api';
+import { completeFamilyReceiptPoint, familyReceiptPoint, selectFamilyReceiptPoint } from './family-receipt-point';
 import {
-  RECORDED_PAYMENT_PAGE, type NewRecordedFeePayment, recordedFeeLedgerSchema, recordedFeeReceiptSchema,
+  RECORDED_PAYMENT_PAGE, type NewRecordedFeePayment, recordedFeeLedgerSchema, recordedFeeReceiptSchema, staffReceiptRowsReconcile,
 } from './recorded-fee-payment-contracts';
 
 const staffPath = (school: string, invoice: string) => '/api/v1/schools/' + z.uuid().parse(school) +
@@ -26,4 +27,26 @@ export async function reverseRecordedFee(token: string, school: string, invoice:
   const receipt = recordedFeeReceiptSchema.parse(await result.json());
   if (result.status !== 200 || receipt.id !== payment || !receipt.reversed) throw new Error('Exact reversal not confirmed');
   return receipt;
+}
+
+export class IncompleteStaffFeeReceiptRead extends Error {
+  constructor() { super('Incomplete exact recorded fee receipt'); }
+}
+
+export async function staffRecordedFeeReceipt(token: string, school: string, invoice: string, reference: string) {
+  // Same PostgreSQL UUID keyset as the ordinary issued staff/family ledger.
+  // The predecessor is an internal cursor, not a caller-supplied selector.
+  const point = familyReceiptPoint(reference);
+  if (!point) return null;
+  const result = await response(staffPath(school, invoice) + '?' + point.query, token);
+  if (!completeFamilyReceiptPoint(result) ||
+      !result.headers.get('Cache-Control')?.split(',').some(value => value.trim().toLowerCase() === 'no-store')) {
+    await result.body?.cancel().catch(() => {});
+    throw new IncompleteStaffFeeReceiptRead();
+  }
+  const parsed = recordedFeeLedgerSchema.safeParse(await result.json().catch(() => null));
+  if (!parsed.success || parsed.data.payments.length > 1 || !staffReceiptRowsReconcile(parsed.data, point.after))
+    throw new IncompleteStaffFeeReceiptRead();
+  const receipt = selectFamilyReceiptPoint(point, parsed.data.payments);
+  return receipt ? {receipt, balance: parsed.data.balance} : null;
 }
