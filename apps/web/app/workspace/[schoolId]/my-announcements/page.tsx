@@ -7,7 +7,7 @@ import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import { memberAnnouncementsEnabled, readMemberAnnouncements } from '../../../../lib/member-announcement-api';
 import {
-  MEMBER_ANNOUNCEMENT_PAGE, memberAnnouncementsQuery, memberAnnouncementsUrl, type AnnouncementSelection,
+  MEMBER_ANNOUNCEMENT_PAGE, memberAnnouncementDetailUrl, memberAnnouncementsQuery, memberAnnouncementsUrl, type AnnouncementSelection,
 } from '../../../../lib/member-announcement-contracts';
 import { openAnnouncementSelection, sealAnnouncementSelection } from '../../../../lib/member-announcement-ticket';
 import { ownStudent } from '../../../../lib/student-homework-api';
@@ -15,8 +15,9 @@ import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
 import styles from './announcements.module.css';
 
+// The native same-origin Sign out form needs Origin; never send a cross-origin referrer.
 export const metadata: Metadata = {
-  title: 'School announcements', robots: { index: false, follow: false }, referrer: 'no-referrer',
+  title: 'School announcements', robots: { index: false, follow: false }, referrer: 'same-origin',
   formatDetection: { telephone: false, address: false, email: false },
 };
 export const dynamic = 'force-dynamic';
@@ -48,7 +49,7 @@ export default async function MemberAnnouncements({ params, searchParams }: {
   if (!await academicView(memberAnnouncementsEnabled(token, school.id))) notFound();
   const { view, selection } = query.data;
   const open = selection ? await openAnnouncementSelection(key(), selection, token, school.id) : null;
-  if (selection && (!open || (view === 'children' ? open.kind === 'feed' : open.kind !== 'feed'))) notFound();
+  if (selection && (!open || open.kind === 'notice' || (view === 'children' ? open.kind === 'feed' : open.kind !== 'feed'))) notFound();
   const showingChildren = view === 'children';
   const childAfter = open?.kind === 'children' || open?.kind === 'child' ? open.childAfter : undefined;
   const [own, links] = await academicView(Promise.all([
@@ -74,10 +75,13 @@ export default async function MemberAnnouncements({ params, searchParams }: {
   const visible = records?.slice(0, MEMBER_ANNOUNCEMENT_PAGE) ?? [];
   const last = visible.at(-1);
   const indexed = visible.length > 1;
-  const notices = visible.map((notice, index) => ({
+  const notices = await Promise.all(visible.map(async (notice, index) => ({
     notice, number: index + 1, anchor: 'published-notice-' + (index + 1),
     audience: notice.audience === 'CLASS' ? 'Current class' : 'School-wide',
-  }));
+    href: memberAnnouncementDetailUrl(school.id, await sealAnnouncementSelection(key(), token, school.id,
+      { kind: 'notice', cursor: notice.cursor, audience: notice.audience,
+        context: selected ? { kind: 'child', child: selected.studentId, childAfter, after } : { kind: 'feed', after } })),
+  })));
   const root = memberAnnouncementsUrl(school.id);
   const picker = memberAnnouncementsUrl(school.id, true);
   const ticket = async (target: AnnouncementSelection) => memberAnnouncementsUrl(school.id, target.kind !== 'feed',
@@ -132,12 +136,14 @@ export default async function MemberAnnouncements({ params, searchParams }: {
           </li>)}</ol>
         </details>
       </nav>}
-      {notices.length ? <ul className={styles.notices} role="list">{notices.map(({ notice, anchor, audience }) =>
+      {notices.length ? <ul className={styles.notices} role="list">{notices.map(({ notice, number, anchor, audience, href }) =>
         <li className={styles.notice} key={anchor}>
           <p className="eyebrow">{audience}</p>
           <h3 id={indexed ? anchor : undefined} tabIndex={indexed ? -1 : undefined}>{notice.title}</h3>
           <p className="hint">Published <time dateTime={notice.publishedAt}>{publication.format(new Date(notice.publishedAt))} UTC</time></p>
           <p className={styles.plain}>{notice.body}</p>
+          <p><a className="text-link" href={href}
+            aria-label={'Open notice ' + notice.title + ' · ' + audience + ' · Notice ' + number + ' on this page'}>Open notice</a></p>
         </li>)}
       </ul> : <p>{after ? 'No more published notices are available on this page.' : 'There are no published notices for this view.'}</p>}
       <Pages label="Announcement pages" first={first} next={next} />

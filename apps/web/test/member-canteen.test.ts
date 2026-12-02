@@ -60,11 +60,15 @@ const membership = '/api/v1/me/schools', base = '/api/v1/schools/' + school + '/
 const caps = base + '/capabilities', menus = base + '/menus';
 const signIn = new Error('fictional sign in'), noAccess = new Error('fictional not found');
 
+const privateReply=(body:unknown,status=200,headers?:HeadersInit)=>
+  Response.json(body,{status,headers:{'Cache-Control':'no-store',...headers}});
+
 function fixture(schoolToday: string, { enabled = true, exactStatus = 200, available = true, todayMenus = false }: {
   enabled?: boolean; exactStatus?: number; available?: boolean; todayMenus?: boolean;
 } = {}) {
   const requests: string[] = [];
   const g = new Map<string, Record<string, unknown>>();
+  const overrides:{detail?:()=>Response;list?:()=>Response}={};
   const fetchFixture: typeof fetch = async (url, opts) => {
     assert.ok(url instanceof URL);
     assert.equal(url.origin, origin);
@@ -77,16 +81,17 @@ function fixture(schoolToday: string, { enabled = true, exactStatus = 200, avail
     if (url.pathname === caps) return Response.json({ enabled, schoolToday: enabled ? schoolToday : null, disclaimer });
     if (url.pathname === exact) {
       assert.equal(url.search, '');
-      return exactStatus === 200 ? Response.json(fixtureMenu) : new Response(null, { status: exactStatus });
+      return overrides.detail?.() ?? (exactStatus === 200 ? privateReply(fixtureMenu) : new Response(null, { status: exactStatus }));
     }
     assert.equal(url.pathname, menus);
     const from = url.searchParams.get('from'), to = url.searchParams.get('to');
     assert.ok(from && to);
     assert.equal(url.searchParams.get('limit'), '25');
     assert.ok(canteenRangeAllowed({from,to},schoolToday));
+    if (overrides.list) return overrides.list();
     if (todayMenus && from === schoolToday && to === schoolToday)
-      return Response.json([{ ...fixtureMenu, servingOn: schoolToday }]);
-    return Response.json(schoolToday === currentDay ? [] : [fixtureMenu]);
+      return privateReply([{ ...fixtureMenu, servingOn: schoolToday }]);
+    return privateReply(schoolToday === currentDay ? [] : [fixtureMenu]);
   };
   function load(file:string):Record<string,unknown>{
     const prior=g.get(file);if(prior)return prior;
@@ -113,7 +118,7 @@ function fixture(schoolToday: string, { enabled = true, exactStatus = 200, avail
   const {default: Page} = load(resolve(web, 'app/workspace/[schoolId]/my-canteen/page.tsx')) as {
     default: (props: {params: Promise<{schoolId: string}>; searchParams: Promise<Record<string, string | string[]>>}) => Promise<ReactNode>;
   };
-  return { requests, render: (url: URL) => Page({ params: Promise.resolve({schoolId: school}),
+  return { requests, overrides, render: (url: URL) => Page({ params: Promise.resolve({schoolId: school}),
     searchParams: Promise.resolve(Object.fromEntries([...new Set(url.searchParams.keys())].map((name) => {
       const values = url.searchParams.getAll(name);
       return [name, values.length === 1 ? values[0]! : values] as const;
@@ -244,3 +249,61 @@ test('an invalid canteen date pair retains only independently valid school-bound
   assert.equal(values(opened, 'to'), corrected.to);
   assert.deepEqual(f.requests, [membership, caps, menus + '?' + new URLSearchParams({ ...corrected, limit: '25' })]);
 });
+
+test('exact member lookup does not publish partial or mismatched contents, and retry remains one current signed menu', async () => {
+  const selection=await sealMemberCanteen(key,actor,school,{kind:'detail',range:oldRange,menu,servingOn,listAfter:after});
+  const selected=new URL(schoolPath+'?selection='+selection,origin);
+  const f=fixture(currentDay);
+  for(const issue of [
+    ()=>privateReply(fixtureMenu,206),()=>privateReply(fixtureMenu,200,{'Content-Range':'bytes 0-7/16'}),
+    ()=>privateReply({...fixtureMenu,id:after}),()=>privateReply({...fixtureMenu,servingOn:currentDay}),
+    ()=>Response.json(fixtureMenu),()=>privateReply(fixtureMenu,200,{'content-type':'text/plain'}),
+    ()=>privateReply({...fixtureMenu,unrelated:'z'.repeat(17_000)}),
+    ()=>new Response('{',{headers:{'Cache-Control':'no-store','Content-Type':'application/json'}}),
+    ()=>new Response(null,{status:503}),()=>{throw new DOMException('Synthetic timeout','TimeoutError');},
+  ]){
+    f.overrides.detail=issue;
+    const html=await f.render(selected);
+    assert.match(html,/Current published menu could not be verified/);
+    assert.doesNotMatch(html,/Fictional listed food|Original serving times|No menus are published/);
+    assert.equal(follow(html,/Check this exact menu again/).href,selected.href);
+    const back=follow(html,/Back to menus for this serving date/);
+    assert.deepEqual(await openMemberCanteen(key,actor,school,back.searchParams.get('selection')!),{kind:'list',range:exactRange});
+    assert.deepEqual(f.requests.splice(0),[membership,caps,exact]);
+  }
+  f.overrides.detail=()=>privateReply(fixtureMenu);
+  assert.match(await f.render(selected),/Fictional listed food/);
+  assert.deepEqual(f.requests.splice(0),[membership,caps,exact]);
+  f.overrides.detail=()=>new Response(null,{status:404});
+  await assert.rejects(f.render(selected),noAccess);
+  assert.deepEqual(f.requests,[membership,caps,exact]);
+});
+
+test('unverified exact date list cannot claim zero or link to an unverified menu; explicit date retry preserves scope',async()=>{
+  const f=fixture(currentDay);
+  const path=schoolsList(exactRange);
+  const bad=[
+    ()=>privateReply([],206),()=>privateReply([],200,{'Content-Range':'items 0-1/3'}),
+    ()=>privateReply([fixtureMenu,fixtureMenu]),()=>privateReply([{...fixtureMenu,servingOn:currentDay}]),
+    ()=>privateReply([],200,{'Cache-Control':'private'}),
+    ()=>privateReply([{...fixtureMenu,extra:'z'.repeat(265_000)}]),
+    ()=>new Response(null,{status:504}),
+  ];
+  for(const issue of bad){
+    f.overrides.list=issue;
+    const html=await f.render(path);
+    assert.match(html,/Current published menus could not be verified/);
+    assert.doesNotMatch(html,/No menus are published|Fictional listed food|Choose two in-range dates|Next page/);
+    const href=html.match(/href="([^"]+)">Check these serving dates again<\/a>/)?.[1];
+    assert.equal(new URL(href!.replaceAll('&amp;','&'),origin).href,path.href);
+    assert.deepEqual(f.requests.splice(0),[membership,caps,menus+'?'+new URLSearchParams({...exactRange,limit:'25'})]);
+  }
+  f.overrides.list=()=>privateReply([]);
+  assert.match(await f.render(path),/No menus are published on this page/);
+  f.overrides.list=()=>new Response(null,{status:403});
+  await assert.rejects(f.render(path),noAccess);
+});
+
+function schoolsList(dates:{from:string;to:string}){
+  return new URL(schoolPath+'?'+new URLSearchParams(dates),origin);
+}

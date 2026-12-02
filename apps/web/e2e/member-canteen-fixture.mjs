@@ -19,11 +19,14 @@ export function createMemberCanteenFixture({school,accessToken,studentToken,fami
     if(input.reset)calls.length=0;
     return json(200,{mode});
   }
-  async function api(path,request,json){
+  async function api(path,request,json,wireResponse){
     if(mode===null)return false;
     const match=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-canteen\/(capabilities|menus)(?:\/([0-9a-f-]+))?$/);
     if(match?.[1]!==school)return false;
-    const response=(status,body={})=>{json(status,body);return true;};
+    const response=(status,body={})=>{
+      wireResponse.setHeader('Cache-Control','no-store');
+      json(status,body);return true;
+    };
     const bearer=request.headers.authorization;
     if(![accessToken(),studentToken(),familyToken()].some((token)=>bearer==='Bearer '+token))return response(403);
     if(request.method!=='GET')return response(405);
