@@ -150,7 +150,11 @@ export default async function MyAttendancePage({ params, searchParams }: {
         <div className={'table-scroll ' + styles.table} tabIndex={0} role="region" aria-label="Recorded attendance table" aria-describedby="family-attendance-result-owner">
           <table><thead><tr><th scope="col">Date</th><th scope="col">Attendance</th><th scope="col">Class</th><th scope="col">Academic year</th></tr></thead>
             <tbody>{page.map((row) => <tr key={row.cursor}><th scope="row"><time dateTime={row.date}>{row.date}</time></th>
-              <td>{attendanceStatusLabels[row.status]}</td><td>{row.classLabel} · Section {row.section}</td><td>{row.yearLabel}</td></tr>)}</tbody>
+              <td>{attendanceStatusLabels[row.status]}</td><td>{row.classLabel} · Section {row.section}</td><td>{row.yearLabel}
+                {mode === 'student' && result.kind === 'available' && result.completeEnvelope && <p><a className="text-link"
+                  href={root + '/' + row.date + '/' + row.cursor.slice(11)}
+                  aria-label={'Check recorded attendance for ' + row.date + ', ' + row.yearLabel}>Check this mark</a></p>}
+              </td></tr>)}</tbody>
           </table>
         </div> : <p>{range.after ? 'No more attendance marks on this page.' : 'No attendance marks are recorded for this range.'}</p>}
       {records !== null && <Pages label="Attendance pages"

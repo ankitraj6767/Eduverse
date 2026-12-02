@@ -1,6 +1,7 @@
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
+import {mayOpenRouteServiceDay,routeServiceDayPath} from '../../../../../lib/transport-service-day-api';
 import {staffTransportDetail} from '../../../../../lib/transport-staff-api';
 import {nextTransportState,transportDetailQuery,transportId,transportStaffReadPath,TRANSPORT_STOP_LIMIT} from '../../../../../lib/transport-staff-contracts';
 import {canOpenTransportSupervisorGrants,transportSupervisorPath} from '../../../../../lib/transport-supervisor-contracts';
@@ -34,6 +35,8 @@ export default async function TransportRouteDetail({params,searchParams}:{
     <a href={back} className="text-link">Back to transport routes</a>
     {canOpenTransportSupervisorGrants(school.permissions,scope)&&
       <p><a href={transportSupervisorPath(school.id,route.id)} className="text-link">View route supervisor grants</a></p>}
+    {route.state==='PUBLISHED'&&mayOpenRouteServiceDay(school.permissions,scope)&&
+      <p><a className="button secondary" href={routeServiceDayPath(school.id,route.id,scope)}>Check this route’s school-day trips</a></p>}
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="route-details">
       <h2 id="route-details">Exact route plan</h2>
       {scope==='assigned'&&<p className="hint">Read-only access to this assigned route. This does not include learner transport assignments.</p>}
