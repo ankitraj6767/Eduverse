@@ -54,6 +54,50 @@ test('read+manage exact queue exposes no content until opened and protects self 
   const changes=(await(await request.get(stats)).json()).filter(({tenant,method}:{tenant:string;method:string})=>tenant===full&&method==='PUT');
   expect(changes.map(({operation}:{operation:string})=>operation)).toEqual(['claim','resolution']);
 });
+test('uncertain reviewed resolution permits exact saved readback and never resends',async({page,request})=>{
+  const id='f6775203-436b-4f06-9802-7636cffc99ee';
+  const note='Fictional reviewed resolution recovered without resending.';
+  async function exactTrace(){
+    const trace=await request.get(stats);
+    expect(trace.ok()).toBe(true);
+    const calls=await trace.json() as Array<{tenant:string;resource:string;id:string|null;operation:string|null;method:string}>;
+    return calls.filter(call=>call.tenant===full&&call.resource==='queue'&&call.id===id);
+  }
+
+  await signIn(page);
+  expect((await page.goto(queue(full,id)))?.status()).toBe(200);
+  const reviewed=page.getByRole('form',{name:'Resolve reviewed ticket'});
+  await expect(reviewed.getByText('Reviewed revision: 4.',{exact:true})).toBeVisible();
+  await reviewed.getByLabel('In-app resolution note').fill(note);
+  await reviewed.getByRole('checkbox').check();
+  const submit=reviewed.getByRole('button',{name:'Resolve reviewed ticket'});
+  await expect(submit).toBeEnabled();
+  await submit.click();
+
+  await expect(reviewed.getByRole('alert')).toContainText('The change was not confirmed.');
+  await expect(reviewed.getByText('Receipt:',{exact:true})).toHaveCount(0);
+  await expect(submit).toBeDisabled();
+  const check=reviewed.getByRole('link',{name:'Check whether this resolution was recorded'});
+  await expect(check).toBeVisible();
+  const path=await check.getAttribute('href');
+  expect(path?.startsWith(queue(full,id)+'/resolution-check?review=')).toBe(true);
+  expect(path).not.toContain(encodeURIComponent(note));
+
+  const before=await exactTrace();
+  expect(before.filter(call=>call.method==='PUT').map(call=>call.operation)).toEqual(['resolution']);
+  expect(before.at(-1)).toMatchObject({method:'PUT',operation:'resolution'});
+  await check.click();
+  await expect(page.getByRole('heading',{name:'Check reviewed helpdesk resolution'})).toBeVisible();
+  await expect(page.getByRole('status')).toContainText('The ticket is resolved at revision 5 and the saved note matches the one reviewed.');
+  await expect(page.getByText('This check never sends the resolution again.',{exact:false})).toBeVisible();
+  await expect(page.getByText(note,{exact:true})).toHaveCount(0);
+  await expect(page.getByRole('form',{name:'Resolve reviewed ticket'})).toHaveCount(0);
+
+  const after=await exactTrace();
+  expect(after.slice(0,before.length)).toEqual(before);
+  expect(after.slice(before.length).map(call=>[call.method,call.operation])).toEqual([['GET',null]]);
+  expect(after.filter(call=>call.method==='PUT').map(call=>call.operation)).toEqual(['resolution']);
+});
 test('manage-only uses exact write receipts and makes no queue reads',async({page,request})=>{
   // Fixed, non-sensitive stage names identify the first incomplete step in the hosted logs.
   const step=(label:string,run:()=>Promise<void>)=>test.step(label,async()=>{

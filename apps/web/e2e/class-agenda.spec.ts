@@ -83,3 +83,75 @@ test('unavailable differs from visible empty, 50 rows are independently capped, 
     expect((await calls(request)).length).toBe(before);
   }finally{await set(request,{mode:'off',reset:true});}
 });
+
+test('move from a month of saved entries to an exact Day and a year-clipped Week in the same class',async({page,request})=>{
+  await set(request,{mode:'visible',reset:true});await login(page);
+  try{
+    await page.setViewportSize({width:360,height:780});
+    await openFromAcademicClass(page);
+    const entry=page.url();
+    const selection=new URL(entry).searchParams.get('selection');
+    expect(selection).toBeTruthy();
+    expect(await calls(request)).toEqual([]);
+    const monthRead={method:'GET',from:'2026-11-01',to:'2026-11-30'};
+    const dayRead={method:'GET',from:'2026-11-27',to:'2026-11-27'};
+    const weekRead={method:'GET',from:'2026-12-29',to:'2026-12-31'};
+
+    // Use the existing range control for a complete calendar month, not a separate Month feature.
+    await dates(page,monthRead.from,monthRead.to);
+    await expect(page.getByRole('region',{name:'Published calendar'}).getByRole('heading',{name:'Assessment briefing'})).toBeVisible();
+    await expect(page.getByRole('region',{name:'Published exams'}).getByRole('heading',{name:'Assessment briefing'})).toBeVisible();
+    expect(new URL(page.url()).searchParams.get('selection')).toBe(selection);
+    expect(await calls(request)).toEqual([monthRead]);
+
+    // Date controls have browser-specific accessibility roles; use their exact label.
+    await page.getByLabel('Day or week start',{exact:true}).fill('2026-11-27');
+    await page.getByRole('button',{name:'Show day'}).click();
+    const day=page.getByRole('region',{name:'Day view'});
+    await expect(day.getByRole('heading',{name:'Assessment briefing'})).toHaveCount(2);
+    await expect(day.getByText('09:05',{exact:true})).toBeVisible();
+    await expect(day.getByText('2026-11-20',{exact:true})).toHaveCount(0);
+    await expect(day.getByText('2026-11-29',{exact:true})).toHaveCount(0);
+    expect(new URL(page.url()).searchParams.get('selection')).toBe(selection);
+    expect(await calls(request)).toEqual([monthRead,dayRead]);
+    await page.getByLabel('Day or week start',{exact:true}).fill('2026-12-29');
+    await page.getByRole('button',{name:'Show week'}).click();
+    const week=page.getByRole('region',{name:'Week view'});
+    await expect(week.getByText('No published entries from these sources.')).toHaveCount(3);
+    await expect(week.getByRole('heading',{name:'2026-12-31',exact:true})).toBeVisible();
+    await expect(week.getByRole('heading',{name:'2027-01-01',exact:true})).toHaveCount(0);
+    const weekUrl=page.url();
+    expect(new URL(weekUrl).searchParams.get('selection')).toBe(selection);
+    expect(await calls(request)).toEqual([monthRead,dayRead,weekRead]);
+    await set(request,{mode:'partial'});
+    await page.reload();
+    await expect(week.getByText('Calendar source not available for this workspace.')).toBeVisible();
+    await expect(week.getByText('No entries shown; source coverage is incomplete.')).toHaveCount(3);
+    await expect(week.getByText('No published entries from these sources.')).toHaveCount(0);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(360);
+
+    const exactReads=[monthRead,dayRead,weekRead,weekRead];
+    expect(await calls(request)).toEqual(exactReads);
+    const outsideYear=new URL(weekUrl);
+    outsideYear.searchParams.set('on','2027-01-01');
+    await page.goto(outsideYear.href);
+    await expect(page.getByRole('alert')).toContainText('Choose only one day or week start');
+    await expect(page.getByRole('region',{name:'Week view',exact:true})).toHaveCount(0);
+    expect(await calls(request)).toEqual(exactReads);
+
+    const otherMemberSchool='4b015a56-bceb-48ae-bdcd-536e529ee9e6';
+    const otherSchoolWeek=new URL(weekUrl);
+    otherSchoolWeek.pathname=otherSchoolWeek.pathname.replace(school,otherMemberSchool);
+    expect((await page.goto(otherSchoolWeek.href))?.status()).toBe(404);
+    await expect(page.getByRole('region',{name:'Week view',exact:true})).toHaveCount(0);
+    expect(await calls(request)).toEqual(exactReads);
+
+    const mixed=new URL(entry);
+    for(const [key,value] of Object.entries({view:'week',on:'2026-12-29',from:'2026-12-29',to:'2026-12-31'})){
+      mixed.searchParams.set(key,value);
+    }
+    await page.goto(mixed.href);
+    await expect(page.getByRole('alert')).toContainText('Choose only one day or week start');
+    expect(await calls(request)).toEqual(exactReads);
+  }finally{await set(request,{mode:'off',reset:true});}
+});

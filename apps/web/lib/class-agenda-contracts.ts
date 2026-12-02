@@ -10,7 +10,7 @@ const title=z.string().min(1).max(200);
 export const classAgendaScope=z.strictObject({school:id,year:id,cls:id});
 export const classAgendaRange=z.strictObject({from:classAgendaDay,to:classAgendaDay});
 export const classAgendaQuery=z.strictObject({selection:z.string().min(30).max(1900),
-  from:z.unknown().optional(),to:z.unknown().optional()});
+  from:z.unknown().optional(),to:z.unknown().optional(),view:z.enum(['day','week']).optional(),on:z.unknown().optional()});
 export const agendaCalendarItem=z.strictObject({id,title,kind:z.enum(['EVENT','CLOSURE']),startsOn:classAgendaDay,endsOn:classAgendaDay})
   .refine(({startsOn,endsOn})=>startsOn<=endsOn);
 export const agendaExamItem=z.strictObject({id,title,examOn:classAgendaDay,startsAt:hhmm,endsAt:hhmm})

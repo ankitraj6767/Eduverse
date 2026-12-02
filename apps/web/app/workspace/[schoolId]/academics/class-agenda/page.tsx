@@ -9,6 +9,7 @@ import {classAgendaDay,classAgendaQuery,classAgendaRange,classAgendaRangeAllowed
 import {openClassAgenda} from '../../../../../lib/class-agenda-ticket';
 import {HomeworkFrame} from '../../homework/frame';
 import {RevalidatePrivatePage} from '../../my-report-cards/print-controls';
+import {arrangeClassAgendaDays,classAgendaLayoutRange,type ClassAgendaLayout} from '../../../../../lib/class-agenda-day-week';
 import styles from './agenda.module.css';
 
 export const metadata:Metadata={title:'Staff class agenda',robots:{index:false,follow:false},referrer:'no-referrer'};
@@ -45,6 +46,37 @@ function ExamSource({source}:{source:ClassAgenda['exams']}) {
   </section>;
 }
 
+function ScopedDays({result,view}:{result:ClassAgenda;view:ClassAgendaLayout}){
+  const {calendar,exams,spanning,days}=arrangeClassAgendaDays(result);
+  return <section className="panel" aria-labelledby="agenda-day-week">
+    <h2 id="agenda-day-week">{view==='day'?'Day view':'Week view'}</h2>
+    <p className="hint">This view includes published calendar events, closures and exams only.</p>
+    <ul aria-label="Source coverage">
+      <li>{calendar==='unavailable'?'Calendar source not available for this workspace.':
+        calendar==='limited'?'Calendar source is limited to the first 50 entries for these dates.':'Calendar source checked for these dates.'}</li>
+      <li>{exams==='unavailable'?'Exam source not available for this workspace.':
+        exams==='limited'?'Exam source is limited to the first 50 entries for these dates.':'Exam source checked for these dates.'}</li>
+    </ul>
+    {spanning.length>0&&<section aria-labelledby="agenda-spanning">
+      <h3 id="agenda-spanning">Entries spanning dates</h3>
+      <ul className={styles.items} role="list">{spanning.map(({id,title,kind,from,to})=>
+        <li key={id}><h4>{title}</h4><p>{kind==='CLOSURE'?'Closure':'Event'} · <SchoolDate value={from}/>
+          {from!==to&&<> to <SchoolDate value={to}/></>} within these dates</p></li>)}</ul>
+    </section>}
+    {days.map(({date,dated,timed,hasSpan,availability})=><section key={date} aria-labelledby={'agenda-day-'+date}>
+      <h3 id={'agenda-day-'+date}><SchoolDate value={date}/></h3>
+      {hasSpan&&<p className="hint">See entries spanning dates above.</p>}
+      {availability==='verifiedEmpty'&&<p>No published entries from these sources.</p>}
+      {availability==='unknown'&&<p>No entries shown; source coverage is incomplete.</p>}
+      {(dated.length>0||timed.length>0)&&<ul className={styles.items} role="list">
+        {dated.map(({id,title,kind})=><li key={'calendar:'+id}><h4>{title}</h4><p>{kind==='CLOSURE'?'Closure':'Event'} · Date only</p></li>)}
+        {timed.map(({id,title,startsAt,endsAt})=><li key={'exam:'+id}><h4>{title}</h4>
+          <p>Exam · <time dateTime={startsAt}>{startsAt}</time> to <time dateTime={endsAt}>{endsAt}</time></p></li>)}
+      </ul>}
+    </section>)}
+  </section>;
+}
+
 export default async function StaffClassAgendaPage({params,searchParams}:{
   params:Promise<{schoolId:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>;
 }){
@@ -60,17 +92,21 @@ export default async function StaffClassAgendaPage({params,searchParams}:{
     .find(({id,yearId})=>id===scope.cls&&yearId===year.id);
   if(!selected)notFound();
 
-  const {from,to}=query.data;
+  const {from,to,view,on}=query.data;
   const attempted=from!==undefined||to!==undefined;
   const range=classAgendaRange.safeParse({from,to});
-  const valid=attempted&&range.success&&classAgendaRangeAllowed(range.data,year);
+  const valid=!view&&attempted&&range.success&&classAgendaRangeAllowed(range.data,year);
+  const modeValue=agendaFieldDate(on,year);
+  const layoutRange=view&&!attempted?classAgendaLayoutRange(view,on,year):null;
+  const invalidLayout=(!!view&&!layoutRange)||(!view&&on!==undefined);
+  const selectedRange=invalidLayout?null:layoutRange??(valid&&range.success?range.data:null);
   const fromValue=agendaFieldDate(from,year),toValue=agendaFieldDate(to,year);
-  const invalidRange=attempted&&!valid;
+  const invalidRange=!view&&attempted&&!valid;
   const pairInvalid=invalidRange&&fromValue!==undefined&&toValue!==undefined;
   const fromInvalid=invalidRange&&(fromValue===undefined||pairInvalid);
   const toInvalid=invalidRange&&(toValue===undefined||pairInvalid);
   let failed=false;
-  const result=valid&&range.success?await academicView(fetchClassAgenda(token,scope,range.data).catch((cause:unknown)=>{
+  const result=selectedRange?await academicView(fetchClassAgenda(token,scope,selectedRange).catch((cause:unknown)=>{
     if(cause instanceof ApiError&&[401,403,404].includes(cause.status))throw cause;
     failed=true;return null;
   })):null;
@@ -92,11 +128,21 @@ export default async function StaffClassAgendaPage({params,searchParams}:{
         <button type="submit" className="button secondary">Show class agenda</button>
       </form>
       {invalidRange&&<p id="agenda-range-error" role="alert" className="alert">Choose dates in order within this academic year, no more than 31 days inclusive.</p>}
+      <form action={base+'/class-agenda'} method="get" className={styles.picker} aria-label="Choose a class agenda day or week">
+        <input type="hidden" name="selection" value={query.data.selection}/>
+        <label>Day or week start<input type="date" name="on" min={year.startsOn} max={year.endsOn} defaultValue={modeValue}
+          aria-invalid={invalidLayout||undefined} aria-describedby={invalidLayout?'agenda-layout-error':undefined} required/></label>
+        <button type="submit" className="button secondary" name="view" value="day">Show day</button>
+        <button type="submit" className="button secondary" name="view" value="week">Show week</button>
+      </form>
+      <p className="hint">The week shows up to seven days from the selected date, within this academic year.</p>
+      {invalidLayout&&<p id="agenda-layout-error" role="alert" className="alert">Choose only one day or week start within this academic year.</p>}
       {failed&&<p role="alert" className="alert">The agenda could not be loaded for these dates. No source results are shown.</p>}
     </section>
     {result&&<>
       <p>Showing <SchoolDate value={result.from}/> through <SchoolDate value={result.to}/> in school timezone {result.timezone}. Times are school-local.</p>
-      <div className={styles.sources}><CalendarSource source={result.calendar}/><ExamSource source={result.exams}/></div>
+      {view?<ScopedDays result={result} view={view}/>:
+        <div className={styles.sources}><CalendarSource source={result.calendar}/><ExamSource source={result.exams}/></div>}
     </>}
   </HomeworkFrame>;
 }

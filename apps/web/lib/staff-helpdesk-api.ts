@@ -47,6 +47,20 @@ export async function exactStaffHelpdeskTicket(token:string,school:string,id:str
   if(row.id!==id)throw new Error('Unexpected exact helpdesk ticket identity');
   return row;
 }
+export class UnverifiedHelpdeskResolution extends Error {
+  constructor(){super('Cannot verify current helpdesk resolution');}
+}
+export async function readHelpdeskResolutionTicket(token:string,school:string,id:string){
+  const res=await response(ticket(school,id),token);
+  if(res.status!==200||res.headers.has('content-range')){
+    void res.body?.cancel().catch(()=>{});
+    throw new UnverifiedHelpdeskResolution();
+  }
+  const row=staffHelpdeskTicket.safeParse(await res.json());
+  if(!row.success||row.data.id!==id||row.data.closedAt&&Date.parse(row.data.closedAt)<Date.parse(row.data.createdAt))
+    throw new UnverifiedHelpdeskResolution();
+  return row.data;
+}
 export async function actOnStaffHelpdeskTicket(token:string,school:string,id:string,action:HelpdeskOperation,expectedRevision:number,resolution?:string){
   const res=await response(ticket(school,id)+'/'+action,token,action==='claim'?{expectedRevision}:{expectedRevision,resolution},'PUT');
   if(res.status!==200||res.headers.has('Content-Range')){

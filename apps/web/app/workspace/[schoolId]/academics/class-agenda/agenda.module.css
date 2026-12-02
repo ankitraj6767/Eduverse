@@ -4,7 +4,7 @@
 .sources { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.85rem;align-items:start; }
 .items { list-style:none;padding:0;margin:.75rem 0; }
 .items li { border-top:1px solid var(--line);padding:.7rem 0;overflow-wrap:anywhere; }
-.items h3 { font-size:1rem;margin:0;font-weight:700; }
+.items h3, .items h4 { font-size:1rem;margin:0;font-weight:700; }
 .items p { margin:.35rem 0 0; }
 @media(max-width:760px) { .sources { grid-template-columns:minmax(0,1fr); } }
 @media(max-width:430px) { .picker > * { width:100%; } }

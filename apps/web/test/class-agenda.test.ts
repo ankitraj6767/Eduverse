@@ -56,3 +56,56 @@ test('native link contains an opaque exact school/actor/class selection, not a n
   assert.equal(await openClassAgenda(key,'synthetic-b',scope.school,ticket),null);
   assert.equal(await openClassAgenda(key,'synthetic-a',scope.school,ticket+'corrupt'),null);
 });
+
+const chosenYear={startsOn:'2026-11-01',endsOn:'2027-10-31'};
+
+test('days and weeks are civil dates, bounded by their original academic year',async()=>{
+  const {classAgendaLayoutRange}=await import('../lib/class-agenda-day-week.ts');
+  assert.deepEqual(classAgendaLayoutRange('day','2026-11-01',chosenYear),{from:'2026-11-01',to:'2026-11-01'});
+  assert.deepEqual(classAgendaLayoutRange('week','2026-12-29',chosenYear),{from:'2026-12-29',to:'2027-01-04'});
+  assert.deepEqual(classAgendaLayoutRange('week','2027-10-30',chosenYear),{from:'2027-10-30',to:'2027-10-31'});
+  assert.deepEqual(classAgendaLayoutRange('week','2028-02-27',{startsOn:'2028-01-01',endsOn:'2028-12-31'}),
+    {from:'2028-02-27',to:'2028-03-04'});
+  assert.deepEqual(classAgendaLayoutRange('week','9999-12-31',{startsOn:'9999-01-01',endsOn:'9999-12-31'}),
+    {from:'9999-12-31',to:'9999-12-31'});
+  for(const rejected of [undefined,['2026-11-01'],'2026-10-31','2027-11-01','2027-02-29','2026-11-01T00:00:00Z']){
+    assert.equal(classAgendaLayoutRange('week',rejected,chosenYear),null);
+  }
+});
+
+test('daily exam times are preserved and each multi-day entry is displayed once with clipped dates',async()=>{
+  const {arrangeClassAgendaDays}=await import('../lib/class-agenda-day-week.ts');
+  const selected={from:'2026-10-31',to:'2026-11-03'};
+  const multiple=classAgenda.parse({...selected,timezone:'America/New_York',
+    calendar:{items:[
+      {id:id(8),title:'Prior-start closure',kind:'CLOSURE',startsOn:'2026-10-29',endsOn:'2026-11-01'},
+      {id:id(5),title:'Starts on this date',kind:'EVENT',startsOn:'2026-11-01',endsOn:'2026-11-01'},
+      {id:id(9),title:'End beyond view',kind:'EVENT',startsOn:'2026-11-02',endsOn:'2026-11-05'},
+    ],truncated:false},
+    exams:{items:[{...exam,examOn:'2026-11-01',startsAt:'01:05',endsAt:'02:20'}],truncated:false}});
+  assert.equal(exactClassAgenda(multiple,selected),true);
+  const p=arrangeClassAgendaDays(multiple);
+  assert.deepEqual(p.days.map(({date})=>date),['2026-10-31','2026-11-01','2026-11-02','2026-11-03']);
+  assert.deepEqual(p.spanning.map(({from,to})=>[from,to]),[['2026-10-31','2026-11-01'],['2026-11-02','2026-11-03']]);
+  assert.doesNotMatch(JSON.stringify(p),/2026-10-29|2026-11-05/);
+  assert.equal(p.days[1].dated[0].title,'Starts on this date');
+  assert.equal(p.days[1].timed[0].startsAt,'01:05');
+  assert.equal(p.days[0].hasSpan,true);
+});
+
+test('only two independently complete sources permit a verified-empty school day',async()=>{
+  const {arrangeClassAgendaDays}=await import('../lib/class-agenda-day-week.ts');
+  const date={from:'2026-11-30',to:'2026-11-30'};
+  const yes={items:[],truncated:false};
+  const half=arrangeClassAgendaDays(classAgenda.parse({...date,timezone:'Asia/Kolkata',calendar:yes,exams:null}));
+  assert.equal(half.exams,'unavailable');
+  assert.equal(half.days[0].availability,'unknown');
+  const noEntries=arrangeClassAgendaDays(classAgenda.parse({...date,timezone:'Asia/Kolkata',calendar:yes,exams:yes}));
+  assert.equal(noEntries.days[0].availability,'verifiedEmpty');
+  const truncatedRows=Array.from({length:50},(_,i)=>({...cal,id:id(i+100),startsOn:'2026-11-29',endsOn:'2026-11-29'}));
+  const limited=arrangeClassAgendaDays(classAgenda.parse({from:'2026-11-29',to:date.to,timezone:'Asia/Kolkata',
+    calendar:{items:truncatedRows,truncated:true},exams:yes}));
+  assert.equal(limited.calendar,'limited');
+  assert.equal(limited.days[0].availability,'hasEntries');
+  assert.equal(limited.days[1].availability,'unknown');
+});

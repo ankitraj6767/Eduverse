@@ -2,7 +2,8 @@
 import {revalidatePath} from 'next/cache';
 import {headers} from 'next/headers';
 import {ApiError} from '../../../../lib/api';
-import {appOrigin} from '../../../../lib/auth';
+import {appOrigin,key} from '../../../../lib/auth';
+import {helpdeskResolutionPath,sealHelpdeskResolutionCheck} from '../../../../lib/helpdesk-resolution-review';
 import {actOnStaffHelpdeskTicket,editStaffHelpdeskCategory,exactStaffHelpdeskTicket,listStaffHelpdeskCategories,openStaffHelpdeskCategory}
   from '../../../../lib/staff-helpdesk-api';
 import {HELPDESK_PAGE,allowedHelpdeskOperation,helpdeskOperation,helpdeskRevision,newStaffCategory,saveStaffCategory,
@@ -10,7 +11,7 @@ import {HELPDESK_PAGE,allowedHelpdeskOperation,helpdeskOperation,helpdeskRevisio
   from '../../../../lib/staff-helpdesk-contracts';
 import {staffHelpdeskAccess} from './access';
 
-export type HelpdeskSave={kind:'idle'|'saved'|'error'|'stale';message?:string;receipt?:HelpdeskReceipt};
+export type HelpdeskSave={kind:'idle'|'saved'|'error'|'stale';message?:string;receipt?:HelpdeskReceipt;resolutionCheck?:string};
 const stale:HelpdeskSave={kind:'stale',message:'The exact record or revision changed. Verify the current details before trying again.'};
 const denied:HelpdeskSave={kind:'error',message:'This exact helpdesk action is unavailable to your account.'};
 const confirmed=async(form:FormData)=>(await headers()).get('origin')===appOrigin()&&form.get('confirmed')==='yes';
@@ -59,11 +60,13 @@ export async function performReviewedHelpdeskAction(school:string,guided:{id:str
   if(note&&!note.success)return {kind:'error',message:'Enter a private plain-text resolution of 1–2,400 characters.'};
   const {school:current,token,grants}=await staffHelpdeskAccess(school,'canManage');
   if(guided&&!grants.canRead)return denied;
+  let writeStarted=false;
   try{
     if(guided){
       const row=await exactStaffHelpdeskTicket(token,current.id,id.data);
       if(row.revision!==revision.data||allowedHelpdeskOperation(row)!==action.data)return stale;
     }
+    writeStarted=true;
     const receipt=await actOnStaffHelpdeskTicket(token,current.id,id.data,action.data,revision.data,note?.data);
     if(guided){
       revalidatePath(staffHelpdeskPath(current.id,'queue'));
@@ -71,5 +74,16 @@ export async function performReviewedHelpdeskAction(school:string,guided:{id:str
     }
     return {kind:'saved',receipt,message:action.data==='claim'?'Ticket claimed by your account. No message was sent.':
       'Ticket resolved with an in-app note. No external message was sent.'};
-  }catch(error){return failed(error);}
+  }catch(error){
+    const result=failed(error);
+    const possiblyCommitted=!(error instanceof ApiError)||[500,502,503,504].includes(error.status);
+    if(writeStarted&&guided&&action.data==='resolution'&&note?.success&&possiblyCommitted){
+      const scope={school:current.id,ticket:id.data};
+      try{
+        const review=await sealHelpdeskResolutionCheck(key(),token,scope,revision.data,note.data);
+        return {...result,resolutionCheck:helpdeskResolutionPath(scope,review)};
+      }catch{/* The ordinary exact reload remains available when a check cannot be prepared. */}
+    }
+    return result;
+  }
 }
