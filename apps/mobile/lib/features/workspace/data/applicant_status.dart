@@ -77,27 +77,112 @@ extension ApplicantStatusDirectory on SchoolDirectory {
 
     final status = await withApplicantStatusTransport(
       cancel,
-      (transport) => _read<ApplicantStatus?>(
-        '${_applicantApplicationPath(address)}/verified-status',
-        cancel: transport,
-        retryUnauthorized: false,
-        onNotFound: () => null,
-        rawJsonByteLimit: verifiedApplicantStatusMaxBytes,
-        parse: (raw) {
-          final proof = decodeVerifiedApplicantStatus(raw);
-          final outcome = ApplicantStatusOutcome._parse(proof.outcome);
-          final fields = {'submittedAt': proof.submittedAt};
-          _directoryInstant(fields, 'submittedAt');
-          return ApplicantStatus._(
-            scope,
-            outcome,
-            _field(fields, 'submittedAt', 48),
-          );
-        },
+      (transport) => _readVerifiedApplicantStatus(
+        address,
+        scope,
+        transport,
+        active,
       ),
     );
     if (!active()) throw _signedOut;
     if (cancel?.isCancelled ?? false) throw _unavailable;
     return status;
+  }
+
+  Future<ApplicantStatus?> _readVerifiedApplicantStatus(
+    ApplicantStatusAddress address,
+    _ApplicantStatusScope scope,
+    CancelToken transport,
+    bool Function() active,
+  ) async {
+    final AccessLease lease;
+    try {
+      lease = await _session.access();
+    } on NoWorkspaceSession {
+      throw _signedOut;
+    } catch (_) {
+      throw _unavailable;
+    }
+
+    void ensureCurrent() {
+      if (!active() || !_session.isCurrent(lease)) {
+        if (!transport.isCancelled) transport.cancel();
+        throw _signedOut;
+      }
+      if (transport.isCancelled) throw _unavailable;
+    }
+
+    ensureCurrent();
+    try {
+      final response = await _dio.get<ResponseBody>(
+        '${_applicantApplicationPath(address)}/verified-status',
+        cancelToken: transport,
+        options: Options(
+          responseType: ResponseType.stream,
+          receiveDataWhenStatusError: false,
+          followRedirects: false,
+          validateStatus: (status) =>
+              status != null && status >= 200 && status < 300,
+          headers: {
+            'Authorization': 'Bearer ${lease.token}',
+            'Accept': 'application/json',
+            'Cache-Control': 'no-store',
+          },
+        ),
+      );
+      ensureCurrent();
+      final body = response.data;
+      final type = response.headers[Headers.contentTypeHeader];
+      final cache = response.headers['cache-control'];
+      // The audited native proof requires a bare no-store response directive.
+      // Do not interpret commas inside quoted extension/directive values.
+      if (response.statusCode != 200 ||
+          response.headers.map.keys.any(
+            (name) => name.toLowerCase() == 'content-range',
+          ) ||
+          type == null ||
+          type.length != 1 ||
+          !RegExp(
+            r'^application/json(?:\s*;|$)',
+            caseSensitive: false,
+          ).hasMatch(type.single) ||
+          cache == null ||
+          cache.any((value) => value.contains('"')) ||
+          !cache
+              .expand((value) => value.split(','))
+              .any((value) => value.trim().toLowerCase() == 'no-store') ||
+          body == null) {
+        transport.cancel();
+        throw _invalid;
+      }
+      final raw = await readBoundedUtf8Body(
+        body.stream,
+        maxBytes: verifiedApplicantStatusMaxBytes,
+        ensureCurrent: ensureCurrent,
+        abort: () {
+          if (!transport.isCancelled) transport.cancel();
+        },
+      );
+      ensureCurrent();
+      final proof = decodeVerifiedApplicantStatus(raw);
+      final outcome = ApplicantStatusOutcome._parse(proof.outcome);
+      final fields = {'submittedAt': proof.submittedAt};
+      _directoryInstant(fields, 'submittedAt');
+      return ApplicantStatus._(
+        scope,
+        outcome,
+        _field(fields, 'submittedAt', 48),
+      );
+    } on DioException catch (error) {
+      ensureCurrent();
+      return switch (error.response?.statusCode) {
+        404 => null,
+        401 => throw _signedOut,
+        403 => throw _forbidden,
+        _ => throw _unavailable,
+      };
+    } on FormatException {
+      throw _invalid;
+    }
   }
 }

@@ -10,6 +10,7 @@ import { recordOfflineFee, reverseRecordedFee } from '../../../../../../../lib/r
 import { offlineLedgerAccess } from './access';
 
 type MutationResult = { ok: true; message: string } | { ok: false; message: string };
+export type ReversalResult = { ok: true; message: string } | { ok: false; message: string; review?: true };
 export async function recordReceivedPayment(schoolId: string, rawInvoice: string, operationId: string, form: FormData): Promise<MutationResult> {
   const fields = recordPaymentFields.safeParse({method: form.get('method'), amount: form.get('amount'),
     receivedOn: form.get('receivedOn'), confirmed: form.get('confirmed')});
@@ -33,7 +34,7 @@ export async function recordReceivedPayment(schoolId: string, rawInvoice: string
       'Recording could not be confirmed. Check the ledger and retry the same details; the original operation will be reused.'};
   }
 }
-export async function reverseReceivedPayment(schoolId: string, rawInvoice: string, rawPayment: string, form: FormData): Promise<MutationResult> {
+export async function reverseReceivedPayment(schoolId: string, rawInvoice: string, rawPayment: string, form: FormData): Promise<ReversalResult> {
   const id = schoolIdSchema.safeParse(rawPayment);
   const fields = reversalFields.safeParse({reason: form.get('reason'), confirmed: form.get('confirmed')});
   if (!id.success || !fields.success) return {ok: false, message: 'Enter a short non-sensitive reason and confirm this is not a refund.'};
@@ -43,10 +44,10 @@ export async function reverseReceivedPayment(schoolId: string, rawInvoice: strin
     revalidatePath(access.ledgerUrl);
     return {ok: true, message: receipt.receiptReference + ' was reversed in the ledger. No refund was sent.'};
   } catch (error) {
-    if (error instanceof ApiError && error.status === 409) {
-      revalidatePath(access.ledgerUrl);
-      return {ok: false, message: 'This receipt already has a different reversal. Refresh the ledger to review its status.'};
-    }
-    return {ok: false, message: 'Reversal could not be confirmed. Check the ledger before retrying the same reason.'};
+    if (error instanceof ApiError && error.status === 400)
+      return {ok: false, message: 'Check the non-sensitive reversal reason before submitting.'};
+    if (error instanceof ApiError && error.status === 409)
+      return {ok: false, review: true, message: 'This receipt already has a different reversal. Check its current ledger status.'};
+    return {ok: false, review: true, message: 'Reversal could not be confirmed. Check this receipt’s current status before doing anything else.'};
   }
 }

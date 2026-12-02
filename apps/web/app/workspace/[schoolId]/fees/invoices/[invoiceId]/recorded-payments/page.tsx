@@ -77,11 +77,13 @@ export default async function OfflinePaymentLedger({params, searchParams}: {
         <div className="min-w-0">
           <h3 className="break-all">{entry.receiptReference}</h3>
           <p>{amount(entry.amountMinor)} · {recordedFeeMethodLabels[entry.method]} · Received <time dateTime={entry.receivedOn}>{entry.receivedOn}</time></p>
+          <p><a className="text-link" href={ledgerUrl + '/check/' + entry.receiptReference}>Review receipt status</a></p>
           {entry.reversed ? <>
             <p>Reversed in the ledger. No refund sent.</p>
             <p>Reversal recorded <time dateTime={entry.reversedAt}>{auditTimeLabel(entry.reversedAt)}</time></p>
           </> : canReverse &&
-            <ReverseFeeForm school={school.id} invoice={invoice.id} payment={entry.id} />}
+            <ReverseFeeForm school={school.id} invoice={invoice.id} payment={entry.id}
+              checkUrl={ledgerUrl + '/check/' + entry.receiptReference} />}
         </div>
       </li>)}</ul> : <p>No recorded receipts on this page.</p>}
       {(cursor.data || payments.length > RECORDED_PAYMENT_PAGE) && <nav className="workspace-tools" aria-label="Ledger pages">

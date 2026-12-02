@@ -109,6 +109,7 @@ class _PostHandoffStatusAdapter extends DirectoryAdapter {
       requests.add(options);
       final headers = {
         Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-store'],
       };
       return ++statusChecks == 1
           ? ResponseBody(pendingStatus, 200, headers: headers)
