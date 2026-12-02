@@ -83,15 +83,38 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
   final _start = TextEditingController();
   final _end = TextEditingController();
   SchoolCalendarRange? _range;
+  OwnAttendancePointSelection? _ownPoint;
+  ({FamilyAttendanceCursor after, int page})? _fromPoint;
   bool _invalidRange = false;
 
   String get _title =>
       widget.child == null ? 'My attendance' : 'Linked attendance';
 
   bool _returnToRange() {
+    if (_ownPoint != null) {
+      _leavePoint();
+      return true;
+    }
     if (_range == null) return false;
-    setState(() => _range = null);
+    setState(() {
+      _range = null;
+      _fromPoint = null;
+    });
     return true;
+  }
+
+  void _leavePoint() => setState(() => _ownPoint = null);
+
+  void _openPoint(
+    OwnAttendancePointSelection selection,
+    FamilyAttendanceCursor? after,
+    int page,
+  ) {
+    if (widget.child != null || _range == null) return;
+    setState(() {
+      _ownPoint = selection;
+      _fromPoint = after == null ? null : (after: after, page: page);
+    });
   }
 
   void _open() {
@@ -120,6 +143,8 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
     final runtime = widget.runtime;
     final school = widget.school;
     final child = widget.child;
+    final point = _ownPoint;
+    if (point != null && child == null) return _pointView(point);
     if (range == null) {
       return _List(
         count: 2,
@@ -156,6 +181,7 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
       ({FamilyAttendancePage? data}),
       FamilyAttendanceCursor
     >(
+      initialPosition: _fromPoint,
       load: (after, cancel) async {
         try {
           return (
@@ -250,12 +276,74 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
                 onNext: data.next == null ? null : () => next(data.next!),
               );
             }
-            return _AttendanceRecordCard(data.records[index - 4]);
+            final record = data.records[index - 4];
+            final selection = record.ownPoint;
+            return _AttendanceRecordCard(
+              record,
+              check: selection == null
+                  ? null
+                  : () => _openPoint(selection, data.sourcePageCursor, page),
+            );
           },
         );
       },
     );
   }
+
+  Widget _pointView(OwnAttendancePointSelection point) =>
+      _WorkspacePager<({FamilyAttendanceRecord? mark}), Never>(
+        load: (_, cancel) async => (
+          mark: await widget.runtime.directory.ownAttendancePoint(
+            widget.school,
+            point,
+            cancel: cancel,
+          ),
+        ),
+        signOut: widget.runtime.session.signOut,
+        errorTitle: 'Attendance mark could not be verified',
+        content: (result, _, recheck, _) {
+          final mark = result.mark;
+          return _List(
+            count: 3,
+            item: (context, index) {
+              if (index == 0) {
+                return _Heading(
+                  'Check one attendance mark',
+                  '${widget.school.displayName} · '
+                      '${MaterialLocalizations.of(context).formatFullDate(point.date)}',
+                );
+              }
+              if (index == 1) {
+                return mark == null
+                    ? const Text(
+                        'The selected date and academic year could not be verified. '
+                        'This does not mean you were absent.',
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Your current recorded mark'),
+                          _AttendanceRecordCard(mark),
+                        ],
+                      );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  OutlinedButton(
+                    onPressed: recheck,
+                    child: const Text('Check this mark again'),
+                  ),
+                  OutlinedButton(
+                    onPressed: _leavePoint,
+                    child: const Text('Back to attendance records'),
+                  ),
+                ],
+              );
+            },
+          );
+        },
+      );
 
   Widget _dateField(
     TextEditingController controller,
@@ -275,8 +363,9 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
 }
 
 class _AttendanceRecordCard extends StatelessWidget {
-  const _AttendanceRecordCard(this.record);
+  const _AttendanceRecordCard(this.record, {this.check});
   final FamilyAttendanceRecord record;
+  final VoidCallback? check;
 
   @override
   Widget build(BuildContext context) => Card(
@@ -296,6 +385,11 @@ class _AttendanceRecordCard extends StatelessWidget {
           Text('Status: ${record.status.label}'),
           Text('${record.classLabel} · Section ${record.section}'),
           Text('Academic year: ${record.yearLabel}'),
+          if (check != null)
+            OutlinedButton(
+              onPressed: check,
+              child: const Text('Check this recorded mark'),
+            ),
         ],
       ),
     ),

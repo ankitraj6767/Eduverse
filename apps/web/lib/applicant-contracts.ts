@@ -23,3 +23,12 @@ export const receiptSchema = z.object({
   submittedAt: z.iso.datetime({offset:true}),
 });
 export type FormQuestion = z.output<typeof publicFormSchema>['questions'][number];
+
+export const verifiedApplicantStatusSchema = z.strictObject({
+  outcome: receiptSchema.shape.outcome,
+  submittedAt: receiptSchema.shape.submittedAt.refine((value) => Number.isFinite(Date.parse(value))),
+});
+export function verifiedApplicantStatusPath(scope: z.output<typeof formRoute>) {
+  const {slug, formKey} = formRoute.parse(scope);
+  return '/schools/' + slug + '/apply/' + formKey + '/status';
+}

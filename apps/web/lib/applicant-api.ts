@@ -1,7 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { ApiError, response } from './api';
-import { applicantFormKey, applicantSchool, applicationSchema, publicFormSchema, publicFormSummary, receiptSchema } from './applicant-contracts';
+import { applicantFormKey, applicantSchool, applicationSchema, publicFormSchema, publicFormSummary, receiptSchema, verifiedApplicantStatusSchema } from './applicant-contracts';
 
 const root = (school: string) => '/api/v1/public/schools/' + applicantSchool.parse(school) + '/admission-forms';
 const formPath = (school: string, form: string) => root(school) + '/' + applicantFormKey.parse(form);
@@ -64,4 +64,25 @@ export async function submitApplication(token: string, school: string, form: str
     throw new ApiError(result.status);
   }
   return receiptSchema.parse(await result.json());
+}
+
+export async function verifiedApplicantStatus(token: string, school: string, form: string) {
+  if (!token) return {kind: 'sign-in' as const};
+  const path = formPath(school,form) + '/my-application/verified-status';
+  try {
+    const responseBody = await response(path,token);
+    const contentType = responseBody.headers.get('Content-Type')?.split(';',1)[0]?.trim().toLowerCase();
+    const noStore = responseBody.headers.get('Cache-Control')?.split(',')
+      .some((directive) => directive.trim().toLowerCase() === 'no-store');
+    if (responseBody.status !== 200 || responseBody.headers.has('Content-Range') || !noStore || contentType !== 'application/json') {
+      await responseBody.body?.cancel().catch(() => {});
+      return {kind: 'unavailable' as const};
+    }
+    const status = verifiedApplicantStatusSchema.safeParse(await responseBody.json());
+    return status.success ? {kind: 'found' as const, status: status.data} : {kind: 'unavailable' as const};
+  } catch (error) {
+    if (error instanceof ApiError && [401,403].includes(error.status)) return {kind: 'sign-in' as const};
+    if (error instanceof ApiError && error.status === 404) return {kind: 'missing' as const};
+    return {kind: 'unavailable' as const};
+  }
 }

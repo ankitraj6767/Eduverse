@@ -255,6 +255,92 @@ void main() {
     },
   );
 
+  test('only a complete 200 establishes a published schedule page', () async {
+    await signIn();
+    var status = 200;
+    var ranged = false;
+    var rows = <Map<String, Object?>>[];
+    final adapter = DirectoryAdapter(
+      (r) => switch (r.path) {
+        _proof => (200, {'displayName': 'Student'}),
+        _exams => (status, rows),
+        _ => (404, null),
+      },
+    );
+    dio.httpClientAdapter = adapter;
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onResponse: (response, handler) {
+          if (ranged && response.requestOptions.path == _exams) {
+            response.headers.set('Content-Range', 'items 0-0/2');
+          }
+          handler.next(response);
+        },
+      ),
+    );
+
+    for (final (code, range) in [(202, false), (206, false), (200, true)]) {
+      status = code;
+      ranged = range;
+      for (final fixture in [<Map<String, Object?>>[], [_exam(1)]]) {
+        rows = fixture;
+        adapter.requests.clear();
+        await expectLater(
+          directory.myExams(school),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+        expect(adapter.requests.map((r) => r.path), [_proof, _exams]);
+        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      }
+    }
+
+    status = 200;
+    ranged = false;
+    expect((await directory.myExams(school)).exams, hasLength(1));
+    rows = [];
+    expect((await directory.myExams(school)).exams, isEmpty);
+  });
+
+  testWidgets(
+    'a partial refresh replaces the old schedule with a manual retry',
+    (tester) async {
+      var stage = 0;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _memberships => (200, [activeMember]),
+          _proof => (200, {'displayName': 'Student'}),
+          _exams when stage == 0 => (200, [_exam(1)]),
+          _exams when stage == 1 => (206, []),
+          _exams => (200, []),
+          _ => (404, null),
+        },
+      );
+      await mountTools(tester, adapter);
+      await tapInList(tester, 'Examinations');
+      expect(find.text('Geometry examination 1'), findsOneWidget);
+
+      stage = 1;
+      await tapInList(tester, 'Refresh examinations');
+      expect(find.text('Examinations could not be loaded'), findsOneWidget);
+      expect(find.text('Geometry examination 1'), findsNothing);
+      expect(
+        find.text('No published examinations are shared with this account.'),
+        findsNothing,
+      );
+      expect(adapter.requests.where((r) => r.path == _exams), hasLength(2));
+
+      stage = 2;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('No published examinations are shared with this account.'),
+        findsOneWidget,
+      );
+      expect(adapter.requests.where((r) => r.path == _exams), hasLength(3));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'linked guardian schedule at large text shows exact time and revokes',
     (tester) async {

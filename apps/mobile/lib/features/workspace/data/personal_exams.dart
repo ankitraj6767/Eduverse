@@ -166,6 +166,9 @@ extension PersonalExamsDirectory on SchoolDirectory {
       '/api/v1/schools/${school.id}/my-exams',
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._lastId},
       cancel: cancel,
+      // A partial or in-progress reply cannot establish a schedule page,
+      // including a genuinely empty page or a cursor for the next page.
+      requireCompleteResponse: true,
       parse: (data) => PersonalExam._parse(data, scope, audience, after),
     );
     if (rows.length > SchoolDirectory.pageSize) throw _invalid;
