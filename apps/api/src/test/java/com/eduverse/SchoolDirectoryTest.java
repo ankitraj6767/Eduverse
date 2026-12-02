@@ -1127,6 +1127,113 @@ class SchoolDirectoryTest {
     }
 
     @Test
+    void threeIndependentlyProvisionedOwnersConfigureOnlyTheirPrivateWorkspace() throws Exception {
+        var json=new com.fasterxml.jackson.databind.ObjectMapper();
+        String run=UUID.randomUUID().toString();
+        String[] slugs=new String[3], schools=new String[3], years=new String[3];
+        String[] colors={"#1454A0","#642B9A","#23823B"},locales={"en-IN","en-GB","hi-IN"},zones={"Asia/Kolkata","Europe/London","UTC"};
+        String[] keys={"transport","hostel","exams"};
+        boolean[][] settings={{true,false,true},{false,true,true},{false,false,false}};
+        for(int i=0;i<3;i++)slugs[i]="synthetic-setup-"+run+"-"+i;
+        var operator=jwt().jwt(j->j.subject("synthetic-provisioner")
+            .claim("realm_access",java.util.Map.of("roles",java.util.List.of("eduverse-platform-admin"))));
+        var owners=new java.util.ArrayList<org.springframework.test.web.servlet.request.RequestPostProcessor>();
+        try{
+            for(int i=0;i<3;i++){
+                String email="setup-"+run+"-"+i+"@example.test",subject="synthetic-setup-owner-"+run+"-"+i;
+                var owner=jwt().jwt(j->j.subject(subject).claim("email",email).claim("email_verified",true));
+                owners.add(owner);
+                String input=json.writeValueAsString(java.util.Map.of("slug",slugs[i],"displayName","Synthetic private setup "+i,
+                    "brandColor",colors[i],"locale",locales[i],"timezone",zones[i],"ownerEmail",email));
+                var provisioned=json.readTree(mvc.perform(post("/api/v1/platform/schools").with(operator)
+                    .contentType(MediaType.APPLICATION_JSON).content(input)).andExpect(status().isCreated())
+                    .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.publicEnabled").value(false))
+                    .andReturn().getResponse().getContentAsString());
+                schools[i]="/api/v1/schools/"+UUID.fromString(provisioned.get("id").asText());
+                mvc.perform(get(schools[i]+"/branding").with(operator)).andExpect(status().isForbidden());
+                mvc.perform(get(schools[i]+"/branding").with(owner)).andExpect(status().isForbidden());
+                String claim=json.writeValueAsString(java.util.Map.of("token",provisioned.get("ownerInvitation").get("token").asText()));
+                mvc.perform(post(schools[i]+"/member-invites/redeem").with(owner).contentType(MediaType.APPLICATION_JSON)
+                    .content(claim)).andExpect(status().isNoContent());
+                mvc.perform(get("/api/v1/me/schools").with(owner)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].slug").value(slugs[i]));
+                for(int m=0;m<keys.length;m++){
+                    String change=json.writeValueAsString(java.util.Map.of("enabled",settings[i][m],"expectedRevision",0));
+                    mvc.perform(put(schools[i]+"/modules/"+keys[m]).with(owner).contentType(MediaType.APPLICATION_JSON).content(change))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(settings[i][m]))
+                        .andExpect(jsonPath("$.revision").value(1));
+                }
+                years[i]=id(mvc.perform(post(schools[i]+"/academic-years").with(owner).contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsString(java.util.Map.of("label","Synthetic setup year "+i,
+                        "startsOn","2026-07-01","endsOn","2027-06-30"))))
+                    .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+                mvc.perform(post(schools[i]+"/academic-years/"+years[i]+"/classes").with(owner)
+                    .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(java.util.Map.of(
+                        "label","Synthetic class "+i,"section","A")))).andExpect(status().isCreated());
+            }
+            assertThat(java.util.Set.of(schools)).hasSize(3);
+            assertThat(java.util.Set.of(years)).hasSize(3);
+            for(int i=0;i<3;i++){
+                var owner=owners.get(i);
+                int peer=(i+1)%3;
+                mvc.perform(get(schools[peer]+"/branding").with(owner)).andExpect(status().isForbidden());
+                mvc.perform(put(schools[peer]+"/modules/transport").with(owner).contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsString(java.util.Map.of("enabled",!settings[peer][0],"expectedRevision",1))))
+                    .andExpect(status().isForbidden());
+                mvc.perform(get(schools[i]+"/academic-years/"+years[peer]+"/classes").with(owner)).andExpect(status().isNotFound());
+            }
+            // Read every school only after all attempted cross-school writes, including the last attempt against school 0.
+            for(int i=0;i<3;i++){
+                var owner=owners.get(i);
+                mvc.perform(get(schools[i]+"/branding").with(owner)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.brandColor").value(colors[i])).andExpect(jsonPath("$.locale").value(locales[i]))
+                    .andExpect(jsonPath("$.timezone").value(zones[i])).andExpect(jsonPath("$.publicEnabled").value(false));
+                var flags=json.readTree(mvc.perform(get(schools[i]+"/modules").with(owner))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+                for(int m=0;m<keys.length;m++){
+                    var matching=new java.util.ArrayList<com.fasterxml.jackson.databind.JsonNode>();
+                    for(var flag:flags)if(keys[m].equals(flag.get("key").asText()))matching.add(flag);
+                    assertThat(matching).hasSize(1);
+                    var flag=matching.getFirst();
+                    assertThat(flag.get("enabled").asBoolean()).isEqualTo(settings[i][m]);
+                    assertThat(flag.get("revision").asLong()).isEqualTo(1);
+                }
+                mvc.perform(get(schools[i]+"/academic-years/"+years[i]+"/classes").with(owner))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                    .andExpect(jsonPath("$[0].label").value("Synthetic class "+i));
+                mvc.perform(get("/api/v1/public/schools/"+slugs[i])).andExpect(status().isNotFound());
+            }
+        }finally{removeScenarioASetupSchools(slugs);}
+    }
+
+    private static void removeScenarioASetupSchools(String[] slugs)throws Exception{
+        // Bound to the three generated synthetic slugs even if creation fails before returning an ID.
+        try(var db=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),
+                System.getenv("EDU_MIGRATION_PASSWORD"))){
+            db.setAutoCommit(false);
+            try{
+                var ids=new java.util.ArrayList<UUID>();
+                try(var lookup=db.prepareStatement("select id from school where slug in (?,?,?)")){
+                    for(int i=0;i<3;i++)lookup.setString(i+1,slugs[i]);
+                    try(var rows=lookup.executeQuery()){while(rows.next())ids.add(rows.getObject(1,UUID.class));}
+                }
+                for(var school:ids){
+                    for(var table:java.util.List.of("audit_event","academic_class","academic_year","school_module_setting",
+                            "school_member_invite","membership_role","role_permission","school_membership","school_role")){
+                        try(var remove=db.prepareStatement("delete from "+table+" where school_id=?")){
+                            remove.setObject(1,school);remove.executeUpdate();
+                        }
+                    }
+                    try(var remove=db.prepareStatement("delete from school where id=?")){
+                        remove.setObject(1,school);remove.executeUpdate();
+                    }
+                }
+                db.commit();
+            }catch(Exception failed){db.rollback();throw failed;}
+        }
+    }
+
+    @Test
     void academicTermsAndSubjectCodesAreSchoolAndYearScoped() throws Exception {
         var admin=jwt().jwt(j->j.subject("academics-manager"));
         var nonAdmin=jwt().jwt(j->j.subject("writer"));

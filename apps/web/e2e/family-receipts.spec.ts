@@ -130,3 +130,47 @@ test('guardian retries the exact unavailable invoice details without losing invo
     expect((await request.post(trace, { data: { scenario: 'inactive' } })).ok()).toBeTruthy();
   }
 });
+
+test('guardian enters a full reference and checks one bank-independent recorded receipt without paging the ledger', async ({ page, context, request }) => {
+  const last = 'RCPT-93BE99A529784C3A9D5A000000000025';
+  const reversed = 'RCPT-93BE99A529784C3A9D5A000000000002';
+  const missing = 'RCPT-93BE99A529784C3A9D5A000000000000';
+  await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await login(page);
+  expect((await request.post(trace, { data: { scenario: 'receipts' } })).ok()).toBeTruthy();
+  const select = (reference: string) => path + '/check?' + new URLSearchParams({ reference });
+  try {
+    await page.goto(path);
+    await page.getByText('Find a receipt on this invoice by reference', { exact: true }).click();
+    const form = page.getByRole('form', { name: 'Find recorded receipt by reference' });
+    await form.getByLabel('Receipt reference').fill(last);
+    expect(await (await request.get(trace)).json()).toEqual([{ invoiceId, after: '', limit: 25 }]);
+    await form.getByRole('button', { name: 'Check recorded receipt status', exact: true }).click();
+    await expect(page).toHaveURL(select(last));
+    const result = page.getByRole('region', { name: 'Current receipt status' });
+    await expect(result.getByText(last, { exact: true })).toBeVisible();
+    await expect(result.getByText('Recorded', { exact: true })).toBeVisible();
+    await expect(result.getByText('KWD 0.020', { exact: true })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Invoice balance' })).toHaveCount(0);
+    expect(await (await request.get(trace)).json()).toEqual([
+      { invoiceId, after: '', limit: 25 }, { invoiceId, after: '93be99a5-2978-4c3a-9d5a-000000000024', limit: 1 },
+    ]);
+    await page.setViewportSize({ width: 320, height: 760 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+
+    const reply = await page.goto(select(reversed));
+    expect(reply?.headers()['cache-control']).toContain('no-store');
+    await expect(result.getByText('Reversed', { exact: true })).toBeVisible();
+    await expect(result.getByText(/does not show whether a refund was issued/)).toBeVisible();
+    expect(await page.content()).not.toContain('do-not-display-receipt-fixture');
+    expect((await (await request.get(trace)).json()).at(-1)).toEqual({
+      invoiceId, after: '93be99a5-2978-4c3a-9d5a-000000000001', limit: 1,
+    });
+    expect((await page.goto(select(missing)))?.status()).toBe(404);
+    await expect(result).toHaveCount(0);
+    expect((await request.post(trace, { data: { scenario: 'revoked' } })).ok()).toBeTruthy();
+    expect((await page.goto(select(last)))?.status()).toBe(404);
+    expect(await (await request.get(trace)).json()).toEqual([]);
+    await expect(result).toHaveCount(0);
+  } finally { await request.post(trace, { data: { scenario: 'inactive' } }); }
+});

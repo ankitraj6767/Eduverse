@@ -91,3 +91,56 @@ test('only the verified account can open its own range; ordinary staff and disab
     await student.close();
   }
 });
+
+test('student checks one current record by exact local day and academic year, without child or neighboring reads', async ({ page, context, request, browser, baseURL }) => {
+  const date = '2025-09-30';
+  const year = 'a70f8897-30dd-4e73-9c61-2204345d5668';
+  const nextYear = 'a70f8897-30dd-4e73-9c61-2204345d5669';
+  const record = base + '/' + date + '/' + year;
+  await context.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await login(page);
+  const before = await (await request.get(trace)).json();
+  const family = await browser.newContext({ baseURL });
+  try {
+    await page.goto(base + '?mode=student' + dates);
+    const check = page.getByRole('link', { name: 'Check recorded attendance for ' + date + ', Own student cohort' });
+    await expect(check).toBeVisible();
+    await check.focus();
+    expect(await (await request.get(trace)).json()).toEqual([
+      ...before, { from: '2025-09-01', to: '2025-09-30', after: null, scope: 'self' },
+    ]);
+    await check.press('Enter');
+    await expect(page).toHaveURL(record);
+    const current = page.getByRole('region', { name: 'Your current recorded mark' });
+    await expect(current.getByText('Present', { exact: true })).toBeVisible();
+    await expect(current.getByText('Own student cohort', { exact: true })).toBeVisible();
+    expect((await (await request.get(trace)).json()).at(-1)).toEqual({
+      from: date, to: date, after: date + '~' + nextYear, scope: 'self',
+    });
+    await page.getByRole('link', { name: 'Check current mark again' }).click();
+    await expect(current.getByText('Present', { exact: true })).toBeVisible();
+    const privatePage = await page.goto(record);
+    expect(privatePage?.headers()['cache-control']).toContain('no-store');
+    expect(await page.content()).not.toContain('Unnecessary private fixture reason');
+
+    expect((await page.goto(base + '/' + date + '/' + nextYear))?.status()).toBe(404);
+    await expect(current).toHaveCount(0);
+    const afterMismatch = await (await request.get(trace)).json();
+    expect(afterMismatch.at(-1)).toEqual({
+      from: date, to: date, after: date + '~a70f8897-30dd-4e73-9c61-2204345d566a', scope: 'self',
+    });
+
+    await family.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+    const guardian = await family.newPage();
+    await login(guardian);
+    expect((await guardian.goto(record))?.status()).toBe(404);
+    expect(await (await request.get(trace)).json()).toEqual(afterMismatch);
+
+    await request.post(trace, { data: { enabled: false } });
+    expect((await page.goto(record))?.status()).toBe(404);
+    await expect(current).toHaveCount(0);
+  } finally {
+    await request.post(trace, { data: { enabled: true } });
+    await family.close();
+  }
+});

@@ -94,6 +94,17 @@ export default async function FamilyReceiptsPage({ params, searchParams }: {
     </section>
     <section className="panel" aria-labelledby="receipts">
       <h2 id="receipts">Receipt history</h2>
+      <details>
+        <summary>Find a receipt on this invoice by reference</summary>
+        <form method="get" action={detailPath(invoice.id) + '/receipts/check'} aria-label="Find recorded receipt by reference" className={styles.checkForm}>
+          {listCursor.data && <input type="hidden" name="invoiceAfter" value={listCursor.data} />}
+          {cursor.data && <input type="hidden" name="after" value={cursor.data} />}
+          <p className="hint" id="exact-receipt-ref-hint">Enter the full reference, starting with RCPT-. No payment or refund is initiated.</p>
+          <label>Receipt reference <input name="reference" required maxLength={37} minLength={37}
+            pattern="RCPT-[0-9A-F]{32}" aria-describedby="exact-receipt-ref-hint" autoComplete="off" /></label>
+          <button className="button secondary" type="submit">Check recorded receipt status</button>
+        </form>
+      </details>
       <p className="hint">Received dates use the school’s local calendar. A reversal does not indicate that a refund was issued.</p>
       {!visible.length && <p>{cursor.data ? 'No more receipts on this page.' : 'No receipts have been recorded for this invoice.'}</p>}
       {!!visible.length && <ul className={styles.list} role="list">

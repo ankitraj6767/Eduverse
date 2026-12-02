@@ -47,9 +47,11 @@ import { createSubjectGroupFixture } from './subject-group-fixture.mjs';
 import { createTransportSupervisorRevokeFixture } from './transport-supervisor-revoke-fixture.mjs';
 import { createCampusDirectoryFixture } from './campus-directory-fixture.mjs';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import { createTransportRouteServiceDayFixture } from './transport-route-service-day-fixture.mjs';
 import { guardianSchoolSwitchFixture, guardianSwitchCookie, guardianSwitchHealth } from './guardian-school-switch-fixture.mjs';
 
 const guardianSchoolSwitch = guardianSchoolSwitchFixture();
+const routeServiceDayFixture = createTransportRouteServiceDayFixture();
 const guardianSwitchToken = 'synthetic-guardian-switch-' + crypto.randomUUID();
 const publicSchoolHomepageFixture = createPublicSchoolHomepageFixture();
 const reviewedAttendanceFixture = createReviewedAttendanceFixture();
@@ -966,6 +968,7 @@ const requestHandler = async (request, response) => {
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (path.pathname === '/health/timetable-print') return timetablePrintFixture.health(request, read, json);
   timetablePrintFixture.observe(path, request);
+  if (routeServiceDayFixture.api(path,request,response,json)) return;
   if (request.headers.authorization === 'Bearer ' + guardianSwitchToken)
     return guardianSchoolSwitch.route(path, request.method, json);
   if (path.pathname === guardianSwitchHealth)
@@ -1923,10 +1926,13 @@ const requestHandler = async (request, response) => {
     const certificateActor=(request.headers.cookie||'').match(/(?:^|;\s*)fixture-certificate-staff=(drafter|reviewer|publisher)(?:;|$)/)?.[1];
     const guardianSwitch = (request.headers.cookie || '').split(/;\s*/).includes(guardianSwitchCookie);
     const programsAuthor = academicProgramsDraftFixture.selected(request);
+    const routeServiceDay = routeServiceDayFixture.selected(request);
+    if (routeServiceDay === null || (routeServiceDay && (guardianSwitch || programsAuthor || platform || family || student || correctionReviewer || certificateActor)))
+      return json(400, { error: 'invalid_request' });
     if ((guardianSwitch && programsAuthor) ||
         ((guardianSwitch || programsAuthor) && (platform || family || student || correctionReviewer || certificateActor)))
       return json(400, { error: 'invalid_request' });
-    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student, correctionReviewer, certificateActor, guardianSwitch, programsAuthor });
+    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student, correctionReviewer, certificateActor, guardianSwitch, programsAuthor, routeServiceDay });
     return go(callback + '?' + new URLSearchParams({ code, state: q.get('state') }));
   }
   if (path.pathname === '/token') {
@@ -1943,10 +1949,11 @@ const requestHandler = async (request, response) => {
     if (!details || body.get('redirect_uri') !== callback || createHash('sha256').update(body.get('code_verifier') || '').digest('base64url') !== details.challenge) {
       return json(400, { error: 'invalid_grant' });
     }
+    const routeServiceMember = routeServiceDayFixture.identity(details.routeServiceDay);
     const idToken = await new SignJWT({ nonce: details.nonce })
       .setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).setAudience('fixture').setIssuer(issuer)
-      .setSubject(details.programsAuthor ? academicProgramsDraftFixture.subject : details.guardianSwitch ? 'synthetic-guardian-switch' : details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : details.correctionReviewer ? 'synthetic-correction-reviewer' : details.certificateActor ? 'synthetic-certificate-'+details.certificateActor : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
-    return json(200, { access_token: details.programsAuthor ? academicProgramsDraftFixture.accessToken : details.guardianSwitch ? guardianSwitchToken : details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : details.correctionReviewer ? correctionReviewerToken : details.certificateActor ? fixtureCertificateStaffTokens[details.certificateActor] : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
+      .setSubject(routeServiceMember ? routeServiceMember.subject : details.programsAuthor ? academicProgramsDraftFixture.subject : details.guardianSwitch ? 'synthetic-guardian-switch' : details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : details.correctionReviewer ? 'synthetic-correction-reviewer' : details.certificateActor ? 'synthetic-certificate-'+details.certificateActor : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    return json(200, { access_token: routeServiceMember ? routeServiceMember.token : details.programsAuthor ? academicProgramsDraftFixture.accessToken : details.guardianSwitch ? guardianSwitchToken : details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : details.correctionReviewer ? correctionReviewerToken : details.certificateActor ? fixtureCertificateStaffTokens[details.certificateActor] : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
   }
   if (path.pathname === '/end-session') return go(origin + '/workspace');
   if (await academicProgramsDraftFixture.api(path,request,response,read,json)) return;

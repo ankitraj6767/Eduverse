@@ -2,6 +2,7 @@ import 'server-only';
 
 import { z } from 'zod';
 import { response } from './api';
+import { isCompleteAttendancePoint, ownAttendancePoint, selectOwnAttendancePoint } from './own-attendance-point';
 import {
   familyAttendanceRange, familyAttendanceRow, FAMILY_ATTENDANCE_PAGE, inAttendanceOrder, type FamilyAttendanceRange,
 } from './family-attendance-contracts';
@@ -15,4 +16,17 @@ export async function familyAttendance(token: string, schoolId: string, range: F
   const rows = z.array(familyAttendanceRow).max(FAMILY_ATTENDANCE_PAGE + 1).parse(await result.json());
   if (!inAttendanceOrder(rows, range)) throw new Error('Unexpected attendance range or order');
   return { rows, completeEnvelope: result.status === 200 && !result.headers.has('content-range') };
+}
+
+export async function exactOwnAttendancePoint(token: string, schoolId: string, date: string, year: string) {
+  const point = ownAttendancePoint(date, year);
+  if (!point) return null;
+  const scope = '/api/v1/schools/' + z.uuid().parse(schoolId) + '/my-attendance';
+  const result = await response(scope + '?' + point.query, token);
+  if (!isCompleteAttendancePoint(result.status, result.headers)) {
+    void result.body?.cancel().catch(() => {});
+    throw new Error('Incomplete recorded attendance response');
+  }
+  const rows = z.array(familyAttendanceRow).max(1).parse(await result.json());
+  return selectOwnAttendancePoint(point, rows);
 }
