@@ -39,6 +39,7 @@ function fixture({permissions=['students.read','hostel.allocations.manage'],sign
 }={}){
   const calls:{method:string;path:string;body:unknown}[]=[],invalidations:string[]=[];
   const modules=new Map<string,Record<string,unknown>>();
+  let queuedAction:((previous:State,data:FormData)=>Promise<State>)|undefined;
   const stubFetch:typeof fetch=async(url,options)=>{
     assert(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -89,7 +90,10 @@ function fixture({permissions=['students.read','hostel.allocations.manage'],sign
       if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
       if(name.endsWith('.module.css'))return {panel:'panel',form:'form'};
       if(name==='react'&&file.endsWith('/forms.tsx')&&formState)
-        return {useState:()=>[true,()=>{}],useActionState:()=>[formState,()=>{},false]};
+        return {useState:()=>[true,()=>{}],useActionState:(callback:typeof queuedAction)=>{
+          queuedAction=callback;
+          return [formState,()=>{},false];
+        }};
       if(!name.startsWith('.'))return nativeRequire(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>signed?'synthetic-only':null,appOrigin:()=>origin};
@@ -110,11 +114,19 @@ function fixture({permissions=['students.read','hostel.allocations.manage'],sign
     const page=load(resolve(web,prefix,'allocation-check/page.tsx')) as Page;
     return renderToStaticMarkup(await page.default({params:Promise.resolve(ids),searchParams:Promise.resolve(query)}));
   }
-  function form(){
+  function form(mode:'allocate'|'release'='release'){
     const forms=load(resolve(web,prefix,'forms.tsx')) as typeof import('../app/workspace/[schoolId]/students/[studentId]/hostel/forms.tsx');
-    return renderToStaticMarkup(createElement(forms.ReviewedHostelBed,{school:school.id,student:student.id,learner,url:base,mode:'release',bed:exact}));
+    const context={school:school.id,student:student.id,learner,url:base};
+    return renderToStaticMarkup(createElement(forms.ReviewedHostelBed,mode==='allocate'?
+      {...context,mode,bed}:{...context,mode,bed:exact}));
   }
-  return {calls,invalidations,submit,render,form,writes:()=>calls.filter(call=>call.method!=='GET')};
+  async function queued(previous:State,confirmed=true){
+    assert(queuedAction,'Mount the same synthetic review before passing a queued action');
+    const data=new FormData();
+    if(confirmed)data.set('confirmed','yes');
+    return queuedAction(previous,data);
+  }
+  return {calls,invalidations,submit,render,form,queued,writes:()=>calls.filter(call=>call.method!=='GET')};
 }
 
 test('an uncertain allocation or release offers an exact manual check and never resends or automatically reads afterward',async()=>{
@@ -138,6 +150,41 @@ test('the form disables all further writes until staff deliberately opens the GE
   assert.match(html,/Check the current allocation without resending/);
   assert.match(html,new RegExp(checkHref(releaseQuery).replace(/[?]/g,'\\?').replaceAll('&','&amp;')));
   assert.deepEqual(f.calls,[]);
+});
+
+test('an already-queued review cannot take another action after an unconfirmed, saved or stale state',async()=>{
+  for(const mode of ['allocate','release'] as const){
+    const result=()=>mode==='allocate'?Response.json(exact,{status:201}):
+      Response.json({...exact,active:false,releasedOn:'2026-12-02'});
+    for(const [write,kind] of [[timeout,'unconfirmed'],[result,'saved']] as const){
+      const f=fixture({formState:{kind:'idle'},current:mode==='allocate'?absent:()=>Response.json(exact),write});
+      f.form(mode);
+      const first=await f.queued({kind:'idle'});
+      assert.equal(first.kind,kind);
+      assert.equal(f.writes().length,1);
+      const requests=f.calls.length;
+      const invalidations=f.invalidations.length;
+      assert.equal(await f.queued(first),first);
+      assert.equal(f.calls.length,requests,'The old queue must not even recheck authority or reactivate a review');
+      assert.equal(f.invalidations.length,invalidations);
+    }
+    const blocked=fixture({formState:{kind:'idle'},current:()=>Response.json({...exact,id:id(107)})});
+    blocked.form(mode);
+    const stale=await blocked.queued({kind:'idle'});
+    assert.equal(stale.kind,'stale');
+    assert.equal(blocked.writes().length,0);
+    const reads=blocked.calls.length;
+    assert.equal(await blocked.queued(stale),stale);
+    assert.equal(blocked.calls.length,reads);
+
+    const editable=fixture({formState:{kind:'idle'},current:mode==='allocate'?absent:()=>Response.json(exact),write:result});
+    editable.form(mode);
+    const missing=await editable.queued({kind:'idle'},false);
+    assert.equal(missing.kind,'error');
+    assert.equal(editable.calls.length,0);
+    assert.equal((await editable.queued(missing)).kind,'saved');
+    assert.equal(editable.writes().length,1);
+  }
 });
 
 test('unconfirmed input and access errors do not provide a link from the write path',async()=>{

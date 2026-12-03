@@ -20,9 +20,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.server.ResponseStatusException;
 
 /** Service/selection ordering and exact bound values, not a database or authorization simulation. */
@@ -58,7 +62,12 @@ final class ReportReleasedRevisionWithdrawalContractTest {
         fixture.familyLookup(Optional.of(new CardReleaseIdentity(STUDENT, CARD, 2, 1)));
         fixture.snapshot(RELEASED);
         fixture.authorizedSources();
-        var family = fixture.family();
+        // A newer draft revision is allowed when the same immutable release is still current.
+        fixture.exactFamilyLookup(Optional.of(new CardReleaseIdentity(STUDENT, CARD, 3, 1)));
+        var response = fixture.familyResponse();
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals("no-store", response.getHeaders().getCacheControl());
+        var family = response.getBody();
         assertEquals(new FamilyReportCard(1, "Synthetic learner", "Retained class", "A", "Historical term",
                 "Original capture", SECTIONS, List.of(new FamilyExamMark("Original exam", "Subject", "SCORED",
                 FIRST_POINTS, MAXIMUM, null)), FIRST_ATTENDANCE, null, null), family);
@@ -106,6 +115,28 @@ final class ReportReleasedRevisionWithdrawalContractTest {
         assertEquals(List.of("scope"),fixture.calls);
     }
 
+    @Test void guardianDetailDiscardsThePreparedReportWhenFinalExactReadCannotResolveIt() {
+        var later=List.of(Optional.<CardReleaseIdentity>empty(),
+                Optional.of(new CardReleaseIdentity(STUDENT,CARD,2,2)),
+                Optional.of(new CardReleaseIdentity(STUDENT,id(90),2,1)),
+                Optional.of(new CardReleaseIdentity(id(91),CARD,2,1)));
+        for(var result:later) {
+            var fixture=new Fixture();
+            fixture.familyLookup(Optional.of(new CardReleaseIdentity(STUDENT,CARD,2,1)));
+            fixture.snapshot(RELEASED);
+            fixture.authorizedSources();
+            // Prescribed no-row, changed release, wrong card, and wrong child values exercise
+            // the exact final bound predicate; there are no real records or concurrent writes.
+            fixture.exactFamilyLookup(result);
+            var refused=assertThrows(ResponseStatusException.class,fixture::familyResponse);
+            assertEquals(HttpStatus.NOT_FOUND,refused.getStatusCode());
+            assertTrue(refused.getReason()==null || refused.getReason().isBlank());
+            assertEquals("no-store",fixture.http.getHeader(HttpHeaders.CACHE_CONTROL));
+            assertTrue(fixture.steps.isEmpty());
+            assertEquals(List.of("scope"),fixture.calls);
+        }
+    }
+
     @Test void originalCardWithoutAnExactMatchingExamSourceIsNotDelivered() {
         var fixture=new Fixture();
         fixture.familyLookup(Optional.of(new CardReleaseIdentity(STUDENT,CARD,2,1)));
@@ -122,6 +153,7 @@ final class ReportReleasedRevisionWithdrawalContractTest {
         final ArrayDeque<Step> steps = new ArrayDeque<>();
         final List<String> calls = new ArrayList<>();
         final ObjectMapper json = new ObjectMapper();
+        final MockHttpServletResponse http = new MockHttpServletResponse();
         final JdbcClient db = this::statement;
         final ReportCardReleaseService service;
 
@@ -155,6 +187,10 @@ final class ReportReleasedRevisionWithdrawalContractTest {
             return service.change(PUBLISHER, SCHOOL, YEAR, TERM, STUDENT, new ReviewReportCard("WITHDRAW", 7L, version));
         }
         FamilyReportCard family() { return service.released(GUARDIAN, SCHOOL, YEAR, TERM, STUDENT); }
+        ResponseEntity<FamilyReportCard> familyResponse() {
+            var jwt=Jwt.withTokenValue("synthetic-not-a-credential").header("alg","none").subject(GUARDIAN).build();
+            return new ReportCardReleases(service).child(jwt,SCHOOL,YEAR,TERM,STUDENT,http);
+        }
 
         void beforeChange() {
             sql(List.of("select id,revision from school_report_card", "and year_id=:year and term_id=:term and student_id=:student",
@@ -180,6 +216,20 @@ final class ReportReleasedRevisionWithdrawalContractTest {
                             "c.student_id=:child", "guardian_relationship a", "a.subject=:actor and a.revoked_at is null"),
                     Map.of("school", SCHOOL, "year", YEAR, "term", TERM, "child", STUDENT, "actor", GUARDIAN),
                     CardReleaseIdentity.class, "optional", selected);
+        }
+
+        void exactFamilyLookup(Optional<CardReleaseIdentity> candidate) {
+            var selected=candidate.filter(row->STUDENT.equals(row.studentId()) && CARD.equals(row.id())
+                    && row.releasedVersion()==1);
+            sql(List.of("join school s on s.id=c.school_id and s.active",
+                            "m.school_id=c.school_id and m.subject=:actor and m.active",
+                            "r.school_id=c.school_id and r.card_id=c.id and r.released_version is not null",
+                            "c.school_id=:school and c.year_id=:year and c.term_id=:term",
+                            "c.student_id=:child and exists(select 1 from guardian_relationship a",
+                            "a.school_id=c.school_id and a.student_id=c.student_id and a.subject=:actor and a.revoked_at is null",
+                            "c.id=:expectedCard and r.released_version=:expectedVersion"),
+                    Map.of("school", SCHOOL, "year", YEAR, "term", TERM, "child", STUDENT, "actor", GUARDIAN,
+                            "expectedCard", CARD, "expectedVersion", 1L), CardReleaseIdentity.class, "optional", selected);
         }
 
         void authorizedSources() { authorizedSources(1); }

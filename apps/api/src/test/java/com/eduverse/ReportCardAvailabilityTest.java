@@ -39,6 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 class ReportCardAvailabilityTest {
     private static final UUID MAIN=id(1),OFF=id(2),LEGACY=id(3),RACE=id(4),OVERFLOW=id(5),SCHEDULED=id(6),EXAMS=id(7),OTHER=id(8);
+    private static final UUID DETAIL_WITHDRAW=id(9),DETAIL_REVOKE=id(19);
     private static final UUID YEAR=id(10),TERM=id(11),CLS=id(12),STUDENT=id(13),PEER_LEARNER=id(14),TEMPLATE=id(15),ROLE=id(16),
         EXAM=id(17),SUBJECT=id(18);
     private static final String OP="synthetic-signal-operator",GUARD="synthetic-signal-guardian",LATE="synthetic-signal-late",
@@ -54,7 +55,7 @@ class ReportCardAvailabilityTest {
 
     @BeforeAll
     void seed()throws Exception{
-        for(var school:List.of(MAIN,OFF,LEGACY,RACE,OVERFLOW,SCHEDULED,EXAMS,OTHER)){
+        for(var school:List.of(MAIN,OFF,LEGACY,RACE,OVERFLOW,SCHEDULED,EXAMS,OTHER,DETAIL_WITHDRAW,DETAIL_REVOKE)){
             execute("""
                 insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
                     values('%1$s','report-signal-%2$s','Synthetic signal school','#164E63','UTC','en-IN',false);
@@ -79,6 +80,9 @@ class ReportCardAvailabilityTest {
             for(String actor:List.of(OP,GUARD,LATE,SIDE,LEARN))
                 execute("insert into school_membership(school_id,subject) values('%s','%s')".formatted(school,actor));
             grant(school);
+            if(school.equals(DETAIL_REVOKE))
+                for(var permission:List.of("students.guardians.manage","students.read"))
+                    execute("insert into role_permission values ('%s','%s','%s')".formatted(school,ROLE,permission));
             guardian(school,STUDENT,GUARD);
             guardian(school,PEER_LEARNER,SIDE);
             execute("insert into student_account(school_id,student_id,subject) values('%s','%s','%s')".formatted(school,STUDENT,LEARN));
@@ -234,6 +238,68 @@ class ReportCardAvailabilityTest {
         req(put(mark+"/state"),OP,"{\"action\":\"WITHDRAW\",\"expectedRevision\":3,\"version\":1}").andExpect(status().isOk());
         signals(EXAMS,LEARN,null,0,0);
         req(get(family(EXAMS)),LEARN,null).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void guardianJsonRechecksCurrentReleaseAndRelationshipAfterSelectingSnapshot()throws Exception{
+        for(var school:List.of(DETAIL_WITHDRAW,DETAIL_REVOKE)){
+            releaseFirst(school);
+            var path=family(school)+"/children/"+STUDENT;
+            req(get(path),GUARD,null).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1));
+            long before=audits(school);
+            try(var workers=Executors.newFixedThreadPool(2);var blocker=db()){
+                blocker.setAutoCommit(false);
+                int blockerPid;
+                try(var id=blocker.createStatement();var row=id.executeQuery("select pg_backend_pid()")){
+                    assertThat(row.next()).isTrue();
+                    blockerPid=row.getInt(1);
+                }
+                try(var lock=blocker.prepareStatement("select pg_advisory_xact_lock(hashtextextended(?,0))")){
+                    lock.setString(1,"eduverse:school-module:"+school+":attendance");
+                    lock.executeQuery().close();
+                }
+                var pending=workers.submit(()->req(get(path),GUARD,null).andReturn().getResponse());
+                try{
+                    // Exact waited-for PID, not elapsed time: this GET selected v1 and reached source validation.
+                    awaitBlockedDetail(blockerPid);
+                    assertThat(pending.isDone()).isFalse();
+                    workers.submit(()->{
+                        if(school.equals(DETAIL_WITHDRAW))transition(school,"WITHDRAW",2,1);
+                        else req(delete(school(school)+"/students/"+STUDENT+"/guardians"),OP,
+                                "{\"subject\":\""+GUARD+"\"}").andExpect(status().isNoContent());
+                        return null;
+                    }).get(10,TimeUnit.SECONDS);
+                }finally{blocker.rollback();}
+                var refusal=pending.get(10,TimeUnit.SECONDS);
+                assertThat(refusal.getStatus()).isEqualTo(404);
+                assertThat(refusal.getHeader("Cache-Control")).isEqualTo("no-store");
+                var denied=json.readTree(refusal.getContentAsString());
+                assertThat(denied.has("studentName")).isFalse();
+                assertThat(denied.has("version")).isFalse();
+            }
+            req(get(path),GUARD,null).andExpect(status().isNotFound());
+            if(school.equals(DETAIL_REVOKE))
+                req(get(family(school)),LEARN,null).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1));
+            assertThat(audits(school)).isEqualTo(before+1); // only the independent transition wrote audit
+        }
+    }
+
+    private static void awaitBlockedDetail(int blockerPid)throws Exception{
+        var deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(7);
+        try(var observer=db();var q=observer.prepareStatement("""
+            select exists(select 1 from pg_stat_activity
+                where datname=current_database() and usename='edu_app' and wait_event_type='Lock'
+                  and query ilike '%as module_lock%' and ?=any(pg_blocking_pids(pid)))
+            """)){
+            q.setInt(1,blockerPid);
+            while(System.nanoTime()<deadline){
+                try(var rows=q.executeQuery()){
+                    if(rows.next()&&rows.getBoolean(1))return;
+                }
+                Thread.sleep(15);
+            }
+        }
+        throw new AssertionError("Synthetic guardian read never reached the configured source lock.");
     }
 
     private void signals(UUID school,String actor,UUID child,int count,long knownVersion)throws Exception{
