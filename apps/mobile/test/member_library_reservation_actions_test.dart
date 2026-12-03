@@ -495,6 +495,196 @@ void main() {
   );
 
   testWidgets(
+    'unconfirmed cancellation can reread only the selected retained hold',
+    (tester) async {
+      var matching = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _cancel(2) && r.method == 'PUT') return (503, null);
+        if (r.path == _rows && r.queryParameters['limit'] == 1) {
+          return (
+            200,
+            [
+              _hold(
+                matching ? 2 : 3,
+                state: 'CANCELLED',
+                revision: 1,
+                position: null,
+              ),
+            ],
+          );
+        }
+        if (r.path == _rows) return (200, [_hold(2)]);
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await tap(tester, 'My reservations');
+      await tap(tester, 'Review reservation cancellation');
+      expect(find.text('Check this reservation'), findsNothing);
+      await tap(tester, 'Confirm reservation cancellation');
+      expect(
+        find.text('The reservation change could not be confirmed'),
+        findsOneWidget,
+      );
+      expect(
+        adapter.requests.where((r) => r.queryParameters['limit'] == 1),
+        isEmpty,
+      );
+
+      final read = adapter.requests.length;
+      await tap(tester, 'Check this reservation');
+      expect(
+        find.textContaining('does not confirm cancellation'),
+        findsOneWidget,
+      );
+      expect(find.text('School record: Cancelled'), findsNothing);
+      expect(adapter.requests.skip(read).map((r) => r.path), [
+        _libCap,
+        _cap,
+        _student,
+        _rows,
+        _libCap,
+        _cap,
+        _student,
+      ]);
+      final point = adapter.requests[read + 3];
+      expect(point.method, 'GET');
+      expect(point.headers['Authorization'], 'Bearer access-initial');
+      expect(point.queryParameters, {'limit': 1, 'after': _holdId(1)});
+
+      matching = true;
+      await tap(tester, 'Recheck this reservation');
+      expect(find.text('School record: Cancelled'), findsOneWidget);
+      expect(
+        find.textContaining('not proof of which request changed it'),
+        findsOneWidget,
+      );
+      expect(find.text('Reservation cancellation confirmed'), findsNothing);
+      expect(find.text('Confirm reservation cancellation'), findsNothing);
+      expect(find.text('Retry original reservation'), findsNothing);
+      expect(
+        adapter.requests
+            .where((r) => r.method != 'GET')
+            .map((r) => (r.method, r.path)),
+        [('PUT', _cancel(2))],
+      );
+    },
+  );
+
+  test(
+    'own cancellation record refuses a partial response and late learner denial',
+    () async {
+      var partial = true;
+      var noLongerOwn = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _cap && noLongerOwn) return (200, _flags(own: false));
+        if (r.path == _rows && r.queryParameters['limit'] == 1) {
+          if (!partial) noLongerOwn = true;
+          return (
+            partial ? 206 : 200,
+            [_hold(1, state: 'CANCELLED', revision: 1, position: null)],
+          );
+        }
+        return _standard(r);
+      });
+      final access = await authorized(adapter);
+      final own = await directory.memberLibraryReservations(school, access);
+      final selected = ReviewedLibraryCancellation.review(own.rows.single)!;
+      Future<MemberLibraryReservation?> read() =>
+          directory.ownCancellationRecord(
+            school,
+            access,
+            selected,
+            cancel: CancelToken(),
+          );
+      await expectLater(read(), failure(DirectoryFailureKind.invalidResponse));
+      partial = false;
+      await expectLater(read(), failure(DirectoryFailureKind.forbidden));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(
+        adapter.requests.where((r) => r.queryParameters['limit'] == 1),
+        hasLength(2),
+      );
+    },
+  );
+
+  test(
+    'a later-page cancellation reads only its exact retained terminal record',
+    () async {
+      var observed = _hold(51, state: 'CANCELLED', revision: 1, position: null);
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _cancel(51) && r.method == 'PUT') return (503, null);
+        if (r.path == _rows && r.queryParameters['limit'] == 1) {
+          return (200, [observed]);
+        }
+        if (r.path == _rows && r.queryParameters['after'] == _holdId(50)) {
+          return (200, [_hold(51)]);
+        }
+        if (r.path == _rows && r.queryParameters['after'] == null) {
+          return (200, List.generate(50, (index) => _hold(index + 1)));
+        }
+        return _standard(r);
+      });
+      final access = await authorized(adapter);
+      final first = await directory.memberLibraryReservations(school, access);
+      expect(first.rows, hasLength(50));
+      final later = await directory.memberLibraryReservations(
+        school,
+        access,
+        after: first.next!,
+      );
+      expect(later.next, isNull);
+      final selected = ReviewedLibraryCancellation.review(later.rows.single)!;
+      await expectLater(
+        directory.cancelMemberLibraryReservation(
+          school,
+          access,
+          selected,
+          cancel: CancelToken(),
+        ),
+        _issue(LibraryReservationWriteIssue.unconfirmed),
+      );
+
+      Future<MemberLibraryReservation?> inspect() =>
+          directory.ownCancellationRecord(
+            school,
+            access,
+            selected,
+            cancel: CancelToken(),
+          );
+      for (final (wire, revision, state) in [
+        ('CANCELLED', 1, LibraryReservationState.cancelled),
+        ('FULFILLED', 1, LibraryReservationState.fulfilled),
+        ('EXPIRED', 0, LibraryReservationState.expired),
+        ('EXPIRED', 1, LibraryReservationState.expired),
+      ]) {
+        observed = _hold(51, state: wire, revision: revision, position: null);
+        final start = adapter.requests.length;
+        expect((await inspect())?.state, state);
+        final calls = adapter.requests.skip(start).toList();
+        expect(calls.every((r) => r.method == 'GET'), isTrue);
+        final point = calls.singleWhere((r) => r.path == _rows);
+        expect(point.queryParameters, {'limit': 1, 'after': _holdId(50)});
+      }
+
+      // The database primary key scopes a reservation ID to a book as well.
+      observed = {
+        ..._hold(51, state: 'CANCELLED', revision: 1, position: null),
+        'bookId': _bookId(52),
+      };
+      await expectLater(
+        inspect(),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      expect(
+        adapter.requests
+            .where((r) => r.method != 'GET')
+            .map((r) => (r.method, r.path)),
+        [('PUT', _cancel(51))],
+      );
+    },
+  );
+
+  testWidgets(
     'lock cancels in-flight reserve and discards operation and late receipt',
     (tester) async {
       final pending = Completer<(int, Object?)>();

@@ -15,6 +15,7 @@ test('signed assigned-only staff check one known campus and lose exact access af
     expect(response.ok()).toBe(true);
     return await response.json() as {method:string;path:string;query:string}[];
   };
+  const campusUnavailable=page.getByRole('alert').filter({hasText:'This campus is not available to your account in this school.'});
   await command('reset');
   try{
     await page.goto('/workspace');
@@ -41,7 +42,7 @@ test('signed assigned-only staff check one known campus and lose exact access af
     expect(await calls()).toEqual([scopedCall(campus)]);
 
     await page.goto(known(school,unassigned));
-    await expect(page.getByRole('alert')).toContainText('This campus is not available to your account in this school.');
+    await expect(campusUnavailable).toBeVisible();
     await expect(result).toHaveCount(0);
     expect((await page.goto(known(broadReader,campus)))?.status()).toBe(404);
     await expect(page.getByText('Fictional Assigned Site',{exact:true})).toHaveCount(0);
@@ -53,7 +54,7 @@ test('signed assigned-only staff check one known campus and lose exact access af
     await expect(result).toBeVisible();
     await command('revoke');
     await page.reload();
-    await expect(page.getByRole('alert')).toContainText('This campus is not available to your account in this school.');
+    await expect(campusUnavailable).toBeVisible();
     await expect(result).toHaveCount(0);
     expect(await calls()).toEqual([scopedCall(campus),scopedCall(unassigned),scopedCall(campus),scopedCall(campus)]);
 
@@ -61,7 +62,7 @@ test('signed assigned-only staff check one known campus and lose exact access af
     await page.goto(workspace(school));
     await expect(entryLink).toBeVisible(); // The narrow role is still in the current membership.
     await page.goto(known(school,campus));
-    await expect(page.getByRole('alert')).toContainText('This campus is not available to your account in this school.');
+    await expect(campusUnavailable).toBeVisible();
     await expect(result).toHaveCount(0);
     expect(await calls()).toHaveLength(5);
     expect((await calls()).at(-1)).toEqual(scopedCall(campus));

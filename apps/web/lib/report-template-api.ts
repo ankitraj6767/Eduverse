@@ -10,14 +10,25 @@ export async function reportTemplates(token: string, school: string, after?: str
   return z.array(reportTemplateSummary).max(REPORT_TEMPLATE_PAGE + 1)
     .parse(await (await response(path(school) + '?' + query, token)).json());
 }
-export async function reportTemplate(token: string, school: string, id: string) {
-  const template = reportTemplateSchema.parse(await (await response(path(school) + '/' + z.uuid().parse(id), token)).json());
+export async function reportTemplate(token: string, school: string, id: string, requireComplete = false) {
+  const result = await response(path(school) + '/' + z.uuid().parse(id), token);
+  if (requireComplete && (result.status !== 200 || result.headers.has('content-range') ||
+      result.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase() !== 'application/json')) {
+    void result.body?.cancel().catch(() => {});
+    throw new Error('Incomplete exact source template');
+  }
+  const template = reportTemplateSchema.parse(await result.json());
   if (template.id !== id) throw new Error('Unexpected report template version');
   return template;
 }
-export async function createReportTemplate(token: string, school: string, input: NewReportTemplate) {
+export async function createReportTemplate(token: string, school: string, input: NewReportTemplate, requireComplete = false) {
   const result = await response(path(school), token, input, 'POST');
   if (result.status !== 201) throw new ApiError(result.status);
+  if (requireComplete && (result.headers.has('content-range') ||
+      result.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase() !== 'application/json')) {
+    void result.body?.cancel().catch(() => {});
+    throw new Error('Incomplete separate template acknowledgment');
+  }
   const template = reportTemplateSchema.parse(await result.json());
   if (template.key !== input.key || template.label !== input.label || template.version !== input.expectedVersion + 1 ||
       template.sections.length !== input.sections.length || template.sections.some((part, index) =>

@@ -231,6 +231,58 @@ extension MemberLibraryReservationActions on SchoolDirectory {
     );
   }
 
+  /// Inspect the retained record for this reviewed cancellation without
+  /// re-sending it or attributing the current state to the attempted request.
+  Future<MemberLibraryReservation?> ownCancellationRecord(
+    SchoolMembership school,
+    LibraryCatalogAccess access,
+    ReviewedLibraryCancellation review, {
+    required CancelToken cancel,
+  }) async {
+    final scope = _libraryScope(school);
+    final selected = review.reservation;
+    if (!selected._own ||
+        selected._scope != scope ||
+        access._scope != scope) {
+      throw _forbidden;
+    }
+    await _verifyOwnReservationAccess(school, access, cancel);
+    // History uses the same PostgreSQL UUID ordering as the own-loan list.
+    final after = _memberLoanPredecessor(selected._key);
+    final record = await _read<MemberLibraryReservation?>(
+      _memberReservationPath(school),
+      query: {'limit': 1, 'after': ?after},
+      cancel: cancel,
+      requireCompleteResponse: true,
+      retryUnauthorized: false,
+      rawJsonByteLimit: 8192,
+      parse: (body) {
+        if (body is! String) throw _invalid;
+        final wire = jsonDecode(body);
+        if (wire is! List<Object?> || wire.length > 1) throw _invalid;
+        if (wire.isEmpty) return null;
+        final row = wire.single;
+        if (row is! Map<String, Object?>) throw _invalid;
+        final observed = MemberLibraryReservation._parse(
+          row,
+          scope,
+          selected._before,
+          own: true,
+        );
+        if (observed._key != selected._key) return null;
+        if (observed._book != selected._book ||
+            observed.expiresOn != selected.expiresOn) {
+          throw _invalid;
+        }
+        return observed;
+      },
+    );
+    await _verifyOwnReservationAccess(school, access, cancel);
+    if (scope != _libraryScope(school)) throw _forbidden;
+    if (cancel.isCancelled) throw _unavailable;
+    return record;
+  }
+
   Future<void> _writeMemberLibraryReservation(
     SchoolMembership school,
     _LibraryScope scope,
