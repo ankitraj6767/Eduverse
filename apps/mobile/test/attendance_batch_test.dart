@@ -543,6 +543,7 @@ void main() {
           _cap,
           projection28,
           _batch,
+          myClassesPath,
           projection28,
         ]);
         expect(find.text(saved), findsOneWidget);
@@ -586,7 +587,7 @@ void main() {
       await tap(tester, 'Return to official attendance');
       expect(
         adapter.requests.skip(beforeReadback).map((r) => (r.method, r.path)),
-        [('GET', projection28)],
+        [('GET', myClassesPath), ('GET', projection28)],
       );
       await tester.scrollUntilVisible(find.text('Synthetic student 002'), 110);
       expect(find.text('Attendance: Late'), findsOneWidget);

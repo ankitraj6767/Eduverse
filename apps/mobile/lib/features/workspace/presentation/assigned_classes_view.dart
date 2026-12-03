@@ -152,7 +152,7 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
               )
             : null,
         load: (date, after, cancel) =>
-            runtime.directory.assignedClassAttendance(
+            runtime.directory.currentAssignedClassAttendance(
               school,
               assigned,
               date,
