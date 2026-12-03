@@ -161,9 +161,9 @@ class _AssignedWeeklyTimetableState extends State<_AssignedWeeklyTimetable> {
               onSubmitted: (_) => _showDate(),
             ),
             if (_invalidDate)
-              const Semantics(
+              Semantics(
                 liveRegion: true,
-                child: Text('Enter a real date within this timetable term.'),
+                child: const Text('Enter a real date within this timetable term.'),
               ),
             OutlinedButton(
               onPressed: _showDate,
@@ -197,11 +197,11 @@ class _AssignedWeeklyTimetableState extends State<_AssignedWeeklyTimetable> {
           cancel: cancel,
         );
         final rows = <(int?, TimetablePeriod?)>[];
-        int? day;
+        int? groupedWeekday;
         for (final period in periods) {
-          if (day != period.weekday) {
-            day = period.weekday;
-            rows.add((day, null));
+          if (groupedWeekday != period.weekday) {
+            groupedWeekday = period.weekday;
+            rows.add((groupedWeekday, null));
           }
           rows.add((null, period));
         }
