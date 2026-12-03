@@ -57,18 +57,27 @@ export class IncompleteEnrollmentReceipt extends Error {
   constructor() { super('Incomplete enrollment receipt'); }
 }
 
-async function completeEnrollmentReceipt(receipt: Response) {
+async function completeEnrollmentReceipt(receipt: Response, recoverInvalidJson = false) {
   // A queued or partial JSON response does not establish a recorded enrollment.
   if (receipt.status !== 200 || receipt.headers.has('content-range')) {
     void receipt.body?.cancel().catch(() => {});
     throw new IncompleteEnrollmentReceipt();
   }
-  return admissionEnrollment.parse(await receipt.json());
+  let body: unknown;
+  try {
+    body = await receipt.json();
+  } catch (error) {
+    // Only decoding this already-selected GET body is eligible. A malformed
+    // decoded row, scope mismatch, or error obtaining the response is distinct.
+    if (recoverInvalidJson && error instanceof SyntaxError) throw new IncompleteEnrollmentReceipt();
+    throw error;
+  }
+  return admissionEnrollment.parse(body);
 }
 
-export async function enrollment(token: string, school: string, id: string) {
+async function readEnrollment(token: string, school: string, id: string, recoverInvalidJson = false) {
   try {
-    const data = await completeEnrollmentReceipt(await response(item(school, id) + '/enrollment', token));
+    const data = await completeEnrollmentReceipt(await response(item(school, id) + '/enrollment', token), recoverInvalidJson);
     if (data.caseId !== id) throw new Error('Unexpected enrollment');
     return data;
   } catch (error) {
@@ -76,6 +85,17 @@ export async function enrollment(token: string, school: string, id: string) {
     throw error;
   }
 }
+
+export function enrollment(token: string, school: string, id: string) {
+  return readEnrollment(token, school, id);
+}
+
+// The ordinary case page can recheck an undecodable response without
+// changing denial or mismatch semantics for other reads and writes.
+export function enrollmentForCaseStatus(token: string, school: string, id: string) {
+  return readEnrollment(token, school, id, true);
+}
+
 export async function createCase(token: string, school: string, input: z.output<typeof intake>) {
   return admissionCaseSchema.parse(await (await response(base(school) + '/admission-cases', token, input, 'POST')).json());
 }

@@ -9,7 +9,7 @@ import { admissionInvoiceReviewPath,canReviewAdmissionInvoices,sealAdmissionInvo
 import { key } from '../../../../../lib/auth';
 import { hasSyntheticDocuments } from '../../../../../lib/admission-document-content-api';
 import { ADMISSION_DOCUMENTS_MANAGE, documentRegisterPaths } from '../../../../../lib/admission-document-register';
-import { CASE_PAGE, enrollment, history, IncompleteAdmissionCaseReceipt, IncompleteEnrollmentReceipt, loadCase, pipeline } from '../../../../../lib/admissions';
+import { CASE_PAGE, enrollmentForCaseStatus, history, IncompleteAdmissionCaseReceipt, IncompleteEnrollmentReceipt, loadCase, pipeline } from '../../../../../lib/admissions';
 import { admissionStageAnchor, outcomeLabels } from '../../../../../lib/admission-contracts';
 import { admissionNextSteps } from '../../../../../lib/admission-next-steps';
 import { schoolIdSchema } from '../../../../../lib/contracts';
@@ -85,7 +85,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
             (error instanceof DOMException && error.name === 'TimeoutError'))) return null;
       throw error;
     }),
-    approved && user.has('students.read') ? enrollment(token, school.id, record.id)
+    approved && user.has('students.read') ? enrollmentForCaseStatus(token, school.id, record.id)
       .then((enrolled) => ({kind:'loaded' as const,enrolled}))
       .catch((error: unknown) => {
         if (error instanceof IncompleteEnrollmentReceipt || temporarilyUnavailable(error)) return {kind:'unavailable' as const};

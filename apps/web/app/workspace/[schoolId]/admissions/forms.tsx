@@ -94,6 +94,8 @@ export function AdmissionUpdateForm({school, caseId, revision, operation, stages
     </fieldset>
     <button className="button" type="submit" disabled={locked}>{pending ? 'Saving…' : label}</button>
     {state.message && <p id={conflictDescription} role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
+    {enrolling && state.kind === 'unconfirmed' && state.enrollmentCheck &&
+      <a className="button secondary" href={state.enrollmentCheck}>Check recorded enrollment</a>}
     {needsReload && <button ref={moveConflict ? reloadCase : undefined} aria-describedby={conflictDescription}
       type="button" className="button secondary" onClick={() => window.location.reload()}>{enrollmentConfirmed ? 'Check enrolled student' : 'Reload case'}</button>}
   </form>;

@@ -36,7 +36,8 @@ export default async function AdmissionDocumentRegisterPage({params, searchParam
   // case. It is not the separately gated synthetic blob-store capability.
   const {after,slot}=query.data;
   const recover=(error:unknown)=>{
-    if (slot && error instanceof TypeError) return null; // Fetch transport failed; no slot data is known.
+    // A failed JSON GET cannot establish an empty page or a clean slot.
+    if (error instanceof TypeError) return null;
     if (error instanceof UnverifiedAdmissionDocumentRegister || error instanceof SyntaxError ||
         (error instanceof ApiError && [502,503,504].includes(error.status)) ||
         (error instanceof DOMException && error.name==='TimeoutError')) return null;

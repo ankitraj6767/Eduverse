@@ -4,12 +4,13 @@ import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { ApiError } from '../../../../lib/api';
-import { appOrigin, sessionToken } from '../../../../lib/auth';
+import { appOrigin, key, sessionToken } from '../../../../lib/auth';
 import { schoolIdSchema } from '../../../../lib/contracts';
 import { intake, moveInput, enrollmentInput } from '../../../../lib/admission-contracts';
 import { createCase, moveCase, enrollCase } from '../../../../lib/admissions';
+import { enrollmentCheckPath, sealEnrollmentCheck } from '../../../../lib/admission-enrollment-check';
 
-export type AdmissionState = { message?: string; kind: 'idle' | 'error' | 'success' | 'conflict' | 'unconfirmed' };
+export type AdmissionState = { message?: string; enrollmentCheck?: string; kind: 'idle' | 'error' | 'success' | 'conflict' | 'unconfirmed' };
 const error = (message: string): AdmissionState => ({kind: 'error', message});
 
 async function session() {
@@ -47,6 +48,7 @@ export async function changeAdmissionCase(school: string, caseId: string, operat
   if (!schoolIdSchema.safeParse(school).success || !schoolIdSchema.safeParse(caseId).success) return error('Case not available.');
   const token = await session();
   if (!token) return error('Sign in again before saving this case.');
+  let attemptedNumber:string|undefined;
   try {
     if (operation === 'move') {
       const input = moveInput.safeParse({targetStage: form.get('targetStage'), expectedRevision: form.get('revision')});
@@ -55,6 +57,7 @@ export async function changeAdmissionCase(school: string, caseId: string, operat
     } else if (operation === 'enroll') {
       const input = enrollmentInput.safeParse({studentNumber: form.get('studentNumber'), expectedRevision: form.get('revision')});
       if (!input.success) return error('Enter a valid student number.');
+      attemptedNumber=input.data.studentNumber;
       await enrollCase(token, school, caseId, input.data);
     } else return error('Request not allowed.');
     const root = '/workspace/' + school + '/admissions';
@@ -70,6 +73,15 @@ export async function changeAdmissionCase(school: string, caseId: string, operat
       if (cause.status === 404) return error('This case is not available in this school.');
     }
     // The request may have committed even though no verified response reached us.
+    if(attemptedNumber&&(!(cause instanceof ApiError)||cause.status>=500)){
+      try{
+        const selection=await sealEnrollmentCheck(key(),token,school,caseId,attemptedNumber);
+        return {kind:'unconfirmed',message:'Could not confirm enrollment. Check for a matching recorded enrollment before trying again.',
+          enrollmentCheck:enrollmentCheckPath(school,caseId,selection)};
+      }catch{
+        // The ordinary full-case reload remains available if the exact link cannot be prepared.
+      }
+    }
     return {kind: 'unconfirmed', message: 'Could not confirm the change. Reload the case and check the current status before trying again.'};
   }
 }
