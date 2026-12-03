@@ -22,12 +22,22 @@ export async function exactRoomRollCall(token:string,scope:RoomRollCallScope,aft
     .parse(await(await response(root(scope)+'/roster'+query(after),token)).json());
   return ordered(rows,after);
 }
+export class UnverifiedRoomRollCallHistory extends Error {}
 export async function exactRoomRollCallHistory(token:string,scope:RoomRollCallScope,day:string,after?:string){
-  const rows=z.array(hostelAttendanceMark).max(HOSTEL_ATTENDANCE_PAGE+1)
-    .parse(await(await response(root(scope)+query(after,day),token)).json());
-  if(rows.some(row=>row.attendanceDay!==day)||new Set(rows.map(row=>row.id)).size!==rows.length)
-    throw new Error('Unexpected exact room attendance history');
-  return ordered(rows,after);
+  const reply=await response(root(scope)+query(after,day),token);
+  if(reply.status!==200||reply.headers.has('Content-Range')||
+    !reply.headers.get('Cache-Control')?.toLowerCase().split(',').some(value=>value.trim()==='no-store')){
+    void reply.body?.cancel().catch(()=>{});
+    throw new UnverifiedRoomRollCallHistory();
+  }
+  try{
+    const rows=z.array(hostelAttendanceMark).max(HOSTEL_ATTENDANCE_PAGE+1).parse(await reply.json());
+    if(rows.some(row=>row.attendanceDay!==day)||new Set(rows.map(row=>row.id)).size!==rows.length)
+      throw new UnverifiedRoomRollCallHistory();
+    return ordered(rows,after);
+  }catch{
+    throw new UnverifiedRoomRollCallHistory();
+  }
 }
 export async function recordRoomRollCall(token:string,scope:RoomRollCallScope,allocation:string,raw:HostelMarkInstruction){
   const input=hostelMarkInstruction.parse(raw);

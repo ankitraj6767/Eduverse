@@ -101,12 +101,20 @@ extension MemberTransportDirectory on SchoolDirectory {
   Future<MemberTransportAccess> transportAccess(
     SchoolMembership school, {
     CancelToken? cancel,
+  }) => _readTransportAccess(school, cancel: cancel);
+
+  Future<MemberTransportAccess> _readTransportAccess(
+    SchoolMembership school, {
+    CancelToken? cancel,
+    bool requireCompleteResponse = false,
   }) async {
     final scope = _transportScope(school);
-    final enabled = await _getObject(
+    final enabled = await _read<bool>(
       '/api/v1/schools/${school.id}/my-transport/capabilities',
       cancel: cancel,
+      requireCompleteResponse: requireCompleteResponse,
       parse: (row) {
+        if (row is! Map<String, Object?>) throw _invalid;
         final value = row['enabled'];
         if (value is! bool) throw _invalid;
         return value;
@@ -151,9 +159,14 @@ extension MemberTransportDirectory on SchoolDirectory {
     SchoolMembership school,
     _TransportScope scope,
     TransportChild? child,
-    CancelToken? cancel,
-  ) async {
-    final current = await transportAccess(school, cancel: cancel);
+    CancelToken? cancel, {
+    bool requireCompleteResponse = false,
+  }) async {
+    final current = await _readTransportAccess(
+      school,
+      cancel: cancel,
+      requireCompleteResponse: requireCompleteResponse,
+    );
     if (scope != current._scope || scope != _transportScope(school)) {
       throw _forbidden;
     }
@@ -162,10 +175,11 @@ extension MemberTransportDirectory on SchoolDirectory {
       final student = await myStudent(school, cancel: cancel);
       if (student._scope != _studentHomeworkScope(school)) throw _forbidden;
     } else {
-      final page = await myChildren(
+      final page = await _readLinkedChildren(
         school,
         after: child._previousPage,
         cancel: cancel,
+        requireCompleteResponse: requireCompleteResponse,
       );
       final exact = page.children
           .where((row) => row._studentId == child._student)
@@ -194,14 +208,43 @@ extension MemberTransportDirectory on SchoolDirectory {
     if (access._scope != scope || (child != null && child._scope != scope)) {
       throw _forbidden;
     }
-    final name = await _verifyTransportAudience(school, scope, child, cancel);
+    await _verifyTransportAudience(
+      school,
+      scope,
+      child,
+      cancel,
+      requireCompleteResponse: child != null,
+    );
     final stop = await _read<ScheduledTransportStop?>(
       '${_memberTransportPath(school, child)}/assignment',
       cancel: cancel,
       onNotFound: () => null,
-      parse: (wire) => ScheduledTransportStop._parse(wire, name),
+      requireCompleteResponse: true,
+      parse: (wire) => ScheduledTransportStop._parse(wire, null),
     );
     if (scope != _transportScope(school)) throw _forbidden;
-    return stop;
+    if (cancel?.isCancelled ?? false) throw _unavailable;
+    if (child == null) return stop;
+
+    // This known child must still be linked when showing either a schedule
+    // or ordinary unavailability. The native read already checks its scope.
+    final name = await _verifyTransportAudience(
+      school,
+      scope,
+      child,
+      cancel,
+      requireCompleteResponse: true,
+    );
+    if (scope != _transportScope(school)) throw _forbidden;
+    if (cancel?.isCancelled ?? false) throw _unavailable;
+    if (stop == null) return null;
+    return ScheduledTransportStop._(
+      stop.routeLabel,
+      stop.stopLabel,
+      stop.pickup,
+      stop.dropOff,
+      stop.timezone,
+      name,
+    );
   }
 }

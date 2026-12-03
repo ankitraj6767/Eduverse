@@ -20,7 +20,8 @@ const historyRows=Array.from({length:HOSTEL_ATTENDANCE_PAGE+1},(_,i)=>({
 }));
 const readQuery=(on:string,after?:string)=>({limit:String(HOSTEL_ATTENDANCE_PAGE+1),...(after?{after}:{}),day:on});
 
-function fixture(permissions=[HOSTEL_ATTENDANCE_READ]) {
+function fixture(permissions=[HOSTEL_ATTENDANCE_READ],
+  historyResponse:(body:typeof historyRows)=>Response=body=>Response.json(body,{headers:{'Cache-Control':'no-store'}})) {
   const calls:{path:string;query:Record<string,string>}[]=[],modules=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
@@ -34,7 +35,7 @@ function fixture(permissions=[HOSTEL_ATTENDANCE_READ]) {
     if(url.pathname===api+'/capabilities')return Response.json({canRead:true,canManage:true,
       schoolToday:'2026-11-27',earliestDay:'2026-10-28',timezone:'Asia/Kolkata'});
     assert.equal(url.pathname,api);
-    return Response.json(historyRows.filter(row=>row.attendanceDay===url.searchParams.get('day')&&
+    return historyResponse(historyRows.filter(row=>row.attendanceDay===url.searchParams.get('day')&&
       row.allocationId>(url.searchParams.get('after')??'')));
   };
   function load(file:string):Record<string,unknown>{
@@ -95,4 +96,45 @@ test('an empty first history page or denied history retains the existing behavio
   const writer=fixture([HOSTEL_ATTENDANCE_MANAGE]);
   await assert.rejects(writer.render({mode:'history',day}),denied);
   assert.deepEqual(writer.calls,[{path:member,query:{}},{path:api+'/capabilities',query:{}}]);
+});
+
+test('unverified history never shows marks, absence, or pagination and retries the exact day and cursor',async()=>{
+  const after=historyRows[0].allocationId;
+  const incomplete=[
+    (rows:typeof historyRows)=>Response.json(rows,{status:206,headers:{'Cache-Control':'no-store'}}),
+    (rows:typeof historyRows)=>Response.json(rows,{headers:{'Content-Range':'items 0-0/*','Cache-Control':'no-store'}}),
+    ()=>Response.json([],{status:202,headers:{'Cache-Control':'no-store'}}),
+    (rows:typeof historyRows)=>Response.json(rows),
+    (rows:typeof historyRows)=>Response.json(rows.map(row=>({...row,attendanceDay:'2026-11-25'})),
+      {headers:{'Cache-Control':'no-store'}}),
+    ()=>new Response('{',{headers:{'Cache-Control':'no-store'}}),
+  ];
+  for(const reply of incomplete){
+    let available=false;
+    const f=fixture([HOSTEL_ATTENDANCE_READ,HOSTEL_ATTENDANCE_MANAGE],
+      rows=>available?Response.json(rows,{headers:{'Cache-Control':'private, no-store'}}):reply(rows));
+    const partial=await f.render({mode:'history',day,after});
+    assert.match(partial,/Could not verify the recorded marks for this room and date/);
+    assert.doesNotMatch(partial,/<h3>Bed|No marks were recorded|No further recorded marks|First page|Next page/);
+    assert.deepEqual(f.calls,[{path:member,query:{}},{path:api+'/capabilities',query:{}},{path:api,query:readQuery(day,after)}]);
+    const retry=link(partial,'Retry this history page');
+    assert.equal(retry.pathname+retry.search,roomRollCallPath(scope,{mode:'history',day,after}));
+    available=true;
+    const fresh=await f.render(Object.fromEntries(retry.searchParams));
+    assert.match(fresh,/<h3>Bed BED-2<\/h3>/);
+    assert.doesNotMatch(fresh,/<h3>Bed BED-1<\/h3>|Retry this history page/);
+    assert.deepEqual(f.calls,[{path:member,query:{}},{path:api+'/capabilities',query:{}},{path:api,query:readQuery(day,after)}]);
+  }
+});
+
+test('historical room endpoint denial is not converted to a read retry',async()=>{
+  for(const status of [401,403,404]){
+    const f=fixture([HOSTEL_ATTENDANCE_READ],()=>Response.json({},{status}));
+    await assert.rejects(f.render({mode:'history',day}),denied);
+    assert.deepEqual(f.calls,[{path:member,query:{}},{path:api+'/capabilities',query:{}},{path:api,query:readQuery(day)}]);
+  }
+  const invalidNativeDay=fixture([HOSTEL_ATTENDANCE_READ],()=>Response.json({},{status:400}));
+  const html=await invalidNativeDay.render({mode:'history',day});
+  assert.match(html,/Choose a school-local date/);
+  assert.doesNotMatch(html,/Retry this history page|No marks were recorded/);
 });

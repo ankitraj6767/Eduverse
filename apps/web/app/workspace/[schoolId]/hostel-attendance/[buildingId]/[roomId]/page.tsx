@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../lib/academic-view';
 import {ApiError} from '../../../../../../lib/api';
-import {exactRoomRollCall,exactRoomRollCallHistory} from '../../../../../../lib/hostel-attendance-api';
+import {exactRoomRollCall,exactRoomRollCallHistory,UnverifiedRoomRollCallHistory} from '../../../../../../lib/hostel-attendance-api';
 import {HOSTEL_ATTENDANCE_LABELS,HOSTEL_ATTENDANCE_PAGE,allowedRollCallDay,roomRollCallPath,roomRollCallQuery,roomRollCallScope}
   from '../../../../../../lib/hostel-attendance-contracts';
 import {HOSTEL_READ,hostelInventoryPath} from '../../../../../../lib/hostel-inventory-contracts';
@@ -25,11 +25,13 @@ export default async function RoomRollCall({params,searchParams}:{
   if(!grants.canRead&&(mode||after))notFound();
   const day=filter.data.day??caps.schoolToday,base=roomRollCallPath(room);
   const roster=grants.canRead&&!mode?await academicView(exactRoomRollCall(token,room,after)):[];
-  const history=grants.canRead&&mode&&allowedRollCallDay(day,caps)?
-    await academicView(exactRoomRollCallHistory(token,room,day,after).catch(error=>{
+  const historyRead=grants.canRead&&mode&&allowedRollCallDay(day,caps)?
+    await academicView(exactRoomRollCallHistory(token,room,day,after).then(rows=>({kind:'verified' as const,rows})).catch(error=>{
       if(error instanceof ApiError&&error.status===400)return null;
+      if(error instanceof UnverifiedRoomRollCallHistory)return {kind:'unverified' as const};
       throw error;
     })):null;
+  const history=historyRead?.kind==='verified'?historyRead.rows:null,unverified=historyRead?.kind==='unverified';
   const table=mode?history:roster,rows=table?.slice(0,HOSTEL_ATTENDANCE_PAGE);
   const next=table&&table.length>HOSTEL_ATTENDANCE_PAGE&&rows?.at(-1)?.allocationId;
   const format=new Intl.DateTimeFormat('en-GB',{timeZone:caps.timezone,dateStyle:'medium',timeStyle:'short'});
@@ -66,14 +68,17 @@ export default async function RoomRollCall({params,searchParams}:{
           defaultValue={allowedRollCallDay(day,caps)?day:caps.schoolToday}/></label>
         <div><button className="button secondary" type="submit">Show recorded marks</button></div>
       </form>
-      {history===null?<p role="alert">Choose a school-local date from {caps.earliestDay} to {caps.schoolToday}, inclusive.</p>:
+      {unverified?<div>
+        <p role="status">Could not verify the recorded marks for this room and date.</p>
+        <a className="button secondary" href={roomRollCallPath(room,{mode,day,after})}>Retry this history page</a>
+      </div>:history===null?<p role="alert">Choose a school-local date from {caps.earliestDay} to {caps.schoolToday}, inclusive.</p>:
         history.length?<ul className={styles.items}>{history.slice(0,HOSTEL_ATTENDANCE_PAGE).map(row=><li className={styles.item} key={row.id}>
           <h3>Bed {row.bedCode}</h3><p>{HOSTEL_ATTENDANCE_LABELS[row.status]}</p>
           <p>Recorded <time dateTime={row.recordedAt}>{format.format(new Date(row.recordedAt))}</time> (school local).</p>
         </li>)}</ul>:after?<p>No further recorded marks appear on this page. Use the first page to review the room and date again.</p>:
         <p>No marks were recorded for this room on {day}.</p>}
     </section>}
-    {grants.canRead&&(after||next)&&<nav className="pagination" aria-label="Exact room attendance pages">
+    {grants.canRead&&!unverified&&(after||next)&&<nav className="pagination" aria-label="Exact room attendance pages">
       {after&&<a href={roomRollCallPath(room,mode?{mode,day}:undefined)}>First page</a>}
       {next&&<a href={roomRollCallPath(room,mode?{mode,day,after:next}:{after:next})}>Next page</a>}
     </nav>}

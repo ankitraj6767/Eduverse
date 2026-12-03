@@ -75,22 +75,31 @@ extension SchoolStockAlertsDirectory on SchoolDirectory {
       throw _forbidden;
     }
     final root = '/api/v1/schools/${school.id}/inventory/stock/low-stock';
-    final allowed = await _getObject(
-      '$root/capabilities',
-      cancel: cancel,
-      parse: (json) {
-        final read = json['canRead'];
-        if (json.length != 2 || read is! bool || json['canManage'] is! bool) {
-          throw _invalid;
-        }
-        return read;
-      },
-    );
-    if (!allowed || scope != _stockAlertScope(school)) throw _forbidden;
+    Future<void> proveCurrentRead() async {
+      if (scope != _stockAlertScope(school)) throw _forbidden;
+      if (cancel?.isCancelled ?? false) throw _unavailable;
+      final allowed = await _read<bool>(
+        '$root/capabilities',
+        cancel: cancel,
+        requireCompleteResponse: true,
+        parse: (json) {
+          if (json is! Map<String, Object?>) throw _invalid;
+          final read = json['canRead'];
+          if (json.length != 2 || read is! bool || json['canManage'] is! bool) {
+            throw _invalid;
+          }
+          return read;
+        },
+      );
+      if (!allowed || scope != _stockAlertScope(school)) throw _forbidden;
+    }
+
+    await proveCurrentRead();
     final rows = await _get(
       root,
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._last},
       cancel: cancel,
+      requireCompleteResponse: true,
       parse: SchoolLowStockAlert._parse,
     );
     if (scope != _stockAlertScope(school)) throw _forbidden;
@@ -100,6 +109,10 @@ extension SchoolStockAlertsDirectory on SchoolDirectory {
       if (last != null && row._item.compareTo(last) <= 0) throw _invalid;
       last = row._item;
     }
+    // A queue page is an observation, not a lease on the read grant.
+    await proveCurrentRead();
+    if (scope != _stockAlertScope(school)) throw _forbidden;
+    if (cancel?.isCancelled ?? false) throw _unavailable;
     return SchoolStockAlertPage._(
       List.unmodifiable(rows),
       rows.length == SchoolDirectory.pageSize

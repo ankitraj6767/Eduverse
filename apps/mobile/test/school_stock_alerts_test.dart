@@ -134,7 +134,7 @@ void main() {
       final queue = await directory.schoolLowStockAlerts(school);
       expect(queue.alerts.single.quantity, 0);
       expect(queue.alerts.single.threshold, 0);
-      expect(adapter.requests.map((r) => r.path), [_cap, _cap, _root]);
+      expect(adapter.requests.map((r) => r.path), [_cap, _cap, _root, _cap]);
     },
   );
 
@@ -174,8 +174,15 @@ void main() {
       );
       expect(next.alerts.single.code, 'METER.51');
       expect(next.next, isNull);
-      expect(adapter.requests.map((r) => r.path), [_cap, _root, _cap, _root]);
-      expect(adapter.requests.last.queryParameters, {
+      expect(adapter.requests.map((r) => r.path), [
+        _cap,
+        _root,
+        _cap,
+        _cap,
+        _root,
+        _cap,
+      ]);
+      expect(adapter.requests[4].queryParameters, {
         'limit': 50,
         'after': _itemId(50),
       });
@@ -194,7 +201,7 @@ void main() {
         directory.schoolLowStockAlerts(school, after: first.next),
         denied,
       );
-      expect(adapter.requests.length, 4);
+      expect(adapter.requests.length, 6);
     },
   );
 
@@ -263,6 +270,70 @@ void main() {
     },
   );
 
+  test(
+    'incomplete grant or queue cannot furnish a low-stock page or terminal cursor',
+    () async {
+      var statusPath = '';
+      var rangePath = '';
+      final adapter = DirectoryAdapter((r) {
+        final (code, body) = _standard(r);
+        if (r.path == _root && r.queryParameters['after'] == null) {
+          return (code, List.generate(50, (i) => _row(i + 1)));
+        }
+        if (r.path == _root) {
+          return (r.path == statusPath ? 206 : 200, [_row(51)]);
+        }
+        return (r.path == statusPath ? 206 : code, body);
+      });
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onResponse: (response, handler) {
+            if (response.requestOptions.path == rangePath) {
+              response.headers.set('Content-Range', 'items 0-0/2');
+            }
+            handler.next(response);
+          },
+        ),
+      );
+      await signIn(adapter);
+      final first = await directory.schoolLowStockAlerts(school);
+      Future<SchoolStockAlertPage> next() =>
+          directory.schoolLowStockAlerts(school, after: first.next);
+
+      final before = adapter.requests.length;
+      statusPath = _cap;
+      await expectLater(next(), invalid);
+      statusPath = '';
+      rangePath = _cap;
+      await expectLater(next(), invalid);
+      rangePath = '';
+      statusPath = _root;
+      await expectLater(next(), invalid);
+      statusPath = '';
+      rangePath = _root;
+      await expectLater(next(), invalid);
+      rangePath = '';
+      final good = await next();
+      expect(good.alerts.single.code, 'METER.51');
+      expect(good.next, isNull);
+      final attempts = adapter.requests.skip(before).toList();
+      expect(attempts.map((r) => r.path), [
+        _cap,
+        _cap,
+        _cap,
+        _root,
+        _cap,
+        _root,
+        _cap,
+        _root,
+        _cap,
+      ]);
+      for (final request in attempts.where((r) => r.path == _root)) {
+        expect(request.queryParameters, {'limit': 50, 'after': _itemId(50)});
+      }
+    },
+  );
+
   testWidgets(
     'at large text shows zero cutoff and refresh removes an item no longer matched',
     (tester) async {
@@ -294,7 +365,7 @@ void main() {
         adapter.requests
             .where((r) => r.path.startsWith(_root))
             .map((r) => r.path),
-        [_cap, _root, _cap, _root],
+        [_cap, _root, _cap, _cap, _root, _cap],
       );
       expect(tester.takeException(), isNull);
     },
@@ -316,6 +387,49 @@ void main() {
       expect(find.text('Low-stock cutoff: 0 sticks'), findsNothing);
       expect(find.text(_empty), findsNothing);
       expect(adapter.requests.skip(before).map((r) => r.path), [_cap]);
+    },
+  );
+
+  testWidgets(
+    'an observed loss of queue read after a pending refresh hides old and new rows',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      var waiting = false;
+      var readRevoked = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _cap when readRevoked => (
+            200,
+            {'canRead': false, 'canManage': true},
+          ),
+          _root when waiting => pending.future,
+          _ => _standard(r),
+        },
+      );
+      await open(tester, adapter);
+      expect(find.text(_label), findsOneWidget);
+      final before = adapter.requests.length;
+      waiting = true;
+      await tap(tester, 'Refresh low-stock queue', settle: false);
+      for (var i = 0; i < 10 && adapter.requests.length < before + 2; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(adapter.requests.skip(before).map((r) => r.path), [_cap, _root]);
+      expect(find.text(_label), findsNothing);
+
+      readRevoked = true;
+      pending.complete((200, [_row(2)]));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _cap,
+        _root,
+        _cap,
+      ]);
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Synthetic item 2'), findsNothing);
+      expect(find.text(_label), findsNothing);
+      expect(find.text(_empty), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
 

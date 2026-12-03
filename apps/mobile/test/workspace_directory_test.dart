@@ -9,6 +9,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show Scrollable;
 
 import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 
@@ -173,6 +174,215 @@ void main() {
       await session.signOut();
       reply.complete((200, [allowedSchool]));
       await outcome;
+    },
+  );
+
+  test(
+    'ordinary Directory proves the exact school grant around a complete page',
+    () async {
+      const memberships = '/api/v1/me/schools';
+      const students = '/api/v1/schools/$schoolId/students';
+      final school = SchoolMembership.fromJson(allowedSchool);
+      List<Map<String, Object?>> grants = [allowedSchool, restrictedSchool];
+      var membershipStatus = 200;
+      var rangeHeader = false;
+      var studentStatus = 200;
+      final firstPageRows = List.generate(50, (i) {
+        final suffix = (i + 1).toString().padLeft(12, '0');
+        return {
+          'id': '37aaf772-e312-4234-b392-$suffix',
+          'studentNumber': 'C-$suffix',
+          'displayName': 'Synthetic directory learner ${i + 1}',
+        };
+      });
+      final adapter = DirectoryAdapter(
+        (r) => r.path == memberships
+            ? (membershipStatus, grants)
+            : (
+                studentStatus,
+                r.queryParameters.containsKey('after')
+                    ? [
+                        {...student, 'studentNumber': 'C-000000000051'},
+                      ]
+                    : firstPageRows,
+              ),
+      );
+      dio.httpClientAdapter = adapter;
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onResponse: (response, handler) {
+            if (rangeHeader && response.requestOptions.path == memberships) {
+              response.headers.set('Content-Range', 'items 0-0/2');
+            }
+            handler.next(response);
+          },
+        ),
+      );
+      await session.restore();
+      await session.signIn();
+      await expectLater(
+        directory.currentStudentDirectory(
+          SchoolMembership.fromJson(restrictedSchool),
+          cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests, isEmpty);
+      final first = await directory.currentStudentDirectory(
+        school,
+        cancel: CancelToken(),
+      );
+      final cursor = first.next!;
+      expect(cursor, firstPageRows.last['studentNumber']);
+      expect(first.students, hasLength(50));
+      Future<StudentPage> read() => directory.currentStudentDirectory(
+        school,
+        after: cursor,
+        cancel: CancelToken(),
+      );
+      final page = await read();
+      expect(page.students.single.displayName, 'Example Student');
+      expect(page.students.single.placement, isNull);
+      expect(page.next, isNull);
+      expect(
+        adapter.requests.map((r) => r.path),
+        [memberships, students, memberships, memberships, students, memberships],
+      );
+      expect(adapter.requests[1].queryParameters, {'limit': 50});
+      expect(adapter.requests[4].queryParameters, {
+        'limit': 50,
+        'after': cursor,
+      });
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+
+      final beforeDenied = adapter.requests.length;
+      grants = [
+        {...allowedSchool, 'permissions': ['branding.read']},
+        {...restrictedSchool, 'permissions': ['students.read']},
+      ];
+      await expectLater(read(), failure(DirectoryFailureKind.forbidden));
+      expect(adapter.requests.skip(beforeDenied).map((r) => r.path), [
+        memberships,
+      ]);
+
+      grants = [allowedSchool];
+      final bad = failure(DirectoryFailureKind.invalidResponse);
+      final beforePartial = adapter.requests.length;
+      membershipStatus = 206;
+      await expectLater(read(), bad);
+      membershipStatus = 200;
+      rangeHeader = true;
+      await expectLater(read(), bad);
+      rangeHeader = false;
+      studentStatus = 206;
+      await expectLater(read(), bad);
+      expect(adapter.requests.skip(beforePartial).map((r) => r.path), [
+        memberships,
+        memberships,
+        memberships,
+        students,
+      ]);
+      expect(adapter.requests.last.queryParameters, {
+        'limit': 50,
+        'after': cursor,
+      });
+      studentStatus = 200;
+      expect((await read()).students.single.number, 'C-000000000051');
+      expect(adapter.requests[adapter.requests.length - 2].queryParameters, {
+        'limit': 50,
+        'after': cursor,
+      });
+    },
+  );
+
+  testWidgets(
+    'Directory clears prior rows and discards the late page on observed grant loss',
+    (tester) async {
+      const memberships = '/api/v1/me/schools';
+      const students = '/api/v1/schools/$schoolId/students';
+      final pending = Completer<(int, Object?)>();
+      var permitted = true;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          memberships => (
+            200,
+            [
+              permitted
+                  ? allowedSchool
+                  : {...allowedSchool, 'permissions': ['branding.read']},
+            ],
+          ),
+          students when r.queryParameters.containsKey('after') => pending.future,
+          students => (
+            200,
+            List.generate(50, (i) {
+              final suffix = (i + 1).toString().padLeft(12, '0');
+              return {
+                'id': '37aaf772-e312-4234-b392-$suffix',
+                'studentNumber': 'C-$suffix',
+                'displayName': 'Prior synthetic learner ${i + 1}',
+              };
+            }),
+          ),
+          _ => (404, null),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await session.restore();
+      await session.signIn();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspaceProvider.overrideWithValue(
+              WorkspaceRuntime(session, directory),
+            ),
+          ],
+          child: const EduverseApp(initialLocation: '/workspace'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Oak Grove'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Student directory'));
+      await tester.pumpAndSettle();
+      expect(find.text('Prior synthetic learner 1'), findsOneWidget);
+      final more = find.text('Load more students').hitTestable();
+      await tester.scrollUntilVisible(
+        more,
+        350,
+        scrollable: find.byType(Scrollable).first,
+      );
+      final beforeLater = adapter.requests.length;
+      await tester.tap(more);
+      for (var i = 0; i < 10 && adapter.requests.length < beforeLater + 2; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(adapter.requests.skip(beforeLater).map((r) => r.path), [
+        memberships,
+        students,
+      ]);
+      expect(adapter.requests.last.queryParameters, {
+        'limit': 50,
+        'after': 'C-000000000050',
+      });
+
+      permitted = false;
+      pending.complete((
+        200,
+        [
+          {...student, 'studentNumber': 'C-000000000051'},
+        ],
+      ));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.skip(beforeLater).map((r) => r.path), [
+        memberships,
+        students,
+        memberships,
+      ]);
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.textContaining('Prior synthetic learner'), findsNothing);
+      expect(find.text('Example Student'), findsNothing);
+      expect(find.text('Load more students'), findsNothing);
     },
   );
 

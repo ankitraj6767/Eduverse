@@ -166,12 +166,25 @@ void main() {
         after: first.next,
       );
       final candidate = second.children.single;
+      final before = adapter.requests.length;
       final result = await directory.transportAssignment(
         school,
         access,
         child: candidate,
       );
       expect(result?.verifiedChildName, 'Linked child 51');
+      final read = adapter.requests.skip(before).toList();
+      expect(read.map((r) => r.path), [
+        _capability,
+        childrenPath,
+        endpoint,
+        _capability,
+        childrenPath,
+      ]);
+      for (final proof in [read[1], read[4]]) {
+        expect(proof.queryParameters['after'], child(50)['studentId']);
+      }
+      expect(read[2].queryParameters, isEmpty);
       revoked = true;
       await expectLater(
         directory.transportAssignment(school, access, child: candidate),
@@ -288,6 +301,69 @@ void main() {
     },
   );
 
+  test('complete stop and child proof are necessary before display', () async {
+    var incomplete = '';
+    final endpoint = _linked(1);
+    final adapter = DirectoryAdapter((request) {
+      if (request.path == incomplete) {
+        final (_, body) = _standard(request);
+        return (206, body);
+      }
+      if (request.path == endpoint && incomplete == 'absent') {
+        return (404, null);
+      }
+      return _standard(request);
+    });
+    var range = false;
+    dio.httpClientAdapter = adapter;
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onResponse: (response, handler) {
+          if (range && response.requestOptions.path == endpoint) {
+            response.headers.set('Content-Range', 'items 0-0/2');
+          }
+          handler.next(response);
+        },
+      ),
+    );
+    await signIn();
+    final access = await directory.transportAccess(school);
+    final linked = (await directory.transportChildren(school, access))
+        .children
+        .first;
+    Future<ScheduledTransportStop?> read() =>
+        directory.transportAssignment(school, access, child: linked);
+    final bad = failure(DirectoryFailureKind.invalidResponse);
+    final beforeIncompleteProof = adapter.requests.length;
+    for (final path in [_capability, childrenPath]) {
+      incomplete = path;
+      await expectLater(read(), bad);
+    }
+    expect(
+      adapter.requests.skip(beforeIncompleteProof).map((r) => r.path),
+      [_capability, _capability, childrenPath],
+    );
+
+    incomplete = endpoint;
+    await expectLater(read(), bad);
+    incomplete = '';
+    range = true;
+    await expectLater(read(), bad);
+    range = false;
+    expect((await read())?.stopLabel, 'Synthetic stop');
+    incomplete = 'absent';
+    final beforeNotFound = adapter.requests.length;
+    expect(await read(), isNull);
+    expect(adapter.requests.skip(beforeNotFound).map((r) => r.path), [
+      _capability,
+      childrenPath,
+      endpoint,
+      _capability,
+      childrenPath,
+    ]);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
   testWidgets('optional off gate hides own and guardian path without probing', (
     tester,
   ) async {
@@ -384,6 +460,61 @@ void main() {
       expect(adapter.requests.where((r) => r.path == _own), hasLength(3));
     },
   );
+
+  for (final status in [200, 404]) {
+    testWidgets(
+      'linked stop $status stays hidden when the exact child link is removed during refresh',
+      (tester) async {
+        final pending = Completer<(int, Object?)>();
+        var waiting = false;
+        var revoked = false;
+        final endpoint = _linked(1);
+        final adapter = DirectoryAdapter(
+          (r) => switch (r.path) {
+            childrenPath when revoked => (200, [child(2)]),
+            _ when r.path == endpoint && waiting => pending.future,
+            _ => _standard(r),
+          },
+        );
+        await open(tester, adapter);
+        await tapList(tester, 'Linked child’s assigned stop');
+        await tapList(tester, 'Linked child 1');
+        expect(find.text('Synthetic stop'), findsOneWidget);
+        expect(find.text('Oak Grove · Linked child 1'), findsOneWidget);
+
+        waiting = true;
+        final before = adapter.requests.length;
+        await tapList(tester, 'Refresh assigned stop', settle: false);
+        for (var i = 0; i < 10 && adapter.requests.length < before + 3; i++) {
+          await tester.pump(const Duration(milliseconds: 30));
+        }
+        expect(adapter.requests.skip(before).map((r) => r.path), [
+          _capability,
+          childrenPath,
+          endpoint,
+        ]);
+        expect(find.text('Synthetic stop'), findsNothing);
+        revoked = true;
+        pending.complete((status, status == 200 ? _stop : null));
+        await tester.pumpAndSettle();
+        expect(adapter.requests.skip(before).map((r) => r.path), [
+          _capability,
+          childrenPath,
+          endpoint,
+          _capability,
+          childrenPath,
+        ]);
+        expect(find.text('Access no longer available'), findsOneWidget);
+        expect(find.text('Synthetic stop'), findsNothing);
+        expect(find.text('Oak Grove · Linked child 1'), findsNothing);
+        expect(
+          find.text('An assigned stop is not currently available.'),
+          findsNothing,
+        );
+        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      },
+    );
+  }
 
   testWidgets(
     'app lock cancels stale stop responses, clears child selection and does not refetch',

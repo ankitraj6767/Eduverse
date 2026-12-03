@@ -1435,7 +1435,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       empty: 'No students are listed.',
       unavailableTitle: 'Directory unavailable',
       signOut: widget.runtime.session.signOut,
-      load: (after, cancel) => widget.runtime.directory.students(
+      load: (after, cancel) => widget.runtime.directory.currentStudentDirectory(
         school,
         after: after,
         cancel: cancel,
