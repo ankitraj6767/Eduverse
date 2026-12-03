@@ -79,7 +79,7 @@ class _OwnTeacherCoverViewState extends State<_OwnTeacherCoverView> {
             selected,
             cancel: cancel,
           );
-          return [if (fresh != null) fresh];
+          return [?fresh];
         },
         signOut: runtime.session.signOut,
         refreshLabel: 'Recheck this occurrence',
