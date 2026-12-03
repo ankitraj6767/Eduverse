@@ -1,7 +1,8 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Request } from '@playwright/test';
 
 const cedar = 'ab100000-0000-4000-8000-000000000001';
 const applicantName = 'Synthetic Public Applicant';
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 test('verified applicant submits a configured private application without school membership', async ({ page, browser, baseURL }) => {
   const password=process.env.EDUVERSE_SMOKE_INVITE_PASSWORD;
@@ -19,6 +20,7 @@ test('verified applicant submits a configured private application without school
   await page.locator('#kc-login').click();
   const name=page.getByLabel('Applicant name',{exact:true});
   await expect(name).toBeEnabled();
+  await expect(page.getByRole('heading',{name:'Application status',exact:true})).toHaveCount(0);
   await name.fill(applicantName);
   await page.getByLabel('Preferred program (required)',{exact:true}).selectOption('Day');
   await page.getByRole('checkbox',{name:/reviewed these details/}).check();
@@ -56,6 +58,27 @@ test('verified applicant submits a configured private application without school
   } finally { await returned.close(); }
   expect((await page.goto('/workspace/'+cedar))?.status()).toBe(404);
 
+  // Only the public outcome and original receipt belong to the applicant session.
+  async function assertApplicantOutcome(outcome:'Under review'|'Approved') {
+    const visit=await page.goto(exactForm);
+    expect(visit?.status()).toBe(200);
+    expect(visit?.headers()['cache-control']).toContain('no-store');
+    expect(new URL(page.url()).pathname===exactForm).toBe(true);
+    await expect(receipt.getByText(outcome,{exact:true})).toBeVisible();
+    const ownRef=receipt.getByText(/^APP-[0-9A-F]{32}$/);
+    await expect(ownRef).toBeVisible();
+    expect((await ownRef.textContent())===reference).toBe(true);
+    expect((await receipt.locator('time').getAttribute('datetime'))===submitted).toBe(true);
+    for (const heading of ['Current stage','Stage history','Application form answers','Enroll student','Class roster'])
+      await expect(page.getByRole('heading',{name:heading,exact:true})).toHaveCount(0);
+    const applicantMain=page.getByRole('main');
+    for (const text of ['Inquiry','Family meeting','Family meeting · In progress','Inquiry → Family meeting',
+      'Offer approved','Family meeting → Offer approved',applicantName,'Preferred program'])
+      await expect(applicantMain.getByText(text,{exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Submit application',exact:true})).toHaveCount(0);
+    await expect(page.getByLabel('Applicant name',{exact:true})).toHaveCount(0);
+  }
+
   const registrarPassword=process.env.EDUVERSE_SMOKE_PASSWORD;
   if (!registrarPassword) throw new Error('Missing EDUVERSE_SMOKE_PASSWORD for the synthetic local registrar');
   const registrar=await browser.newContext({ baseURL });
@@ -79,7 +102,7 @@ test('verified applicant submits a configured private application without school
     const caseHref=await exactCase.getAttribute('href');
     const id=caseHref?.slice(queue.length+1)??'';
     expect(caseHref===queue+'/'+id&&
-      /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)).toBe(true);
+      uuid.test(id)).toBe(true);
     await exactCase.click();
     await expect(staff.getByRole('heading',{name:applicantName,level:1,exact:true})).toBeVisible();
     expect(new URL(staff.url()).pathname===caseHref).toBe(true);
@@ -122,24 +145,122 @@ test('verified applicant submits a configured private application without school
     await expect(move.locator('input[type="hidden"][name="revision"]')).toHaveValue('1');
     await expect(program.locator('dd')).toHaveText('Day');
     await expect(staff.getByRole('form',{name:'Enroll student',exact:true})).toHaveCount(0);
+
+    await assertApplicantOutcome('Under review');
+    // An action may replace its own form after revalidation. Wait for the single
+    // app response, then use a fresh read for the evidence instead of a transient status.
+    async function completeCaseOrPlacementAction(click:()=>Promise<void>) {
+      const target=staff.url();
+      const [response]=await Promise.all([
+        staff.waitForResponse((reply)=>reply.url()===target&&reply.request().method()==='POST'),click(),
+      ]);
+      expect(response.ok()).toBe(true);
+      expect(await response.finished()).toBeNull();
+    }
+    // The configured canonical fixture grants this test registrar the exact final-decision
+    // permission. No attachment, officer review or notification is assumed or simulated.
+    const approval='Offer approved (final decision: Approved)';
+    await expect(nextStage.locator('option')).toHaveText(['Choose a permitted stage',approval]);
+    await expect(nextStage.locator('option[value="accepted"]')).toHaveText(approval);
+    await nextStage.selectOption('accepted');
+    await completeCaseOrPlacementAction(()=>move.getByRole('button',{name:'Move case',exact:true}).click());
+    const approvedHistory=[...expectedHistory,'Family meeting → Offer approved'];
+    expect((await staff.reload())?.status()).toBe(200);
+    expect(new URL(staff.url()).pathname===caseHref).toBe(true);
+    await expect(staff.getByText('Case '+reference,{exact:true})).toBeVisible();
+    await expect(currentStage.getByText('Offer approved · Approved',{exact:true})).toBeVisible();
+    await expect(history).toHaveText(approvedHistory);
+    await assertApplicantOutcome('Approved');
+
+    const enrollment=staff.getByRole('form',{name:'Enroll student',exact:true});
+    await expect(enrollment.locator('input[type="hidden"][name="revision"]')).toHaveValue('2');
+    await expect(staff.getByRole('link',{name:'Continue to class placement',exact:true})).toHaveCount(0);
+    const suffix=crypto.randomUUID().slice(0,8);
+    const studentNumber='LIVE-APP-'+suffix;
+    await enrollment.getByLabel('New student number',{exact:true}).fill(studentNumber);
+    await completeCaseOrPlacementAction(()=>enrollment.getByRole('button',{name:'Enroll student',exact:true}).click());
+    expect((await staff.reload())?.status()).toBe(200);
+    const studentLink=staff.getByRole('link',{name:studentNumber,exact:true});
+    await expect(studentLink).toHaveCount(1);
+    const exactStudent=new URL((await studentLink.getAttribute('href'))!,baseURL);
+    const students='/workspace/'+cedar+'/students/';
+    const studentId=exactStudent.pathname.slice(students.length);
+    expect(exactStudent.origin===baseURL&&exactStudent.pathname===students+studentId&&uuid.test(studentId)).toBe(true);
+    await expect(staff.getByRole('form',{name:'Enroll student',exact:true})).toHaveCount(0);
+
+    // Create a separate empty destination with the existing ordinary academic forms;
+    // don't depend on the placement test in another file running first.
+    const academics='/workspace/'+cedar+'/academics';
+    const yearName='Live admission year '+suffix, className='Live admission class '+suffix;
+    const schoolYear=new Intl.DateTimeFormat('en-CA',{year:'numeric',timeZone:'Asia/Kolkata'}).format(new Date());
+    expect(/^\d{4}$/.test(schoolYear)).toBe(true);
+    expect((await staff.goto(academics))?.status()).toBe(200);
+    const yearForm=staff.getByRole('form',{name:'New academic year',exact:true});
+    await yearForm.getByLabel('Year name',{exact:true}).fill(yearName);
+    await yearForm.getByLabel('Start date',{exact:true}).fill(schoolYear+'-01-01');
+    await yearForm.getByLabel('End date',{exact:true}).fill(schoolYear+'-12-31');
+    await yearForm.getByRole('button',{name:'Create year',exact:true}).click();
+    await expect(yearForm.getByRole('status')).toHaveText('Academic year created.');
+    await staff.getByRole('link',{name:'View classes for '+yearName,exact:true}).click();
+    const yearId=new URL(staff.url()).searchParams.get('year')??'';
+    expect(uuid.test(yearId)).toBe(true);
+    const classForm=staff.getByRole('form',{name:'New class',exact:true});
+    await classForm.getByLabel('Class name',{exact:true}).fill(className);
+    await classForm.getByLabel('Section',{exact:true}).fill('A');
+    await classForm.getByRole('button',{name:'Create class',exact:true}).click();
+    await expect(classForm.getByRole('status')).toHaveText('Class created.');
+    const destination=staff.getByRole('link',{name:'View roster for '+className+' section A',exact:true});
+    await expect(destination).toBeVisible();
+    const classId=new URL((await destination.getAttribute('href'))!,baseURL).searchParams.get('class')??'';
+    expect(uuid.test(classId)).toBe(true);
+
+    // Return through the issued, session-bound exact admission link, not an arbitrary
+    // directory selection or a new student. A fresh read must confirm the same case.
+    expect((await staff.goto(caseHref!))?.status()).toBe(200);
+    await expect(staff.getByText('Case '+reference,{exact:true})).toBeVisible();
+    expect(new URL((await studentLink.getAttribute('href'))!,baseURL).pathname===exactStudent.pathname).toBe(true);
+    await staff.getByRole('link',{name:'Continue to class placement',exact:true}).click();
+    const exactPlacementStudent=staff.getByRole('region',{name:'Exact placement student',exact:true});
+    await expect(exactPlacementStudent).toContainText(applicantName+' ('+studentNumber+')');
+    await staff.getByRole('link',{name:'View classes for '+yearName,exact:true}).click();
+    expect(new URL(staff.url()).searchParams.get('year')===yearId).toBe(true);
+    await staff.getByRole('link',{name:'Choose class for placement: '+className+' section A',exact:true}).click();
+    const selectedClassUrl=staff.url();
+    const selected=new URL(selectedClassUrl);
+    expect(selected.origin===baseURL&&selected.pathname===academics&&selected.searchParams.get('year')===yearId&&
+      selected.searchParams.get('class')===classId&&!!selected.searchParams.get('placement')).toBe(true);
+    await expect(exactPlacementStudent).toContainText(applicantName+' ('+studentNumber+')');
+    const roster=staff.getByRole('region',{name:'Class roster',exact:true});
+    await expect(roster).toContainText('No students are listed on this page.');
+    const placement=staff.getByRole('form',{name:'Place a student',exact:true});
+    const candidate=placement.getByLabel('Student',{exact:true});
+    await expect(candidate).toHaveValue(studentId);
+    await expect(candidate.locator('option')).toHaveText(['Choose a student',studentNumber+' · '+applicantName]);
+
+    let placementPosts=0;
+    const observePlacement=(req:Request)=>{
+      if(req.method()==='POST'&&req.url()===selectedClassUrl)placementPosts++;
+    };
+    staff.on('request',observePlacement);
+    try {
+      await completeCaseOrPlacementAction(()=>placement.getByRole('button',{name:'Confirm placement',exact:true}).click());
+      expect((await staff.reload())?.status()).toBe(200);
+      expect(staff.url()===selectedClassUrl).toBe(true);
+      const recorded=staff.getByRole('region',{name:'Placement already recorded',exact:true});
+      await expect(recorded).toContainText(className+' · Section A for '+yearName);
+      const entry=roster.getByRole('row').filter({has:staff.getByRole('cell',{name:studentNumber,exact:true})});
+      await expect(entry).toHaveCount(1);
+      await expect(entry.getByRole('cell',{name:applicantName,exact:true})).toBeVisible();
+      await expect(placement).toHaveCount(0);
+      const originalCase=exactPlacementStudent.getByRole('link',{name:'Back to this admission case',exact:true});
+      await expect(originalCase).toHaveAttribute('href',caseHref!);
+      await originalCase.click();
+      await expect(staff.getByText('Case '+reference,{exact:true})).toBeVisible();
+      await expect(staff.getByRole('link',{name:studentNumber,exact:true})).toBeVisible();
+      await expect(staff.getByRole('form',{name:'Enroll student',exact:true})).toHaveCount(0);
+      expect(placementPosts).toBe(1);
+    } finally { staff.off('request',observePlacement); }
   } finally { await registrar.close(); }
 
-  // The original applicant (not the staff context) reads the same form again.
-  // Both nonfinal stages are OPEN. Only the public outcome and original receipt belong here.
-  const postMove=await page.goto(exactForm);
-  expect(postMove?.status()).toBe(200);
-  expect(postMove?.headers()['cache-control']).toContain('no-store');
-  expect(new URL(page.url()).pathname===exactForm).toBe(true);
-  await expect(receipt.getByText('Under review',{exact:true})).toBeVisible();
-  const postMoveRef=receipt.getByText(/^APP-[0-9A-F]{32}$/);
-  await expect(postMoveRef).toBeVisible();
-  expect((await postMoveRef.textContent())===reference).toBe(true);
-  expect((await receipt.locator('time').getAttribute('datetime'))===submitted).toBe(true);
-  for (const heading of ['Current stage','Stage history','Application form answers'])
-    await expect(page.getByRole('heading',{name:heading,exact:true})).toHaveCount(0);
-  const applicantMain=page.getByRole('main');
-  for (const text of ['Inquiry','Family meeting','Family meeting · In progress','Inquiry → Family meeting',applicantName,'Preferred program'])
-    await expect(applicantMain.getByText(text,{exact:true})).toHaveCount(0);
-  await expect(page.getByRole('button',{name:'Submit application',exact:true})).toHaveCount(0);
-  await expect(page.getByLabel('Applicant name',{exact:true})).toHaveCount(0);
+  await assertApplicantOutcome('Approved');
 });
