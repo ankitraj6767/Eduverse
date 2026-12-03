@@ -104,6 +104,35 @@ class _WireAdapter extends DirectoryAdapter {
   }
 }
 
+class _GuardianListEnvelopeAdapter extends DirectoryAdapter {
+  _GuardianListEnvelopeAdapter(super.reply, {required this.ranged});
+
+  final bool ranged;
+  bool incomplete = true;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    if (options.path != _familyCards ||
+        options.queryParameters['after'] == null) {
+      return super.fetch(options, data, cancel);
+    }
+    requests.add(options);
+    return ResponseBody.fromString(
+      jsonEncode([_summary(incomplete ? 51 : 52)]),
+      incomplete && !ranged ? 206 : 200,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-store'],
+        if (incomplete && ranged) 'content-range': ['items 50-50/52'],
+      },
+    );
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -1544,6 +1573,56 @@ void main() {
       expect(find.text(_remarks), findsNothing);
     },
   );
+
+  for (final ranged in [false, true]) {
+    testWidgets(
+      'linked report list retries the same child page after ${ranged ? 'ranged 200' : '206'}',
+      (tester) async {
+        final adapter = _GuardianListEnvelopeAdapter(
+          (r) => r.path == _familyCards
+              ? (200, List.generate(50, (i) => _summary(i + 1)))
+              : standard(r),
+          ranged: ranged,
+        );
+        await mount(tester, adapter);
+        await tapInList(tester, 'Linked report cards');
+        await tapInList(tester, 'Linked child 1');
+        expect(find.text('Check report availability'), findsOneWidget);
+
+        await tapInList(tester, 'Next page', 300);
+        expect(find.text('Report cards could not be verified'), findsOneWidget);
+        expect(find.text('Synthetic term 51'), findsNothing);
+        expect(find.text('Check report availability'), findsNothing);
+        expect(
+          find.text('No more released report cards were found.'),
+          findsNothing,
+        );
+
+        adapter.incomplete = false;
+        await tester.tap(find.text('Try again'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Synthetic term 52'), findsOneWidget);
+        expect(find.text('Synthetic term 51'), findsNothing);
+        expect(find.text('Check report availability'), findsOneWidget);
+        final requests = adapter.requests
+            .where((r) => r.path.startsWith('$_cards/children/'))
+            .toList();
+        expect(requests.map((r) => r.path), [
+          _familyCards,
+          _familyCards,
+          _familyCards,
+        ]);
+        expect(requests.map((r) => r.queryParameters), [
+          {'limit': 50},
+          {'limit': 50, 'after': _summary(50)['cursor']},
+          {'limit': 50, 'after': _summary(50)['cursor']},
+        ]);
+        expect(adapter.requests.any((r) => r.path.contains('/terms/')), isFalse);
+        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      },
+    );
+  }
 
   testWidgets('no guardian links means no discovery or detail request', (
     tester,

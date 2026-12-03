@@ -144,27 +144,38 @@ class _MemberAnnouncementsViewState extends State<_MemberAnnouncementsView> {
     }
   }
 
-  Widget _selectedNotice(AnnouncementChild child, MemberAnnouncement selected) {
+  Widget _selectedNotice(AnnouncementChild? child, MemberAnnouncement selected) {
     final school = widget.school;
     final runtime = widget.runtime;
     final access = widget.access;
     return _AcademicBrowse<MemberAnnouncement>(
       key: ObjectKey(selected),
-      title: 'Check class notice',
+      title: child == null ? 'Check notice for my account' : 'Check class notice',
       subtitle: school.displayName,
-      empty: 'This exact class notice could not be verified as currently visible.',
+      empty: child == null
+          ? 'This notice could not be verified as visible to your account.'
+          : 'This exact class notice could not be verified as currently visible.',
       load: (cancel) async {
-        final fresh = await runtime.directory.recheckLinkedClassNotice(
-          school,
-          access,
-          child,
-          selected,
-          cancel: cancel,
-        );
+        final fresh = child == null
+            ? await runtime.directory.recheckOwnClassNotice(
+                school,
+                access,
+                selected,
+                cancel: cancel,
+              )
+            : await runtime.directory.recheckLinkedClassNotice(
+                school,
+                access,
+                child,
+                selected,
+                cancel: cancel,
+              );
         return [?fresh];
       },
       signOut: runtime.session.signOut,
-      refreshLabel: 'Recheck this class notice',
+      refreshLabel: child == null
+          ? 'Recheck notice for my account'
+          : 'Recheck this class notice',
       headerAction: Align(
         alignment: AlignmentDirectional.centerStart,
         child: OutlinedButton(
@@ -187,7 +198,7 @@ class _MemberAnnouncementsViewState extends State<_MemberAnnouncementsView> {
     final runtime = widget.runtime;
     final child = widget.child;
     final selected = _selection;
-    if (child != null && selected != null) {
+    if (selected != null) {
       return _selectedNotice(child, selected);
     }
     final access = widget.access;
@@ -246,11 +257,14 @@ class _MemberAnnouncementsViewState extends State<_MemberAnnouncementsView> {
                   alignment: AlignmentDirectional.centerStart,
                   child: Text(notice.body),
                 ),
-                if (child != null &&
-                    notice.audience == NoticeAudience.schoolClass)
+                if (notice.audience == NoticeAudience.schoolClass)
                   OutlinedButton(
                     onPressed: () => setState(() => _selection = notice),
-                    child: const Text('Check this class notice'),
+                    child: Text(
+                      child == null
+                          ? 'Check notice for my account'
+                          : 'Check this class notice',
+                    ),
                   ),
               ],
             ),
