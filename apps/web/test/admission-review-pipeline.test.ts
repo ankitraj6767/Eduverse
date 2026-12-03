@@ -43,7 +43,7 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
 }={}){
   let currentEnrollment = enrollmentResult, currentAnswers = answersResult;
   let queueResponse: Response | undefined;
-  let currentHistoryFailure: number | Error | undefined;
+  let currentHistoryFailure: number | Error | Response | undefined;
   let currentCase=approved?{...second,stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED',revision:paged?24:2}
     :paged?{...second,revision:24}:second;
   const calls:{path:string;query:Record<string,string>}[]=[];
@@ -75,6 +75,7 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
       return typeof currentAnswers==='number'?new Response('Private synthetic answer failure',{status:currentAnswers}):Response.json(currentAnswers);
     }
     if(path===caseApi+'/'+second.id+'/history') {
+      if(currentHistoryFailure instanceof Response)return currentHistoryFailure;
       if(currentHistoryFailure instanceof Error)throw currentHistoryFailure;
       if(currentHistoryFailure!==undefined)return new Response('Private synthetic history failure',{status:currentHistoryFailure});
       const events=historyRows??(paged
@@ -126,7 +127,7 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
   return {calls,setQueueResponse:(response?:Response)=>{queueResponse=response;},setCase:(record:typeof second)=>{currentCase=record;},
     setEnrollmentResult:(result:number|object)=>{currentEnrollment=result;},
     setAnswers:(result:number|object)=>{currentAnswers=result;},
-    setHistoryFailure:(result?:number|Error)=>{currentHistoryFailure=result;},
+    setHistoryFailure:(result?:number|Error|Response)=>{currentHistoryFailure=result;},
     async openPlacement(selection:unknown,actor=token){
       const placement=load(resolve(web,'lib/academic-placement-entry.ts')) as typeof import('../lib/academic-placement-entry.ts');
       return placement.openAcademicPlacement(placementKey,selection,actor,school.id);
@@ -398,6 +399,43 @@ test('an exact stage move observed during a case read suppresses stale status/ac
   assert.match(recovered,/<strong>Approved<[/]strong> · Approved/);
   assert.match(recovered,/Stage history/);
   assert.doesNotMatch(recovered,/Case status could not be verified|Synthetic move form/);
+});
+
+test('an incomplete history response hides case evidence and retries the identical permitted page',async()=>{
+  const path=caseApi+'/'+second.id+'/history';
+  const permissions=['admissions.read','admissions.transition','admissions.decide'];
+  for(const [receipt,init] of [
+    ['accepted',{status:202}],['partial',{status:206}],['ranged',{headers:{'Content-Range':'items 0-0/2'}}],
+  ] as const){
+    for(const revisionAfter of [undefined,'23']){
+      const query:Query={caseListAfter:priorCursor};
+      if(revisionAfter!==undefined)query.revisionAfter=revisionAfter;
+      const f=fixture({permissions,allowMove:true,paged:revisionAfter!==undefined});
+      f.setHistoryFailure(Response.json([],init));
+      const blocked=await f.detail(query);
+      assert.match(blocked,/History page temporarily unavailable/,receipt);
+      assert.doesNotMatch(blocked,/Current stage|Synthetic move form|Synthetic enrollment form|Stage history|Open case document status|guardian access|issued invoices|Application form answers/);
+      for(const value of [second.applicantName,second.reference])assert.ok(!blocked.includes(value));
+      const retry=renderedLink(blocked,'Retry this history page');
+      assert.deepEqual(retry,{path:root+'/'+second.id,query});
+      assert.deepEqual(renderedLink(blocked,'Admissions'),{path:root,query:{after:priorCursor}});
+      const requested={path,query:{limit:'25',after:revisionAfter??'-1'}};
+      assert.deepEqual(f.calls.filter(x=>x.path===path),[requested]);
+      f.setHistoryFailure();
+      const recovered=await f.detail(retry.query);
+      assert.match(recovered,/Current stage/);
+      assert.match(recovered,/Stage history/);
+      assert.match(recovered,/Synthetic move form/);
+      assert.doesNotMatch(recovered,/History page temporarily unavailable/);
+      assert.deepEqual(f.calls.filter(x=>x.path===path),[requested,requested]);
+    }
+  }
+});
+
+test('definitive denial of a selected history page is not turned into a neutral retry',async()=>{
+  const f=fixture({paged:true});
+  f.setHistoryFailure(403);
+  await assert.rejects(f.detail({caseListAfter:priorCursor,revisionAfter:'23'}),(error:unknown)=>error===missing);
 });
 
 test('a newer lookahead event invalidates an earlier case snapshot without rendering that event',async()=>{

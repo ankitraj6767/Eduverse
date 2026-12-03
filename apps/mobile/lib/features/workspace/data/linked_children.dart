@@ -67,6 +67,13 @@ extension LinkedChildrenDirectory on SchoolDirectory {
     SchoolMembership school, {
     LinkedChildCursor? after,
     CancelToken? cancel,
+  }) => _readLinkedChildren(school, after: after, cancel: cancel);
+
+  Future<LinkedChildPage> _readLinkedChildren(
+    SchoolMembership school, {
+    LinkedChildCursor? after,
+    CancelToken? cancel,
+    bool requireCompleteResponse = false,
   }) async {
     final generation = _session.generation;
     final readEpoch = _session.protectedReadEpoch;
@@ -83,6 +90,7 @@ extension LinkedChildrenDirectory on SchoolDirectory {
       '/api/v1/schools/${school.id}/my-children',
       query: {'limit': SchoolDirectory.pageSize, 'after': ?cursor},
       cancel: cancel,
+      requireCompleteResponse: requireCompleteResponse,
       parse: LinkedChild._parse,
     );
     String? previous = cursor;

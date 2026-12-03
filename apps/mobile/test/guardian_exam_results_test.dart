@@ -48,6 +48,7 @@ class _LinkedMarkAdapter extends DirectoryAdapter {
   _LinkedMarkAdapter(super.reply);
 
   bool markContentRange = false;
+  bool childContentRange = false;
 
   @override
   Future<ResponseBody> fetch(
@@ -58,6 +59,9 @@ class _LinkedMarkAdapter extends DirectoryAdapter {
     final reply = await super.fetch(options, data, cancel);
     if (markContentRange && options.path == _result) {
       reply.headers['content-range'] = ['bytes 0-83/160'];
+    }
+    if (childContentRange && options.path == childrenPath) {
+      reply.headers['content-range'] = ['bytes 0-12/96'];
     }
     return reply;
   }
@@ -569,6 +573,88 @@ void main() {
         marks.map((r) => (r.method, r.path)),
         List.filled(4, ('GET', _result)),
       );
+    },
+  );
+
+  test(
+    'incomplete selected-child proof cannot reach a guardian result read',
+    () async {
+      var childStatus = 200;
+      final adapter = _LinkedMarkAdapter(
+        (r) => r.path == childrenPath
+            ? (childStatus, [child(1), child(2)])
+            : standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final selected = (await directory.myExams(
+        school,
+      )).exams.single.guardianResultSelection!;
+      final linked = (await directory.guardianExamChildren(
+        school,
+        selected,
+      )).children.first;
+
+      for (final (status, ranged) in [(206, false), (200, true)]) {
+        childStatus = status;
+        adapter.childContentRange = ranged;
+        final before = adapter.requests.length;
+        await expectLater(
+          directory.guardianExamResult(school, selected, linked),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+        expect(adapter.requests.skip(before).map((r) => (r.method, r.path)), [
+          ('GET', childrenPath),
+        ]);
+      }
+
+      childStatus = 200;
+      adapter.childContentRange = false;
+      final before = adapter.requests.length;
+      final recovered = await directory.guardianExamResult(
+        school,
+        selected,
+        linked,
+      );
+      expect(recovered.childName, 'Linked child 1');
+      expect(recovered.result!.gradeLabel, 'A+');
+      expect(adapter.requests.skip(before).map((r) => (r.method, r.path)), [
+        ('GET', childrenPath),
+        ('GET', _exams),
+        ('GET', _result),
+      ]);
+    },
+  );
+
+  testWidgets(
+    'partial empty child picker cannot claim there are no active links',
+    (tester) async {
+      var partial = false;
+      final adapter = DirectoryAdapter(
+        (r) => r.path == childrenPath && partial
+            ? (206, <Object?>[])
+            : standard(r),
+      );
+      await mount(tester, adapter);
+      await tapInList(tester, 'Examinations');
+      partial = true;
+      await tapInList(tester, 'View linked result');
+      expect(
+        find.text('Linked children could not be verified'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('No active children are linked to your account.'),
+        findsNothing,
+      );
+      expect(find.text('Linked child 1'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _result), isEmpty);
+
+      partial = false;
+      await tapInList(tester, 'Try again');
+      expect(find.text('Choose a linked child'), findsOneWidget);
+      expect(find.text('Linked child 1'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path == _result), isEmpty);
     },
   );
 }
