@@ -1364,3 +1364,53 @@ test('placement term filtering keeps ordinary pagination without scanning or usi
   assert.equal(f.paths().filter((path)=>path===reportCohortsPath).length,2);
   assert.ok(!f.paths().includes(reportContextPath));
 });
+
+test('only verified placement can retry this exact report term and term page after an upstream outage',async()=>{
+  const cursor=reportCohort(id(90)).cursor,cohort=reportCohort().cursor;
+  for(const [phase,failure] of [
+    ['list',()=>new Response(null,{status:502})],
+    ['list',()=>new Response(null,{status:503})],
+    ['context',()=>new Response(null,{status:504})],
+    ['context',()=>{throw new DOMException('Private synthetic report failure','TimeoutError');}],
+  ] as const){
+    let unavailable=true;
+    const f=fixture({permissions:reportGrants,existingPlacements:[placed()],
+      reportCohortReply:()=>unavailable&&phase==='list'?failure():Response.json([reportCohort()]),
+      reportContextReply:()=>unavailable&&phase==='context'?failure():Response.json(reportTarget)});
+    const from=await reportPlacementLink(f),selection={...from.query,cohortAfter:cursor,cohort};
+    const before=f.calls.length;
+    const html=await f.reports(selection);
+    assert.match(html,/Report placement check temporarily unavailable/);
+    assert.doesNotMatch(html,/Synthetic enrolled learner|Fixture midyear|Section A|Private synthetic report failure|<form|Open private report draft|Verified report context|regular class report roster/);
+    assert.deepEqual(f.calls.slice(before).map(({path,method})=>[path,method]),[
+      [member,'GET'],[placements,'GET'],[reportCohortsPath,'GET'],...(phase==='context'?[[reportContextPath,'GET']]:[])]);
+    assert.deepEqual(f.calls.slice(before).find(call=>call.path===reportCohortsPath)?.query,{limit:'25',after:cursor});
+    const retry=extract(html,'Retry this report placement check');
+    assert.deepEqual(retry,{path:reportPreviewPath,query:selection});
+    unavailable=false;
+    const resumed=f.calls.length,restored=await f.reports(retry.query);
+    assert.match(restored,/Verified report context/);
+    assert.match(restored,/Synthetic enrolled learner/);
+    assert.doesNotMatch(restored,/<form|Open private report draft/);
+    assert.deepEqual(f.calls.slice(resumed).map(({path,method})=>[path,method]),[
+      [member,'GET'],[placements,'GET'],[reportCohortsPath,'GET'],[reportContextPath,'GET']]);
+  }
+});
+
+test('the exact report-placement retry never opens on wrong placement or definitive report authority denial',async()=>{
+  const base=fixture({permissions:reportGrants,existingPlacements:[placed()]});
+  const link=await reportPlacementLink(base),selection={...link.query,cohort:reportCohort().cursor};
+  const wrongClass=fixture({permissions:reportGrants,existingPlacements:[placed(assignedElsewhere)],
+    reportCohortReply:()=>assert.fail('Another current classroom must not reach this report check')});
+  await assert.rejects(wrongClass.reports(selection),denied);
+  assert.deepEqual(wrongClass.paths(),[member,placements]);
+  for(const phase of ['list','context'] as const){
+    for(const status of [403,404]){
+      const f=fixture({permissions:reportGrants,existingPlacements:[placed()],
+        reportCohortReply:()=>phase==='list'?new Response(null,{status}):Response.json([reportCohort()]),
+        reportContextReply:()=>new Response(null,{status})});
+      await assert.rejects(f.reports(selection),denied);
+      assert.deepEqual(f.paths(),[member,placements,reportCohortsPath,...(phase==='context'?[reportContextPath]:[])]);
+    }
+  }
+});
