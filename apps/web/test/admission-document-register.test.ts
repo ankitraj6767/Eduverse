@@ -114,6 +114,28 @@ test('authorized same document page can be retried without treating an unverifie
   assert.match(body,/No document slots were returned on this page/);
   assert.deepEqual(Object.fromEntries(href(body,'First page').searchParams),ctx);
 });
+test('a paged register connection failure keeps the same authorized cursor and no document status until a fresh read',async()=>{
+  const cursor=id(13);
+  let unavailable=true;
+  const f=fixture(()=>{
+    if(unavailable)throw new TypeError('Private synthetic transport detail');
+    return Response.json([row(14,'CLEAN')]);
+  });
+  const failed=await f.render({...ctx,after:cursor});
+  assert.match(failed,/The current page could not be verified/);
+  assert.doesNotMatch(failed,/Private synthetic transport detail|Synthetic slot 14|Scan reports clean|No document slots|Next page/);
+  const retry=href(failed,'Check this document page again');
+  assert.equal(retry.pathname,caseUrl+'/documents');
+  assert.deepEqual(Object.fromEntries(retry.searchParams),{...ctx,after:cursor});
+  assert.deepEqual(f.trace,[native+'?limit=17&after='+cursor]);
+  unavailable=false;
+  const recovered=await f.render(Object.fromEntries(retry.searchParams));
+  assert.match(recovered,/Synthetic slot 14/);
+  assert.match(recovered,/Scan reports clean/);
+  assert.doesNotMatch(recovered,/The current page could not be verified|No document slots/);
+  assert.deepEqual(f.trace,[native+'?limit=17&after='+cursor,native+'?limit=17&after='+cursor]);
+});
+
 test('document register never calls native listings without both staff gates or with an ambiguous selection',async()=>{
   for(const f of [fixture(()=>Response.json([row(14)]),false),fixture(()=>Response.json([row(14)]),true,false)]){
     await assert.rejects(f.render(),denial);

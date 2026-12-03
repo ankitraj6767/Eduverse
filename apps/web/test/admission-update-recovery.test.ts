@@ -69,10 +69,14 @@ function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; m
     'next/headers': {headers: async () => new Headers({origin: options.origin ?? origin})},
     'next/navigation': {redirect: (path: string) => { redirects.push(path); throw redirected; }},
     '../../../../lib/api': api,
-    '../../../../lib/auth': {appOrigin: () => origin, sessionToken: async () => options.signedOut ? null : 'fixture-token'},
+    '../../../../lib/auth': {appOrigin: () => origin, key: () => new Uint8Array(32),
+      sessionToken: async () => options.signedOut ? null : 'fixture-token'},
     '../../../../lib/contracts': {schoolIdSchema},
     '../../../../lib/admission-contracts': contracts,
     '../../../../lib/admissions': admissions,
+    '../../../../lib/admission-enrollment-check': {
+      sealEnrollmentCheck: async () => { throw new Error('Legacy reload fixture without an exact check ticket'); },
+    },
   });
   const update = (lane: Lane, revision = '7') => {
     const form = new FormData();
