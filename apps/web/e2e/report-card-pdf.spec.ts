@@ -76,3 +76,115 @@ test('verified student uses the own route, without becoming a guardian or disclo
   expect((await download).suggestedFilename()).toBe('Eduverse-Report-Card.pdf');
   expect((await context.request.get(pdf, { headers: { 'Sec-Fetch-Site': 'same-origin' } })).status()).toBe(404);
 });
+
+test('an open guardian PDF control cannot follow a newer release until the guardian selects it', async ({ page, context, request }) => {
+  const reportState = 'http://127.0.0.1:8024/health/family-reports';
+  const setRelease = (advanceAfterList: boolean) => request.post(reportState, { data: { advanceAfterList } });
+  const pdfUses = async () => {
+    const response = await request.get(toggle);
+    expect(response.ok()).toBe(true);
+    return (await response.json() as { requests: number }).requests;
+  };
+  await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+  const origin = new URL(page.url()).origin;
+  const downloadVersions: string[] = [];
+  let browserDownloads = 0;
+  page.on('download', () => { browserDownloads++; });
+  const isPdf = (item: { url(): string }) => {
+    const target = new URL(item.url());
+    return target.origin === origin && target.pathname === base + '/pdf';
+  };
+  page.on('request', item => {
+    if (isPdf(item)) downloadVersions.push(new URL(item.url()).searchParams.get('version') ?? '');
+  });
+  const exactPdf = (item: { url(): string }, version: string) => {
+    const params = new URL(item.url()).searchParams;
+    expect(params.get('version')).toBe(version);
+    expect(params.get('report')).toBe(query.get('report'));
+    expect(params.get('child')).toBe(child);
+  };
+  const before = await pdfUses();
+  const list = base + '?mode=children&child=' + child;
+  const released = (version: number) => 'Open report card for Report Term 01, Fixture Progress Summary, version ' + version;
+  const button = page.getByRole('button', { name: 'Download PDF' });
+  const card = page.getByRole('article', { name: 'Released report card' });
+  const witness = await context.newPage();
+  try {
+    expect((await setRelease(false)).ok()).toBe(true);
+    await page.goto(report);
+    await expect(card).toBeVisible();
+    await expect(button).toBeEnabled();
+    expect(await pdfUses()).toBe(before);
+    expect(downloadVersions).toEqual([]);
+
+    const firstResponse = page.waitForResponse(isPdf);
+    const firstDownload = page.waitForEvent('download');
+    await button.click();
+    const first = await firstResponse;
+    exactPdf(first, '2');
+    expect(first.status()).toBe(200);
+    expect(first.headers()['cache-control']).toContain('no-store');
+    expect((await firstDownload).suggestedFilename()).toBe('Eduverse-Report-Card.pdf');
+    await expect(page.getByRole('status').filter({ hasText: 'PDF download started.' })).toBeVisible();
+    expect(await pdfUses()).toBe(before + 1);
+
+    // Existing fixture returns v2 once, then advances this exact card for later reads.
+    // Keep the already-open v2 card and its control in the original signed browser tab.
+    expect((await setRelease(true)).ok()).toBe(true);
+    await witness.goto(list);
+    await expect(witness.getByRole('link', { name: released(2), exact: true })).toBeVisible();
+    await expect(witness.getByRole('link', { name: released(3), exact: true })).toHaveCount(0);
+    await witness.reload();
+    await expect(witness.getByRole('link', { name: released(3), exact: true })).toBeVisible();
+    await expect(card).toBeVisible();
+    await expect(button).toBeEnabled();
+    expect(await pdfUses()).toBe(before + 1);
+
+    const staleResponse = page.waitForResponse(isPdf);
+    await button.click();
+    const stale = await staleResponse;
+    exactPdf(stale, '2');
+    expect(stale.status()).toBe(404);
+    expect(stale.headers()['cache-control']).toContain('no-store');
+    expect(stale.headers()['content-type']).not.toContain('application/pdf');
+    expect(stale.headers()['content-disposition']).toBeUndefined();
+    await expect(page.getByRole('alert').filter({ hasText: 'That released report is no longer available.' })).toBeVisible();
+    expect(new URL(page.url()).searchParams.get('version')).toBe('2');
+    expect(downloadVersions).toEqual(['2', '2']);
+    expect(browserDownloads).toBe(1);
+    expect(await pdfUses()).toBe(before + 1);
+
+    // Opening the saved older link also refuses the replacement until a deliberate new choice.
+    await page.goto(report);
+    const recovery = page.getByRole('region', { name: 'A newer report version is available', exact: true });
+    await expect(recovery.getByRole('status')).toBeVisible();
+    await expect(card).toHaveCount(0);
+    await expect(button).toHaveCount(0);
+    await recovery.getByRole('link', { name: 'Back to released reports', exact: true }).click();
+    const replacement = page.getByRole('link', { name: released(3), exact: true });
+    await expect(replacement).toHaveAttribute('href', report.replace('version=2', 'version=3'));
+    await replacement.click();
+    await expect(card).toBeVisible();
+    await expect(button).toBeEnabled();
+    expect(await pdfUses()).toBe(before + 1);
+    expect(downloadVersions).toEqual(['2', '2']);
+
+    const replacementResponse = page.waitForResponse(isPdf);
+    const replacementDownload = page.waitForEvent('download');
+    await button.click();
+    const current = await replacementResponse;
+    exactPdf(current, '3');
+    expect(current.status()).toBe(200);
+    expect(current.headers()['cache-control']).toContain('no-store');
+    expect((await replacementDownload).suggestedFilename()).toBe('Eduverse-Report-Card.pdf');
+    expect(downloadVersions).toEqual(['2', '2', '3']);
+    expect(browserDownloads).toBe(2);
+    expect(await pdfUses()).toBe(before + 2);
+  } finally {
+    await witness.close();
+    expect((await setRelease(false)).ok()).toBe(true);
+  }
+});

@@ -10,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Brightness, Color, ColorScheme, Theme;
+    show AppLifecycleState, Brightness, Color, ColorScheme, ListTile, Theme;
 
 import 'my_children_test.dart'
     show
@@ -268,6 +268,94 @@ void main() {
         EduTheme.build(neutral.brightness, brand: _seedB).colorScheme,
       );
       expect(adapter.requests.where((r) => r.path == _a), hasLength(2));
+    },
+  );
+
+  testWidgets(
+    'incompatible appearance falls back while a revoked school tool stays locked after recovery',
+    (tester) async {
+      var mayReadStudents = true;
+      var appearance = _brand(schoolId, _accentA);
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == membershipPath) {
+          return (
+            200,
+            [
+              {
+                ...activeMember,
+                'permissions': [if (mayReadStudents) 'students.read'],
+              },
+              otherMember,
+            ],
+          );
+        }
+        if (r.path == _a) return (200, appearance);
+        return _standard(r);
+      });
+      await mount(tester, adapter);
+      final neutral = schemeAt(tester, 'Oak Grove');
+      final studentLabel = find.text('Student directory');
+      ListTile studentTool() => tester.widget<ListTile>(
+        find.ancestor(of: studentLabel, matching: find.byType(ListTile)),
+      );
+
+      Future<void> reopen() async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(_dashboard), findsNothing);
+        expect(schemeAt(tester, 'Workspace hidden'), neutral);
+        final before = adapter.requests.length;
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        await select(tester, 'Oak Grove');
+        final paths = adapter.requests.skip(before).map((r) => r.path).toList();
+        expect(paths, containsAllInOrder([membershipPath, _a]));
+      }
+
+      await select(tester, 'Oak Grove');
+      final first = EduTheme.build(
+        neutral.brightness,
+        brand: _seedA,
+      ).colorScheme;
+      expect(schemeAt(tester, _dashboard), first);
+      expect(studentTool().enabled, isTrue);
+      expect(studentTool().onTap, isNotNull);
+
+      mayReadStudents = false;
+      appearance = {
+        ..._brand(schoolId, _accentB),
+        'schemaVersion': 2,
+        'permissions': ['students.read'],
+      };
+      await reopen();
+      expect(schemeAt(tester, _dashboard), neutral);
+      expect(studentTool().enabled, isFalse);
+      expect(studentTool().onTap, isNull);
+      await tester.tap(studentLabel);
+      await tester.pumpAndSettle();
+      expect(find.text(_dashboard), findsOneWidget);
+
+      appearance = _brand(schoolId, _accentB);
+      await reopen();
+      final restored = EduTheme.build(
+        neutral.brightness,
+        brand: _seedB,
+      ).colorScheme;
+      expect(schemeAt(tester, _dashboard), restored);
+      expect(studentTool().enabled, isFalse);
+      expect(studentTool().onTap, isNull);
+      await tester.tap(studentLabel);
+      await tester.pumpAndSettle();
+      expect(find.text(_dashboard), findsOneWidget);
+      expect(
+        adapter.requests.where((r) => r.path.endsWith('/students')),
+        isEmpty,
+      );
+      expect(adapter.requests.where((r) => r.path == _a), hasLength(3));
     },
   );
 
