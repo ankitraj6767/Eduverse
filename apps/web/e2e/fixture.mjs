@@ -3420,6 +3420,7 @@ const requestHandler = async (request, response) => {
     const rows = offlineFixturePayments.get(tenant) ?? new Map();
     const recordedMinor = [...rows.values()].filter((row) => !row.reversed).reduce((sum, row) => sum + row.amountMinor, 0);
     if (request.method === 'GET' && !paymentId) {
+      response.setHeader('Cache-Control', 'no-store');
       const after = path.searchParams.get('after') || '';
       const limit = Number(path.searchParams.get('limit') || '50');
       return json(200, {balance: {currency: 'KWD', currencyMinorDigits: 3, invoiceMinor: 1234,
