@@ -389,10 +389,13 @@ void main() {
         childrenPath,
         selectedPath,
         childrenPath,
+        childrenPath,
       ]);
       expect(
-        adapter.requests.last.queryParameters['after'],
-        child(50)['studentId'],
+        adapter.requests.skip(2).where((r) => r.path == childrenPath).map(
+          (r) => r.queryParameters['after'],
+        ),
+        List.filled(3, child(50)['studentId']),
       );
     },
   );
@@ -460,6 +463,7 @@ void main() {
         childrenPath,
         childrenPath,
         _linked,
+        childrenPath,
       ]);
     },
   );
@@ -549,8 +553,122 @@ void main() {
         ('GET', childrenPath),
         ('GET', _linked),
         ('GET', childrenPath),
+        ('GET', childrenPath),
         ('GET', _linked),
       ]);
+    },
+  );
+
+  test(
+    'own and linked ranges reject partial rows or empty transport responses',
+    () async {
+      var status = 200;
+      var includeRangeHeader = false;
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _mine || r.path == _linked
+            ? (status, includeRangeHeader ? [mark(1)] : <Object?>[])
+            : standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onResponse: (response, handler) {
+            final path = response.requestOptions.path;
+            if (includeRangeHeader && (path == _mine || path == _linked)) {
+              response.headers.set('Content-Range', 'items 0-0/2');
+            }
+            handler.next(response);
+          },
+        ),
+      );
+      await signIn();
+      final linked = (await directory.attendanceChildren(
+        school,
+      )).children.first;
+
+      for (final (code, hasRange) in [(206, false), (200, true)]) {
+        status = code;
+        includeRangeHeader = hasRange;
+        adapter.requests.clear();
+        for (final selected in [null, linked]) {
+          await expectLater(
+            directory.familyAttendance(school, range, child: selected),
+            failure(DirectoryFailureKind.invalidResponse),
+          );
+        }
+        expect(adapter.requests.map((r) => r.path), [
+          _student,
+          _mine,
+          childrenPath,
+          _linked,
+        ]);
+      }
+
+      includeRangeHeader = false;
+      final first = await directory.familyAttendance(school, range);
+      final second = await directory.familyAttendance(
+        school,
+        range,
+        child: linked,
+      );
+      expect(first.records, isEmpty);
+      expect(first.verifiedChildName, isNull);
+      expect(second.records, isEmpty);
+      expect(second.verifiedChildName, 'Linked child 1');
+    },
+  );
+
+  testWidgets(
+    'mixed guardian range hides an older selection when the exact link ends',
+    (tester) async {
+      Completer<(int, Object?)>? waiting;
+      var unlink = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          childrenPath when unlink => (200, [child(2)]),
+          _ when r.path == _linked && waiting != null => waiting!.future,
+          _ => standard(r),
+        },
+      );
+      await mount(tester, adapter, 'Linked attendance');
+      await tapInList(tester, 'Linked child 1');
+      await enterDates(tester, _to);
+      await tapInList(tester, 'Show attendance records');
+      expect(find.text('Oak Grove · Linked child 1'), findsOneWidget);
+      expect(find.textContaining('Excused: 1'), findsOneWidget);
+
+      final start = adapter.requests.length;
+      final pending = Completer<(int, Object?)>();
+      waiting = pending;
+      await tapInList(tester, 'Refresh attendance', settle: false);
+      await tester.pump();
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(adapter.requests.skip(start).map((r) => r.path), [
+        childrenPath,
+        _linked,
+      ]);
+      expect(find.text('Oak Grove · Linked child 1'), findsNothing);
+      expect(find.textContaining('Excused: 1'), findsNothing);
+      unlink = true;
+      pending.complete((200, <Object?>[]));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Oak Grove · Linked child 1'), findsNothing);
+      expect(find.text('Linked child 2'), findsNothing);
+      expect(find.textContaining('No attendance records'), findsNothing);
+      expect(find.textContaining('Marks on this page only:'), findsNothing);
+      final reads = adapter.requests.skip(start).toList();
+      expect(reads.map((r) => r.path), [childrenPath, _linked, childrenPath]);
+      expect(reads.first.queryParameters, reads.last.queryParameters);
+      expect(reads[1].queryParameters, {'from': _from, 'to': _to, 'limit': 50});
+      expect(reads.every((r) => r.method == 'GET'), isTrue);
+      expect(
+        reads.every((r) => r.headers['Authorization'] == 'Bearer access-initial'),
+        isTrue,
+      );
     },
   );
 
@@ -670,8 +788,9 @@ void main() {
       expect(adapter.requests.skip(before).map((r) => (r.method, r.path)), [
         ('GET', childrenPath),
         ('GET', _linked),
+        ('GET', childrenPath),
       ]);
-      expect(adapter.requests.last.queryParameters, {
+      expect(adapter.requests[before + 1].queryParameters, {
         'from': _from,
         'to': _day,
         'limit': 50,

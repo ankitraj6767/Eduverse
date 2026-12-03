@@ -120,6 +120,8 @@ Future<AttendancePage> _readClassAttendance(
     query: {'limit': SchoolDirectory.pageSize, 'after': ?after},
     cancel: cancel,
     badRequest: _invalidDate,
+    // Only the full native page may represent a roster or a true empty page.
+    requireCompleteResponse: true,
     parse: (json) => AttendanceEntry._parse(json, corrections: correctionDay),
   );
   if (entries.length > SchoolDirectory.pageSize ||

@@ -367,6 +367,80 @@ void main() {
   );
 
   testWidgets(
+    'incomplete official roster never becomes an empty or substituted exact page',
+    (tester) async {
+      var mode = 0;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          '/api/v1/me/schools' => (200, [attendanceMember]),
+          yearsPath => (200, [attendanceYear]),
+          firstClassesPath => (200, [firstClass]),
+          projection28 when mode == 1 => (206, []),
+          projection28 when mode == 2 => (
+            200,
+            [entry(2, status: 'ABSENT', revision: 1)],
+          ),
+          projection28 when mode == 3 => (
+            200,
+            [entry(3, status: 'LATE', revision: 1)],
+          ),
+          projection28 => (200, [entry(1, status: 'PRESENT', revision: 1)]),
+          _ => (404, null),
+        },
+      );
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onResponse: (response, handler) {
+            if (mode == 2 && response.requestOptions.path == projection28) {
+              response.headers.set('Content-Range', 'items 0-0/2');
+            }
+            handler.next(response);
+          },
+        ),
+      );
+      await openClass(tester, adapter);
+      await tester.tap(find.text('Class attendance'));
+      await tester.pumpAndSettle();
+      await pick(tester, '28');
+      await tester.pumpAndSettle();
+      expect(find.text('Attendance: Present'), findsOneWidget);
+      final refresh = find.text('Refresh official attendance');
+      await tester.ensureVisible(refresh);
+
+      mode = 1;
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      final retry = find.text('Try again');
+      expect(find.text('Class attendance could not be loaded.'), findsOneWidget);
+      expect(find.text('No students are placed in this class.'), findsNothing);
+      expect(find.text('Attendance: Present'), findsNothing);
+
+      mode = 2;
+      await tester.ensureVisible(retry);
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(find.text('Class attendance could not be loaded.'), findsOneWidget);
+      expect(find.text('Synthetic student 002'), findsNothing);
+      expect(find.text('Attendance: Absent'), findsNothing);
+
+      mode = 3;
+      await tester.ensureVisible(retry);
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(find.text('Attendance: Late'), findsOneWidget);
+      expect(find.text('Attendance: Present'), findsNothing);
+      expect(find.text('Attendance: Absent'), findsNothing);
+      final exact = adapter.requests.where((r) => r.path == projection28);
+      expect(exact, hasLength(4));
+      expect(
+        exact.map((r) => r.headers['Authorization']),
+        everyElement('Bearer access-initial'),
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
     'unmarked roster filter is local, preserves counts and resets on date change',
     (tester) async {
       final adapter = DirectoryAdapter(

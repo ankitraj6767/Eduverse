@@ -324,3 +324,39 @@ test('an incomplete, non-first, denied or empty attendance page makes no range-w
   assert.match(await fixture({rows:many}).render(),/>Next page<[/]a>/);
   await assert.rejects(fixture({linked:false}).render(),noAccess);
 });
+
+test('partial exact-day attendance never discloses rows or claims an empty day and offers the same signed read', async () => {
+  const day = historic.date;
+  const childAfter = id(1);
+  for (const [owner, exactPath, own] of [
+    [{ mode: 'children', child, childAfter }, scope, false],
+    [{ mode: 'student' }, '/api/v1/schools/' + school + '/my-attendance', true],
+  ] as const) {
+    const query = { ...owner, from: day, to: day };
+    const request = exactPath + '?' + new URLSearchParams({ from: day, to: day, limit: '25' });
+    const href = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (typeof value === 'string') href.set(key, value);
+    }
+    const exactLink = pagePath + '?' + href.toString().replaceAll('&', '&amp;');
+    for (const status of [
+      Response.json([], { status: 206 }),
+      Response.json([historic], { headers: { 'Content-Range': 'items 0-0/2' } }),
+    ]) {
+      const f = fixture({ status, own });
+      const before = await f.render(query);
+      assert.ok(before.includes('href="' + exactLink + '"'));
+      assert.match(before, /Retry this attendance page/);
+      assert.doesNotMatch(before, /Recorded attendance table|Grade 4|Synthetic child|No attendance marks|No more attendance marks|Check this mark|>Next page/);
+      assert.deepEqual(f.calls, ['/api/v1/me/schools', request]);
+      assert.deepEqual(f.linkedReads, own ? [] : [{ limit: '25', after: childAfter }]);
+
+      f.restore();
+      const after = await f.render(query);
+      assert.match(after, /Recorded attendance table/);
+      assert.match(after, /Grade 4/);
+      assert.doesNotMatch(after, /Retry this attendance page/);
+      assert.deepEqual(f.calls, ['/api/v1/me/schools', request, '/api/v1/me/schools', request]);
+    }
+  }
+});

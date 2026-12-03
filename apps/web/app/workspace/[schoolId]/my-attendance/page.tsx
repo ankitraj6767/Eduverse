@@ -4,7 +4,7 @@ import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
 import { attendanceStatusLabels } from '../../../../lib/attendance-contracts';
 import { calendarDay } from '../../../../lib/calendar-event-contracts';
-import { familyAttendance } from '../../../../lib/family-attendance-api';
+import { familyAttendance, IncompleteFamilyAttendancePageError } from '../../../../lib/family-attendance-api';
 import {
   attendanceSelection, FAMILY_ATTENDANCE_PAGE, familyAttendanceOwner, familyAttendanceRange, familyAttendanceUrl, type FamilyAttendanceOwner, type FamilyAttendanceRange,
 } from '../../../../lib/family-attendance-contracts';
@@ -58,10 +58,11 @@ export default async function MyAttendancePage({ params, searchParams }: {
     ? familyAttendanceRange.safeParse({ from: raw.from, to: raw.to })
     : null;
   const result = confirmed && range ? await academicView(familyAttendance(token, school.id, range, child)
-    .then((records) => ({ kind: 'available', ...records } as const))
+    .then((rows) => ({ kind: 'available', rows } as const))
     .catch((error: unknown) => {
       if (error instanceof ApiError && error.status === 403) return { kind: 'unavailable' } as const;
-      if ((error instanceof ApiError && error.status >= 500 && error.status < 600) ||
+      if (error instanceof IncompleteFamilyAttendancePageError ||
+          (error instanceof ApiError && error.status >= 500 && error.status < 600) ||
           (error instanceof DOMException && error.name === 'TimeoutError')) return { kind: 'temporary' } as const;
       throw error;
     })) : null;
@@ -73,7 +74,7 @@ export default async function MyAttendancePage({ params, searchParams }: {
   const records = result?.kind === 'available' ? result.rows : null;
   const page = records?.slice(0, FAMILY_ATTENDANCE_PAGE) ?? [];
   // Only the first complete response without a lookahead covers the selected range.
-  const counts = range && !range.after && result?.kind === 'available' && result.completeEnvelope &&
+  const counts = range && !range.after && result?.kind === 'available' &&
     page.length > 0 && result.rows.length === page.length
     ? page.reduce((totals, { status }) => { totals[status]++; return totals; },
       { PRESENT: 0, ABSENT: 0, LATE: 0, EXCUSED: 0 })
@@ -151,7 +152,7 @@ export default async function MyAttendancePage({ params, searchParams }: {
           <table><thead><tr><th scope="col">Date</th><th scope="col">Attendance</th><th scope="col">Class</th><th scope="col">Academic year</th></tr></thead>
             <tbody>{page.map((row) => <tr key={row.cursor}><th scope="row"><time dateTime={row.date}>{row.date}</time></th>
               <td>{attendanceStatusLabels[row.status]}</td><td>{row.classLabel} · Section {row.section}</td><td>{row.yearLabel}
-                {mode === 'student' && result.kind === 'available' && result.completeEnvelope && <p><a className="text-link"
+                {mode === 'student' && result.kind === 'available' && <p><a className="text-link"
                   href={root + '/' + row.date + '/' + row.cursor.slice(11)}
                   aria-label={'Check recorded attendance for ' + row.date + ', ' + row.yearLabel}>Check this mark</a></p>}
               </td></tr>)}</tbody>
