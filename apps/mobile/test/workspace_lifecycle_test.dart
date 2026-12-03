@@ -154,7 +154,7 @@ void main() {
       expect(find.text('Example Student'), findsNothing);
       expect(
         adapter.requests.where((r) => r.path == '/api/v1/me/schools'),
-        hasLength(1),
+        hasLength(3), // Initial discovery and both Directory grant checks.
       );
       sessionReply.complete(issued('access-new-foreground'));
       await tester.pumpAndSettle();

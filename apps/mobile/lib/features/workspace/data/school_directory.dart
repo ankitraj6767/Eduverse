@@ -481,11 +481,21 @@ class SchoolDirectory {
   Future<List<SchoolMembership>> memberships({
     CancelToken? cancel,
     bool retryUnauthorized = true,
+  }) => _readMemberships(
+    cancel: cancel,
+    retryUnauthorized: retryUnauthorized,
+  );
+
+  Future<List<SchoolMembership>> _readMemberships({
+    CancelToken? cancel,
+    bool retryUnauthorized = true,
+    bool requireCompleteResponse = false,
   }) async {
     final result = await _get(
       '/api/v1/me/schools',
       cancel: cancel,
       retryUnauthorized: retryUnauthorized,
+      requireCompleteResponse: requireCompleteResponse,
       parse: SchoolMembership.fromJson,
     );
     if (result.map((school) => school.id).toSet().length != result.length) {
@@ -506,6 +516,63 @@ class SchoolDirectory {
       cancel: cancel,
       placements: school.canReadPlacements ? _placementScope(school) : null,
     );
+  }
+
+  /// The ordinary Directory view rechecks its selected school's live grant.
+  /// These checks guard what is displayed, not atomic server revocation.
+  Future<StudentPage> currentStudentDirectory(
+    SchoolMembership school, {
+    String? after,
+    required CancelToken cancel,
+  }) async {
+    if (!school.canReadStudents) throw _forbidden;
+    if (after != null && !_studentNumber.hasMatch(after)) throw _invalid;
+    final generation = _session.generation;
+    final epoch = _session.protectedReadEpoch;
+    void ensureCurrent() {
+      if (_session.generation != generation ||
+          _session.protectedReadEpoch != epoch) {
+        throw _signedOut;
+      }
+      if (cancel.isCancelled) throw _unavailable;
+    }
+
+    Future<SchoolMembership> proveCurrent() async {
+      ensureCurrent();
+      final schools = await _readMemberships(
+        cancel: cancel,
+        requireCompleteResponse: true,
+      );
+      ensureCurrent();
+      final current = schools.where((row) => row.id == school.id).firstOrNull;
+      if (current == null || !current.canReadStudents) throw _forbidden;
+      return current;
+    }
+
+    final before = await proveCurrent();
+    final placementScope = school.canReadPlacements && before.canReadPlacements
+        ? _placementScope(school)
+        : null;
+    final page = await _studentPage(
+      '/api/v1/schools/${school.id}/students',
+      after: after,
+      cancel: cancel,
+      requireCompleteResponse: true,
+      placements: placementScope,
+    );
+    final current = await proveCurrent();
+    ensureCurrent();
+    if (placementScope != null && !current.canReadPlacements) {
+      return StudentPage(
+        List<StudentSummary>.unmodifiable(
+          page.students.map(
+            (row) => StudentSummary._(row.id, row.number, row.displayName, null),
+          ),
+        ),
+        page.next,
+      );
+    }
+    return page;
   }
 
   Future<StudentPage> classRoster(
@@ -530,12 +597,14 @@ class SchoolDirectory {
     String? after,
     CancelToken? cancel,
     _PlacementScope? placements,
+    bool requireCompleteResponse = false,
   }) async {
     if (after != null && !_studentNumber.hasMatch(after)) throw _invalid;
     final result = await _get(
       path,
       query: {'limit': pageSize, 'after': ?after},
       cancel: cancel,
+      requireCompleteResponse: requireCompleteResponse,
       parse: (json) => StudentSummary._parse(json, placements: placements),
     );
     if (result.length > pageSize ||

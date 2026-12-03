@@ -224,7 +224,12 @@ void main() {
       expect(find.textContaining('View placement history'), findsNothing);
       await tester.tap(find.text('Synthetic student 001'));
       await tester.pumpAndSettle();
-      expect(adapter.requests.map((r) => r.path), [_memberships, _students]);
+      expect(adapter.requests.map((r) => r.path), [
+        _memberships,
+        _memberships,
+        _students,
+        _memberships,
+      ]);
     },
   );
 
