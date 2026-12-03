@@ -45,8 +45,13 @@ export async function newCertificateDraft(token:string,scope:CertificateScope,in
 }
 export async function changeStaffCertificate(token:string,scope:CertificateScope,before:StaffCertificate,operation:CertificateOperation){
   const result=await response(item(scope,before.id)+'/'+operation,token,{expectedRevision:before.revision},'PUT');
+  // The write may have committed, but a partial receipt does not confirm it.
+  if(result.status!==200||result.headers.has('content-range')){
+    void result.body?.cancel().catch(()=>{});
+    throw new Error('Exact certificate transition not confirmed');
+  }
   const row=staffCertificate.parse(await result.json());
-  if(result.status!==200||row.id!==before.id||row.reference!==before.reference||row.state!==CERT_TRANSITIONS[operation].to||
+  if(row.id!==before.id||row.reference!==before.reference||row.state!==CERT_TRANSITIONS[operation].to||
     row.revision!==before.revision+1||!sameCertificateSnapshot(row,before)||(operation!=='release'&&row.issuedOn!==before.issuedOn))
     throw new Error('Exact certificate transition not confirmed');
   return row;

@@ -6,7 +6,7 @@ import {staffSurveyHome,staffSurveyResultsPath,staffSurveyStateLabel} from '../.
 import {staffSurveyId} from '../../../../../lib/staff-survey-capability-contracts';
 import {HomeworkFrame} from '../../homework/frame';
 import {staffSurveyAdminAccess} from '../access';
-import {SurveyDraftForm,SurveyStateForm} from '../forms';
+import {SurveyDraftForm,SurveyExactDraftReview,SurveyStateForm} from '../forms';
 import {SurveyQuestions} from '../review';
 
 export const metadata:Metadata={title:'Staff survey definition',robots:{index:false,follow:false}};
@@ -18,8 +18,7 @@ export default async function ExactStaffSurvey({params}:{params:Promise<{schoolI
   const {school,token,caps,grants}=await staffSurveyAdminAccess(schoolId,'canManage');
   const scope={school:school.id,survey:id.data};
   const row=await academicView(readStaffSurveyDefinition(token,scope));
-  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Staff surveys" title="Exact survey definition">
-    <p><a href={staffSurveyHome(school.id)}>Back to survey administration</a></p>
+  const content=<>
     <section className="panel" aria-labelledby="saved-definition">
       <h2 id="saved-definition">{row.title}</h2>
       <p>{staffSurveyStateLabel[row.state]} · Survey ID {row.id} · Revision {row.revision}</p>
@@ -33,5 +32,10 @@ export default async function ExactStaffSurvey({params}:{params:Promise<{schoolI
       <h2 id="edit-exact-draft">Edit saved draft</h2>
       <SurveyDraftForm school={school.id} guidance={caps.authorGuidance} definition={row}/>
     </section>}
+  </>;
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Staff surveys" title="Exact survey definition">
+    <p><a href={staffSurveyHome(school.id)}>Back to survey administration</a></p>
+    {row.state==='DRAFT'&&row.revision<Number.MAX_SAFE_INTEGER
+      ? <SurveyExactDraftReview key={[school.id,row.id,row.revision].join(':')}>{content}</SurveyExactDraftReview> : content}
   </HomeworkFrame>;
 }

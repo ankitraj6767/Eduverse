@@ -28,26 +28,40 @@ const released={
 const notFound=new Error('Synthetic not found'), signIn=new Error('Synthetic sign-in');
 const registrar=['students.read','graduation.read'];
 
-function fixture({permissions=registrar, status=200, signed=true, available=true}: {permissions?:string[];status?:number;signed?:boolean;available?:boolean}={}) {
+function fixture({permissions=registrar, status=200, signed=true, available=true, writable=false, exactReply, receiptReply}: {
+  permissions?:string[];status?:number;signed?:boolean;available?:boolean;writable?:boolean;
+  exactReply?:()=>Response;receiptReply?:()=>Response;
+}={}) {
   const calls:{path:string;query:Record<string,string>}[]=[];
+  const writes:{path:string;body:unknown}[]=[];
   const modules=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,request)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
-    assert.equal(request?.method,'GET');
     assert.equal(request?.cache,'no-store');
-    assert.equal(request?.body,undefined);
     assert.equal(new Headers(request?.headers).get('Authorization'),'Bearer '+actor);
     const path=url.pathname,query=Object.fromEntries(url.searchParams);
     calls.push({path,query});
+    if(request?.method==='POST'){
+      assert.ok(writable&&receiptReply);
+      assert.equal(path,records+'/'+released.id+'/release');
+      assert.deepEqual(query,{});
+      writes.push({path,body:JSON.parse(String(request.body))});
+      return receiptReply();
+    }
+    assert.equal(request?.method,'GET');
+    assert.equal(request?.body,undefined);
     if(path===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions}]);
     if(path===allocation){
       assert.deepEqual(query,{});
       return Response.json({id:student,studentNumber:'SYNTH.025',displayName:'Synthetic current learner',revision:0});
     }
     assert.deepEqual(query,{});
-    if(path===capability)return Response.json({canRead:available,canDraft:false,canRelease:false,schoolToday:date});
+    if(path===capability)return Response.json({canRead:available,canDraft:false,canRelease:writable,schoolToday:date});
+    if(writable&&path===records+'/'+released.id+'/actions')
+      return Response.json({canRelease:true,canCancel:false,schoolToday:date,timezone:'Asia/Kolkata'});
     assert.ok([records,records+'/'+released.id].includes(path),'no action or extra data request');
+    if(path===records+'/'+released.id&&exactReply)return exactReply();
     return status===200?Response.json(released):new Response(null,{status});
   };
   function load(file:string):Record<string,unknown>{
@@ -60,10 +74,11 @@ function fixture({permissions=registrar, status=200, signed=true, available=true
     const importer=(name:string):unknown=>{
       if(name==='server-only'||name.endsWith('.module.css'))return {};
       if(name==='next/navigation')return {notFound:()=>{throw notFound;},redirect:(dest:string)=>{assert.equal(dest,'/workspace');throw signIn;}};
+      if(name==='next/headers')return {headers:async()=>new Headers({Origin:'https://synthetic.test'})};
       if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>signed?actor:null,key:()=>key};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>signed?actor:null,key:()=>key,appOrigin:()=>'https://synthetic.test'};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
     compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
@@ -78,7 +93,10 @@ function fixture({permissions=registrar, status=200, signed=true, available=true
     return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school,studentId:student}),
       searchParams:Promise.resolve(query)}));
   }
-  return {calls,render};
+  return {calls,writes,render,async submit(ticket:string){
+    const action=load(resolve(web,view,'graduation/actions.ts')) as typeof import('../app/workspace/[schoolId]/students/[studentId]/graduation/actions');
+    return action.submitReviewedGraduation({schoolId:school,studentId:student},ticket,true);
+  }};
 }
 
 function click(html:string,text:string){
@@ -139,4 +157,63 @@ test('optional invalid graduation directory hints fall back without replacing ex
   const anonymous=fixture({signed:false});
   await assert.rejects(anonymous.render(graduation,{from:cursor,selection}),signIn);
   assert.deepEqual(anonymous.calls,[]);
+});
+
+
+const exactScope={schoolId:school,studentId:student};
+const exactRecord=records+'/'+released.id;
+const clock={expectedSchoolDay:date,expectedTimezone:'Asia/Kolkata'};
+const releaseRoles=[...registrar,'academics.read','graduation.release'];
+const draft={...released,state:'DRAFT',revision:1,releasedOn:null};
+const releaseReceipt={id:released.id,state:'RELEASED',revision:2};
+const releaseTicket=()=>sealGraduation(key,actor,exactScope,{kind:'release',id:released.id,revision:1,clock});
+
+test('a ranged terminal reply is unconfirmed even when its revision, identity and state match',async()=>{
+  for(const reply of [{status:200,headers:{'Content-Range':'bytes 0-63/128'}},{status:202},{status:206}]){
+    let releasedInFixture=false;
+    const f=fixture({permissions:releaseRoles,writable:true,exactReply:()=>Response.json(releasedInFixture?released:draft),
+      receiptReply:()=>{releasedInFixture=true;return Response.json(releaseReceipt,reply);}});
+    const result=await f.submit(await releaseTicket());
+    assert.equal(result.kind,'unconfirmed');
+    assert.doesNotMatch(result.message,/was released|could be confirmed/);
+    assert.equal('href' in result,false);
+    assert.deepEqual(f.calls.map(({path})=>path),[member,capability,exactRecord,exactRecord+'/actions',exactRecord+'/release']);
+    assert.deepEqual(f.writes,[{path:exactRecord+'/release',body:{expectedRevision:1,...clock}}]);
+    const selection=await sealGraduation(key,actor,exactScope,{kind:'record',id:released.id});
+    const readback=await f.render(graduation,{from:cursor,selection});
+    assert.match(readback,/Released internally/);
+    assert.match(readback,/This record is terminal and read-only/);
+    assert.deepEqual(f.calls.slice(5).map(({path})=>path),[member,capability,allocation,exactRecord]);
+    assert.equal(f.writes.length,1);
+  }
+  const f=fixture({permissions:releaseRoles,writable:true,exactReply:()=>Response.json(draft),
+    receiptReply:()=>Response.json(releaseReceipt)});
+  const result=await f.submit(await releaseTicket());
+  assert.equal(result.kind,'saved');
+  assert.equal(f.writes.length,1);
+});
+
+test('an incomplete dated exact read cannot confirm release and retains the same authorized opaque retry',async()=>{
+  const selection=await sealGraduation(key,actor,exactScope,{kind:'record',id:released.id});
+  for(const reply of [{status:202},{status:206},{status:200,headers:{'Content-Range':'bytes 0-63/128'}}]){
+    let complete=false;
+    const f=fixture({exactReply:()=>Response.json(released,complete?{}:reply)});
+    const unavailable=await f.render(graduation,{from:cursor,selection});
+    assert.match(unavailable,/Exact graduation record could not be verified/);
+    assert.doesNotMatch(unavailable,/Released internally|Fictional class|2026-11-29|No current draft|Confirm private graduation change/);
+    const retry=click(unavailable,'Retry this exact record');
+    assert.deepEqual(retry,{path:graduation,query:{selection,from:cursor}});
+    assert.deepEqual(f.calls.map(({path})=>path),[member,capability,allocation,exactRecord]);
+    complete=true;
+    const verified=await f.render(retry.path,retry.query);
+    assert.match(verified,/Released internally/);
+    assert.deepEqual(f.calls.slice(4).map(({path})=>path),[member,capability,allocation,exactRecord]);
+    assert.equal(f.writes.length,0);
+
+    const preflight=fixture({permissions:releaseRoles,writable:true,exactReply:()=>Response.json(draft,reply),
+      receiptReply:()=>assert.fail('No release is allowed after an incomplete exact preflight')});
+    assert.equal((await preflight.submit(await releaseTicket())).kind,'reload');
+    assert.deepEqual(preflight.calls.map(({path})=>path),[member,capability,exactRecord]);
+    assert.equal(preflight.writes.length,0);
+  }
 });

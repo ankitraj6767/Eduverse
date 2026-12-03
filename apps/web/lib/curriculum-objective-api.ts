@@ -19,8 +19,21 @@ async function optional<T>(lookup:()=>Promise<T>){
   try{return await lookup();}
   catch(cause){if(cause instanceof ApiError&&cause.status===404)return null;throw cause;}
 }
+export class UnverifiedObjectiveDraft extends Error {
+  constructor(){super('Unverified exact objectives draft');}
+}
 export async function getObjectiveDraft(token:string,scope:ObjectiveScope){
-  return optional(async()=>objectiveDraft.parse(await(await response(exactObjectiveApiPath(scope)+'/draft',token)).json()));
+  return optional(async()=>{
+    const result=await response(exactObjectiveApiPath(scope)+'/draft',token);
+    if(result.status!==200||result.headers.has('content-range')){
+      void result.body?.cancel().catch(()=>{});
+      throw new UnverifiedObjectiveDraft();
+    }
+    const payload:unknown=await result.json().catch(()=>{throw new UnverifiedObjectiveDraft();});
+    const draft=objectiveDraft.safeParse(payload);
+    if(!draft.success)throw new UnverifiedObjectiveDraft();
+    return draft.data;
+  });
 }
 export async function getPublishedObjectives(token:string,scope:ObjectiveScope){
   return optional(async()=>objectivePublished.parse(await(await response(exactObjectiveApiPath(scope)+'/published',token)).json()));

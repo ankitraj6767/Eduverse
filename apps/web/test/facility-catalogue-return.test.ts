@@ -24,10 +24,11 @@ const origin='http://127.0.0.1:8080',app='/workspace/'+school+'/facilities';
 const base='/api/v1/schools/'+school+'/facilities',caps=base+'/capabilities',items=base+'/categories/'+category+'/items';
 const denied=new Error('Synthetic private not found');
 
-function fixture(){
+function fixture({scheduler=false}:{scheduler?:boolean}={}){
   const modules=new Map<string,Record<string,unknown>>();
   const calls:string[]=[];
   let authorised=true,misdirected=false,actor=token;
+  let exactReply:(()=>Response)|undefined;
   const request:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -37,10 +38,10 @@ function fixture(){
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+actor);
     calls.push(url.pathname+url.search);
     if(url.pathname==='/api/v1/me/schools')return Response.json([{id:school,displayName:'Synthetic school',slug:'synthetic-school',permissions:[]}]);
-    if(url.pathname===caps)return Response.json({canReadCatalogue:authorised,canManageCatalogue:false,canReadReservations:false,
-      canBook:false,canManageReservations:false,schoolToday:'2026-11-21',timezone:'Asia/Kolkata'});
+    if(url.pathname===caps)return Response.json({canReadCatalogue:authorised,canManageCatalogue:false,canReadReservations:scheduler,
+      canBook:scheduler,canManageReservations:false,schoolToday:'2026-11-21',timezone:'Asia/Kolkata'});
     if(url.pathname===base+'/maintenance/capabilities')return new Response(null,{status:404});
-    if(url.pathname===items+'/'+facility)return Response.json({...exactRoom,id:misdirected?wrong:facility});
+    if(url.pathname===items+'/'+facility)return exactReply?.()??Response.json({...exactRoom,id:misdirected?wrong:facility});
     assert.ok(url.pathname===base+'/categories'||url.pathname===items);
     assert.equal(url.searchParams.get('limit'),'25');
     const anchor=url.searchParams.get('after')??'';
@@ -69,6 +70,7 @@ function fixture(){
   }
   const route=load(resolve(web,'app/workspace/[schoolId]/facilities/page.tsx')) as typeof import('../app/workspace/[schoolId]/facilities/page.tsx');
   return {calls,dropCatalogue(){authorised=false;},switchActor(){actor='different-synthetic-staff';},wrongExact(){misdirected=true;},
+    useReply(reply:()=>Response){exactReply=reply;},
     async render(selection?:string){
       calls.length=0;
       return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve({selection})}));
@@ -124,4 +126,42 @@ test('legacy and mismatched private detail tickets cannot gain a catalogue conti
   const misdirected=fixture();misdirected.wrongExact();
   await assert.rejects(misdirected.render(legacy),/Unexpected exact facility/);
   assert.deepEqual(misdirected.calls,['/api/v1/me/schools',caps,items+'/'+facility]);
+});
+
+test('an incomplete exact room withholds private details and derived links until the same selection is retried',async()=>{
+  const issued=await sealFacility(sessionKey,token,school,{kind:'detail',category,facility,catalogueReturn:{categoryAfter,after}});
+  const path=[ '/api/v1/me/schools',caps,items+'/'+facility ];
+  for(const reply of [
+    ()=>Response.json(exactRoom,{headers:{'Content-Range':'bytes 0-50/300'}}),
+    ()=>Response.json(exactRoom,{status:206}), ()=>Response.json(exactRoom,{status:202}),
+    ()=>Response.json({...exactRoom,revision:null}), ()=>new Response('{',{headers:{'Content-Type':'application/json'}}),
+    ()=>new Response(null,{status:503}),
+  ]){
+    const f=fixture({scheduler:true});
+    f.useReply(reply);
+    const partial=await f.render(issued);
+    assert.match(partial,/The details for this facility could not be verified/);
+    assert.doesNotMatch(partial,/Synthetic selected room|ROOM25|Revision|Book this facility|Choose dates for this facility|Back to facility catalogue/);
+    assert.deepEqual(f.calls,path);
+    assert.equal(selection(partial,'Retry this exact facility'),issued);
+
+    f.useReply(()=>Response.json({...exactRoom,label:'Synthetic renamed room',revision:1}));
+    const recovered=await f.render(issued);
+    assert.match(recovered,/Synthetic renamed room/);
+    assert.match(recovered,/Revision<[\/]dt><dd>1<[\/]dd>/);
+    assert.match(recovered,/Book this facility/);
+    assert.match(recovered,/Choose dates for this facility/);
+    selection(recovered,'Back to facility catalogue');
+    assert.deepEqual(f.calls,[...path,base+'/maintenance/capabilities']);
+  }
+});
+
+test('exact facility access denials do not become neutral retry pages or trigger follow-up reads',async()=>{
+  const issued=await sealFacility(sessionKey,token,school,{kind:'detail',category,facility});
+  for(const status of [401,403,404]){
+    const f=fixture({scheduler:true});
+    f.useReply(()=>new Response(null,{status}));
+    await assert.rejects(f.render(issued),denied);
+    assert.deepEqual(f.calls,['/api/v1/me/schools',caps,items+'/'+facility]);
+  }
 });

@@ -24,7 +24,7 @@ const menus=[...Array.from({length:20},(_,i)=>({...menu,id:id(i+11),servingOn:'2
 
 function fixture(){
   const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[];
-  let canRead=true,exactStatus=200;
+  let canRead=true,exactStatus=200,listResponse:((rows:typeof menus)=>Response)|undefined;
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -40,7 +40,8 @@ function fixture(){
     if(url.pathname===items){
       assert.equal(url.searchParams.get('limit'),'21');
       const cursor=url.searchParams.get('after')??'';
-      return Response.json(menus.filter(row=>row.id>cursor).slice(0,21));
+      const rows=menus.filter(row=>row.id>cursor).slice(0,21);
+      return listResponse?listResponse(rows):Response.json(rows);
     }
     assert.equal(url.pathname,items+'/'+menuId);
     assert.equal(url.search,'','Queue cursors must never reach the exact record API');
@@ -73,6 +74,7 @@ function fixture(){
   const list=load(resolve(folder,'page.tsx')).default as Page;
   const record=load(resolve(folder,'[menuId]/page.tsx')).default as Page;
   return {calls,dropRead(){canRead=false;},setDetailStatus(status:number){exactStatus=status;},
+    setListResponse(response?:typeof listResponse){listResponse=response;},
     async render(mode:'list'|'detail',search:Query={}){
       calls.length=0;
       return renderToStaticMarkup(await (mode==='list'?list:record)({
@@ -130,4 +132,37 @@ test('missing, malformed, repeated, equal or later navigation hints do not block
   f.setDetailStatus(404);
   await assert.rejects(f.render('detail',{menuAfter:after}),err=>err===denied);
   assert.deepEqual(f.calls,[...authorised,context,items+'/'+menuId]);
+});
+
+
+test('an unverified staff category page hides draft and published statuses and retries only the same cursor',async()=>{
+  for(const response of [
+    {status:202}, {status:206}, {status:200,headers:{'Content-Range':'items 0-0/3'}},
+  ]){
+    const f=fixture();
+    f.setListResponse(rows=>Response.json([{...rows[0],state:'DRAFT'}],response));
+    const unavailable=await f.render('list',{after});
+    assert.match(unavailable,/Menu page could not be verified/);
+    assert.doesNotMatch(unavailable,/2026-12-08|No menus on this page|Next page|First page|Published to school members/);
+    const retry=link(unavailable,'Retry this menu page');
+    assert.equal(retry.pathname,root);
+    assert.deepEqual(query(retry),{after});
+    assert.deepEqual(f.calls,[...authorised,context,items+'?limit=21&after='+after]);
+    f.setListResponse();
+    const available=await f.render('list',query(retry));
+    assert.match(available,/2026-12-08 · Published to school members/);
+    assert.doesNotMatch(available,/Menu page could not be verified|2026-12-04/);
+    assert.deepEqual(f.calls,[...authorised,context,items+'?limit=21&after='+after]);
+  }
+});
+
+test('a genuinely complete empty staff menu page stays empty, while denied reads still fail closed',async()=>{
+  const f=fixture();
+  f.setListResponse(()=>Response.json([]));
+  const empty=await f.render('list',{after});
+  assert.match(empty,/No menus on this page/);
+  assert.doesNotMatch(empty,/Retry this menu page/);
+  f.setListResponse(()=>new Response(null,{status:403}));
+  await assert.rejects(f.render('list',{after}),error=>error===denied);
+  assert.deepEqual(f.calls,[...authorised,context,items+'?limit=21&after='+after]);
 });

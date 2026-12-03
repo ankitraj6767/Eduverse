@@ -1,5 +1,5 @@
 'use client';
-import {useActionState,useRef,useState,useSyncExternalStore} from 'react';
+import {createContext,useActionState,useContext,useRef,useState,useSyncExternalStore,type ReactNode} from 'react';
 import {sameSurveyContent,staffSurveyAuthorPath,staffSurveyDraft,staffSurveyHome,staffSurveyStateLabel,surveyChangeTarget,
   type SurveyDefinition,type SurveyDraft,type SurveyScope} from '../../../../lib/staff-survey-admin-contracts';
 import styles from '../homework/homework.module.css';
@@ -15,6 +15,31 @@ function note(result:SurveySave){
 }
 const isSettled=(result:SurveySave)=>['saved','stale','uncertain'].includes(result.kind);
 
+type ReviewPhase='ready'|'pending'|'settled';
+type ExactDraftReview={phase:ReviewPhase;run:(prior:SurveySave,action:()=>Promise<SurveySave>)=>Promise<SurveySave>};
+const ExactDraftReviewContext=createContext<ExactDraftReview|null>(null);
+
+export function SurveyExactDraftReview({children}:{children:ReactNode}){
+  const current=useRef<ReviewPhase>('ready');
+  const [phase,setPhase]=useState<ReviewPhase>('ready');
+  const update=(next:ReviewPhase)=>{current.current=next;setPhase(next);};
+  const run:ExactDraftReview['run']=async(prior,action)=>{
+    if(current.current!=='ready'||isSettled(prior))return prior;
+    // This ref is shared by both forms and changes before React repaints.
+    update('pending');
+    let result:SurveySave;
+    try{result=await action();}
+    catch{result={kind:'uncertain',message:'The change was not confirmed. Reload this exact survey before another attempt. No retry was made.'};}
+    update(isSettled(result)?'settled':'ready');
+    return result;
+  };
+  return <ExactDraftReviewContext.Provider value={{phase,run}}>
+    {phase==='pending'&&<p role="status">Checking this reviewed survey change. Other actions on this draft are paused.</p>}
+    {phase==='settled'&&<p className="hint">The definition below is the earlier reviewed revision. Reload this survey before making another change.</p>}
+    {children}
+  </ExactDraftReviewContext.Provider>;
+}
+
 export function SurveyDraftForm({school,definition,guidance}:{school:string;definition:SurveyDefinition|null;guidance:string}){
   const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [title,setTitle]=useState(definition?.title??'');
@@ -23,8 +48,10 @@ export function SurveyDraftForm({school,definition,guidance}:{school:string;defi
   const counter=useRef(questions.length);
   const [checked,setChecked]=useState(false);
   const [preview,setPreview]=useState<SurveyDraft|null>(null);
-  const [result,submit,busy]=useActionState<SurveySave,FormData>(async(_prior,form)=>{
-    const saved=await saveSurveyDraft(school,definition,preview,form);setChecked(false);return saved;
+  const review=useContext(ExactDraftReviewContext);
+  const [result,submit,busy]=useActionState<SurveySave,FormData>(async(prior,form)=>{
+    const save=()=>saveSurveyDraft(school,definition,preview,form);
+    const saved=await (review?review.run(prior,save):save());setChecked(false);return saved;
   },{kind:'idle'});
   const parsed=staffSurveyDraft.safeParse({title,questions:questions.map(({prompt,choices})=>({prompt,choices}))});
   const canPreview=parsed.success&&(!definition||!sameSurveyContent(definition,parsed.data));
@@ -34,7 +61,7 @@ export function SurveyDraftForm({school,definition,guidance}:{school:string;defi
   }
   return <>
     <p>{guidance}</p>
-    {!preview&&<fieldset className={styles.form} disabled={!ready||busy||settled}>
+    {!preview&&<fieldset className={styles.form} disabled={!ready||busy||settled||(review!==null&&review.phase!=='ready')}>
       <legend>Draft survey definition</legend>
       <label>Survey title<input maxLength={120} required value={title} onChange={e=>setTitle(e.target.value)}/></label>
       {questions.map((question,index)=><fieldset className={styles.form} key={question.key}>
@@ -59,7 +86,7 @@ export function SurveyDraftForm({school,definition,guidance}:{school:string;defi
         onClick={()=>{if(parsed.success){setChecked(false);setPreview(parsed.data);}}}>Review draft</button>
     </fieldset>}
     {preview&&<form className={styles.form} action={submit} aria-label="Save reviewed survey draft">
-      <fieldset className={styles.form} disabled={!ready||busy||settled}>
+      <fieldset className={styles.form} disabled={!ready||busy||settled||(review!==null&&review.phase!=='ready')}>
         <legend>Review the exact draft{definition?' update':''}</legend>
         <h3>{preview.title}</h3>
         {definition&&<p>Survey {definition.id}, revision {definition.revision}.</p>}
@@ -80,14 +107,16 @@ export function SurveyDraftForm({school,definition,guidance}:{school:string;defi
 export function SurveyStateForm({scope,definition}:{scope:SurveyScope;definition:SurveyDefinition}){
   const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [checked,setChecked]=useState(false);
-  const [result,submit,busy]=useActionState<SurveySave,FormData>(async(_prior,form)=>{
-    const saved=await changeReviewedSurveyState(scope,definition,form);setChecked(false);return saved;
+  const review=useContext(ExactDraftReviewContext);
+  const [result,submit,busy]=useActionState<SurveySave,FormData>(async(prior,form)=>{
+    const change=()=>changeReviewedSurveyState(scope,definition,form);
+    const saved=await (review?review.run(prior,change):change());setChecked(false);return saved;
   },{kind:'idle'});
   const target=surveyChangeTarget(definition.state);
   if(!target||definition.revision>=Number.MAX_SAFE_INTEGER)return null;
   const settled=isSettled(result);
   return <form action={submit} className={styles.form} aria-label={target==='OPEN'?'Review survey publication':'Review permanent survey closure'}>
-    <fieldset className={styles.form} disabled={!ready||busy||settled}>
+    <fieldset className={styles.form} disabled={!ready||busy||settled||(review!==null&&review.phase!=='ready')}>
       <legend>{target==='OPEN'?'Review survey publication':'Review permanent survey closure'}</legend>
       <input type="hidden" name="target" value={target}/>
       <p>{definition.title} · revision {definition.revision} · {staffSurveyStateLabel[definition.state]} to {staffSurveyStateLabel[target]}.</p>

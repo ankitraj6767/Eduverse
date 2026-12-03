@@ -25,10 +25,18 @@ export async function getFacilityItems(token: string, school: string, id: string
   if (!orderedFacilities(rows, after) || rows.some(({ categoryId }) => categoryId !== id)) throw new Error('Unexpected exact facility page');
   return rows;
 }
+export class FacilityItemReadUnavailable extends Error {}
 export async function getFacilityItem(token: string, school: string, target: KnownFacility) {
-  const result = facilityItem.parse(await (await response(facility(school, target), token)).json());
-  if (result.id !== target.facility || result.categoryId !== target.category) throw new Error('Unexpected exact facility');
-  return result;
+  const responseBody = await response(facility(school, target), token);
+  if (responseBody.status !== 200 || responseBody.headers.has('content-range')) {
+    void responseBody.body?.cancel().catch(() => {});
+    throw new FacilityItemReadUnavailable();
+  }
+  const raw: unknown = await responseBody.json().catch(() => { throw new FacilityItemReadUnavailable(); });
+  const result = facilityItem.safeParse(raw);
+  if (!result.success) throw new FacilityItemReadUnavailable();
+  if (result.data.id !== target.facility || result.data.categoryId !== target.category) throw new Error('Unexpected exact facility');
+  return result.data;
 }
 export async function getFacilityReservations(token: string, school: string, target: KnownFacility, from: string, to: string, after?: string) {
   const rows = z.array(facilityReservation).max(FACILITY_PAGE + 1).parse(await (await response(
