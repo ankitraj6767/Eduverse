@@ -20,6 +20,10 @@ test('announcement scope is either exact year+class or explicitly school-wide',(
   assert.equal(staffAnnouncementQuery.safeParse({year,after:id}).success,false);
   assert.equal(exactAnnouncementQuery.safeParse({year}).success,false);
   assert.equal(exactAnnouncementQuery.safeParse({year,schoolClass,after:id}).success,false);
+  assert.deepEqual(exactAnnouncementQuery.parse({year,schoolClass,edit:'draft'}),{year,schoolClass,edit:'draft'});
+  for(const edit of ['yes',['draft','draft']]){
+    assert.equal(exactAnnouncementQuery.safeParse({year,schoolClass,edit}).success,false);
+  }
   assert.equal(scopedAnnouncementPath(classScope,id),'/workspace/'+school+'/announcements/'+id+'?year='+year+'&schoolClass='+schoolClass);
   assert(matchesAnnouncementScope(classScope,{yearId:year,classId:schoolClass}));
   assert(!matchesAnnouncementScope(classScope,{yearId:null,classId:null}));
@@ -177,9 +181,22 @@ test('an incomplete staff draft read hides its unconfirmed text and all mutation
     const normal=await loaded.render({id:fresh.pathname.split('/').at(-1)!,query:Object.fromEntries(fresh.searchParams) as typeof query});
     assert.match(normal,/Synthetic existing draft/);
     assert.match(normal,/Synthetic exact private text/);
-    assert.match(normal,/Synthetic editor marker/);
+    assert.doesNotMatch(normal,/Synthetic editor marker/);
     assert.match(normal,/Synthetic publication review marker/);
     assert.deepEqual(loaded.paths(),reads);
+    const edit=announcementHref(normal,'Edit private draft');
+    assert.equal(edit.path,fresh.pathname);
+    assert.deepEqual(edit.query,{...query,edit:'draft'});
+    const managedEdit=announcementFixture();
+    const editor=await managedEdit.render({id,query:edit.query});
+    assert.match(editor,/Synthetic editor marker/);
+    assert.doesNotMatch(editor,/Synthetic publication review marker/);
+    assert.deepEqual(managedEdit.paths(),reads);
+    assert.deepEqual(managedEdit.calls.at(-1)?.query,query);
+    const incompleteEdit=announcementFixture({reply:incompleteNotice(envelope).reply});
+    const recovery=await incompleteEdit.render({id,query:edit.query});
+    assert.doesNotMatch(recovery,/Synthetic editor marker|Synthetic publication review marker|Synthetic exact private text/);
+    assert.deepEqual(announcementHref(recovery,'Check this announcement again'),edit);
   }
 });
 

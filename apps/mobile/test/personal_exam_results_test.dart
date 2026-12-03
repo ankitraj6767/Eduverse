@@ -217,6 +217,38 @@ void main() {
     },
   );
 
+  test(
+    'own released points percentages match the Web decimal boundaries',
+    () async {
+      final adapter = _RawResultAdapter(standard);
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final selection = (await directory.myExams(
+        school,
+      )).exams.single.resultSelection!;
+      for (final (rawPoints, rawMaximum, expected) in [
+        ('8.1', '10', '81.00%'),
+        ('0', '0.01', '0.00%'),
+        ('0.01', '0.01', '100.00%'),
+        ('0.01', '0.32', '3.13%'),
+        ('1', '3', '33.33%'),
+        ('2', '3', '66.67%'),
+        ('0.01', '999999.99', '<0.01%'),
+        ('999999.98', '999999.99', '>99.99%'),
+        ('999999.99', '999999.99', '100.00%'),
+      ]) {
+        adapter.raw =
+            '{"version":42,"status":"SCORED","points":$rawPoints,'
+            '"maximumPoints":$rawMaximum,"gradeLabel":"A1"}';
+        final result = (await directory.myExamResult(school, selection))!;
+        expect(result.percentageOfExamPoints, expected);
+        expect(result.gradeLabel, 'A1');
+        expect(adapter.requests.last.method, 'GET');
+        expect(adapter.requests.last.path, _result);
+      }
+    },
+  );
+
   test('exact own result stops after the 4 KiB stream budget', () async {
     final adapter = _RawResultAdapter(standard);
     dio.httpClientAdapter = adapter;
@@ -257,11 +289,11 @@ void main() {
       final absent = (await directory.myExamResult(school, selected))!;
       expect(absent.status, ExamResultStatus.absent);
       expect(absent.points, isNull);
+      expect(absent.percentageOfExamPoints, isNull);
       row = {..._scored, 'status': 'EXEMPT'}..remove('points');
-      expect(
-        (await directory.myExamResult(school, selected))!.status,
-        ExamResultStatus.exempt,
-      );
+      final exempt = (await directory.myExamResult(school, selected))!;
+      expect(exempt.status, ExamResultStatus.exempt);
+      expect(exempt.percentageOfExamPoints, isNull);
       for (final bad in [
         {..._scored, 'status': 'ABSENT'},
         {..._scored, 'status': 'WITHHELD'},
@@ -340,6 +372,9 @@ void main() {
       await tapInList(tester, 'View result');
       final points = find.text('Points: 78.09 out of 80.50').hitTestable();
       await tester.scrollUntilVisible(points, 110);
+      const percentage = 'Percentage of exam points: 97.01%';
+      await tester.scrollUntilVisible(find.text(percentage).hitTestable(), 110);
+      expect(find.text(percentage), findsOneWidget);
       expect(find.text('Status: Scored'), findsOneWidget);
       expect(find.text('Released version: 42'), findsOneWidget);
       expect(find.text('Algebra assessment'), findsOneWidget);
@@ -352,6 +387,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Points: 78.09 out of 80.50'), findsNothing);
+      expect(find.text(percentage), findsNothing);
       expect(find.text('Algebra assessment'), findsNothing);
       expect(find.textContaining('Your released result'), findsNothing);
       expect(find.text('Examination result'), findsOneWidget);

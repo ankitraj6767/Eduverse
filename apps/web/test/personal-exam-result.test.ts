@@ -68,7 +68,7 @@ class FixtureApiError extends Error {
 const missingPage = new Error('Synthetic unavailable fixture route');
 async function renderResult(view:'family'|'self',selected:boolean,available:boolean,options:{
   laterEmpty?:boolean;firstEmpty?:boolean;examUnavailable?:boolean;startOnFirstPage?:boolean;calls?:unknown[][];
-  resultFailure?:Error; route?:Record<string,string>;
+  resultFailure?:Error; route?:Record<string,string>; payload?:unknown;
 }={}){
   const calls=options.calls??[];
   const source='../app/workspace/[schoolId]/my-exams/[examId]/result/page.tsx';
@@ -79,7 +79,7 @@ async function renderResult(view:'family'|'self',selected:boolean,available:bool
       calls.push(['result',path,key]);
       if(options.resultFailure)throw options.resultFailure;
       if(!available)throw new FixtureApiError(404);
-      return Response.json({...scored,gradeLabel:'Fixture grade'});
+      return Response.json(options.payload??{...scored,gradeLabel:'Fixture grade'});
     }},
   });
   const page=load<typeof import('../app/workspace/[schoolId]/my-exams/[examId]/result/page.tsx')>(source,{
@@ -259,4 +259,29 @@ test('reading a released result returns to the exact session heading on the same
   assert.deepEqual(calendarReads,[cursor]);
   assert.deepEqual(result.calls,[['children',token,id,childCursor],['calendar',token,id,cursor],
     ['result',resultBase+'/children/'+child+'/result',token]]);
+});
+
+test('a learner’s exact released scored result displays only its own points percentage, including zero and exact rounding', async () => {
+  const cases = [
+    [8.1,10,'81.00%'], [0,0.01,'0.00%'], [0.01,0.01,'100.00%'], [0.01,0.32,'3.13%'],
+    [1,3,'33.33%'], [2,3,'66.67%'], [0.01,999999.99,'&lt;0.01%'],
+    [999999.98,999999.99,'&gt;99.99%'], [999999.99,999999.99,'100.00%'],
+  ] as const;
+  for (const [points, maximumPoints, percentage] of cases) {
+    const own = await renderResult('self',false,true,{payload:{...scored,points,maximumPoints,gradeLabel:'Fixture grade'}});
+    assert.ok(own.html.includes('>Percentage of exam points</dt><dd>'+percentage+'</dd>'));
+    assert.ok(own.html.includes(pointsText(points)+' out of '+pointsText(maximumPoints)));
+    assert.match(own.html,/>Fixture grade</);
+    assert.deepEqual(own.calls,[['student',token,id],['calendar',token,id,after],['result',resultBase+'/result',token]]);
+  }
+});
+
+test('unscored, missing, denied or guardian views do not receive a percentage', async () => {
+  for (const status of ['ABSENT','EXEMPT']) {
+    const own = await renderResult('self',false,true,{payload:{...scored,status,points:null}});
+    assert.doesNotMatch(own.html,/Percentage of exam points/);
+  }
+  assert.doesNotMatch((await renderResult('self',false,false)).html,/Percentage of exam points/);
+  assert.doesNotMatch((await renderResult('family',true,true)).html,/Percentage of exam points/);
+  await assert.rejects(renderResult('self',false,true,{examUnavailable:true}),missingPage);
 });

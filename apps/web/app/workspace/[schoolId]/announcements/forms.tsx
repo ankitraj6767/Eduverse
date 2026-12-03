@@ -26,8 +26,9 @@ export function AnnouncementDraft({scope,audience}:{scope:AnnouncementScope;audi
     {state.id&&<p><Link prefetch={false} href={scopedAnnouncementPath(scope,state.id)}>Open created announcement draft</Link></p>}
   </form>;
 }
-export function EditAnnouncementDraft({scope,announcement}:{scope:AnnouncementScope;announcement:StaffAnnouncement}){
-  const [opened,setOpened]=useState(false);
+export function EditAnnouncementDraft({scope,announcement,editUrl,savedUrl}:{
+  scope:AnnouncementScope;announcement:StaffAnnouncement;editUrl:string;savedUrl:string;
+}){
   const [draft,setDraft]=useState<{title:string;body:string;revision:number}>();
   const [state,send,busy]=useActionState<AnnouncementSave,FormData>(async(_prior,form)=>{
     const result=await reviseAnnouncementDraft(scope,announcement.id,form);
@@ -41,21 +42,19 @@ export function EditAnnouncementDraft({scope,announcement}:{scope:AnnouncementSc
   const edit=(field:'title'|'body',value:string)=>setDraft((previous)=>({...previous??{
     title:announcement.title,body:announcement.body,revision:announcement.revision,
   },[field]:value}));
-  const url=scopedAnnouncementPath(scope,announcement.id);
-  return <details className="attendance-roster" onToggle={(e)=>setOpened(e.currentTarget.open)}>
-    <summary>Edit private draft</summary>
-    {opened&&<form action={send} onReset={(e)=>e.preventDefault()} className={styles.form} aria-label="Edit announcement draft">
-      <p className="hint">The audience cannot be changed here.</p>
+  return <form action={send} onReset={(e)=>e.preventDefault()} className={styles.form} aria-label="Edit announcement draft">
+      <p className="hint">The audience cannot be changed here. Publication can only be reviewed from the saved draft.</p>
       <input type="hidden" name="expectedRevision" value={display.revision}/>
       <label>Draft title<input name="title" maxLength={160} value={display.title} required readOnly={!!locked}
         onChange={(e)=>edit('title',e.target.value)}/></label>
       <label>Draft text<textarea name="body" maxLength={8000} value={display.body} required readOnly={!!locked}
         onChange={(e)=>edit('body',e.target.value)}/></label>
       <div><button type="submit" className="button secondary" disabled={!changed||!!locked}>{busy?'Saving…':'Save announcement text'}</button></div>
-      {old&&state.kind!=='stale'&&<Result state={{kind:'stale',message:'The exact draft changed while you were editing. Copy your unsaved text.'}} url={url}/>}
-      <Result state={state} url={url}/>
-    </form>}
-  </details>;
+      {old&&state.kind!=='stale'&&<Result state={{kind:'stale',message:'The exact draft changed while you were editing. Copy your unsaved text.'}} url={editUrl}/>}
+      <Result state={state} url={editUrl}/>
+      {busy?<p role="status">Wait for this save to finish before reviewing publication.</p>:
+        <p><a className="text-link" href={savedUrl}>{changed?'Review saved draft (discards unsaved text)':'Review saved draft'}</a></p>}
+    </form>;
 }
 export function AnnouncePublication({scope,item,audience,target}:{scope:AnnouncementScope;item:StaffAnnouncement;audience:string;target:'PUBLISHED'|'WITHDRAWN'}){
   const [confirmed,setConfirmed]=useState(false);
