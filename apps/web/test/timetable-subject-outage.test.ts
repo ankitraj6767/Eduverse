@@ -375,3 +375,48 @@ test('print retry does not mask authentication redirects, forbidden reads or mis
     assert.deepEqual(f.calls,['/api/v1/me/schools',path,path+'/'+year+'/classes',terms,periods]);
   }
 });
+
+test('ordinary assigned weekly view rejects incomplete responses and reopens only the exact same authorized term', async () => {
+  const exact = { year, class: group, term };
+  const validPeriod = {
+    id: id(6), subjectId: subject, subjectCode: 'MATH', subjectLabel: 'Mathematics',
+    weekday: 2, startsAt: '08:00', endsAt: '09:00', room: 'Room 4',
+  };
+  const reads = ['/api/v1/me/schools', terms, periods];
+  for (const incomplete of [
+    () => Response.json([], { status: 206 }),
+    () => Response.json([validPeriod], { headers: { 'Content-Range': 'items 0-0/2' } }),
+  ]) {
+    let ready = false;
+    const app = fixture({
+      mode: 'assigned',
+      periodResult: () => ready ? Response.json([validPeriod]) : incomplete(),
+    });
+    const html = await app.render(school, exact);
+    assert.match(html, /Assigned weekly timetable could not be verified/);
+    assert.doesNotMatch(html, /Mathematics|Room 4|<table|No weekly periods|Open print view|Choose a cover date|Schedule a period/);
+    assert.deepEqual(app.calls, reads);
+    const retry = html.match(/href="([^"]+)">Retry this weekly timetable<[/]a>/)?.[1];
+    assert.ok(retry);
+    const target = new URL(retry.replaceAll('&amp;', '&'), 'https://synthetic.test');
+    assert.equal(target.pathname, '/workspace/' + school + '/timetable');
+    assert.deepEqual(Object.fromEntries(target.searchParams), exact);
+
+    ready = true;
+    assert.deepEqual(app.calls, reads);
+    const verified = await app.render(school, Object.fromEntries(target.searchParams));
+    assert.match(verified, /Weekly timetable periods/);
+    assert.match(verified, /Mathematics/);
+    assert.doesNotMatch(verified, /Retry this weekly timetable|Schedule a period/);
+    assert.deepEqual(app.calls, [...reads, ...reads]);
+  }
+
+  const revoked = fixture({ mode: 'assigned', assignmentAvailable: false });
+  await assert.rejects(revoked.render(school, exact), (error: unknown) => error === noAccess);
+  assert.deepEqual(revoked.calls, ['/api/v1/me/schools']);
+  for (const [periodStatus, expected] of [[401, signIn], [403, noAccess], [404, noAccess]] as const) {
+    const denied = fixture({ mode: 'assigned', periodStatus });
+    await assert.rejects(denied.render(school, exact), (error: unknown) => error === expected);
+    assert.deepEqual(denied.calls, reads);
+  }
+});

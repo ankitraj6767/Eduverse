@@ -107,3 +107,36 @@ test('an unavailable exact timetable stays private until manual same-scope retry
     await useMode(request, 'off');
   }
 });
+
+test('ordinary assigned weekly timetable requires an explicit exact retry after an unavailable read', async ({ page, request }) => {
+  await signIn(page);
+  try {
+    await useMode(request, 'unavailable');
+    await page.goto(scopedPath);
+    const unavailable = page.getByRole('region', { name: 'Assigned weekly timetable could not be verified' });
+    await expect(unavailable.getByRole('alert')).toBeVisible();
+    await expect(page.getByRole('table')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Open print view', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Schedule period', exact: true })).toHaveCount(0);
+    const retry = page.getByRole('link', { name: 'Retry this weekly timetable', exact: true });
+    await expect(retry).toHaveAttribute('href', scopedPath);
+    await expectReads(request, 1);
+
+    await useMode(request, 'ready');
+    await expect(retry).toBeVisible();
+    await expectReads(request, 1);
+    await retry.click();
+    await expect(page.getByRole('region', { name: 'Weekly timetable periods', exact: true })).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'FIX · Fixture Teacher Subject' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Schedule period', exact: true })).toHaveCount(0);
+    await expectReads(request, 2);
+
+    const wrong = new URL(scopedPath, page.url());
+    wrong.searchParams.set('class', '39c4ea4e-76c6-4e60-b310-057cf50cce24');
+    expect((await page.goto(wrong.href))?.status()).toBe(404);
+    await expect(page.getByText('FIX · Fixture Teacher Subject', { exact: true })).toHaveCount(0);
+    await expectReads(request, 2);
+  } finally {
+    await useMode(request, 'off');
+  }
+});

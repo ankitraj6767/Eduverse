@@ -2,6 +2,8 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../lib/academic-view';
 import {ApiError} from '../../../../../../lib/api';
+import {key} from '../../../../../../lib/auth';
+import {staffRiderObservationHref,staffRiderObservationSession} from '../../../../../../lib/transport-rider-readback';
 import {transportId} from '../../../../../../lib/transport-staff-contracts';
 import {UnverifiedServiceDay} from '../../../../../../lib/transport-service-day-policy';
 import {staffExactTrip,staffTripRiders} from '../../../../../../lib/transport-trip-api';
@@ -47,6 +49,11 @@ export default async function TripDetail({params,searchParams}:{
     </section>
   </HomeworkFrame>;
   const riders=all.slice(0,TRIP_PAGE),next=all.length>TRIP_PAGE&&riders.at(-1)?.studentId;
+  const observer=riders.length?await staffRiderObservationSession():null;
+  const checks=observer&&observer.token===token?await Promise.all(riders.map((rider)=>staffRiderObservationHref(key(),observer.binding,{
+    school:school.id,route:route.id,trip:trip.id,day:trip.serviceOn,direction:trip.direction,tripRevision:trip.revision,
+    rider:rider.studentId,mark:rider.mark,revision:rider.revision,context:{...detailContext,riderAfter},
+  }))):[];
   const actions=permittedTripActions(trip,route,canPlan,schoolToday);
   const marks=validTripMarks(trip);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={tripDirectionLabel[trip.direction]+' trip'} caption="Exact staff transport trip">
@@ -62,11 +69,15 @@ export default async function TripDetail({params,searchParams}:{
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="exact-frozen-trip-riders">
       <h2 id="exact-frozen-trip-riders">Exact frozen rider roster</h2>
       {trip.state==='READY'?<p>No riders are shown before the trip starts.</p>:
-        riders.length?<ul className={styles.items}>{riders.map((rider)=><li key={rider.studentId} className={styles.item}>
+        riders.length?<ul className={styles.items}>{riders.map((rider,index)=>{
+          const check=checks[index];
+          return <li key={rider.studentId} className={styles.item}>
           <h3>{rider.studentName}</h3>
           <p>{rider.stopLabel} · {tripMarkLabel[rider.mark]}</p>
+          {check&&<p><a href={check} rel="noreferrer"
+            aria-label={'Check recorded mark for '+rider.studentName}>Check recorded mark</a></p>}
           {!!marks.length&&<RiderMarkForm key={rider.revision} scope={scope} trip={trip} rider={rider} available={marks} after={riderAfter} url={url}/>}
-        </li>)}</ul>:<p>No frozen riders on this page.</p>}
+        </li>;})}</ul>:<p>No frozen riders on this page.</p>}
       {trip.state!=='READY'&&(riderAfter||next)&&<nav className="pagination" aria-label="Frozen rider pages">
         {riderAfter&&<a href={staffTripPath(school.id,route.id,trip.id,detailContext)}>First page</a>}
         {next&&<a href={staffTripPath(school.id,route.id,trip.id,{...detailContext,riderAfter:next})}>Next page</a>}

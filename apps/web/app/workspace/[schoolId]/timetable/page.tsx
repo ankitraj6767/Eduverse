@@ -62,13 +62,21 @@ export default async function TimetablePage({ params, searchParams }: {
     return <ClassTimetablePrintView school={school.displayName} group={group} term={term} periods={periods}
       back={back} retry={back+'&view=print'} />;
   }
-  const [periods, yearSubjects] = group && term ? await academicView(Promise.all([
-    timetablePeriods(token, school.id, group.yearId, group.classId, term.id),
+  const [weeklyPeriods, yearSubjects] = group && term ? await academicView(Promise.all([
+    academicRead
+      ? timetablePeriods(token, school.id, group.yearId, group.classId, term.id)
+      : printableTimetablePeriods(token, school.id, group.yearId, group.classId, term.id).catch((error: unknown) => {
+          if (error instanceof IncompletePrintableTimetable ||
+              (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+              (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+          throw error;
+        }),
     canManage ? subjects(token, school.id, group.yearId).catch((error: unknown) => {
       if (error instanceof ApiError && error.status >= 500 && error.status < 600) return null;
       throw error;
     }) : [],
   ])) : [[], []];
+  const periods = weeklyPeriods ?? [];
   const canOpenSubstitutions = periods.length > 0 && [SUBSTITUTIONS_DRAFT, SUBSTITUTIONS_READ].some(grant => school.permissions.includes(grant)) &&
     await getTeacherSubstitutionCapabilities(token, school.id).then(caps => {
       const access=teacherSubstitutionGrants(school.permissions,caps);
@@ -130,7 +138,12 @@ export default async function TimetablePage({ params, searchParams }: {
             href={workspace + '/curriculum?' + new URLSearchParams({ year: group.yearId })}>Open curriculum to add a term</a></p>}
         </>}
       </section>}
-      {group && term && <div className="academic-layout attendance-roster">
+      {group && term && weeklyPeriods === null && <section className="panel" aria-labelledby="assigned-timetable-unavailable">
+        <h2 id="assigned-timetable-unavailable">Assigned weekly timetable could not be verified</h2>
+        <p role="alert">No periods are shown until a complete weekly timetable can be verified.</p>
+        <a className="button secondary" href={selection(group.yearId, group.classId, term.id)}>Retry this weekly timetable</a>
+      </section>}
+      {group && term && weeklyPeriods !== null && <div className="academic-layout attendance-roster">
         <section className="panel" aria-labelledby="weekly-periods"><h2 id="weekly-periods">Periods for {term.label}</h2>
           {periods.length > 0 && periods.length < 500 && <p><a className="button secondary"
             href={schoolTimetablePath(school.id,{year:group.yearId,class:group.classId,term:term.id})+'&view=print'}>Open print view</a></p>}
