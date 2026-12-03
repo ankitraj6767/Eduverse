@@ -242,19 +242,13 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
                 after._range != range))) {
       throw _forbidden;
     }
-    String? verifiedChildName;
     final root = '/api/v1/schools/${school.id}/my-attendance';
     String path = root;
     if (child == null) {
       final student = await myStudent(school, cancel: cancel);
       if (student._scope != _studentHomeworkScope(school)) throw _forbidden;
     } else {
-      verifiedChildName = await _verifiedAttendanceChild(
-        school,
-        scope,
-        child,
-        cancel,
-      );
+      await _verifiedAttendanceChild(school, scope, child, cancel);
       path = '$root/children/${child._studentId}';
     }
     if (scope != _familyAttendanceScope(school)) throw _forbidden;
@@ -268,6 +262,7 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
       },
       cancel: cancel,
       badRequest: _invalidDate,
+      requireCompleteResponse: true,
       parse: (row) => FamilyAttendanceRecord._parse(
         range,
         row,
@@ -290,6 +285,14 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
     )) {
       throw _invalid;
     }
+    // The native attendance query can return no rows if a link disappears
+    // after the initial authorization check. Confirm the same chooser page
+    // and child again before displaying either records or a known-empty page.
+    final verifiedChildName = child == null
+        ? null
+        : await _verifiedAttendanceChild(school, scope, child, cancel);
+    if (scope != _familyAttendanceScope(school)) throw _forbidden;
+    if (cancel?.isCancelled ?? false) throw _unavailable;
     return FamilyAttendancePage._(
       verifiedChildName,
       List.unmodifiable(records),
