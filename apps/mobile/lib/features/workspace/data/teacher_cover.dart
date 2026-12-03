@@ -1,6 +1,17 @@
 part of 'school_directory.dart';
 
 typedef _CoverScope = (Object authority, String school, int account, int epoch);
+typedef _CoverSlot = (String year, String classId, String term, String period);
+
+// The native own query orders PostgreSQL UUIDs and compares id > after.
+// Use the exact predecessor, never an earlier page's cursor, for one row.
+String? _coverPointAfter(String id) {
+  final value = BigInt.parse(id.replaceAll('-', ''), radix: 16);
+  if (value == BigInt.zero) return null;
+  final hex = (value - BigInt.one).toRadixString(16).padLeft(32, '0');
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
+}
 
 final _coverTime = RegExp(r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$');
 final _coverControls = RegExp(
@@ -72,7 +83,9 @@ class TeacherCoverDates {
 
 class OwnTeacherCover {
   const OwnTeacherCover._(
+    this._dates,
     this._cursor,
+    this._slot,
     this.coverOn,
     this.startsAt,
     this.endsAt,
@@ -81,7 +94,9 @@ class OwnTeacherCover {
     this.classLabel,
   );
 
+  final TeacherCoverDates _dates;
   final String _cursor;
+  final _CoverSlot _slot;
   final DateTime coverOn;
   final String startsAt;
   final String endsAt;
@@ -96,9 +111,12 @@ class OwnTeacherCover {
     // These are server-owned scheduling keys, never rendered or used for
     // unrelated class, attendance or exam navigation.
     if (row.length != 11) throw _invalid;
-    for (final key in ['yearId', 'classId', 'termId', 'periodId']) {
-      _id(row, key);
-    }
+    final slot = (
+      _id(row, 'yearId'),
+      _id(row, 'classId'),
+      _id(row, 'termId'),
+      _id(row, 'periodId'),
+    );
     final coverOn = _date(row, 'coverOn');
     final starts = _field(row, 'startsAt', 5);
     final ends = _field(row, 'endsAt', 5);
@@ -112,7 +130,9 @@ class OwnTeacherCover {
       throw _invalid;
     }
     return OwnTeacherCover._(
+      dates,
       _id(row),
+      slot,
       coverOn,
       starts,
       ends,
@@ -249,5 +269,45 @@ extension TeacherCoverDirectory on SchoolDirectory {
           ? TeacherCoverCursor._(dates, occurrences.last._cursor)
           : null,
     );
+  }
+
+  Future<OwnTeacherCover?> recheckOwnTeacherCover(
+    SchoolMembership school,
+    TeacherCoverDates dates,
+    OwnTeacherCover selected, {
+    CancelToken? cancel,
+  }) async {
+    if (!dates._sameQuery(selected._dates)) throw _forbidden;
+    final point = TeacherCoverDates._(
+      dates._window,
+      selected.coverOn,
+      selected.coverOn,
+    );
+    await _proveTeacherCover(school, point, cancel);
+    final day = _schoolDatePath(selected.coverOn);
+    final rows = await _get(
+      _ownCoverPath(school),
+      query: {
+        'from': day,
+        'to': day,
+        'limit': 1,
+        'after': ?_coverPointAfter(selected._cursor),
+      },
+      cancel: cancel,
+      badRequest: _invalidDate,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      parse: (row) => OwnTeacherCover._parse(point, row),
+    );
+    if (rows.length > 1) throw _invalid;
+    final fresh = rows.isEmpty ? null : rows.single;
+    if (fresh != null &&
+        (fresh._cursor.compareTo(selected._cursor) < 0 ||
+            (fresh._cursor == selected._cursor &&
+                fresh._slot != selected._slot))) {
+      throw _invalid;
+    }
+    await _proveTeacherCover(school, point, cancel);
+    return fresh?._cursor == selected._cursor ? fresh : null;
   }
 }

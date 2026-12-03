@@ -36,7 +36,8 @@ test('worker deliberately starts, checks and undoes exact school-date frozen ite
     await confirm(page);
     await expect(page.getByText('The daily routine is open.',{exact:false})).toBeVisible();
     await page.getByRole('button',{name:'Reload checklist'}).click();
-    await expect(page.getByText('Frozen template version 1.',{exact:false})).toBeVisible();
+    const routineStatus=page.getByRole('region',{name:'Routine status',exact:true});
+    await expect(routineStatus.getByText(/^Open · Frozen template version 1 · Revision 1\.$/)).toBeVisible();
     await request.post(trace,{data:{advance:true}});
     await page.reload();
     await expect(page.getByText('Workspace tidied',{exact:true})).toHaveCount(0);

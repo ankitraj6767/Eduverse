@@ -79,10 +79,13 @@ test('current exact fully checked run can close once, with no blind scope probin
   await expect(review(page).getByRole('status')).toContainText('closed permanently');
   await review(stale).getByRole('button',{name:'Close reviewed checklist permanently'}).click();
   await expect(review(stale).getByRole('alert')).toContainText('changed');
+  const exactDay='/workspace/'+full+'/operational-checklists/CLOSING/'+today;
+  await expect(review(stale).getByRole('link',{name:'Reload this exact daily checklist'})).toHaveAttribute('href',exactDay);
   await stale.close();
   await review(page).getByRole('link',{name:'Reload this exact daily checklist'}).click();
+  await expect(page).toHaveURL(exactDay);
   await expect(review(page)).toHaveCount(0);
-  await expect(page.getByText('Closed permanently · Frozen template version 1 · Revision 5')).toBeVisible();
+  await expect(page.getByText('Closed · Frozen template version 1 · Revision 5.')).toBeVisible();
   const calls=await(await request.get(stats)).json() as Trace;
   expect(calls.filter(call=>call.school===closer&&call.op!=='capabilities')).toHaveLength(0);
   expect(calls.filter(call=>call.school===full&&call.method==='POST'&&call.action?.endsWith('/close')).map(call=>call.body))

@@ -16,14 +16,21 @@ class _OwnTeacherCoverView extends StatefulWidget {
 
 class _OwnTeacherCoverViewState extends State<_OwnTeacherCoverView> {
   TeacherCoverDates? _dates;
+  OwnTeacherCover? _selected;
 
   bool _back() {
+    if (_selected != null) {
+      _closeOccurrence();
+      return true;
+    }
     if (_dates == null) return false;
     _changeDates();
     return true;
   }
 
   void _changeDates() => setState(() => _dates = null);
+
+  void _closeOccurrence() => setState(() => _selected = null);
 
   @override
   Widget build(BuildContext context) {
@@ -56,6 +63,34 @@ class _OwnTeacherCoverViewState extends State<_OwnTeacherCoverView> {
                   ),
                 },
               ),
+      );
+    }
+    final selected = _selected;
+    if (selected != null) {
+      return _AcademicBrowse<OwnTeacherCover>(
+        key: ObjectKey(selected),
+        title: 'Cover occurrence',
+        subtitle: school.displayName,
+        empty: 'This occurrence could not be verified as your confirmed cover.',
+        load: (cancel) async {
+          final fresh = await runtime.directory.recheckOwnTeacherCover(
+            school,
+            dates,
+            selected,
+            cancel: cancel,
+          );
+          return [?fresh];
+        },
+        signOut: runtime.session.signOut,
+        refreshLabel: 'Recheck this occurrence',
+        headerAction: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton(
+            onPressed: _closeOccurrence,
+            child: const Text('Back to cover list'),
+          ),
+        ),
+        row: (_, fresh) => _OwnCoverCard(fresh),
       );
     }
     return _WorkspacePager<({TeacherCoverPage? data}), TeacherCoverCursor>(
@@ -125,7 +160,11 @@ class _OwnTeacherCoverViewState extends State<_OwnTeacherCoverView> {
                 onNext: data.next == null ? null : () => next(data.next!),
               );
             }
-            return _OwnCoverCard(data.occurrences[index - 4]);
+            final occurrence = data.occurrences[index - 4];
+            return _OwnCoverCard(
+              occurrence,
+              onCheck: () => setState(() => _selected = occurrence),
+            );
           },
         );
       },
@@ -134,8 +173,9 @@ class _OwnTeacherCoverViewState extends State<_OwnTeacherCoverView> {
 }
 
 class _OwnCoverCard extends StatelessWidget {
-  const _OwnCoverCard(this.occurrence);
+  const _OwnCoverCard(this.occurrence, {this.onCheck});
   final OwnTeacherCover occurrence;
+  final VoidCallback? onCheck;
 
   @override
   Widget build(BuildContext context) {
@@ -161,6 +201,11 @@ class _OwnCoverCard extends StatelessWidget {
             Text(
               '${occurrence.startsAt} to ${occurrence.endsAt} · ${occurrence.timezone}',
             ),
+            if (onCheck != null)
+              OutlinedButton(
+                onPressed: onCheck,
+                child: const Text('Check this occurrence'),
+              ),
           ],
         ),
       ),
