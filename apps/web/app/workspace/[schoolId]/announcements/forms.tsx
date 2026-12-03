@@ -1,11 +1,14 @@
 'use client';
 import Link from 'next/link';
-import {useActionState,useState} from 'react';
+import {useActionState,useState,useSyncExternalStore} from 'react';
 import {scopedAnnouncementPath,type AnnouncementScope,type StaffAnnouncement} from '../../../../lib/staff-announcement-contracts';
 import styles from '../homework/homework.module.css';
 import {makeAnnouncementDraft,reviewAnnouncementPublication,reviseAnnouncementDraft,type AnnouncementSave} from './actions';
 
 const idle:AnnouncementSave={kind:'idle'};
+const subscribe=()=>()=>{};
+const hydrated=()=>true;
+const server=()=>false;
 function Result({state,url}:{state:AnnouncementSave;url:string}){
   return <>
     {state.message&&<p role={state.kind==='success'?'status':'alert'}>{state.message}</p>}
@@ -29,6 +32,7 @@ export function AnnouncementDraft({scope,audience}:{scope:AnnouncementScope;audi
 export function EditAnnouncementDraft({scope,announcement,editUrl,savedUrl}:{
   scope:AnnouncementScope;announcement:StaffAnnouncement;editUrl:string;savedUrl:string;
 }){
+  const ready=useSyncExternalStore(subscribe,hydrated,server);
   const [draft,setDraft]=useState<{title:string;body:string;revision:number}>();
   const [state,send,busy]=useActionState<AnnouncementSave,FormData>(async(_prior,form)=>{
     const result=await reviseAnnouncementDraft(scope,announcement.id,form);
@@ -37,7 +41,8 @@ export function EditAnnouncementDraft({scope,announcement,editUrl,savedUrl}:{
   },idle);
   const display=draft??announcement;
   const old=draft&&draft.revision!==announcement.revision;
-  const locked=busy||old||state.kind==='stale';
+  // Do not accept edits before the client can track changes and warn when leaving the saved revision.
+  const locked=!ready||busy||old||state.kind==='stale';
   const changed=!!draft&&(display.title!==announcement.title||display.body!==announcement.body);
   const edit=(field:'title'|'body',value:string)=>setDraft((previous)=>({...previous??{
     title:announcement.title,body:announcement.body,revision:announcement.revision,

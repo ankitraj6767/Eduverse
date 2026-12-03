@@ -60,13 +60,18 @@ test('assigned teacher reviews exact draft edits, publishes without notification
   await page.getByRole('link',{name:'Edit private draft',exact:true}).click();
   expect(new URL(page.url()).searchParams.get('edit')).toBe('draft');
   await expect(publish).toHaveCount(0);
-  await page.getByLabel('Draft title').fill('Will be discarded');
+  const draftTitle=page.getByLabel('Draft title');
+  await expect(draftTitle).toBeEditable();
+  await draftTitle.fill('Will be discarded');
   await page.getByRole('link',{name:'Review saved draft (discards unsaved text)',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Fictional class update',level:1})).toBeVisible();
   await expect(publish.getByRole('button',{name:'Publish in Eduverse'})).toBeDisabled();
   await page.getByRole('link',{name:'Edit private draft',exact:true}).click();
-  await page.getByLabel('Draft title').fill('Fictional class update revised');
-  await page.getByLabel('Draft text').fill('Text after revision.');
+  const draftText=page.getByLabel('Draft text');
+  await expect(draftTitle).toBeEditable();
+  await expect(draftText).toBeEditable();
+  await draftTitle.fill('Fictional class update revised');
+  await draftText.fill('Text after revision.');
   await expect(publish).toHaveCount(0);
 
   let releaseSave=()=>{};

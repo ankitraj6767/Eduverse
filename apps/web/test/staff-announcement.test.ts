@@ -72,7 +72,7 @@ const member='/api/v1/me/schools';
 const reads=[member,caps,yearApi,classApi,itemApi];
 
 function announcementFixture(options:{reply?:Response;publicationReply?:Response;current?:typeof item|typeof published;
-    manage?:boolean;changed?:boolean;assignedOnly?:boolean;assignment?:boolean}={}){
+    manage?:boolean;changed?:boolean;assignedOnly?:boolean;assignment?:boolean;realEditor?:boolean}={}){
   const calls:{path:string;method:string;query:Record<string,string>;body?:string}[]=[],revalidations:string[]=[];
   const loaded=new Map<string,Record<string,unknown>>();
   const manage=options.manage??true;
@@ -124,7 +124,7 @@ function announcementFixture(options:{reply?:Response;publicationReply?:Response
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>'synthetic-staff-announcement',appOrigin:()=>origin};
-      if(path===resolve(web,where,'forms'))return {
+      if(path===resolve(web,where,'forms')&&!options.realEditor)return {
         EditAnnouncementDraft:()=>createElement('p',null,'Synthetic editor marker'),
         AnnouncePublication:()=>createElement('p',null,'Synthetic publication review marker'),
       };
@@ -314,3 +314,20 @@ for(const state of ['PUBLISHED','WITHDRAWN'] as const){
     assert.equal(f.revalidations.length,2);
   });
 }
+
+
+test('the exact draft awaits hydration before its controlled server-rendered text can be edited',async()=>{
+  const f=announcementFixture({realEditor:true});
+  const markup=await f.render({id,query:{...query,edit:'draft'}});
+  assert.match(markup,/aria-label="Edit announcement draft"/);
+  const title=markup.match(/<input(?=[^>]*name="title")[^>]*>/)?.[0];
+  const body=markup.match(/<textarea(?=[^>]*name="body")[^>]*>/)?.[0];
+  assert.match(title??'',/\breadOnly=""/);
+  assert.match(body??'',/\breadOnly=""/);
+  const save=markup.match(/<button[^>]*>Save announcement text<[/]button>/)?.[0];
+  assert.match(save??'',/\bdisabled=""/);
+  assert.deepEqual(announcementHref(markup,'Review saved draft').query,query);
+  assert.doesNotMatch(markup,/discards unsaved text|Review announcement publication/);
+  assert.deepEqual(f.paths(),reads);
+  assert.ok(f.calls.every(({method})=>method==='GET'));
+});
