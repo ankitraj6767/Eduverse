@@ -34,6 +34,8 @@ class LibraryLoanCursor {
 
 class MemberLibraryLoan {
   const MemberLibraryLoan._(
+    this._scope,
+    this._student,
     this._cursor,
     this.title,
     this.author,
@@ -42,6 +44,8 @@ class MemberLibraryLoan {
     this.returnedOn,
   );
 
+  final _LibraryScope _scope;
+  final String? _student;
   final String _cursor;
   final String title;
   final String? author;
@@ -49,7 +53,11 @@ class MemberLibraryLoan {
   final DateTime dueOn;
   final DateTime? returnedOn;
 
-  static MemberLibraryLoan _parse(Map<String, Object?> row) {
+  static MemberLibraryLoan _parse(
+    _LibraryScope scope,
+    String? student,
+    Map<String, Object?> row,
+  ) {
     final title = _field(row, 'title', 180);
     final author = row['author'] == null ? null : _field(row, 'author', 160);
     final issued = _date(row, 'issuedOn');
@@ -64,6 +72,8 @@ class MemberLibraryLoan {
       throw _invalid;
     }
     return MemberLibraryLoan._(
+      scope,
+      student,
       _id(row, 'cursor'),
       title,
       author,
@@ -121,23 +131,22 @@ extension MemberLibraryLoansDirectory on SchoolDirectory {
     }
   }
 
-  Future<MemberLibraryLoansPage> memberLibraryLoans(
+  String _memberLibraryLoanPath(
     SchoolMembership school,
-    LibraryCatalogAccess access, {
     LibraryLoanChild? child,
-    LibraryLoanCursor? after,
+  ) {
+    final path = '/api/v1/schools/${school.id}/my-library/loans';
+    return child == null ? path : '$path/children/${child._student}';
+  }
+
+  Future<String?> _verifyLibraryBorrower(
+    SchoolMembership school,
+    _LibraryScope scope,
+    LibraryLoanChild? child,
     CancelToken? cancel,
-  }) async {
-    final scope = _libraryScope(school);
-    if (access._scope != scope ||
-        (child != null && child._scope != scope) ||
-        (after != null &&
-            (after._scope != scope || after._student != child?._student))) {
-      throw _forbidden;
-    }
+  ) async {
     await _verifyLibraryLoanAccess(school, scope, cancel);
     String? name;
-    final path = '/api/v1/schools/${school.id}/my-library/loans';
     if (child == null) {
       final student = await myStudent(school, cancel: cancel);
       if (student._scope != _studentHomeworkScope(school)) throw _forbidden;
@@ -156,11 +165,29 @@ extension MemberLibraryLoansDirectory on SchoolDirectory {
       name = linked.displayName;
     }
     if (scope != _libraryScope(school)) throw _forbidden;
+    return name;
+  }
+
+  Future<MemberLibraryLoansPage> memberLibraryLoans(
+    SchoolMembership school,
+    LibraryCatalogAccess access, {
+    LibraryLoanChild? child,
+    LibraryLoanCursor? after,
+    CancelToken? cancel,
+  }) async {
+    final scope = _libraryScope(school);
+    if (access._scope != scope ||
+        (child != null && child._scope != scope) ||
+        (after != null &&
+            (after._scope != scope || after._student != child?._student))) {
+      throw _forbidden;
+    }
+    final name = await _verifyLibraryBorrower(school, scope, child, cancel);
     final rows = await _get(
-      child == null ? path : '$path/children/${child._student}',
+      _memberLibraryLoanPath(school, child),
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._last},
       cancel: cancel,
-      parse: MemberLibraryLoan._parse,
+      parse: (row) => MemberLibraryLoan._parse(scope, child?._student, row),
     );
     if (scope != _libraryScope(school)) throw _forbidden;
     if (rows.length > SchoolDirectory.pageSize) throw _invalid;
@@ -177,4 +204,127 @@ extension MemberLibraryLoansDirectory on SchoolDirectory {
           : null,
     );
   }
+
+  Future<MemberLibraryLoan?> recheckMemberLibraryLoan(
+    SchoolMembership school,
+    LibraryCatalogAccess access,
+    MemberLibraryLoan selected, {
+    LibraryLoanChild? child,
+    required CancelToken cancel,
+  }) async {
+    final scope = _libraryScope(school);
+    if (access._scope != scope ||
+        (child != null && child._scope != scope) ||
+        selected._scope != scope ||
+        selected._student != child?._student) {
+      throw _forbidden;
+    }
+    await _verifyLibraryBorrower(school, scope, child, cancel);
+    final AccessLease lease;
+    try {
+      lease = await _session.access();
+    } on NoWorkspaceSession {
+      throw _signedOut;
+    } catch (_) {
+      throw _unavailable;
+    }
+    void ensureCurrent() {
+      if (!_session.isCurrent(lease) || scope != _libraryScope(school)) {
+        throw _signedOut;
+      }
+      if (cancel.isCancelled) throw _unavailable;
+    }
+
+    ensureCurrent();
+    final after = _memberLoanPredecessor(selected._cursor);
+    final MemberLibraryLoan? observed;
+    try {
+      final response = await _dio.get<ResponseBody>(
+        _memberLibraryLoanPath(school, child),
+        queryParameters: {'limit': 1, 'after': ?after},
+        cancelToken: cancel,
+        options: Options(
+          followRedirects: false,
+          responseType: ResponseType.stream,
+          receiveDataWhenStatusError: false,
+          headers: {
+            'Authorization': 'Bearer ${lease.token}',
+            'Accept': 'application/json',
+            'Cache-Control': 'no-store',
+          },
+        ),
+      );
+      ensureCurrent();
+      final body = response.data;
+      final media = response.headers[Headers.contentTypeHeader];
+      final cache = response.headers['cache-control'];
+      if (response.statusCode != 200 ||
+          response.headers.map.keys.any(
+            (name) => name.toLowerCase() == 'content-range',
+          ) ||
+          media == null ||
+          media.length != 1 ||
+          media.single.split(';').first.trim().toLowerCase() !=
+              'application/json' ||
+          cache == null ||
+          cache.any((value) => value.contains('"')) ||
+          !cache.expand((value) => value.split(',')).any(
+            (value) => value.trim().toLowerCase() == 'no-store',
+          ) ||
+          body == null) {
+        cancel.cancel();
+        throw _invalid;
+      }
+      final raw = await readBoundedUtf8Body(
+        body.stream,
+        maxBytes: 4096,
+        ensureCurrent: ensureCurrent,
+        abort: () {
+          if (!cancel.isCancelled) cancel.cancel();
+        },
+      );
+      ensureCurrent();
+      final wire = jsonDecode(raw);
+      if (wire is! List || wire.length > 1) throw _invalid;
+      if (wire.isEmpty) {
+        observed = null;
+      } else {
+        final row = wire.single;
+        if (row is! Map<String, Object?> || !row.containsKey('returnedOn')) {
+          throw _invalid;
+        }
+        final current = MemberLibraryLoan._parse(scope, child?._student, row);
+        if (current._cursor.compareTo(selected._cursor) < 0 ||
+            (current._cursor == selected._cursor &&
+                (current.issuedOn != selected.issuedOn ||
+                    current.dueOn != selected.dueOn ||
+                    (selected.returnedOn != null &&
+                        current.returnedOn != selected.returnedOn)))) {
+          throw _invalid;
+        }
+        observed = current;
+      }
+    } on DioException catch (error) {
+      ensureCurrent();
+      final status = error.response?.statusCode;
+      if (status == 401) throw _signedOut;
+      if (status == 403 || status == 404) throw _forbidden;
+      throw _unavailable;
+    } on FormatException {
+      throw _invalid;
+    }
+    await _verifyLibraryBorrower(school, scope, child, cancel);
+    ensureCurrent();
+    return observed?._cursor == selected._cursor ? observed : null;
+  }
+}
+
+String? _memberLoanPredecessor(String id) {
+  // The native cursor is the loan UUID, ordered by PostgreSQL UUID bytes.
+  // There is no intervening key between a UUID and its immediate predecessor.
+  final value = BigInt.parse(id.replaceAll('-', ''), radix: 16);
+  if (value == BigInt.zero) return null;
+  final hex = (value - BigInt.one).toRadixString(16).padLeft(32, '0');
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
 }

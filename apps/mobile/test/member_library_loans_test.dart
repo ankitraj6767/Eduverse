@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:typed_data';
+import 'dart:ui' show Size;
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -63,6 +65,28 @@ Map<String, Object?> _book() => {
   ),
   _ => (404, null),
 };
+
+class _LoanPointAdapter extends DirectoryAdapter {
+  _LoanPointAdapter(super.reply);
+
+  bool noStore = true;
+  bool contentRange = false;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    final response = await super.fetch(options, data, cancel);
+    if (options.path.startsWith(_loans) &&
+        options.queryParameters['limit'] == 1) {
+      if (noStore) response.headers['cache-control'] = ['no-store'];
+      if (contentRange) response.headers['content-range'] = ['items 0-0/2'];
+    }
+    return response;
+  }
+}
 
 void main() {
   late WorkspaceSession session;
@@ -427,6 +451,140 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Choose a linked child'), findsOneWidget);
       expect(find.text('Synthetic loan 1'), findsNothing);
+    },
+  );
+
+  test(
+    'exact loan read accepts only full private current rows for its own borrower',
+    () async {
+      Object? wire = [
+        {..._loan(2), 'returnedOn': '2028-03-01'},
+      ];
+      var code = 200;
+      final adapter = _LoanPointAdapter(
+        (r) => r.path == _loans && r.queryParameters['limit'] == 1
+            ? (code, wire)
+            : _standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.libraryCatalogAccess(school);
+      final own = await directory.memberLibraryLoans(school, access);
+      final child = (await directory.libraryLoanChildren(school, access))
+          .children
+          .first;
+      final before = adapter.requests.length;
+      await expectLater(
+        directory.recheckMemberLibraryLoan(
+          school,
+          access,
+          own.loans.last,
+          child: child,
+          cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests.length, before);
+
+      Future<MemberLibraryLoan?> read(MemberLibraryLoan selected) =>
+          directory.recheckMemberLibraryLoan(
+            school,
+            access,
+            selected,
+            cancel: CancelToken(),
+          );
+      final verified = await read(own.loans.last);
+      expect(verified?.returnedOn, DateTime.utc(2028, 3, 1));
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _capability,
+        _studentProof,
+        _loans,
+        _capability,
+        _studentProof,
+      ]);
+      final exact = adapter.requests[before + 2];
+      expect(exact.queryParameters, {'limit': 1, 'after': _loan(1)['cursor']});
+      expect(exact.followRedirects, isFalse);
+
+      final invalid = failure(DirectoryFailureKind.invalidResponse);
+      adapter.noStore = false;
+      await expectLater(read(own.loans.last), invalid);
+      adapter.noStore = true;
+      code = 206;
+      await expectLater(read(own.loans.last), invalid);
+      code = 200;
+      adapter.contentRange = true;
+      await expectLater(read(own.loans.last), invalid);
+      adapter.contentRange = false;
+      wire = [_loan(2)..remove('returnedOn')];
+      await expectLater(read(own.loans.last), invalid);
+      wire = [_loan(2)];
+      await expectLater(read(verified!), invalid);
+      wire = [_loan(3)];
+      expect(await read(own.loans.last), isNull);
+    },
+  );
+
+  testWidgets(
+    'linked loan hides stale status in flight and after denial or a stale return',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 850));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final pending = Completer<(int, Object?)>();
+      var pointReads = 0;
+      var revoked = false;
+      final adapter = _LoanPointAdapter((r) {
+        if (r.path == childrenPath && revoked) return (200, [child(2)]);
+        if (r.path != _linked(1)) return _standard(r);
+        if (r.queryParameters['limit'] == 1) {
+          if (++pointReads == 1) return pending.future;
+          if (pointReads == 3) {
+            revoked = true;
+            return (
+              200,
+              [
+                {..._loan(2), 'returnedOn': '2028-03-01'},
+              ],
+            );
+          }
+          return (200, [_loan(2)]);
+        }
+        return (200, [_loan(2)]);
+      });
+      await openLibrary(tester, adapter);
+      await tapList(tester, 'Linked library loans');
+      await tapList(tester, 'Linked child 1');
+      expect(find.text('Status: On loan'), findsOneWidget);
+      await tapList(tester, 'Check this loan', settle: false);
+      await tester.pump();
+      expect(find.text('Status: On loan'), findsNothing);
+      expect(find.text('Synthetic loan 2'), findsNothing);
+      pending.complete((
+        200,
+        [
+          {..._loan(2), 'returnedOn': '2028-03-01'},
+        ],
+      ));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Return recorded:'), findsOneWidget);
+      expect(find.text('Recorded status: On loan'), findsNothing);
+
+      await tapList(tester, 'Recheck this loan');
+      expect(find.textContaining('Return recorded:'), findsNothing);
+      expect(find.text('Recorded status: On loan'), findsNothing);
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Synthetic loan 2'), findsNothing);
+      expect(find.text('Recorded status: On loan'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(
+        adapter.requests.where((r) => r.queryParameters['limit'] == 1).map(
+          (r) => (r.path, r.queryParameters['after']),
+        ),
+        List.filled(3, (_linked(1), _loan(1)['cursor'])),
+      );
+      expect(find.text('Back to loan history'), findsOneWidget);
     },
   );
 

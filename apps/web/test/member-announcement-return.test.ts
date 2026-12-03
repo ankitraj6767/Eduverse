@@ -27,6 +27,7 @@ const denied=new Error('Synthetic private not found');
 function fixture({revoked=false,anyLinked=true,ownFeedStatus=200,duplicateTitles=false}:
   {revoked?:boolean;anyLinked?:boolean;ownFeedStatus?:number;duplicateTitles?:boolean}={}) {
   let exactStatus=200, childPreviewFailure:number|Error|undefined, childChooserFailure:number|undefined;
+  let exactFeedResponse:(()=>Response)|undefined;
   const calls:{path:string;query:Record<string,string>}[]=[];
   const modules=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,request)=>{
@@ -57,6 +58,7 @@ function fixture({revoked=false,anyLinked=true,ownFeedStatus=200,duplicateTitles
     if(path===feedApi+'/children/'+exact.studentId){
       if(exactStatus!==200)return new Response(null,{status:exactStatus});
       assert.ok(query.after===undefined||query.after===noticeAnchor);
+      if(exactFeedResponse)return exactFeedResponse();
       return Response.json(notices.map((row,index)=>duplicateTitles&&index<2 ?
         {...row,title:'Synthetic duplicate notice'} : row).filter(row=>row.cursor>(query.after??'')));
     }
@@ -103,6 +105,7 @@ function fixture({revoked=false,anyLinked=true,ownFeedStatus=200,duplicateTitles
     return renderToStaticMarkup(tree);
   }
   return {calls,render,setExactStatus:(status:number)=>{exactStatus=status;},
+    setExactFeedResponse:(response?:()=>Response)=>{exactFeedResponse=response;},
     setChildPreviewFailure:(failure?:number|Error)=>{childPreviewFailure=failure;},
     setChooserFailure:(status:number)=>{childChooserFailure=status;}};
 }
@@ -279,4 +282,41 @@ test('hard authorization and exact child chooser failures do not enter the previ
   const ordinary=await f.render({});
   assert.match(ordinary,/Synthetic school notice/);
   assert.doesNotMatch(ordinary,/Linked child choices are temporarily unavailable|Choose a linked child/);
+});
+
+test('an incomplete selected announcement page never looks complete or empty; retry retains its exact sealed audience',async()=>{
+  const f=fixture();
+  const selection=await sealAnnouncementSelection(key,session,school,
+    {kind:'child',child:exact.studentId,childAfter:firstAnchor,after:noticeAnchor});
+  const input={view:'children',selection};
+  const reads=[{path:member,query:{}},{path:caps,query:{}},{path:childApi,query:{limit:'25',after:firstAnchor}},
+    {path:feedApi+'/children/'+exact.studentId,query:{limit:'25',after:noticeAnchor}}];
+  const row=notices[24]!;
+  for(const response of [
+    ()=>Response.json([row],{status:206}),
+    ()=>Response.json([],{headers:{'Content-Range':'items 0-0/25'}}),
+    ()=>new Response(JSON.stringify([row]),{headers:{'Content-Type':'text/html'}}),
+    ()=>new Response('[{"title":',{headers:{'Content-Type':'application/json'}}),
+    ()=>Response.json([{...row,publishedAt:'not-a-timestamp'}]),
+    ()=>Response.json([notices[23]!]),
+    ()=>Response.json([row,row]),
+  ]){
+    f.setExactFeedResponse(response);
+    const failed=await f.render(input);
+    assert.match(failed,/Announcements are temporarily unavailable/);
+    assert.doesNotMatch(failed,/Synthetic first child notice|Synthetic sibling notice|No more published notices|Next page/);
+    assert.deepEqual(readLink(failed,'Retry announcements'),input);
+    assert.deepEqual(f.calls.splice(0),reads);
+  }
+  f.setExactFeedResponse(()=>Response.json([]));
+  assert.match(await f.render(input),/No more published notices are available on this page/);
+  assert.deepEqual(f.calls.splice(0),reads);
+
+  f.setExactFeedResponse(undefined);
+  f.setExactStatus(403);
+  await assert.rejects(f.render(input),denied);
+  assert.deepEqual(f.calls.splice(0),reads);
+  f.setExactStatus(200);
+  assert.match(await f.render(input),/Synthetic first child notice 25/);
+  assert.deepEqual(f.calls.splice(0),reads);
 });

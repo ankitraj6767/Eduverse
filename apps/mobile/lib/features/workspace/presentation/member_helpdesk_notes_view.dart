@@ -30,6 +30,7 @@ class _MemberHelpdeskNotesViewState extends State<_MemberHelpdeskNotesView> {
   bool _badInput = false;
   bool _retry = false;
   bool _confirmed = false;
+  ({HelpdeskNoteCursor after, int page, Object revision})? _notesRefresh;
 
   @override
   void dispose() {
@@ -78,6 +79,7 @@ class _MemberHelpdeskNotesViewState extends State<_MemberHelpdeskNotesView> {
               problem == HelpdeskWriteIssue.notSent);
       if (!_retry) _review = null;
       _source = null;
+      _notesRefresh = null;
       _entry.clear();
     });
   }
@@ -167,19 +169,30 @@ class _MemberHelpdeskNotesViewState extends State<_MemberHelpdeskNotesView> {
 
   Widget _notes() {
     final runtime = widget.runtime;
-    return _WorkspacePager<MemberHelpdeskNotesPage, HelpdeskNoteCursor>(
-      load: (after, cancel) => runtime.directory.memberHelpdeskNotes(
-        widget.school,
-        widget.access,
-        widget.ticket,
+    final refresh = _notesRefresh;
+    final pager = _WorkspacePager<
+      ({MemberHelpdeskNotesPage data, HelpdeskNoteCursor? after}),
+      HelpdeskNoteCursor
+    >(
+      initialPosition: refresh == null
+          ? null
+          : (after: refresh.after, page: refresh.page),
+      load: (after, cancel) async => (
+        data: await runtime.directory.memberHelpdeskNotes(
+          widget.school,
+          widget.access,
+          widget.ticket,
+          after: after,
+          cancel: cancel,
+        ),
         after: after,
-        cancel: cancel,
       ),
       signOut: runtime.session.signOut,
       errorTitle: 'Ticket notes could not be loaded',
-      content: (data, page, first, next) => _List(
-        count: data.notes.length + 5,
+      content: (loaded, page, first, next) => _List(
+        count: loaded.data.notes.length + 5,
         item: (context, index) {
+          final data = loaded.data;
           if (index == 0) {
             return _Heading(
               'Private ticket notes',
@@ -187,10 +200,29 @@ class _MemberHelpdeskNotesViewState extends State<_MemberHelpdeskNotesView> {
             );
           }
           if (index == 1) {
-            return _WorkspacePageStart(
+            final start = _WorkspacePageStart(
               page: page,
               first: first,
               label: 'Refresh notes',
+            );
+            final after = loaded.after;
+            if (after == null) return start;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                start,
+                OutlinedButton(
+                  onPressed: () => setState(() {
+                    _notesRefresh = (
+                      after: after,
+                      page: page,
+                      revision: Object(),
+                    );
+                    _confirmed = false;
+                  }),
+                  child: const Text('Refresh this notes page'),
+                ),
+              ],
             );
           }
           if (index == 2) {
@@ -198,7 +230,7 @@ class _MemberHelpdeskNotesViewState extends State<_MemberHelpdeskNotesView> {
               liveRegion: true,
               child: Text(
                 _confirmed
-                    ? 'The school confirmed your note.'
+                    ? 'Your note was saved to this ticket.'
                     : data.canWrite
                     ? 'Only you and authorized school support can read these notes.'
                     : 'This request is closed. Its notes are read-only.',
@@ -212,6 +244,7 @@ class _MemberHelpdeskNotesViewState extends State<_MemberHelpdeskNotesView> {
               child: OutlinedButton(
                 onPressed: () => setState(() {
                   _confirmed = false;
+                  _notesRefresh = null;
                   if (_retry && _review != null) {
                     _mode = _NoteMode.review;
                   } else {
@@ -246,6 +279,10 @@ class _MemberHelpdeskNotesViewState extends State<_MemberHelpdeskNotesView> {
           );
         },
       ),
+    );
+    return KeyedSubtree(
+      key: refresh == null ? null : ObjectKey(refresh.revision),
+      child: pager,
     );
   }
 
