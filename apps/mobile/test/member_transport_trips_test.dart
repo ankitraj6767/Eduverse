@@ -390,7 +390,7 @@ void main() {
       });
       dio.httpClientAdapter = adapter;
       await signIn();
-      final access = await directory.memberTransportAccess(school);
+      final access = await directory.transportAccess(school);
       final selected = (await directory.transportChildren(school, access))
           .children
           .first;

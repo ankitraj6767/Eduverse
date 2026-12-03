@@ -192,7 +192,7 @@ test('exact slot selection retains staff and case gates and rejects mixed or inv
   }
 });
 test('exact document keyset read computes the PostgreSQL bytewise predecessor across UUID field boundaries',async()=>{
-  const boundaries=[
+  const boundaries: Array<[string, string | undefined]> = [
     ['e8fa2a52-cbb5-4f76-9000-000000000000','e8fa2a52-cbb5-4f76-8fff-ffffffffffff'],
     ['e8fa2a52-cbb5-4f76-8000-000000000000','e8fa2a52-cbb5-4f76-7fff-ffffffffffff'],
     ['00000000-0000-0000-0000-000000000000',undefined],
