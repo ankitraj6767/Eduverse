@@ -23,6 +23,29 @@ final _assetControls = RegExp(
   r'[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]',
 );
 const _assetMaxRevision = 9007199254740991;
+// One existing bounded page of 50 rows. Leave room for maximum label lengths
+// and JSON escaping while refusing an unbounded or partial private response.
+const _assetPageMaxBytes = 128 * 1024;
+final _assetJsonType = RegExp(
+  r'^application/json(?:\s*;|$)',
+  caseSensitive: false,
+);
+
+Map<String, Object?> _assetObject(Object? payload) {
+  if (payload is! Map<String, Object?>) throw _invalid;
+  return payload;
+}
+
+List<T> _assetRows<T>(
+  Object? payload,
+  T Function(Map<String, Object?>) parse,
+) {
+  if (payload is! List<Object?> || payload.length > SchoolDirectory.pageSize) {
+    throw _invalid;
+  }
+  return List.unmodifiable(payload.map((row) => parse(_assetObject(row))));
+}
+
 
 String _assetLabel(Map<String, Object?> json, String key) {
   final value = _field(json, key, 120);
@@ -208,23 +231,121 @@ extension SchoolAssetsDirectory on SchoolDirectory {
   String _exactAssetPath(SchoolMembership school, _AssetIdentity exact) =>
       '${_assetsRoot(school)}/categories/${exact.$1}/items/${exact.$2}';
 
+  Future<Object?> _readAssetJson(
+    SchoolMembership school,
+    _AssetScope scope,
+    String path,
+    CancelToken? cancel, {
+    Map<String, Object>? query,
+  }) async {
+    final request = cancel ?? CancelToken();
+    AccessLease? rejected;
+    // Preserve the ordinary protected GET's single rejected-lease refresh.
+    for (var attempt = 0; attempt < 2; attempt++) {
+      if (request.isCancelled) throw _unavailable;
+      if (scope != _assetScope(school)) throw _forbidden;
+      final AccessLease lease;
+      try {
+        lease = await _session.access(rejected: rejected);
+      } on NoWorkspaceSession {
+        throw _signedOut;
+      } catch (_) {
+        throw _unavailable;
+      }
+
+      void ensureCurrent() {
+        if (scope != _assetScope(school) || !_session.isCurrent(lease)) {
+          if (!request.isCancelled) request.cancel();
+          throw _signedOut;
+        }
+        if (request.isCancelled) throw _unavailable;
+      }
+
+      ensureCurrent();
+      try {
+        final response = await _dio.get<ResponseBody>(
+          path,
+          queryParameters: query,
+          cancelToken: request,
+          options: Options(
+            responseType: ResponseType.stream,
+            receiveDataWhenStatusError: false,
+            followRedirects: false,
+            validateStatus: (status) =>
+                status != null && status >= 200 && status < 300,
+            headers: {
+              'Authorization': 'Bearer ${lease.token}',
+              'Accept': 'application/json',
+              'Cache-Control': 'no-store',
+            },
+          ),
+        );
+        ensureCurrent();
+        final body = response.data;
+        final type = response.headers[Headers.contentTypeHeader];
+        final cache = response.headers['cache-control'];
+        // Native complete asset projections use HTTP 200 and no-store.
+        if (response.statusCode != 200 ||
+            response.headers.map.keys.any(
+              (name) => name.toLowerCase() == 'content-range',
+            ) ||
+            type == null ||
+            type.length != 1 ||
+            !_assetJsonType.hasMatch(type.single) ||
+            cache == null ||
+            cache.any((value) => value.contains('"')) ||
+            !cache
+                .expand((value) => value.split(','))
+                .any((value) => value.trim().toLowerCase() == 'no-store') ||
+            body == null) {
+          request.cancel();
+          throw _invalid;
+        }
+        final wire = await readBoundedUtf8Body(
+          body.stream,
+          maxBytes: _assetPageMaxBytes,
+          ensureCurrent: ensureCurrent,
+          abort: () {
+            if (!request.isCancelled) request.cancel();
+          },
+        );
+        ensureCurrent();
+        return jsonDecode(wire);
+      } on DioException catch (error) {
+        ensureCurrent();
+        final code = error.response?.statusCode;
+        if (code == 401 && attempt == 0) {
+          rejected = lease;
+          continue;
+        }
+        if (code == 401) throw _signedOut;
+        if (code == 403 || code == 404) throw _forbidden;
+        throw _unavailable;
+      } on FormatException {
+        throw _invalid;
+      }
+    }
+    throw _signedOut;
+  }
+
   Future<void> _checkAssets(
     SchoolMembership school,
     _AssetScope scope,
     CancelToken? cancel,
   ) async {
     if (!school.canReadAssets || scope != _assetScope(school)) throw _forbidden;
-    final allowed = await _getObject(
-      '${_assetsRoot(school)}/capabilities',
-      cancel: cancel,
-      parse: (json) {
-        final read = json['canRead'];
-        if (json.length != 2 || read is! bool || json['canManage'] is! bool) {
-          throw _invalid;
-        }
-        return read;
-      },
+    final json = _assetObject(
+      await _readAssetJson(
+        school,
+        scope,
+        '${_assetsRoot(school)}/capabilities',
+        cancel,
+      ),
     );
+    final allowed = json['canRead'];
+    if (json.length != 2 || allowed is! bool || json['canManage'] is! bool) {
+      throw _invalid;
+    }
     if (!allowed || scope != _assetScope(school)) throw _forbidden;
   }
 
@@ -274,14 +395,17 @@ extension SchoolAssetsDirectory on SchoolDirectory {
     }
     await _checkAssets(school, scope, cancel);
     final root = '${_assetsRoot(school)}/categories';
-    final rows = await _get(
-      category == null ? root : '$root/$category/items',
-      query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._last},
-      cancel: cancel,
-      parse: (json) => parse(scope, json),
+    final rows = _assetRows<T>(
+      await _readAssetJson(
+        school,
+        scope,
+        category == null ? root : '$root/$category/items',
+        cancel,
+        query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._last},
+      ),
+      (json) => parse(scope, json),
     );
     if (scope != _assetScope(school)) throw _forbidden;
-    if (rows.length > SchoolDirectory.pageSize) throw _invalid;
     var last = after?._last;
     for (final row in rows) {
       final next = id(row);
@@ -304,11 +428,17 @@ extension SchoolAssetsDirectory on SchoolDirectory {
     final scope = _assetScope(school);
     if (selected._scope != scope) throw _forbidden;
     await _checkAssets(school, scope, cancel);
-    final exact = await _getObject(
-      _exactAssetPath(school, selected._exact),
-      cancel: cancel,
-      parse: (json) =>
-          SchoolAssetRecord._parse(scope, selected._exact.$1, json),
+    final exact = SchoolAssetRecord._parse(
+      scope,
+      selected._exact.$1,
+      _assetObject(
+        await _readAssetJson(
+          school,
+          scope,
+          _exactAssetPath(school, selected._exact),
+          cancel,
+        ),
+      ),
     );
     if (scope != _assetScope(school) ||
         exact._exact != selected._exact ||
@@ -343,14 +473,17 @@ extension SchoolAssetsDirectory on SchoolDirectory {
     var revision = after?._revision ?? 0;
     var state = after?._state ?? SchoolAssetState.available;
     if (revision > asset._revision) throw _invalid;
-    final events = await _get(
-      '${_exactAssetPath(school, selected._exact)}/state-events',
-      query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._revision},
-      cancel: cancel,
-      parse: SchoolAssetStateEvent._parse,
+    final events = _assetRows(
+      await _readAssetJson(
+        school,
+        scope,
+        '${_exactAssetPath(school, selected._exact)}/state-events',
+        cancel,
+        query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._revision},
+      ),
+      SchoolAssetStateEvent._parse,
     );
     if (scope != _assetScope(school)) throw _forbidden;
-    if (events.length > SchoolDirectory.pageSize) throw _invalid;
     final seen = <String>{};
     SchoolAssetState? snapshotState;
     for (final event in events) {

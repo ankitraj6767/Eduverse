@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -88,6 +90,33 @@ Map<String, Object?> _event(int n, {String? after, String? before}) => {
   _ => (404, null),
 };
 
+final class _AssetAdapter extends DirectoryAdapter {
+  _AssetAdapter(super.reply);
+
+  Map<String, List<String>> headers(RequestOptions request) => {
+    Headers.contentTypeHeader: ['application/json'],
+    'cache-control': ['no-store'],
+    ...?alterEnvelope?.call(request),
+  };
+
+  Map<String, List<String>> Function(RequestOptions)? alterEnvelope;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final (code, value) = await reply(options);
+    return ResponseBody.fromString(
+      jsonEncode(value),
+      code,
+      headers: headers(options),
+    );
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -162,7 +191,7 @@ void main() {
     'read is independent from consumable stock and asset management',
     () async {
       var active = true;
-      final adapter = DirectoryAdapter(
+      final adapter = _AssetAdapter(
         (r) => r.path == _cap
             ? (200, {'canRead': active, 'canManage': true})
             : _standard(r),
@@ -192,7 +221,7 @@ void main() {
   test(
     'browse carries exclusive UUID cursors scoped to category and tenant',
     () async {
-      final adapter = DirectoryAdapter(
+      final adapter = _AssetAdapter(
         (r) => switch (r.path) {
           _cats => (200, List.generate(50, (i) => _categoryRow(i + 1))),
           _ when r.path == _items => (
@@ -250,7 +279,7 @@ void main() {
     'exact ancestry and immutable registration metadata before any history',
     () async {
       Map<String, Object?> exact = _asset(2);
-      final adapter = DirectoryAdapter(
+      final adapter = _AssetAdapter(
         (r) => r.path == _exact ? (200, exact) : _standard(r),
       );
       final item = (await browse(adapter)).rows.first;
@@ -279,7 +308,7 @@ void main() {
     'state chain bound to exact asset and carried over numeric revision gaps',
     () async {
       var brokenNext = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _AssetAdapter(
         (r) => switch (r.path) {
           _ when r.path == _items => (
             200,
@@ -349,7 +378,7 @@ void main() {
     'rejects impossible history, post-retirement transitions and hidden wire fields',
     () async {
       List<Map<String, Object?>> events = [];
-      final adapter = DirectoryAdapter(
+      final adapter = _AssetAdapter(
         (r) => r.path == _history ? (200, events) : _standard(r),
       );
       final item = (await browse(adapter)).rows.first;
@@ -393,7 +422,7 @@ void main() {
     'concurrent history appends can advance the detail snapshot without contradiction',
     () async {
       var inconsistent = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _AssetAdapter(
         (r) => switch (r.path) {
           _ when r.path == _items => (
             200,
@@ -429,6 +458,96 @@ void main() {
     },
   );
 
+  test('incomplete capability or exact detail never opens history', () async {
+    String? partial;
+    final adapter = _AssetAdapter((r) {
+      final (code, json) = _standard(r);
+      return r.path == partial ? (206, json) : (code, json);
+    });
+    final item = (await browse(adapter)).rows.first;
+    for (final path in [_cap, _exact]) {
+      partial = path;
+      adapter.requests.clear();
+      await expectLater(
+        directory.schoolAssetStateHistory(school, item),
+        invalid,
+      );
+      expect(
+        adapter.requests.map((r) => r.path),
+        path == _cap ? [_cap] : [_cap, _exact],
+      );
+    }
+  });
+
+  test('a shaped state history still needs a complete no-store 200', () async {
+    var status = 200;
+    final adapter = _AssetAdapter(
+      (r) => r.path == '$_second/state-events'
+          ? (status, <Object?>[])
+          : _standard(r),
+    );
+    final item = (await browse(adapter)).rows.last;
+    for (final (code, headers) in <(int, Map<String, List<String>>)>[
+      (202, {}),
+      (206, {}),
+      (200, {'content-range': ['items 0-0/1']}),
+      (200, {'cache-control': ['public, max-age=60']}),
+      (200, {'cache-control': ['private="x,no-store,y"']}),
+      (200, {Headers.contentTypeHeader: ['text/plain']}),
+    ]) {
+      status = code;
+      adapter.alterEnvelope = (r) => r.path.endsWith('/state-events')
+          ? headers
+          : {};
+      adapter.requests.clear();
+      await expectLater(
+        directory.schoolAssetStateHistory(school, item),
+        invalid,
+      );
+      expect(adapter.requests.map((r) => r.path), [
+        _cap,
+        _second,
+        '$_second/state-events',
+      ]);
+    }
+  });
+
+  testWidgets(
+    'incomplete empty history is unavailable until a manual complete read',
+    (tester) async {
+      var status = 206;
+      final available = _asset(1, state: 'AVAILABLE', revision: 0);
+      final adapter = _AssetAdapter(
+        (r) => switch (r.path) {
+          _ when r.path == _items => (200, [available]),
+          _ when r.path == _exact => (200, available),
+          _ when r.path == _history => (status, <Object?>[]),
+          _ => _standard(r),
+        },
+      );
+      await open(tester, adapter);
+      await detail(tester);
+      await tap(tester, 'View state history');
+      expect(
+        find.text('Asset state history could not be loaded'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('No state changes are recorded'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _history), hasLength(1));
+
+      status = 200;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('No state changes are recorded'),
+        findsOneWidget,
+      );
+      expect(adapter.requests.where((r) => r.path == _history), hasLength(2));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'read-only disabled category and retired exact asset at large text',
     (tester) async {
@@ -436,7 +555,7 @@ void main() {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       await tester.binding.setSurfaceSize(const Size(365, 705));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      final adapter = DirectoryAdapter(_standard);
+      final adapter = _AssetAdapter(_standard);
       await open(tester, adapter);
       expect(find.textContaining('Registration disabled'), findsOneWidget);
       await detail(tester);
@@ -468,7 +587,7 @@ void main() {
     'refresh after capability loss clears record and history instead of showing empty',
     (tester) async {
       var revoked = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _AssetAdapter(
         (r) => r.path == _cap && revoked ? (403, null) : _standard(r),
       );
       await open(tester, adapter);
@@ -493,7 +612,7 @@ void main() {
     (tester) async {
       final pending = Completer<(int, Object?)>();
       final started = Completer<void>();
-      final adapter = DirectoryAdapter((r) {
+      final adapter = _AssetAdapter((r) {
         if (r.path == _history) {
           started.complete();
           return pending.future;

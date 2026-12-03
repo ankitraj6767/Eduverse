@@ -60,9 +60,20 @@ function ScopedHelpdeskActionForm({school,guided}:TicketActionProps){
     // A queued submit can execute after the reviewed form has already settled.
     // Keep its exact confirmation or manual-recheck outcome without sending again.
     if(stopped(previous))return previous;
-    const result=await performReviewedHelpdeskAction(school,guided??null,data);
-    if(result.kind==='saved')setNote('');
-    return result;
+    try {
+      const result=await performReviewedHelpdeskAction(school,guided??null,data);
+      if(result.kind==='saved')setNote('');
+      return result;
+    } catch (cause) {
+      // A lost browser action response has no trustworthy receipt. Only a
+      // guided form already owns a selected exact read route. Preserve
+      // framework navigation/authorization errors and manage-only behavior.
+      if (guided && (cause instanceof TypeError ||
+          cause instanceof DOMException && ['AbortError','TimeoutError'].includes(cause.name))) {
+        return {kind:'stale',message:'We couldn’t confirm the change. Reopen this exact ticket to check its current state. Nothing was retried.'};
+      }
+      throw cause;
+    }
   },idle);
   const action=guided?.operation??operation;
   const resolve=action==='resolution';
