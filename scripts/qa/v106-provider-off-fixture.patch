@@ -1,5 +1,5 @@
 diff --git a/apps/api/src/test/java/com/eduverse/ReportCardAvailabilityTest.java b/apps/api/src/test/java/com/eduverse/ReportCardAvailabilityTest.java
-index d5880e77d6371a739ccac4c5543f3c537c9ab3ea..24aa5c58a8b8a147a25a35d96e69011d4ea53919 100644
+index 92e75ada839a16056e4dc7818eeb18c427eea225..a14b699de3b4171bd4feddf78ef13260b2a8df7a 100644
 --- a/apps/api/src/test/java/com/eduverse/ReportCardAvailabilityTest.java
 +++ b/apps/api/src/test/java/com/eduverse/ReportCardAvailabilityTest.java
 @@ -7,6 +7,7 @@ import java.sql.DriverManager;
@@ -10,29 +10,27 @@ index d5880e77d6371a739ccac4c5543f3c537c9ab3ea..24aa5c58a8b8a147a25a35d96e69011d
  import java.util.UUID;
  import java.util.concurrent.CountDownLatch;
  import java.util.concurrent.Executors;
-@@ -38,7 +39,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
- @TestInstance(TestInstance.Lifecycle.PER_CLASS)
- @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
+@@ -40,6 +41,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  class ReportCardAvailabilityTest {
--    private static final UUID MAIN=id(1),OFF=id(2),LEGACY=id(3),RACE=id(4),OVERFLOW=id(5),SCHEDULED=id(6),EXAMS=id(7),OTHER=id(8);
-+    private static final UUID MAIN=id(1),OFF=id(2),LEGACY=id(3),RACE=id(4),OVERFLOW=id(5),SCHEDULED=id(6),EXAMS=id(7),OTHER=id(8),
-+        SIMULATED_NOTICE=id(9);
+     private static final UUID MAIN=id(1),OFF=id(2),LEGACY=id(3),RACE=id(4),OVERFLOW=id(5),SCHEDULED=id(6),EXAMS=id(7),OTHER=id(8);
+     private static final UUID DETAIL_WITHDRAW=id(9),DETAIL_REVOKE=id(19);
++    private static final UUID SIMULATED_NOTICE=id(20);
      private static final UUID YEAR=id(10),TERM=id(11),CLS=id(12),STUDENT=id(13),PEER_LEARNER=id(14),TEMPLATE=id(15),ROLE=id(16),
          EXAM=id(17),SUBJECT=id(18);
      private static final String OP="synthetic-signal-operator",GUARD="synthetic-signal-guardian",LATE="synthetic-signal-late",
-@@ -54,7 +56,7 @@ class ReportCardAvailabilityTest {
-
+@@ -55,7 +57,7 @@ class ReportCardAvailabilityTest {
+ 
      @BeforeAll
      void seed()throws Exception{
--        for(var school:List.of(MAIN,OFF,LEGACY,RACE,OVERFLOW,SCHEDULED,EXAMS,OTHER)){
-+        for(var school:List.of(MAIN,OFF,LEGACY,RACE,OVERFLOW,SCHEDULED,EXAMS,OTHER,SIMULATED_NOTICE)){
+-        for(var school:List.of(MAIN,OFF,LEGACY,RACE,OVERFLOW,SCHEDULED,EXAMS,OTHER,DETAIL_WITHDRAW,DETAIL_REVOKE)){
++        for(var school:List.of(MAIN,OFF,LEGACY,RACE,OVERFLOW,SCHEDULED,EXAMS,OTHER,DETAIL_WITHDRAW,DETAIL_REVOKE,SIMULATED_NOTICE)){
              execute("""
                  insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
                      values('%1$s','report-signal-%2$s','Synthetic signal school','#164E63','UTC','en-IN',false);
-@@ -236,6 +238,99 @@ class ReportCardAvailabilityTest {
-         req(get(family(EXAMS)),LEARN,null).andExpect(status().isNotFound());
+@@ -302,6 +304,99 @@ class ReportCardAvailabilityTest {
+         throw new AssertionError("Synthetic guardian read never reached the configured source lock.");
      }
-
+ 
 +    @Test
 +    void onlyAnExplicitSyntheticObserverReceivesTheCommittedGuardianFixture()throws Exception{
 +        var sink=new ProviderOffTestSink();
