@@ -3,8 +3,9 @@ import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../lib/academic-view';
 import {ApiError} from '../../../../../../lib/api';
 import {transportId} from '../../../../../../lib/transport-staff-contracts';
+import {UnverifiedServiceDay} from '../../../../../../lib/transport-service-day-policy';
 import {staffExactTrip,staffTripRiders} from '../../../../../../lib/transport-trip-api';
-import {permittedTripActions,staffTripPath,tripDetailQuery,tripDirectionLabel,tripMarkLabel,tripStateLabel,TRIP_PAGE,
+import {matchesRecordedServiceDayTrip,permittedTripActions,staffTripPath,tripDetailQuery,tripDirectionLabel,tripMarkLabel,tripStateLabel,TRIP_PAGE,
   validTripMarks,type TripScope} from '../../../../../../lib/transport-trip-contracts';
 import {HomeworkFrame} from '../../../homework/frame';
 import styles from '../../../homework/homework.module.css';
@@ -20,12 +21,16 @@ export default async function TripDetail({params,searchParams}:{
   const schoolId=transportId.safeParse(raw.schoolId),routeId=transportId.safeParse(raw.routeId),tripId=transportId.safeParse(raw.tripId);
   const query=tripDetailQuery.safeParse(await searchParams);
   if(!schoolId.success||!routeId.success||!tripId.success||!query.success)notFound();
-  const {routeAfter,tripAfter,riderAfter,from,to}=query.data;
+  const {routeAfter,tripAfter,riderAfter,from,to,recordedDirection}=query.data;
   const listContext={routeAfter,from,to};
   const scope:TripScope={school:schoolId.data,route:routeId.data,routeAfter};
   const {school,token,route,canPlan,schoolToday,timezone}=await exactTripRouteAccess(scope);
-  const trip=await academicView(staffExactTrip(token,scope,tripId.data));
-  const detailContext={...listContext,tripAfter};
+  const trip=await academicView(staffExactTrip(token,scope,tripId.data,recordedDirection!==undefined)).catch((cause:unknown)=>{
+    if(cause instanceof UnverifiedServiceDay)notFound();
+    throw cause;
+  });
+  if(!matchesRecordedServiceDayTrip(trip,query.data))notFound();
+  const detailContext={...listContext,tripAfter,recordedDirection};
   const url=staffTripPath(school.id,route.id,trip.id,{...detailContext,riderAfter});
   const backUrl=staffTripPath(school.id,route.id,undefined,{...listContext,after:tripAfter});
   const all=trip.state==='READY'?[]:await academicView(staffTripRiders(token,scope,trip.id,riderAfter)).catch((cause:unknown)=>{

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {test} from 'node:test';
+import {matchesRecordedServiceDayTrip,recordedServiceDayTripPath,tripDetailQuery} from '../lib/transport-trip-contracts.ts';
 import {permitsRouteDayHandoff,readServiceDayBody,samePublishedRoute,serviceDayRecords,UnverifiedServiceDay} from '../lib/transport-service-day-policy.ts';
 
 const day='2026-11-26';
@@ -63,4 +64,27 @@ test('current exact school-local day reads two possible directions in one ordina
       {pickup,dropOff});
     assert.deepEqual(calls,['GET '+path]);
   }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
+});
+
+test('service-day link identifies one recorded trip and its bounded currently authorized route',()=>{
+  const school='4b015a56-bceb-48ae-bdcd-536e529ee9e6', route='ebcd77ed-911a-4472-8902-0d3840000031';
+  const recorded={...pickup,id:'bd2045e1-e8c6-4ac0-8e16-88bf1295c911',state:'READY' as const,revision:1};
+  assert.equal(recordedServiceDayTripPath(school,route,'assigned',day,recorded),null);
+  const path=recordedServiceDayTripPath(school,route,'ordinary',day,recorded);
+  assert(path);
+  const url=new URL(path,'https://synthetic.invalid');
+  assert.equal(url.pathname,'/workspace/'+school+'/transport-trips/'+route+'/'+recorded.id);
+  const query=Object.fromEntries(url.searchParams);
+  assert.deepEqual(query,{routeAfter:'ebcd77ed-911a-4472-8902-0d3840000030',from:day,to:day,
+    recordedDirection:'PICKUP'});
+  const selected=tripDetailQuery.parse(query);
+  assert(matchesRecordedServiceDayTrip(recorded,selected));
+  assert(!matchesRecordedServiceDayTrip({...recorded,serviceOn:'2026-11-27'},selected));
+  assert(!matchesRecordedServiceDayTrip({...recorded,direction:'DROP_OFF'},selected));
+  assert(matchesRecordedServiceDayTrip(recorded,tripDetailQuery.parse({})));
+  for(const wrong of [{...query,to:'2026-11-27'},{...query,tripAfter:recorded.id},
+    {...query,recordedDirection:'other'},{...query,from:undefined},{...query,to:undefined}])
+    assert(!tripDetailQuery.safeParse(wrong).success);
+  assert.equal(recordedServiceDayTripPath(school,route,'ordinary','2026-11-27',recorded),null);
+  assert.equal(recordedServiceDayTripPath(school,'ebcd77ed-911a-4472-8000-000000000000','ordinary',day,recorded),null);
 });

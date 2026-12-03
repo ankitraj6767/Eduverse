@@ -704,6 +704,128 @@ void main() {
     expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
   });
 
+  test(
+    'own status verifies exact immutable key and distinguishes null from unavailable',
+    () async {
+      Object? rows = [_task(1)];
+      var code = 200;
+      var revokeDuringRead = false;
+      var canRead = true;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _proof) return canRead ? (200, _student) : (404, null);
+        if (r.path == _tasks && r.queryParameters['limit'] == 1) {
+          if (revokeDuringRead) canRead = false;
+          return (code, rows);
+        }
+        return r.path == _tasks ? (200, [_task(1)]) : (404, null);
+      });
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final student = await directory.myStudent(school);
+      final selected = (await directory.myStudentHomework(school, student))
+          .tasks
+          .single;
+      Future<bool> check() => directory.recheckOwnHomeworkRecordedStatus(
+        school,
+        student,
+        selected,
+        cancel: CancelToken(),
+      );
+      final before = adapter.requests.length;
+      expect(await check(), isFalse);
+      final calls = adapter.requests.skip(before).toList();
+      expect(calls.map((r) => r.path), [_proof, _tasks, _proof]);
+      expect(calls[1].queryParameters, {'limit': 1, 'after': _task(0)['id']});
+      expect(calls[1].followRedirects, isFalse);
+
+      rows = [_task(1, revision: 4)];
+      expect(await check(), isTrue);
+      final invalid = failure(DirectoryFailureKind.invalidResponse);
+      final unavailable = failure(DirectoryFailureKind.forbidden);
+      rows = [_task(2)];
+      await expectLater(check(), unavailable);
+      rows = <Object?>[];
+      await expectLater(check(), unavailable);
+      rows = [_task(1)..remove('submissionRevision')];
+      await expectLater(check(), invalid);
+      rows = [_task(1)];
+      code = 404;
+      await expectLater(check(), unavailable);
+      code = 206;
+      await expectLater(check(), invalid);
+      code = 200;
+      revokeDuringRead = true;
+      await expectLater(check(), unavailable);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(adapter.requests.where((r) => r.path == _submission), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'previously unsubmitted homework checks current status without sending an answer',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 850));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      var recorded = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          _memberships => (200, [activeMember]),
+          _proof => (200, _student),
+          _tasks => (
+            200,
+            [
+              _task(
+                1,
+                revision: recorded && r.queryParameters['limit'] == 1
+                    ? 4
+                    : null,
+              ),
+            ],
+          ),
+          _ => (404, null),
+        },
+      );
+      await openHomework(tester, adapter);
+      await tapInList(tester, 'Seed observation 1');
+      final status = find.text('Check current submission status');
+      expect(status, findsOneWidget);
+      expect(
+        find.textContaining('No submitted answer was listed'),
+        findsOneWidget,
+      );
+      expect(
+        adapter.requests.where((r) => r.queryParameters['limit'] == 1),
+        isEmpty,
+      );
+
+      await tapInList(tester, 'Check current submission status');
+      expect(
+        find.text('No submitted answer was recorded at the last check.'),
+        findsOneWidget,
+      );
+      expect(find.text('Write answer'), findsOneWidget);
+      recorded = true;
+      await tapInList(tester, 'Check current submission status');
+      expect(
+        find.textContaining('A submitted answer is recorded.'),
+        findsOneWidget,
+      );
+      expect(find.text('Write answer'), findsNothing);
+      expect(find.text('Revise answer'), findsNothing);
+      expect(find.text('Your submitted answer'), findsNothing);
+      expect(find.text('Released feedback'), findsNothing);
+      expect(status, findsNothing);
+      expect(
+        adapter.requests
+            .where((r) => r.queryParameters['limit'] == 1)
+            .map((r) => r.path),
+        [_tasks, _tasks],
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(adapter.requests.where((r) => r.path == _submission), isEmpty);
+    },
+  );
+
   testWidgets(
     'opening previously submitted work reads the current saved answer',
     (tester) async {
@@ -721,6 +843,7 @@ void main() {
       await tapInList(tester, 'Seed observation 1');
       expect(find.text('Your submitted answer'), findsOneWidget);
       expect(find.text('Currently recorded'), findsOneWidget);
+      expect(find.text('Check current submission status'), findsNothing);
       expect(adapter.requests.last.method, 'GET');
       expect(find.text('Write answer'), findsNothing);
       expect(find.text('Revise answer'), findsOneWidget);

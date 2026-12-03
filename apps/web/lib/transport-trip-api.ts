@@ -2,6 +2,7 @@ import 'server-only';
 import {z} from 'zod';
 import {response} from './api';
 import {transportId} from './transport-staff-contracts';
+import {readServiceDayBody,UnverifiedServiceDay} from './transport-service-day-policy';
 import {exactTrip,tripCapability,tripRider,tripRoute,TRIP_PAGE,
   type TripDirection,type TripScope,tripPlanCheckQuery,type planTripInput,type transitionTripInput,type markTripInput} from './transport-trip-contracts';
 
@@ -48,9 +49,13 @@ export async function readStaffTripPlan(token:string,scope:TripScope,day:string,
     throw new IncompleteTripPlanRead();
   return parsed.data.find(trip=>trip.direction===input.direction)??null;
 }
-export async function staffExactTrip(token:string,scope:TripScope,id:string){
-  const row=exactTrip.parse(await(await response(item(scope,id),token)).json());
-  if(row.id!==id)throw new Error('Unexpected trip identity');
+export async function staffExactTrip(token:string,scope:TripScope,id:string,recordedServiceDay=false){
+  const result=await response(item(scope,id),token);
+  const row=recordedServiceDay?await readServiceDayBody(result,raw=>exactTrip.parse(raw)):exactTrip.parse(await result.json());
+  if(row.id!==id){
+    if(recordedServiceDay)throw new UnverifiedServiceDay();
+    throw new Error('Unexpected trip identity');
+  }
   return row;
 }
 export async function staffTripRiders(token:string,scope:TripScope,trip:string,after?:string){
