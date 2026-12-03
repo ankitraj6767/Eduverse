@@ -49,9 +49,17 @@ export async function loadCase(token: string, school: string, id: string) {
   if (value.id !== id) throw new Error('Unexpected admission case');
   return value;
 }
+export class IncompleteAdmissionHistoryReceipt extends Error {
+  constructor() { super('Incomplete admission history receipt'); }
+}
+
 export async function history(token: string, school: string, id: string, after: number) {
-  return z.array(caseHistory).max(CASE_PAGE + 1)
-    .parse(await (await response(item(school, id) + '/history?limit=' + (CASE_PAGE + 1) + '&after=' + after, token)).json());
+  const result = await response(item(school, id) + '/history?limit=' + (CASE_PAGE + 1) + '&after=' + after, token);
+  if (result.status !== 200 || result.headers.has('content-range')) {
+    void result.body?.cancel().catch(() => {});
+    throw new IncompleteAdmissionHistoryReceipt();
+  }
+  return z.array(caseHistory).max(CASE_PAGE + 1).parse(await result.json());
 }
 export class IncompleteEnrollmentReceipt extends Error {
   constructor() { super('Incomplete enrollment receipt'); }

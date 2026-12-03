@@ -74,10 +74,11 @@ extension GuardianExamResultsDirectory on SchoolDirectory {
             (after._scope != scope || after._examId != exam._examId))) {
       throw _forbidden;
     }
-    final childPage = await myChildren(
+    final childPage = await _readLinkedChildren(
       school,
       after: after?._childCursor,
       cancel: cancel,
+      requireCompleteResponse: true,
     );
     if (scope != _personalExamScope(school)) throw _forbidden;
     final childCursor = childPage.next;
@@ -114,10 +115,11 @@ extension GuardianExamResultsDirectory on SchoolDirectory {
 
     // Revalidate the exact student in the same bounded, authorized page used
     // to offer the choice. Another active link is never enough.
-    final children = await myChildren(
+    final children = await _readLinkedChildren(
       school,
       after: child._after,
       cancel: cancel,
+      requireCompleteResponse: true,
     );
     final currentChild = children.children
         .where((item) => item._studentId == child._studentId)

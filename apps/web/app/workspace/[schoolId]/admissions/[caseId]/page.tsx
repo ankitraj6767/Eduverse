@@ -9,7 +9,7 @@ import { admissionInvoiceReviewPath,canReviewAdmissionInvoices,sealAdmissionInvo
 import { key } from '../../../../../lib/auth';
 import { hasSyntheticDocuments } from '../../../../../lib/admission-document-content-api';
 import { ADMISSION_DOCUMENTS_MANAGE, documentRegisterPaths } from '../../../../../lib/admission-document-register';
-import { CASE_PAGE, enrollmentForCaseStatus, history, IncompleteAdmissionCaseReceipt, IncompleteEnrollmentReceipt, loadCase, pipeline } from '../../../../../lib/admissions';
+import { CASE_PAGE, enrollmentForCaseStatus, history, IncompleteAdmissionCaseReceipt, IncompleteAdmissionHistoryReceipt, IncompleteEnrollmentReceipt, loadCase, pipeline } from '../../../../../lib/admissions';
 import { admissionStageAnchor, outcomeLabels } from '../../../../../lib/admission-contracts';
 import { admissionNextSteps } from '../../../../../lib/admission-next-steps';
 import { schoolIdSchema } from '../../../../../lib/contracts';
@@ -80,6 +80,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
     history(token, school.id, record.id, after).catch((error: unknown) => {
       // The current case verifies that this noninitial cursor is in range,
       // but a temporary history failure cannot corroborate its current stage.
+      if (error instanceof IncompleteAdmissionHistoryReceipt) return null;
       if (after >= 0 && after < record.revision &&
           ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
             (error instanceof DOMException && error.name === 'TimeoutError'))) return null;
@@ -146,7 +147,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
       {historyUnavailable ? <section className="panel" aria-labelledby="case-history-unavailable">
         <h2 id="case-history-unavailable">History page temporarily unavailable</h2>
         <p role="alert">The selected page of stage history could not be checked. No changes were made.</p>
-        <a className="button secondary" href={historyUrl(after)}>Retry this history page</a>
+        <a className="button secondary" href={historyUrl(after >= 0 ? after : undefined)}>Retry this history page</a>
       </section> : newerHistory ? <section className="panel" aria-labelledby="case-changed">
         <h2 id="case-changed">Case status could not be verified</h2>
         <p role="alert">The case and its stage history were read at different revisions. Reload this case to see its current stage and available actions.</p>
