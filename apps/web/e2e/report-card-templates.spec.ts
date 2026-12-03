@@ -69,3 +69,43 @@ test('draft-only staff can read exact templates while configurators can create a
   await expect(page.getByRole('heading', { name: 'New template' })).toBeVisible();
   await expect(page.getByText('Version 1 · annual-report · Read-only')).toBeVisible();
 });
+
+test('an authorized configurator copies an exact saved version as an independent key and version 1', async ({page})=>{
+  await page.goto('/workspace');
+  await page.getByRole('button',{name:'Continue to school sign-in'}).click();
+  await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
+  await page.goto(reader);
+  await page.getByRole('link',{name:'View Fixture draft-only template version 1'}).click();
+  await expect(page.getByRole('link',{name:'Copy as a separate template',exact:true})).toHaveCount(0);
+  const readOnlySource=page.url();
+  expect((await page.goto(readOnlySource+'&copy=1'))?.status()).toBe(404);
+
+  await page.goto(pinned);
+  await page.getByRole('link',{name:'Copy as a separate template',exact:true}).click();
+  await expect(page).toHaveURL(/&copy=1$/);
+  const editor=page.getByRole('form',{name:'Create a separate template',exact:true});
+  const create=editor.getByRole('button',{name:'Create separate template',exact:true});
+  const confirm=editor.getByRole('checkbox');
+  const key=editor.getByRole('textbox',{name:'New template key',exact:true});
+  await expect(editor.getByRole('textbox',{name:'Exam results heading'})).toHaveValue('Original exam summary');
+  await expect(key).toHaveValue('');
+  await key.fill('midyear');
+  await confirm.check();
+  await expect(create).toBeDisabled();
+  await key.fill('copy-for-conference');
+  await expect(confirm).not.toBeChecked();
+  await editor.getByRole('textbox',{name:'Template name'}).fill('Fictional conference report');
+  await confirm.check();
+  await create.click();
+  await expect(editor.getByRole('status')).toHaveText('Separate template created as version 1. The source was not changed.');
+  await editor.getByRole('link',{name:'View saved version 1'}).click();
+  await expect(page.getByRole('heading',{name:'Fictional conference report'})).toBeVisible();
+  await expect(page.getByText('Version 1 · copy-for-conference · Read-only')).toBeVisible();
+  await expect(page.getByRole('list',{name:'Exact saved section order'}).getByRole('listitem').first())
+    .toContainText('Original exam summary');
+
+  await page.goto(pinned);
+  await expect(page.getByText('Version 1 · midyear · Read-only')).toBeVisible();
+  await expect(page.getByRole('list',{name:'Exact saved section order'}).getByRole('listitem').first())
+    .toContainText('Original exam summary');
+});

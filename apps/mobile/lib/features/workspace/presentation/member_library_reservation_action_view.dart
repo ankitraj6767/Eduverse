@@ -37,6 +37,7 @@ class _MemberLibraryReservationActionViewState
   bool _invalidSearch = false;
   bool _retrying = false;
   bool _confirmed = false;
+  bool _inspectCancellation = false;
   late _LibraryReservationActionStage _stage;
 
   @override
@@ -164,6 +165,10 @@ class _MemberLibraryReservationActionViewState
   @override
   Widget build(BuildContext context) {
     if (_pending != null) return const _Busy();
+    final cancellation = widget.cancellation;
+    if (_inspectCancellation && cancellation != null) {
+      return _cancellationRecord(cancellation);
+    }
     if (_error case final issue?) return _failure(issue);
     if (_confirmed) {
       return Semantics(
@@ -433,6 +438,58 @@ class _MemberLibraryReservationActionViewState
         },
       );
 
+  Widget _cancellationRecord(ReviewedLibraryCancellation cancellation) =>
+      _WorkspacePager<({MemberLibraryReservation? record}), Never>(
+        load: (_, cancel) async => (
+          record: await widget.runtime.directory.ownCancellationRecord(
+            widget.school,
+            widget.access,
+            cancellation,
+            cancel: cancel,
+          ),
+        ),
+        signOut: widget.runtime.session.signOut,
+        errorTitle: 'The selected reservation could not be verified',
+        content: (data, page, refresh, _) {
+          final record = data.record;
+          return _List(
+            count: 4,
+            item: (_, index) => switch (index) {
+              0 => _Heading(
+                'Check the selected reservation',
+                widget.school.displayName,
+              ),
+              1 => Semantics(
+                liveRegion: true,
+                child: record != null
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(record.title),
+                          Text('School record: ${record.state.label}'),
+                          const Text(
+                            'This is the current school record, not proof of which request changed it.',
+                          ),
+                        ],
+                      )
+                    : const Text(
+                        'The selected reservation could not be verified. This does not confirm cancellation.',
+                      ),
+              ),
+              2 => _WorkspacePageStart(
+                page: page,
+                first: refresh,
+                label: 'Recheck this reservation',
+              ),
+              _ => OutlinedButton(
+                onPressed: widget.onReturn,
+                child: const Text('View my reservations'),
+              ),
+            },
+          );
+        },
+      );
+
   Widget _failure(LibraryReservationWriteIssue issue) {
     final (title, copy) = switch (issue) {
       LibraryReservationWriteIssue.denied => (
@@ -477,6 +534,12 @@ class _MemberLibraryReservationActionViewState
                   });
                 }
               },
+            ),
+          if (issue == LibraryReservationWriteIssue.unconfirmed &&
+              widget.cancellation != null)
+            (
+              'Check this reservation',
+              () => setState(() => _inspectCancellation = true),
             ),
         ],
       ),

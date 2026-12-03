@@ -25,13 +25,14 @@ export const reportTemplateEdit = z.object({ label, sections: sectionsSchema });
 export const newReportTemplate = reportTemplateEdit.extend({
   key, expectedVersion: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER - 1),
 });
-export const reportTemplateQuery = z.object({ after: z.uuid().optional(), version: z.uuid().optional() });
+export const reportTemplateQuery = z.object({ after: z.uuid().optional(), version: z.uuid().optional(), copy: z.literal('1').optional() })
+  .refine(query => !query.copy || !!query.version);
 
 export type ReportTemplate = z.output<typeof reportTemplateSchema>;
 export type ReportSection = z.output<typeof sectionSchema>;
 export type NewReportTemplate = z.output<typeof newReportTemplate>;
 
-export function reportTemplateUrl(school: string, after?: string, version?: string) {
-  const query = new URLSearchParams({ ...(after ? { after } : {}), ...(version ? { version } : {}) });
+export function reportTemplateUrl(school: string, after?: string, version?: string, copy = false) {
+  const query = new URLSearchParams({ ...(after ? { after } : {}), ...(version ? { version } : {}), ...(copy && version ? {copy:'1'} : {}) });
   return '/workspace/' + school + '/report-card-templates' + (query.size ? '?' + query : '');
 }
