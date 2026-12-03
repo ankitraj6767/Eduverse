@@ -9,7 +9,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show AppLifecycleState, Card;
+import 'package:material_ui/material_ui.dart' show AppLifecycleState, Card, Scrollable;
 
 import 'my_children_test.dart'
     show activeMember, child, childrenPath, membershipPath, otherMember;
@@ -460,10 +460,18 @@ void main() {
         120,
       );
       expect(find.text('Amount: KWD 0.001'), findsOneWidget);
-      await tester.scrollUntilVisible(
-        find.textContaining('Reversal recorded:').hitTestable(),
-        120,
+      final receiptCard = find.ancestor(
+        of: find.text('Status: Reversed'),
+        matching: find.byType(Card),
       );
+      final reversal = find.descendant(
+        of: receiptCard,
+        matching: find.textContaining('Reversal recorded:'),
+      );
+      expect(reversal, findsOneWidget);
+      await Scrollable.ensureVisible(tester.element(reversal), alignment: 0.5);
+      await tester.pumpAndSettle();
+      expect(reversal.hitTestable(), findsOneWidget);
       expect(find.textContaining('Reversal recorded:'), findsOneWidget);
       expect(find.textContaining('February 29, 2028'), findsWidgets);
       expect(find.textContaining('UTC'), findsOneWidget);
