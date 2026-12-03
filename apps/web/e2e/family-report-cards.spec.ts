@@ -251,7 +251,7 @@ test('guardian retries a temporarily unavailable linked-child report page withou
     await expect(page.getByRole('article', { name: 'Released report card' }).getByText('Report Term 21', { exact: true })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Back to released reports', exact: true })).toHaveAttribute('href', exact);
     expect(await reportReads(request)).toEqual([...afterExactOutage, childList, {
-      detail: true, linkedChild: child, term: '713ee52c-9c91-490c-b306-000000000021',
+      detail: true, linkedChild: child, term: '713ee52c-9c91-490c-b306-000000000021', exact: true,
     }]);
     expect(await (await request.get(pdfTrace)).json()).toEqual(pdfBefore);
     expect(await (await request.get(availabilityTrace)).json()).toEqual(availabilityBefore);
