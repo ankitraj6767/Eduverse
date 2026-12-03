@@ -36,8 +36,8 @@ function statusAnchor(node:ReactNode):StatusAnchor|undefined {
     if(nested)return nested;
   }
 }
-function fixture({token=owner,context=initial,reply=200,mode='uncertain',replaced=false,client=false,browserLost=false,firstReceiptOutcome,lateReadStatus,writeStatus,contextEnvelope}:{
-  token?:string|null;context?:Context;reply?:number;mode?:Mode;replaced?:boolean;client?:boolean;browserLost?:boolean;firstReceiptOutcome?:string;lateReadStatus?:number;writeStatus?:number;contextEnvelope?:(current:Context,read:number)=>Response;
+function fixture({token=owner,context=initial,reply=200,mode='uncertain',replaced=false,client=false,browserLost=false,firstReceiptOutcome,lateReadStatus,writeStatus,contextEnvelope,writeEnvelope}:{
+  token?:string|null;context?:Context;reply?:number;mode?:Mode;replaced?:boolean;client?:boolean;browserLost?:boolean;firstReceiptOutcome?:string;lateReadStatus?:number;writeStatus?:number;contextEnvelope?:(current:Context,read:number)=>Response;writeEnvelope?:(receipt:{outcome:string;revision:number})=>Response;
 }={}){
   const modules=new Map<string,Record<string,unknown>>();
   const issued:string[]=[];
@@ -85,7 +85,8 @@ function fixture({token=owner,context=initial,reply=200,mode='uncertain',replace
     }
     active=withdrawn;
     if(mode==='uncertain')throw new DOMException('Private response deadline','TimeoutError');
-    return Response.json({outcome:withdrawn.outcome,revision:withdrawn.revision});
+    const receipt={outcome:withdrawn.outcome,revision:withdrawn.revision};
+    return writeEnvelope?.(receipt)??Response.json(receipt);
   };
   function load(file:string):Record<string,unknown>{
     const prior=modules.get(file);
@@ -420,4 +421,29 @@ test('a previously verified review cannot lead to an outbound cancellation when 
   assert.equal(confirmation.kind,'error');
   assert.doesNotMatch(confirmation.message??'',/Application cancelled/);
   assert.deepEqual(f.calls.map(({path,method})=>[path,method]),[[cancellation,'GET'],[cancellation,'GET']]);
+});
+
+test('a valid-looking accepted or partial cancellation receipt stays unconfirmed and the form cannot resend',async()=>{
+  for(const responseInit of [{status:201},{status:202},{status:206},{headers:{'Content-Range':'bytes 0-21/40'}}]){
+    let discarded=0;
+    const f=fixture({mode:'acknowledged',client:true,writeEnvelope:(receipt)=>new Response(new ReadableStream({
+      start(controller){controller.enqueue(new TextEncoder().encode(JSON.stringify(receipt)));controller.close();},
+      cancel(){discarded++;}
+    }),responseInit)});
+    const render=await f.mount();
+    const initialForm=render();
+    const fields=new FormData();fields.set('reviewed','yes');
+    const uncertain=await initialForm.action({kind:'idle'},fields);
+    assert.equal(uncertain.kind,'error');
+    const terminal=render(uncertain);
+    assert.match(terminal.html,/Could not confirm cancellation/);
+    assert.doesNotMatch(terminal.html,/Application cancelled|did not send a cancellation request|Confirm application cancellation/);
+    assert.equal(discarded,1,'The ambiguous body is discarded without parsing.');
+    assert.ok(terminal.submit('inside'),'An uncertain cancellation cannot be sent again.');
+    assert.equal(await initialForm.action(uncertain,fields),uncertain);
+    assert.deepEqual(f.calls.map(({path,method})=>[path,method]),[[cancellation,'GET'],[cancellation,'GET'],[cancellation,'PUT']]);
+    const recovered=await f.status();
+    assert.match(recovered,/>Withdrawn</,'A fresh exact receipt can subsequently establish the outcome.');
+    assert.equal(f.calls.filter(({method})=>method==='PUT').length,1);
+  }
 });

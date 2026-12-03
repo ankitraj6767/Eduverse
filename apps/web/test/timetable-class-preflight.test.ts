@@ -57,7 +57,7 @@ function fixture({payload={},grants=permissions}:{
       if(name==='next/link')return ({children,href}:{children:ReactNode;href:string})=>createElement('a',{href},children);
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,appOrigin:()=>origin};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,appOrigin:()=>origin,key:()=>new Uint8Array(32).fill(91)};
       return load([path+'.ts',path+'.tsx',path].find(existsSync)??path);
     };
     compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(

@@ -18,5 +18,11 @@ export async function getApplicantCancellation(token:string,raw:ApplicantCancell
 export async function cancelApplicantApplication(token:string,raw:ApplicantCancellationSelection){
   const selected=applicantCancellationSelection.parse(raw);
   const reply=await response(path(selected),token,{expectedRevision:selected.expectedRevision},'PUT');
+  // An accepted or partial response cannot confirm a synchronous cancellation,
+  // even when the body resembles the expected receipt.
+  if(reply.status!==200||reply.headers.has('Content-Range')){
+    await reply.body?.cancel().catch(()=>{});
+    throw new ApiError(502);
+  }
   return parseApplicantCancellationReceipt(await reply.json(),selected.expectedRevision);
 }

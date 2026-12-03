@@ -1,6 +1,6 @@
 import 'server-only';
 import { z } from 'zod';
-import { response } from './api';
+import { ApiError, response } from './api';
 import { HOMEWORK_PAGE } from './homework-contracts';
 import { ownHomeworkAnswerSchema, ownHomeworkSchema, ownStudentSchema, type OwnHomeworkAnswerInput } from './student-homework-contracts';
 
@@ -16,7 +16,14 @@ export async function ownHomework(token: string, school: string, after?: string)
     .parse(await (await response(path(school) + '/my-student-homework?' + query, token)).json());
 }
 export async function ownHomeworkAnswer(token: string, school: string, work: string) {
-  return ownHomeworkAnswerSchema.parse(await (await response(answerPath(school, work), token)).json());
+  const result = await response(answerPath(school, work), token);
+  // This exact saved-answer read is synchronous. Do not open an editor or
+  // feedback link from an accepted or partial response that merely parses.
+  if (result.status !== 200 || result.headers.has('Content-Range')) {
+    await result.body?.cancel().catch(() => {});
+    throw new ApiError(502);
+  }
+  return ownHomeworkAnswerSchema.parse(await result.json());
 }
 // Match the producer's String.strip() (Java Character.isWhitespace) after the web input's trim.
 const producerEdgeWhitespace = /^[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+$/g;

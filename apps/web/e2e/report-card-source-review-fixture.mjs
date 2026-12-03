@@ -16,7 +16,7 @@ export function createReportCardSourceReviewFixture(){
   let mode='off',released=2,events=[];
   const canPublish=()=>mode!=='draft-only';
   const canManageAcademic=()=>mode!=='academic-read-only';
-  const canReadAttendance=()=>['captured-match','captured-match-roster','captured-differ','comparison-unavailable','legacy-attendance','attendance-not-included'].includes(mode);
+  const canReadAttendance=()=>['captured-match','captured-match-roster','captured-differ','comparison-unavailable','legacy-attendance','attendance-not-included','passive-pending','passive-partial'].includes(mode);
   return {
     get memberSchools(){return mode==='off'?[]:[{id:school,slug:'synthetic-released-source-review',displayName:'Synthetic Reporting School',
       permissions:[canPublish()?'reports.cards.publish':'reports.cards.draft',canManageAcademic()?'academics.manage':'academics.read',
@@ -24,7 +24,7 @@ export function createReportCardSourceReviewFixture(){
     async health(request,read,json){
       if(request.method==='POST'){
         const body=JSON.parse(await read(request));
-        if(body.mode&&!['off','newer','withdrawn','unavailable','academic-read-only','draft-only','no-release','captured-match','captured-match-roster','captured-differ','comparison-unavailable','legacy-attendance','attendance-not-included'].includes(body.mode))return json(400,{});
+        if(body.mode&&!['off','newer','withdrawn','unavailable','academic-read-only','draft-only','no-release','captured-match','captured-match-roster','captured-differ','comparison-unavailable','legacy-attendance','attendance-not-included','passive-pending','passive-partial'].includes(body.mode))return json(400,{});
         if(body.mode)mode=body.mode;
         if(body.reset){released=2;events=[];}
         if(body.advance)released=3;
@@ -71,7 +71,8 @@ export function createReportCardSourceReviewFixture(){
       const attendanceSources=mode==='attendance-not-included'?'NOT_INCLUDED':!compareAttendance?'NOT_VERSIONED':
         mode==='legacy-attendance'?'NOT_VERSIONED':['captured-match','captured-match-roster'].includes(mode)?'CAPTURED_ROWS_MATCH':
         mode==='captured-differ'?'CAPTURED_ROWS_DIFFER':'UNAVAILABLE';
-      json(200,{version:released,examSources,attendanceSources});return true;
+      const status=!compareAttendance&&mode==='passive-pending'?202:!compareAttendance&&mode==='passive-partial'?206:200;
+      json(status,{version:released,examSources,attendanceSources});return true;
     },
   };
 }

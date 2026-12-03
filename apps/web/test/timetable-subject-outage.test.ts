@@ -8,6 +8,7 @@ import { compileFunction } from 'node:vm';
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
+import {openClassAgenda} from '../lib/class-agenda-ticket.ts';
 
 const web = fileURLToPath(new URL('../',import.meta.url)), external = createRequire(import.meta.url);
 const id = (n: number) => '142c13e0-4cbb-43a5-af49-' + String(n).padStart(12,'0');
@@ -21,6 +22,7 @@ const subjects = path + '/' + year + '/subjects';
 const otherSchool = id(7);
 const assignmentsPath=(tenant:string)=>'/api/v1/schools/'+tenant+'/my-classes';
 const actor = 'synthetic-authorized-session';
+const agendaKey = new Uint8Array(32).fill(23);
 const noAccess = new Error('Synthetic not-found'), signIn = new Error('Synthetic sign-in redirect');
 const notice = /Scheduling unavailable: subject options could not be loaded/;
 
@@ -97,7 +99,7 @@ function fixture({ mode='manage', subjectResult, periodStatus=200, periodResult,
       if(!name.startsWith('.'))return external(name);
       if(name.endsWith('.module.css'))return {sheet:'sheet',heading:'heading',controls:'controls',tableScroll:'tableScroll',periods:'periods',incomplete:'incomplete'};
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor,key:unexpected};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor,key:()=>{assert.notEqual(mode,'assigned');return agendaKey;}};
       if(path===resolve(web,'lib/teacher-substitution-capability-api'))return {getTeacherSubstitutionCapabilities:unexpected};
       if(path===resolve(web,'lib/staff-substitution-contracts'))return {staffSubstitutionPath:unexpected};
       if(path===resolve(web,'lib/dated-lesson-plan-contracts'))return {canDiscoverLessonPlan:()=>false,lessonPlanPath:unexpected};
@@ -152,6 +154,27 @@ test('read-only academic and assigned views never fetch editor subjects',async()
     assert.doesNotMatch(html,/Synthetic period editor|Scheduling unavailable/);
     assert.ok(!f.calls.includes(subjects));
   }
+});
+
+test('the selected academic class alone gets an encrypted agenda handoff for this signed school and actor',async()=>{
+  const f=fixture({mode:'read'});
+  const html=await f.render();
+  const href=html.match(/href="([^"]+)"[^>]*>Check this class’s calendar and exams<\/a>/)?.[1];
+  assert.ok(href);
+  assert.ok(!href.includes(group)&&!href.includes(term));
+  const url=new URL(href,'https://synthetic.test');
+  assert.equal(url.pathname,'/workspace/'+school+'/academics/class-agenda');
+  assert.deepEqual([...url.searchParams.keys()],['selection']);
+  const selection=url.searchParams.get('selection');
+  assert.ok(selection);
+  assert.deepEqual(await openClassAgenda(agendaKey,actor,school,selection),{school,year,cls:group});
+  assert.equal(await openClassAgenda(agendaKey,actor,otherSchool,selection),null);
+  assert.equal(await openClassAgenda(agendaKey,'another-synthetic-actor',school,selection),null);
+  assert.deepEqual(f.calls,['/api/v1/me/schools',path,path+'/'+year+'/classes',terms,periods]);
+  for(const query of [{year},{year,class:id(90)},{year,class:group,term,view:'print'}]){
+    assert.doesNotMatch(await fixture({mode:'read'}).render(school,query),/Check this class’s calendar and exams/);
+  }
+  assert.doesNotMatch(await fixture({mode:'assigned'}).render(),/Check this class’s calendar and exams/);
 });
 
 test('scope, auth, malformed subjects and period failures are not downgraded',async()=>{

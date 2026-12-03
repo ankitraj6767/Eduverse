@@ -54,7 +54,13 @@ test('private read scope intentionally browses an exact category and school-loca
     expect(await page.content()).not.toContain('fixture-asset-actor-private');
     await page.setViewportSize({ width: 320, height: 760 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    const laterHistory = page.url();
+    await history.getByRole('link', { name: 'Back to asset details', exact: true }).click();
+    await expect(exact.getByText('Frozen synthetic label')).toBeVisible();
+    await exact.getByRole('link', { name: 'Back to this asset catalogue page', exact: true }).click();
+    await expect(catalogue.getByRole('link', { name: 'Synthetic asset 1 (TAG-1)' })).toBeVisible();
     await request.post(trace, { data: { mode: 'manage' } });
+    expect((await page.goto(laterHistory))?.status()).toBe(404);
     expect((await page.goto(href))?.status()).toBe(404);
     expect((await page.goto(root + '?category=' + category + '&asset=' + asset))?.status()).toBe(404);
     await request.post(trace, { data: { mode: 'off' } });
