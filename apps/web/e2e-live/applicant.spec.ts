@@ -1,4 +1,4 @@
-import { expect, test, type Request } from '@playwright/test';
+import { expect, test, type Locator, type Request } from '@playwright/test';
 
 const cedar = 'ab100000-0000-4000-8000-000000000001';
 const applicantName = 'Synthetic Public Applicant';
@@ -191,6 +191,21 @@ test('verified applicant submits a configured private application without school
     // Create a separate empty destination with the existing ordinary academic forms;
     // don't depend on the placement test in another file running first.
     const academics='/workspace/'+cedar+'/academics';
+    async function academicLinkTarget(link:Locator) {
+      const href=await link.getAttribute('href');
+      if (!href) throw new Error('Expected an academic navigation link.');
+      const target=new URL(href,baseURL);
+      expect(target.origin===baseURL&&target.pathname===academics&&!target.hash&&
+        !target.username&&!target.password).toBe(true);
+      return target;
+    }
+    async function followAcademicLink(link:Locator,target:URL) {
+      await link.click();
+      // A Next Link can finish the click before committing its new URL.
+      // Check only a boolean so a sealed placement URL is not echoed on failure.
+      await expect.poll(()=>staff.url()===target.href).toBe(true);
+    }
+
     const yearName='Live admission year '+suffix, className='Live admission class '+suffix;
     const schoolYear=new Intl.DateTimeFormat('en-CA',{year:'numeric',timeZone:'Asia/Kolkata'}).format(new Date());
     expect(/^\d{4}$/.test(schoolYear)).toBe(true);
@@ -201,9 +216,11 @@ test('verified applicant submits a configured private application without school
     await yearForm.getByLabel('End date',{exact:true}).fill(schoolYear+'-12-31');
     await yearForm.getByRole('button',{name:'Create year',exact:true}).click();
     await expect(yearForm.getByRole('status')).toHaveText('Academic year created.');
-    await staff.getByRole('link',{name:'View classes for '+yearName,exact:true}).click();
-    const yearId=new URL(staff.url()).searchParams.get('year')??'';
-    expect(uuid.test(yearId)).toBe(true);
+    const yearLink=staff.getByRole('link',{name:'View classes for '+yearName,exact:true});
+    const yearTarget=await academicLinkTarget(yearLink);
+    const yearId=yearTarget.searchParams.get('year')??'';
+    expect(uuid.test(yearId)&&yearTarget.searchParams.size===1).toBe(true);
+    await followAcademicLink(yearLink,yearTarget);
     const classForm=staff.getByRole('form',{name:'New class',exact:true});
     await classForm.getByLabel('Class name',{exact:true}).fill(className);
     await classForm.getByLabel('Section',{exact:true}).fill('A');
@@ -211,24 +228,36 @@ test('verified applicant submits a configured private application without school
     await expect(classForm.getByRole('status')).toHaveText('Class created.');
     const destination=staff.getByRole('link',{name:'View roster for '+className+' section A',exact:true});
     await expect(destination).toBeVisible();
-    const classId=new URL((await destination.getAttribute('href'))!,baseURL).searchParams.get('class')??'';
-    expect(uuid.test(classId)).toBe(true);
+    const classTarget=await academicLinkTarget(destination);
+    const classId=classTarget.searchParams.get('class')??'';
+    expect(uuid.test(classId)&&classTarget.searchParams.get('year')===yearId&&classTarget.searchParams.size===2).toBe(true);
 
     // Return through the issued, session-bound exact admission link, not an arbitrary
     // directory selection or a new student. A fresh read must confirm the same case.
     expect((await staff.goto(caseHref!))?.status()).toBe(200);
     await expect(staff.getByText('Case '+reference,{exact:true})).toBeVisible();
     expect(new URL((await studentLink.getAttribute('href'))!,baseURL).pathname===exactStudent.pathname).toBe(true);
-    await staff.getByRole('link',{name:'Continue to class placement',exact:true}).click();
+    const startPlacement=staff.getByRole('link',{name:'Continue to class placement',exact:true});
+    const placementEntry=await academicLinkTarget(startPlacement);
+    const placementToken=placementEntry.searchParams.get('placement');
+    expect(!!placementToken&&placementEntry.searchParams.size===1).toBe(true);
+    await followAcademicLink(startPlacement,placementEntry);
     const exactPlacementStudent=staff.getByRole('region',{name:'Exact placement student',exact:true});
     await expect(exactPlacementStudent).toContainText(applicantName+' ('+studentNumber+')');
-    await staff.getByRole('link',{name:'View classes for '+yearName,exact:true}).click();
-    expect(new URL(staff.url()).searchParams.get('year')===yearId).toBe(true);
-    await staff.getByRole('link',{name:'Choose class for placement: '+className+' section A',exact:true}).click();
+    const placementYear=staff.getByRole('link',{name:'View classes for '+yearName,exact:true});
+    const placementYearTarget=await academicLinkTarget(placementYear);
+    expect(placementYearTarget.searchParams.get('year')===yearId&&placementYearTarget.searchParams.size===2&&
+      placementYearTarget.searchParams.get('placement')===placementToken).toBe(true);
+    await followAcademicLink(placementYear,placementYearTarget);
+    const placementClass=staff.getByRole('link',{name:'Choose class for placement: '+className+' section A',exact:true});
+    const placementClassTarget=await academicLinkTarget(placementClass);
+    expect(placementClassTarget.searchParams.get('year')===yearId&&placementClassTarget.searchParams.get('class')===classId&&
+      placementClassTarget.searchParams.get('placement')===placementToken&&placementClassTarget.searchParams.size===3).toBe(true);
+    await followAcademicLink(placementClass,placementClassTarget);
     const selectedClassUrl=staff.url();
     const selected=new URL(selectedClassUrl);
     expect(selected.origin===baseURL&&selected.pathname===academics&&selected.searchParams.get('year')===yearId&&
-      selected.searchParams.get('class')===classId&&!!selected.searchParams.get('placement')).toBe(true);
+      selected.searchParams.get('class')===classId&&selected.searchParams.get('placement')===placementToken).toBe(true);
     await expect(exactPlacementStudent).toContainText(applicantName+' ('+studentNumber+')');
     const roster=staff.getByRole('region',{name:'Class roster',exact:true});
     await expect(roster).toContainText('No students are listed on this page.');
