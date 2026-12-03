@@ -2,9 +2,10 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../../lib/academic-view';
 import {readExactStaffMaintenanceRequest} from '../../../../../../../lib/staff-maintenance-api';
-import {MAINTENANCE_KIND_LABELS,MAINTENANCE_STATE_LABELS,maintenanceId,nextMaintenanceStates,staffMaintenancePath,staffMaintenanceScope}
+import {MAINTENANCE_KIND_LABELS,MAINTENANCE_STATE_LABELS,closedMaintenanceQueuePath,isTerminalMaintenanceState,maintenanceId,nextMaintenanceStates,staffMaintenancePath,staffMaintenanceScope}
   from '../../../../../../../lib/staff-maintenance-contracts';
 import {HomeworkFrame} from '../../../../homework/frame';
+import {RevalidatePrivatePage} from '../../../../my-report-cards/print-controls';
 import styles from '../../../../homework/homework.module.css';
 import {staffMaintenanceAccess} from '../../../access';
 import {MaintenanceTriageForm} from '../../../form';
@@ -18,14 +19,21 @@ export default async function ExactStaffMaintenanceRequest({params,searchParams}
   const {schoolId,categoryId,facilityId,requestId}=await params;
   const input=staffMaintenanceScope.safeParse({school:schoolId,category:categoryId,facility:facilityId}),id=maintenanceId.safeParse(requestId);
   if(!input.success||!id.success)notFound();
+  const hints=await searchParams;
+  if(hints.queueView!==undefined&&hints.queueView!=='closed')notFound();
+  const closed=hints.queueView==='closed';
   const scope=input.data,{school,token,grants}=await staffMaintenanceAccess(scope.school,'canRead');
-  const row=await academicView(readExactStaffMaintenanceRequest(token,scope,id.data));
+  const row=await academicView(closed?readExactStaffMaintenanceRequest(token,scope,id.data,true):
+    readExactStaffMaintenanceRequest(token,scope,id.data));
+  if(closed&&!isTerminalMaintenanceState(row.state))notFound();
   // A historical queue cursor is only a return hint, not an exact record input.
-  const hint=maintenanceId.safeParse((await searchParams).queueAfter);
+  const hint=maintenanceId.safeParse(hints.queueAfter);
   const queueAfter=nextMaintenanceStates(row.state).length===0&&hint.success&&hint.data<row.id?hint.data:undefined;
   const format=new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',dateStyle:'medium',timeStyle:'short'});
   return <HomeworkFrame title="Exact facility maintenance request" caption="Private physical issue" schoolId={school.id} schoolName={school.displayName}>
-    <p><a href={staffMaintenancePath(scope,undefined,queueAfter)}>Back to exact facility queue</a></p>
+    {closed&&<RevalidatePrivatePage />}
+    <p><a href={closed?closedMaintenanceQueuePath(scope,queueAfter):staffMaintenancePath(scope,undefined,queueAfter)}>
+      {closed?'Back to recorded closed requests':'Back to exact facility queue'}</a></p>
     <section className={'panel '+styles.panel} aria-label="Physical request details">
       <h2>{row.summary}</h2>
       <p>{MAINTENANCE_KIND_LABELS[row.kind]} · {MAINTENANCE_STATE_LABELS[row.state]} · Revision {row.revision}</p>
