@@ -78,7 +78,8 @@ class ReportCardReleases {
 
     @GetMapping("/academic-years/{year}/terms/{term}/my-report-card/children/{child}")
     ResponseEntity<FamilyReportCard> child(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
-            @PathVariable UUID year,@PathVariable UUID term,@PathVariable UUID child) {
+            @PathVariable UUID year,@PathVariable UUID term,@PathVariable UUID child,HttpServletResponse output) {
+        output.setHeader(HttpHeaders.CACHE_CONTROL,CacheControl.noStore().getHeaderValue());
         return response(reports.released(SchoolDirectory.subject(jwt),school,year,term,child));
     }
 
@@ -294,7 +295,14 @@ class ReportCardReleaseService {
 
     @Transactional
     FamilyReportCard released(String actor,UUID school,UUID year,UUID term,UUID child) {
-        return releasedForDelivery(actor,school,year,term,child).card();
+        var selected=releasedForDelivery(actor,school,year,term,child);
+        if(child!=null) {
+            // Re-check the same linked child's current release after reading its snapshot and sources.
+            // No fallback to a replacement report, and a newer draft alone does not change this release.
+            findReleased(actor,school,year,term,child,
+                new ExactOwnReportSelection(selected.cardId(),selected.card().version()));
+        }
+        return selected.card();
     }
 
     @Transactional
