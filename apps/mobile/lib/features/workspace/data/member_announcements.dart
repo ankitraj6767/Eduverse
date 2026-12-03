@@ -60,18 +60,23 @@ final _noticeBodyControls = RegExp(
 class MemberAnnouncement {
   const MemberAnnouncement._(
     this._cursor,
+    this._linkedAudience,
     this.title,
     this.body,
     this.audience,
     this.publishedAt,
   );
   final String _cursor;
+  final (_AnnouncementScope, String)? _linkedAudience;
   final String title;
   final String body;
   final NoticeAudience audience;
   final DateTime publishedAt;
 
-  static MemberAnnouncement _parse(Map<String, Object?> row) {
+  static MemberAnnouncement _parse(
+    Map<String, Object?> row, {
+    AnnouncementChild? child,
+  }) {
     final title = _field(row, 'title', 160);
     final body = _field(row, 'body', 8000);
     final audience = switch (row['audience']) {
@@ -86,6 +91,7 @@ class MemberAnnouncement {
     }
     return MemberAnnouncement._(
       _id(row, 'cursor'),
+      child == null ? null : (child._scope, child._student),
       title,
       body,
       audience,
@@ -142,6 +148,24 @@ extension MemberAnnouncementsDirectory on SchoolDirectory {
     }
   }
 
+  Future<String> _verifiedLinkedNoticeChild(
+    SchoolMembership school,
+    AnnouncementChild child,
+    CancelToken? cancel,
+  ) async {
+    if (child._scope != _announcementScope(school)) throw _forbidden;
+    final links = await myChildren(school, after: child._previous, cancel: cancel);
+    final row = links.children
+        .where((entry) => entry._studentId == child._student)
+        .firstOrNull;
+    if (row == null ||
+        links.familyAccess?._scope != _familyScope(school) ||
+        child._scope != _announcementScope(school)) {
+      throw _forbidden;
+    }
+    return row.displayName;
+  }
+
   Future<AnnouncementChildrenPage> announcementChildren(
     SchoolMembership school,
     MemberAnnouncementsAccess access, {
@@ -189,18 +213,7 @@ extension MemberAnnouncementsDirectory on SchoolDirectory {
     final root = '/api/v1/schools/${school.id}/my-announcements';
     String path = root;
     if (child != null) {
-      final links = await myChildren(
-        school,
-        after: child._previous,
-        cancel: cancel,
-      );
-      final row = links.children
-          .where((entry) => entry._studentId == child._student)
-          .firstOrNull;
-      if (row == null || links.familyAccess?._scope != _familyScope(school)) {
-        throw _forbidden;
-      }
-      name = row.displayName;
+      name = await _verifiedLinkedNoticeChild(school, child, cancel);
       path = '$root/children/${child._student}';
     }
     if (scope != _announcementScope(school)) throw _forbidden;
@@ -208,7 +221,7 @@ extension MemberAnnouncementsDirectory on SchoolDirectory {
       path,
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._last},
       cancel: cancel,
-      parse: MemberAnnouncement._parse,
+      parse: (row) => MemberAnnouncement._parse(row, child: child),
     );
     if (scope != _announcementScope(school)) throw _forbidden;
     if (notices.length > SchoolDirectory.pageSize) throw _invalid;
@@ -242,4 +255,56 @@ extension MemberAnnouncementsDirectory on SchoolDirectory {
           : null,
     );
   }
+
+  Future<MemberAnnouncement?> recheckLinkedClassNotice(
+    SchoolMembership school,
+    MemberAnnouncementsAccess access,
+    AnnouncementChild child,
+    MemberAnnouncement selected, {
+    CancelToken? cancel,
+  }) async {
+    final scope = _announcementScope(school);
+    if (access._scope != scope ||
+        child._scope != scope ||
+        selected.audience != NoticeAudience.schoolClass ||
+        selected._linkedAudience != (scope, child._student)) {
+      throw _forbidden;
+    }
+    await _verifyNoticeAccess(school, scope, cancel);
+    await _verifiedLinkedNoticeChild(school, child, cancel);
+    final rows = await _get(
+      '/api/v1/schools/${school.id}/my-announcements/children/${child._student}',
+      query: {'limit': 1, 'after': ?_noticeBefore(selected._cursor)},
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      parse: (row) => MemberAnnouncement._parse(row, child: child),
+    );
+    if (rows.length > 1) throw _invalid;
+    final fresh = rows.isEmpty ? null : rows.single;
+    if (fresh != null) {
+      final order = fresh._cursor.compareTo(selected._cursor);
+      if (order < 0 ||
+          (order == 0 &&
+              (fresh.audience != selected.audience ||
+                  fresh.publishedAt != selected.publishedAt ||
+                  fresh.title != selected.title ||
+                  fresh.body != selected.body))) {
+        throw _invalid;
+      }
+    }
+    await _verifyNoticeAccess(school, scope, cancel);
+    await _verifiedLinkedNoticeChild(school, child, cancel);
+    return fresh?._cursor == selected._cursor ? fresh : null;
+  }
+}
+
+// The member endpoint orders by UUID and selects id > after. Its immediate
+// predecessor isolates an existing row without scanning the notice history.
+String? _noticeBefore(String id) {
+  final value = BigInt.parse(id.replaceAll('-', ''), radix: 16);
+  if (value == BigInt.zero) return null;
+  final hex = (value - BigInt.one).toRadixString(16).padLeft(32, '0');
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
 }

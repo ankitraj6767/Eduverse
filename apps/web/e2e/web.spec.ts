@@ -217,6 +217,35 @@ test('active member picker paginates and scopes subjects before granting or revo
   await expect(subject.locator('option')).toHaveCount(25);
   await expect(page).not.toHaveURL(/memberAfter=/);
 });
+test('role access controls require hydration before choosing or submitting a change', async ({ page, browser, context, request }) => {
+  const role = '/workspace/4b015a56-bceb-48ae-bdcd-536e529ee9e6/roles?edit=22a2bc75-3b94-4427-bde4-cc46b70cfd58';
+  const stats = 'http://127.0.0.1:8024/health/role-assignments';
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+  const existing = (await (await request.get(stats)).json()).requests;
+  const unhydrated = await browser.newContext({ javaScriptEnabled: false, storageState: await context.storageState() });
+  try {
+    const cold = await unhydrated.newPage();
+    expect((await cold.goto(new URL(role, page.url()).toString()))?.status()).toBe(200);
+    const form = cold.getByRole('form', { name: 'Change role access' });
+    await expect(form).toBeVisible();
+    await expect(form.getByLabel('Member identity subject')).toBeDisabled();
+    await expect(form.getByRole('radio', { name: 'Grant this role' })).toBeDisabled();
+    await expect(form.getByRole('radio', { name: 'Revoke this role' })).toBeDisabled();
+    await expect(form.getByRole('button', { name: 'Update role access' })).toBeDisabled();
+    expect((await (await request.get(stats)).json()).requests).toEqual(existing);
+  } finally {
+    await unhydrated.close();
+  }
+
+  await page.goto(role);
+  const ready = page.getByRole('form', { name: 'Change role access' });
+  await expect(ready.getByLabel('Member identity subject')).toBeEnabled();
+  await expect(ready.getByRole('radio', { name: 'Grant this role' })).toBeEnabled();
+  await expect(ready.getByRole('radio', { name: 'Revoke this role' })).toBeEnabled();
+  await expect(ready.getByRole('button', { name: 'Update role access' })).toBeEnabled();
+});
 test('academic setup respects permissions and prevents placement conflicts', async ({ page }) => {
   const orchard = '/workspace/4b015a56-bceb-48ae-bdcd-536e529ee9e6';
   const summit = '/workspace/18fb5383-c059-4782-b33f-052a73d8f850';
