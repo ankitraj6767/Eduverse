@@ -61,6 +61,7 @@ class MemberAnnouncement {
   const MemberAnnouncement._(
     this._cursor,
     this._linkedAudience,
+    this._ownScope,
     this.title,
     this.body,
     this.audience,
@@ -68,6 +69,7 @@ class MemberAnnouncement {
   );
   final String _cursor;
   final (_AnnouncementScope, String)? _linkedAudience;
+  final _AnnouncementScope? _ownScope;
   final String title;
   final String body;
   final NoticeAudience audience;
@@ -76,6 +78,7 @@ class MemberAnnouncement {
   static MemberAnnouncement _parse(
     Map<String, Object?> row, {
     AnnouncementChild? child,
+    _AnnouncementScope? ownScope,
   }) {
     final title = _field(row, 'title', 160);
     final body = _field(row, 'body', 8000);
@@ -92,6 +95,7 @@ class MemberAnnouncement {
     return MemberAnnouncement._(
       _id(row, 'cursor'),
       child == null ? null : (child._scope, child._student),
+      child == null && audience == NoticeAudience.schoolClass ? ownScope : null,
       title,
       body,
       audience,
@@ -221,7 +225,8 @@ extension MemberAnnouncementsDirectory on SchoolDirectory {
       path,
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._last},
       cancel: cancel,
-      parse: (row) => MemberAnnouncement._parse(row, child: child),
+      parse: (row) =>
+          MemberAnnouncement._parse(row, child: child, ownScope: scope),
     );
     if (scope != _announcementScope(school)) throw _forbidden;
     if (notices.length > SchoolDirectory.pageSize) throw _invalid;
@@ -254,6 +259,73 @@ extension MemberAnnouncementsDirectory on SchoolDirectory {
             )
           : null,
     );
+  }
+
+  Future<MemberAnnouncement?> recheckOwnClassNotice(
+    SchoolMembership school,
+    MemberAnnouncementsAccess access,
+    MemberAnnouncement selected, {
+    CancelToken? cancel,
+  }) async {
+    final scope = _announcementScope(school);
+    if (access._scope != scope || selected._ownScope != scope) {
+      throw _forbidden;
+    }
+    final root = '/api/v1/schools/${school.id}/my-announcements';
+
+    Future<void> proveOwnAudience() async {
+      final enabled = await _read(
+        '$root/capabilities',
+        cancel: cancel,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        parse: (wire) {
+          if (wire is! Map<String, Object?> || wire['enabled'] is! bool) {
+            throw _invalid;
+          }
+          return wire['enabled'] as bool;
+        },
+      );
+      if (!enabled || scope != _announcementScope(school)) throw _forbidden;
+      await _read(
+        '/api/v1/schools/${school.id}/my-student',
+        cancel: cancel,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        parse: (wire) {
+          if (wire is! Map<String, Object?>) throw _invalid;
+          return _field(wire, 'displayName', 160);
+        },
+      );
+      if (scope != _announcementScope(school)) throw _forbidden;
+    }
+
+    await proveOwnAudience();
+    final rows = await _get(
+      root,
+      query: {'limit': 1, 'after': ?_noticeBefore(selected._cursor)},
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      parse: (row) => MemberAnnouncement._parse(row, ownScope: scope),
+    );
+    if (rows.length > 1) throw _invalid;
+    final fresh = rows.isEmpty ? null : rows.single;
+    if (fresh != null) {
+      final order = fresh._cursor.compareTo(selected._cursor);
+      if (order < 0 ||
+          (order == 0 &&
+              (fresh._ownScope != scope ||
+                  fresh.publishedAt != selected.publishedAt ||
+                  fresh.title != selected.title ||
+                  fresh.body != selected.body))) {
+        throw _invalid;
+      }
+    }
+    await proveOwnAudience();
+    // The native own list authorizes the exact row for this actor at the read.
+    // It does not expose or verify a particular class or placement identity.
+    return fresh?._cursor == selected._cursor ? fresh : null;
   }
 
   Future<MemberAnnouncement?> recheckLinkedClassNotice(

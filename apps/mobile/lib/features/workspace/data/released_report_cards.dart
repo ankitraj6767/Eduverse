@@ -395,6 +395,9 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       child == null ? root : '$root/children/${child._id}',
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._last},
       cancel: cancel,
+      // A partial linked-child list cannot establish report availability or
+      // an exact selected release. This also covers the pre-detail recheck.
+      requireCompleteResponse: child != null,
       parse: (json) => ReportCardSelection._(
         scope,
         child?._id,

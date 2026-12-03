@@ -430,6 +430,7 @@ void main() {
       await tapList(tester, 'Notices for my account');
       await tapList(tester, 'Synthetic notice 1');
       expect(find.text(_body), findsOneWidget);
+      expect(find.text('Check notice for my account'), findsNothing);
       mode = 1;
       await tapList(tester, 'Refresh notices');
       expect(
@@ -544,6 +545,107 @@ void main() {
       childrenPath,
     ]);
   });
+
+  test('an own class notice rechecks only its exact current own row', () async {
+    final original = _notice(4, classOnly: true);
+    var result = <Map<String, Object?>>[original];
+    var status = 200;
+    var revokeAfterRead = false;
+    var pointRead = false;
+    final adapter = DirectoryAdapter((r) {
+      if (r.path == _root && r.queryParameters['limit'] == 1) {
+        pointRead = true;
+        return (status, result);
+      }
+      if (r.path == _root) return (200, [original, _notice(5)]);
+      if (r.path == _student && revokeAfterRead && pointRead) {
+        return (404, null);
+      }
+      return _standard(r);
+    });
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final access = await directory.announcementsAccess(school);
+    final page = await directory.memberAnnouncements(school, access);
+    final selected = page.notices.first;
+
+    Future<MemberAnnouncement?> recheck() =>
+        directory.recheckOwnClassNotice(school, access, selected);
+    final offset = adapter.requests.length;
+    expect((await recheck())?.title, 'Synthetic notice 4');
+    final reads = adapter.requests.skip(offset).toList();
+    expect(reads.map((r) => r.path), [_cap, _student, _root, _cap, _student]);
+    expect(reads[2].queryParameters, {
+      'limit': 1,
+      'after': _notice(3)['cursor'],
+    });
+    expect(
+      reads.every(
+        (r) =>
+            r.method == 'GET' &&
+            !r.followRedirects &&
+            r.headers['Cache-Control'] == 'no-store',
+      ),
+      isTrue,
+    );
+
+    final beforeSchoolWide = adapter.requests.length;
+    await expectLater(
+      directory.recheckOwnClassNotice(school, access, page.notices.last),
+      failure(DirectoryFailureKind.forbidden),
+    );
+    expect(adapter.requests.length, beforeSchoolWide);
+    status = 206;
+    await expectLater(recheck(), failure(DirectoryFailureKind.invalidResponse));
+    status = 200;
+    result = [_notice(5)];
+    expect(await recheck(), isNull);
+    result = [{...original, 'audience': 'SCHOOL'}];
+    await expectLater(recheck(), failure(DirectoryFailureKind.invalidResponse));
+
+    result = [original];
+    pointRead = false;
+    revokeAfterRead = true;
+    final offsetRevoked = adapter.requests.length;
+    await expectLater(recheck(), failure(DirectoryFailureKind.forbidden));
+    expect(adapter.requests.skip(offsetRevoked).map((r) => r.path), [
+      _cap,
+      _student,
+      _root,
+      _cap,
+      _student,
+    ]);
+  });
+
+  testWidgets(
+    'own notice check hides the selected body while pending and if unverified',
+    (tester) async {
+      final waiting = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _root && r.queryParameters['limit'] == 1) {
+          return waiting.future;
+        }
+        if (r.path == _root) return (200, [_notice(4, classOnly: true)]);
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'Notices for my account');
+      await tapList(tester, 'Synthetic notice 4');
+      expect(find.text(_body), findsOneWidget);
+      await tapList(tester, 'Check notice for my account', settle: false);
+      await tester.pump();
+      expect(find.text(_body), findsNothing);
+      waiting.complete((200, [_notice(5)]));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('This notice could not be verified as visible to your account.'),
+        findsOneWidget,
+      );
+      expect(find.text(_body), findsNothing);
+      expect(find.text('Synthetic notice 5'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
 
   testWidgets(
     'exact class recheck hides the selected body and does not infer withdrawal',
