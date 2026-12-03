@@ -1075,9 +1075,10 @@ for(const [reason,placementStatus] of [
     const picker=await f.academics(entry.query);
     const yearEntry=extract(picker,'View classes');
     const selectedYear=await f.academics(yearEntry.query);
-    const classEntry=extract(selectedYear,'Choose class for placement');
-    assert.deepEqual(classEntry,{path:academics,query:{year:year.id,class:classroom.id,placement:entry.query.placement}});
-    const selectedClass=await f.academics(classEntry.query);
+    assert.deepEqual(extract(selectedYear,'Check this academic year placement again'),yearEntry);
+    assert.doesNotMatch(selectedYear,/Choose class for placement/);
+    // A previously opened exact class still fails closed if navigated directly.
+    const selectedClass=await f.academics({...yearEntry.query,class:classroom.id});
     assert.doesNotMatch(selectedClass,/data-kind="placement"|name="studentId"|Placement already recorded|Private incomplete/);
     assert.match(selectedClass,/Placement could not be verified/);
     assert.match(selectedYear,/The recorded class could not be verified for this year/);
@@ -1412,5 +1413,45 @@ test('the exact report-placement retry never opens on wrong placement or definit
       await assert.rejects(f.reports(selection),denied);
       assert.deepEqual(f.paths(),[member,placements,reportCohortsPath,...(phase==='context'?[reportContextPath]:[])]);
     }
+  }
+});
+
+test('a sealed admission year is rechecked before any class choice when current placement could not be verified',async()=>{
+  const caseContext={revisionAfter:'1',caseListAfter:id(84)};
+  const responses=[
+    ()=>Response.json([],{status:202}),
+    ()=>Response.json([],{status:206}),
+    ()=>Response.json([placed()],{headers:{'Content-Range':'items 0-0/2'}}),
+    ...[502,503,504].map(status=>()=>new Response('Private upstream placement details',{status})),
+    ()=>{throw new DOMException('Private placement timeout','TimeoutError');},
+  ];
+  for(const [i,fail] of responses.entries()){
+    let verified=false;
+    const recorded=i%2===0;
+    const f=fixture({permissions:[...admissionGrants,'attendance.read'],classOptions:[classroom,assignedElsewhere],
+      placementStatus:()=>verified?Response.json(recorded?[placed(assignedElsewhere)]:[]):fail()});
+    const entry=extract(await f.admission(caseContext),'Continue to class placement');
+    const yearEntry=extract(await f.academics(entry.query),'View classes');
+    const start=f.calls.length;
+    const unverified=await f.academics(yearEntry.query);
+    assert.match(unverified,/The recorded class could not be verified for this year/);
+    assert.doesNotMatch(unverified,/Choose class for placement|Placing:|Choose an existing academic year and class|Class agenda|Open recorded class|Class roster|data-kind="placement"|Private upstream|Private placement/);
+    const retry=extract(unverified,'Check this academic year placement again');
+    assert.deepEqual(retry,yearEntry);
+    assert.deepEqual(extract(unverified,'Back to this admission case'),{path:directory+'/admissions/'+admission.id,query:caseContext});
+    assert.deepEqual(f.paths().slice(start),[member,detail,years,classes,placements]);
+    assert.deepEqual(f.prepared,[]);
+    verified=true;
+    const resumed=await f.academics(retry.query);
+    assert.doesNotMatch(resumed,/Check this academic year placement again/);
+    if(recorded){
+      assert.deepEqual(extract(resumed,'Open recorded class roster'),{path:academics,
+        query:{year:year.id,class:assignedElsewhere.id,placement:entry.query.placement}});
+      assert.doesNotMatch(resumed,/Choose class for placement|data-kind="placement"/);
+    }else{
+      assert.deepEqual(extract(resumed,'Choose class for placement'),{path:academics,
+        query:{year:year.id,class:classroom.id,placement:entry.query.placement}});
+    }
+    assert.ok(f.calls.every(({method})=>method==='GET'));
   }
 });

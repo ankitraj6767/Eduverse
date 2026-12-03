@@ -87,6 +87,8 @@ export default async function AcademicSetup({ params, searchParams }: {
       throw error;
     }) : null;
   const placementTemporarilyUnavailable = placementState?.kind === 'temporarily-unavailable';
+  // Keep the exact admission year selected, but do not route to a class until the placement is known.
+  const admissionYearNeedsRecheck = !!(admissionReturn && year && !selectedClass && placementState?.kind === 'unverified');
   const currentClass = placementState?.kind === 'placed' ? placementState.placement : null;
   const currentClassChoice = currentClass && classList.find(({id}) => id === currentClass.classId);
   const viewingDifferentClass = currentClass && selectedClass && selectedClass.id !== currentClass.classId;
@@ -117,7 +119,7 @@ export default async function AcademicSetup({ params, searchParams }: {
   const exactAgendaLink = async (yearId: string, classId: string) => classAgendaPath(school.id,
     await sealClassAgenda(key(),token,{school:school.id,year:yearId,cls:classId}));
   const visibleYear = year?.id;
-  const classAgendaLinks = canRead && visibleYear && !selectedClass
+  const classAgendaLinks = canRead && visibleYear && !selectedClass && !admissionYearNeedsRecheck
     ? new Map(await Promise.all(classList.map(async(row)=>[row.id,await exactAgendaLink(visibleYear,row.id)] as const)))
     : new Map<string,string>();
   const selectedAgendaLink = canRead && visibleYear && selectedClass && !placementTemporarilyUnavailable
@@ -165,11 +167,11 @@ export default async function AcademicSetup({ params, searchParams }: {
       <p className="eyebrow">{year ? year.label : school.displayName}</p>
       <h1>{selectedClass ? selectedClass.label + ' · ' + selectedClass.section : year ? display.classPlural : 'Academic setup'}</h1>
       {placementStudent && <section className="panel" aria-label="Exact placement student">
-        <p><strong>{currentClass || placementTemporarilyUnavailable ? 'Student:' : 'Placing:'}</strong> {placementStudent.displayName} ({placementStudent.studentNumber})</p>
+        <p><strong>{currentClass || placementTemporarilyUnavailable || admissionYearNeedsRecheck ? 'Student:' : 'Placing:'}</strong> {placementStudent.displayName} ({placementStudent.studentNumber})</p>
         {currentClass ? <p>{viewingDifferentClass
           ? 'This is not the student’s recorded class. Use the recorded class roster link if it is available.'
           : 'Placement is already recorded for this academic year.'}</p>
-          : !placementTemporarilyUnavailable && <p>Choose an existing academic year and class, then confirm the placement. Nothing is changed by choosing a class.</p>}
+          : !placementTemporarilyUnavailable && !admissionYearNeedsRecheck && <p>Choose an existing academic year and class, then confirm the placement. Nothing is changed by choosing a class.</p>}
         <p><Link className="text-link" prefetch={false} href={'/workspace/' + school.id + '/students/' + placementStudent.id}>Back to this student record</Link></p>
         {admissionReturn && <p><Link className="text-link" prefetch={false} href={admissionReturn}>Back to this admission case</Link></p>}
         {placementReport && <p><Link className="text-link" prefetch={false} href={placementReport}>Check report-card terms for this placement</Link></p>}
@@ -197,7 +199,12 @@ export default async function AcademicSetup({ params, searchParams }: {
           <div><label htmlFor="year-end">End date</label><input id="year-end" name="endsOn" type="date" required min="1900-01-01" max="9999-12-31" /></div>
         </AcademicForm>}
       </div>}
-      {year && yearQuery && !selectedClass && <div className="academic-layout">
+      {yearQuery && admissionYearNeedsRecheck && <section className="panel" aria-labelledby="admission-year-placement-unverified">
+        <h2 id="admission-year-placement-unverified">Check this academic year’s placement</h2>
+        <p role="status">The recorded class could not be verified for this year. Nothing was changed.</p>
+        <Link className="button secondary" href={url(yearQuery)} prefetch={false}>Check this academic year placement again</Link>
+      </section>}
+      {year && yearQuery && !selectedClass && !admissionYearNeedsRecheck && <div className="academic-layout">
         <section className="panel" aria-labelledby="classes-heading">
           {placementStudent && currentClass && <section className="panel" aria-labelledby="recorded-year-placement">
             <h2 id="recorded-year-placement">Recorded class for this year</h2>
