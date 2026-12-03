@@ -5,7 +5,7 @@ import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { key } from '../../../../lib/auth';
 import { staffFacilityMaintenanceCapability } from '../../../../lib/staff-maintenance-api';
 import { MAINTENANCE_STAFF_GRANTS, maintenanceStaffGrants, staffMaintenancePath } from '../../../../lib/staff-maintenance-contracts';
-import { getFacilityCapabilities, getFacilityCategories, getFacilityItems, getFacilityItem, getFacilityReservations, readExactFacilityReservation, FacilityReservationReadUnavailable } from '../../../../lib/facility-api';
+import { getFacilityCapabilities, getFacilityCategories, getFacilityItems, getFacilityItem, getFacilityReservations, readExactFacilityReservation, FacilityItemReadUnavailable, FacilityReservationReadUnavailable } from '../../../../lib/facility-api';
 import { FACILITY_PAGE, facilityQuery, facilityStateText, hasFacilities, facilityUrl, type FacilityChoice, type FacilityReservation } from '../../../../lib/facility-contracts';
 import { openFacility, sealFacility } from '../../../../lib/facility-ticket';
 import { facilityTimeText, validFacilitySchedule } from '../../../../lib/facility-time';
@@ -67,6 +67,21 @@ export default async function SchoolFacilities({ params, searchParams }: {
       </section>
     </HomeworkFrame>;
   }
+  const unverifiedFacility = Symbol('unverified facility details');
+  const detail = view?.kind === 'detail' ? await academicView(getFacilityItem(token, school.id, view))
+    .catch<typeof unverifiedFacility>((error: unknown) => {
+      if (error instanceof FacilityItemReadUnavailable ||
+        (error instanceof ApiError && [502,503,504].includes(error.status)) ||
+        (error instanceof DOMException && error.name === 'TimeoutError')) return unverifiedFacility;
+      throw error;
+    }) : null;
+  if (detail === unverifiedFacility) return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
+      caption="Private staff workspace" title="Facility details">
+    <RevalidatePrivatePage />
+    <p role="alert">The details for this facility could not be verified right now.</p>
+    <p><a href={facilityUrl(school.id,selection)}>Retry this exact facility</a></p>
+    <p><a href={root}>Facilities home</a></p>
+  </HomeworkFrame>;
   const [catalogue, manage, schedule, book, cancel] = await Promise.all([
     caps.canReadCatalogue ? link({kind:'categories'}) : null,
     caps.canManageCatalogue ? link({kind:'manage'}) : null,
@@ -80,7 +95,6 @@ export default async function SchoolFacilities({ params, searchParams }: {
     : undefined;
   if (view?.kind === 'catalog' && !category) notFound();
   const facilities = view?.kind === 'catalog' && category ? await academicView(getFacilityItems(token, school.id, category.id, view.after)) : [];
-  const detail = view?.kind === 'detail' ? await academicView(getFacilityItem(token, school.id, view)) : null;
   const maintenanceCaps = detail ? await staffFacilityMaintenanceCapability(token, school.id).catch(() => undefined) : undefined;
   const staffMaintenanceHref = detail && maintenanceCaps && MAINTENANCE_STAFF_GRANTS.some((grant) => school.permissions.includes(grant)) &&
     Object.values(maintenanceStaffGrants(school.permissions, maintenanceCaps)).some(Boolean)

@@ -30,8 +30,18 @@ export async function getCurrentGraduation(token:string,scope:GraduationScope) {
     return result;
   }catch(cause){if(cause instanceof ApiError&&cause.status===404)return null;throw cause;}
 }
+export class IncompleteExactGraduation extends Error {
+  constructor(){super('The exact dated graduation record could not be verified');}
+}
+async function completeExactGraduation(result:Response){
+  if(result.status!==200||result.headers.has('content-range')){
+    void result.body?.cancel().catch(()=>{});
+    throw new IncompleteExactGraduation();
+  }
+  return result.json();
+}
 export async function getExactGraduation(token:string,scope:GraduationScope,id:string) {
-  const result=graduationRecord.parse(await(await response(record(scope,id),token)).json());
+  const result=graduationRecord.parse(await completeExactGraduation(await response(record(scope,id),token)));
   if(result.id!==id)throw Error('Unexpected graduation record.');
   return result;
 }
@@ -50,7 +60,7 @@ export async function changeGraduation(token:string,scope:GraduationScope,id:str
   const {operation,expectedRevision}=change;
   const body=operation==='release'?{expectedRevision,...graduationReviewedClock.parse(change.clock)}:{expectedRevision};
   const res=await response(record(scope,id)+'/'+operation,token,body,'POST');
-  const result=graduationReceipt.parse(await res.json());
-  if(res.status!==200||result.id!==id||result.state!==(operation==='release'?'RELEASED':'CANCELLED'))throw Error('Unconfirmed graduation change.');
+  const result=graduationReceipt.parse(await completeExactGraduation(res));
+  if(result.id!==id||result.state!==(operation==='release'?'RELEASED':'CANCELLED'))throw Error('Unconfirmed graduation change.');
   return result;
 }

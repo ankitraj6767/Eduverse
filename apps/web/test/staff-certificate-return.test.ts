@@ -16,7 +16,7 @@ const student = '/workspace/' + schoolId + '/students/' + studentId;
 const list = student + '/certificates', exact = list + '/' + target;
 const api = '/api/v1/schools/' + schoolId + '/students/' + studentId + '/certificates';
 const membership = '/api/v1/me/schools';
-const token = 'fictional-certificate-reviewer';
+const token = 'fictional-certificate-reviewer', appOrigin = 'https://fixture.example.test';
 const denied = new Error('fixture-not-found');
 type Query = Record<string, string | string[]>;
 const rows = Array.from({ length: 21 }, (_, i) => ({
@@ -25,23 +25,33 @@ const rows = Array.from({ length: 21 }, (_, i) => ({
   section: 'A', capturedOn: '2028-02-29', issuedOn: null, state: 'DRAFT', revision: 0,
 }));
 
-function fixture({ withdrawn = false, actionStatus = 200, exactStatus = 200, exactBody, contentRange }: {
+function fixture({ withdrawn = false, actionStatus = 200, exactStatus = 200, exactBody, contentRange, transition }: {
   withdrawn?: boolean; actionStatus?: number; exactStatus?: number; exactBody?: unknown; contentRange?: string;
+  transition?: { operation: 'release' | 'withdrawal'; expectedRevision: number; receipt: Response };
 } = {}) {
   const cache = new Map<string, Record<string, unknown>>();
-  const reads: string[] = [];
+  const reads: string[] = [], writes: string[] = [], refreshed: string[] = [];
   let allowed = true;
   const fetchFixture: typeof fetch = async (url, opts) => {
     assert.ok(url instanceof URL);
     assert.equal(url.origin, 'https://fixture-api.example.test');
-    assert.equal(opts?.method, 'GET');
     assert.equal(opts?.cache, 'no-store');
     assert.equal(new Headers(opts?.headers).get('authorization'), 'Bearer ' + token);
+    if (opts?.method === 'PUT') {
+      assert.ok(transition);
+      const path = url.pathname + url.search;
+      assert.equal(path, api + '/' + target + '/' + transition.operation);
+      assert.deepEqual(JSON.parse(String(opts.body)), { expectedRevision: transition.expectedRevision });
+      writes.push(path);
+      return transition.receipt;
+    }
+    assert.equal(opts?.method, 'GET');
     reads.push(url.pathname + url.search);
     if (url.pathname === membership)
-      return Response.json([{ id: schoolId, slug: 'fictional-school', displayName: 'Fictional school', permissions: ['certificates.review'] }]);
+      return Response.json([{ id: schoolId, slug: 'fictional-school', displayName: 'Fictional school',
+        permissions: [transition ? 'certificates.publish' : 'certificates.review'] }]);
     if (url.pathname === api + '/capabilities')
-      return allowed ? Response.json({ canDraft: false, canReview: true, canPublish: false, schoolToday: '2028-02-29',
+      return allowed ? Response.json({ canDraft: false, canReview: !transition, canPublish: !!transition, schoolToday: '2028-02-29',
         schoolLabel: 'Fictional school', studentLabel: 'Fictional student', eligibleYears: [] }) : new Response(null, { status: 403 });
     if (url.pathname === api) {
       assert.equal(url.searchParams.get('limit'), '21');
@@ -49,7 +59,8 @@ function fixture({ withdrawn = false, actionStatus = 200, exactStatus = 200, exa
       return Response.json(rows.filter((row) => !after || row.id > after));
     }
     if (url.pathname === api + '/' + target + '/actions')
-      return actionStatus === 200 ? Response.json({ canApprove: false, canRelease: false, canWithdraw: false })
+      return actionStatus === 200 ? Response.json({ canApprove: false,
+        canRelease: transition?.operation === 'release', canWithdraw: transition?.operation === 'withdrawal' })
         : new Response(null, { status: actionStatus });
     assert.equal(url.pathname + url.search, api + '/' + target);
     if (exactStatus >= 400) return new Response(null, { status: exactStatus });
@@ -69,10 +80,12 @@ function fixture({ withdrawn = false, actionStatus = 200, exactStatus = 200, exa
     const from = (name: string): unknown => {
       if (name === 'server-only' || name.endsWith('.module.css')) return {};
       if (name === 'next/navigation') return { notFound: () => { throw denied; } };
+      if (name === 'next/cache') return { revalidatePath: (path: string) => refreshed.push(path) };
+      if (name === 'next/headers') return { headers: async () => new Headers({ origin: appOrigin }) };
       if (name === 'next/link') return ({ children, href }: { children?: ReactNode; href: string }) => createElement('a', { href }, children);
       if (!name.startsWith('.')) return external(name);
       const target = resolve(dirname(file), name);
-      if (target === resolve(web, 'lib/auth')) return { sessionToken: async () => token };
+      if (target === resolve(web, 'lib/auth')) return { sessionToken: async () => token, appOrigin: () => appOrigin };
       if (target.endsWith('/certificates/forms')) return {
         CertificateDraftForm: () => assert.fail('no draft authority'),
         CertificateTransitionForm: () => assert.fail('no exact approval authority'),
@@ -90,7 +103,14 @@ function fixture({ withdrawn = false, actionStatus = 200, exactStatus = 200, exa
     return Page({ params: Promise.resolve({ schoolId, studentId, ...(route ? { certificateId: target } : {}) }), searchParams: Promise.resolve(search) })
       .then(renderToStaticMarkup);
   };
-  return { reads, render, removeAccess: () => { allowed = false; } };
+  const change = (row: unknown, operation: 'release' | 'withdrawal') => {
+    const { changeReviewedCertificate } = load(resolve(web, 'app/workspace/[schoolId]/students/[studentId]/certificates/actions.ts')) as
+      typeof import('../app/workspace/[schoolId]/students/[studentId]/certificates/actions.ts');
+    const form = new FormData();
+    form.set('confirmed', 'yes');
+    return changeReviewedCertificate({ schoolId, studentId }, row, operation, form);
+  };
+  return { reads, writes, refreshed, render, change, removeAccess: () => { allowed = false; } };
 }
 
 const query = (url: URL) => Object.fromEntries(url.searchParams);
@@ -186,3 +206,36 @@ test('the terminal-only guard neither suppresses nonterminal eligibility nor cha
   assert.match(await f.render('[certificateId]'), /Private draft/);
   assert.deepEqual(f.reads, [membership, api + '/capabilities', api + '/' + target, api + '/' + target + '/actions']);
 });
+
+for (const operation of ['release', 'withdrawal'] as const) {
+  test('staff never confirms an incomplete ' + operation + ' receipt or repeats the write', async () => {
+    const release = operation === 'release';
+    const before = { ...rows[20], state: release ? 'APPROVED' : 'RELEASED', issuedOn: release ? null : '2028-03-01', revision: release ? 1 : 2 };
+    const after = { ...before, state: release ? 'RELEASED' : 'WITHDRAWN', issuedOn: '2028-03-01', revision: before.revision + 1 };
+    const exactPath = api + '/' + target;
+    for (const envelope of [
+      { status: 200, headers: { 'Content-Range': 'bytes 0-99/200' } },
+      { status: 206, headers: { 'Content-Range': 'bytes 0-99/200' } }, { status: 202 },
+    ]) {
+      const receipt = Response.json(after, envelope);
+      const parse = receipt.json.bind(receipt);
+      let parsed = 0;
+      receipt.json = () => { parsed++; return parse(); };
+      const f = fixture({ exactBody: before, transition: { operation, expectedRevision: before.revision, receipt } });
+      const result = await f.change(before, operation);
+      assert.equal(result.kind, 'stale');
+      assert.match(result.message ?? '', /The change was not confirmed. Reload/);
+      assert.equal(parsed, 0);
+      assert.deepEqual(f.writes, [exactPath + '/' + operation]);
+      assert.deepEqual(f.reads, [membership, api + '/capabilities', exactPath, exactPath + '/actions']);
+      assert.deepEqual(f.refreshed, []);
+    }
+    const f = fixture({ exactBody: before,
+      transition: { operation, expectedRevision: before.revision, receipt: Response.json(after) } });
+    const result = await f.change(before, operation);
+    assert.equal(result.kind, 'saved');
+    assert.match(result.message ?? '', release ? /Metadata released in Eduverse/ : /Released metadata withdrawn/);
+    assert.deepEqual(f.writes, [exactPath + '/' + operation]);
+    assert.deepEqual(f.refreshed, [list, exact]);
+  });
+}

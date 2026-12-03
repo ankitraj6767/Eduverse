@@ -50,8 +50,16 @@ export async function updateCanteenCategory(token:string,scope:CanteenScope,raw:
     throw Error('Exact canteen category update was not confirmed');
   return receipt;
 }
+export class UnverifiedStaffCanteenMenuPage extends Error {
+  constructor(){super('The exact staff canteen menu page could not be verified');}
+}
 export async function listCanteenMenus(token:string,scope:CanteenScope,after?:string){
-  const rows=z.array(canteenMenu).max(CANTEEN_PAGE+1).parse(await(await response(menu(scope)+query(after),token)).json());
+  const result=await response(menu(scope)+query(after),token);
+  if(result.status!==200||result.headers.has('content-range')){
+    void result.body?.cancel().catch(()=>{});
+    throw new UnverifiedStaffCanteenMenuPage();
+  }
+  const rows=z.array(canteenMenu).max(CANTEEN_PAGE+1).parse(await result.json());
   checkOrder(rows,after);return rows;
 }
 export async function readCanteenMenu(token:string,scope:CanteenScope,id:string){

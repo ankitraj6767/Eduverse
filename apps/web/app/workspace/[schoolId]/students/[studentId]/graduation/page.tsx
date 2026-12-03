@@ -3,7 +3,7 @@ import {notFound} from 'next/navigation';
 import {academicView,signedSchool} from '../../../../../../lib/academic-view';
 import {ApiError} from '../../../../../../lib/api';
 import {key} from '../../../../../../lib/auth';
-import {getCurrentGraduation,getExactGraduation,getGraduationActions,getGraduationCapabilities,getGraduationContext,getGraduationPlacements} from '../../../../../../lib/graduation-api';
+import {getCurrentGraduation,getExactGraduation,getGraduationActions,getGraduationCapabilities,getGraduationContext,getGraduationPlacements,IncompleteExactGraduation} from '../../../../../../lib/graduation-api';
 import {GRADUATION_GRANTS,graduationGrants,graduationPath,graduationQuery,graduationScope,placementIsCurrent,
   type GraduationSelection} from '../../../../../../lib/graduation-contracts';
 import {openGraduation,sealGraduation} from '../../../../../../lib/graduation-ticket';
@@ -41,10 +41,13 @@ export default async function StudentGraduationPage({params,searchParams}:{
   const href=async(choice:GraduationSelection)=>graduationPath(scope,await sealGraduation(key(),token,scope,choice),
     choice.kind==='record'?from:undefined);
 
-  const record=selection?.kind==='record'
-    ? grants.canRead?await academicView(getExactGraduation(token,scope,selection.id)):notFound()
-    : !selection&&grants.canRead?await academicView(getCurrentGraduation(token,scope)):null;
   const exact=selection?.kind==='record';
+  const record=selection?.kind==='record'
+    ? grants.canRead?await academicView(getExactGraduation(token,scope,selection.id).catch((cause:unknown)=>{
+      if(cause instanceof IncompleteExactGraduation)return null;
+      throw cause;
+    })):notFound()
+    : !selection&&grants.canRead?await academicView(getCurrentGraduation(token,scope)):null;
   const recordLink=record&&!exact?await href({kind:'record',id:record.id}):null;
   const context=selection?.kind==='placement'
     ? grants.canDraft?await academicView(getGraduationContext(token,scope,selection.source).catch((cause:unknown)=>{
@@ -78,6 +81,11 @@ export default async function StudentGraduationPage({params,searchParams}:{
     <RevalidatePrivatePage/>
     <p><a className="text-link" href={profile}>Back to student record</a>{selection&&<> · <a className="text-link" href={root}>Graduation overview</a></>}</p>
     <p>This is a dated internal record for one reviewed placement. It does not change enrollment, placement, attendance, alumni status, or issue a public credential.</p>
+    {exact&&!record&&<section className="panel" aria-labelledby="grad-exact-unverified">
+      <h2 id="grad-exact-unverified">Exact graduation record could not be verified</h2>
+      <p role="status">No record dates or status are confirmed by this check.</p>
+      <a className="button secondary" href={graduationPath(scope,raw,from)}>Retry this exact record</a>
+    </section>}
     {record&&<section className="panel" aria-labelledby="grad-record">
       <h2 id="grad-record">{exact?'Exact graduation record':'Current graduation record'}</h2>
       <p><strong>{states[record.state]}</strong></p>
@@ -110,6 +118,6 @@ export default async function StudentGraduationPage({params,searchParams}:{
         <div><dt>School date</dt><dd><time dateTime={context.schoolToday}>{context.schoolToday}</time> · {context.timezone}</dd></div>
       </dl>:<p role="alert">This placement or school date is no longer eligible. Choose a current placement from the overview.</p>}
     </section>}
-    {options.length>0&&<GraduationReview scope={scope} options={options} reloadPath={graduationPath(scope,raw)}/>}
+    {options.length>0&&<GraduationReview scope={scope} options={options} reloadPath={graduationPath(scope,raw,from)}/>}
   </HomeworkFrame>;
 }
