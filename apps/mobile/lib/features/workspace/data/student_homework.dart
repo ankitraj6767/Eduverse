@@ -167,6 +167,43 @@ extension StudentHomeworkDirectory on SchoolDirectory {
         '${task.assignment._homeworkId}';
   }
 
+  /// Check an already-selected own assignment without reading its answer.
+  /// The list key is its immutable UUID, in ascending PostgreSQL byte order.
+  Future<bool> recheckOwnHomeworkRecordedStatus(
+    SchoolMembership school,
+    MyStudentAccess student,
+    StudentHomework task, {
+    required CancelToken cancel,
+  }) async {
+    _ownHomeworkPath(school, student, task);
+    final scope = _studentHomeworkScope(school);
+    Future<void> proveOwnAccount() async {
+      final verified = await myStudent(school, cancel: cancel);
+      if (verified._scope != scope || scope != _studentHomeworkScope(school)) {
+        throw _forbidden;
+      }
+    }
+
+    await proveOwnAccount();
+    final expected = task.assignment._homeworkId;
+    final rows = await _get(
+      '/api/v1/schools/${school.id}/my-student-homework',
+      query: {'limit': 1, 'after': ?_ownHomeworkPredecessor(expected)},
+      cancel: cancel,
+      requireCompleteResponse: true,
+      parse: (json) => StudentHomework._parse(scope, json),
+    );
+    if (rows.length > 1) throw _invalid;
+    final current = rows.firstOrNull;
+    if (current == null || current.assignment._homeworkId != expected) {
+      // A missing/successor row is not evidence about this assignment.
+      throw _forbidden;
+    }
+    await proveOwnAccount();
+    if (cancel.isCancelled) throw _unavailable;
+    return current.wasSubmitted;
+  }
+
   Future<StudentHomeworkAnswer> myHomeworkAnswer(
     SchoolMembership school,
     MyStudentAccess student,
@@ -266,4 +303,12 @@ extension StudentHomeworkDirectory on SchoolDirectory {
       throw unconfirmed;
     }
   }
+}
+
+String? _ownHomeworkPredecessor(String id) {
+  final value = BigInt.parse(id.replaceAll('-', ''), radix: 16);
+  if (value == BigInt.zero) return null;
+  final hex = (value - BigInt.one).toRadixString(16).padLeft(32, '0');
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
 }

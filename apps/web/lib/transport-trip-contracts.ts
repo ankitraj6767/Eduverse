@@ -39,8 +39,9 @@ const windowOk=({from,to}:{from?:string;to?:string})=>!from&&!to||!!from&&!!to&&
 export const tripListQuery=z.strictObject({routeAfter:transportId.optional(),...windowFields,after:transportId.optional()})
   .refine((value)=>windowOk(value)&&(!value.after||!!value.from));
 export const tripDetailQuery=z.strictObject({routeAfter:transportId.optional(),...windowFields,
-  tripAfter:transportId.optional(),riderAfter:transportId.optional()})
-  .refine((value)=>windowOk(value)&&(!value.tripAfter||!!value.from));
+  tripAfter:transportId.optional(),riderAfter:transportId.optional(),recordedDirection:direction.optional()})
+  .refine((value)=>windowOk(value)&&(!value.tripAfter||!!value.from)&&
+    (!value.recordedDirection||!!value.from&&value.from===value.to&&!value.tripAfter));
 export const planTripInput=z.strictObject({serviceOn:localDate,direction});
 export const tripPlanCheckQuery=z.strictObject({day:localDate,direction,routeAfter:transportId.optional()});
 export type TripDirection=z.output<typeof direction>;
@@ -69,12 +70,38 @@ export function validTripMarks(trip:TripRecord):TripMark[]{
 }
 export function staffTripPath(school:string,route?:string,trip?:string,filters?:{
   routeAfter?:string;from?:string;to?:string;after?:string;tripAfter?:string;riderAfter?:string;
+  recordedDirection?:TripDirection;
 }){
   const base='/workspace/'+school+'/transport-trips'+(route?'/'+route:'')+(trip?'/'+trip:'');
   const params=new URLSearchParams();
   for(const [key,v] of Object.entries(filters??{}))if(v)params.set(key,v);
   return base+(params.size?'?'+params:'');
 }
+// The current operable-route GET uses PostgreSQL UUID byte order and id > routeAfter.
+// A valid immediate predecessor makes this exact route first if still authorized,
+// even beyond the first page of the user's ordinary route directory.
+export function recordedServiceDayTripPath(school:string,route:string,serviceScope:'ordinary'|'assigned',day:string,trip:TripRecord){
+  // Trip routes and exact reads choose current native authority; they cannot force
+  // the narrower assigned-only route view through a concurrent grant change.
+  if(serviceScope!=='ordinary')return null;
+  const scope=tripScopeSchema.safeParse({school,route});
+  const exact=exactTrip.safeParse(trip);
+  if(!scope.success||!exact.success||exact.data.serviceOn!==day)return null;
+  const key=BigInt('0x'+scope.data.route.replaceAll('-',''));
+  let routeAfter:string|undefined;
+  if(key!==0n){
+    const hex=(key-1n).toString(16).padStart(32,'0');
+    const cursor=transportId.safeParse(hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/,'$1-$2-$3-$4-$5'));
+    if(!cursor.success)return null; // No broader cursor or guessed directory page.
+    routeAfter=cursor.data;
+  }
+  return staffTripPath(scope.data.school,scope.data.route,exact.data.id,{routeAfter,from:day,to:day,recordedDirection:exact.data.direction});
+}
+export function matchesRecordedServiceDayTrip(trip:TripRecord,selection:z.output<typeof tripDetailQuery>){
+  return selection.recordedDirection===undefined||
+    trip.serviceOn===selection.from&&trip.serviceOn===selection.to&&trip.direction===selection.recordedDirection;
+}
+
 export const tripDirectionLabel={PICKUP:'Pickup',DROP_OFF:'Drop-off'};
 export const tripStateLabel={READY:'Ready',STARTED:'Started',ENDED:'Ended',CANCELLED:'Cancelled'};
 export const tripMarkLabel={UNMARKED:'Unmarked',BOARDED:'Boarded',ABSENT:'Absent',DROPPED_OFF:'Dropped off'};

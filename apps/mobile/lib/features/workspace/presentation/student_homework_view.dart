@@ -123,6 +123,7 @@ class _StudentHomeworkSubmissionViewState
   bool _deadline = false;
   bool _unconfirmed = false;
   bool _verifiedRecordedAnswer = false;
+  bool? _recordedOnCheck;
 
   WorkspaceSession get _session => widget.runtime.session;
 
@@ -164,7 +165,47 @@ class _StudentHomeworkSubmissionViewState
       _readError == null &&
       !_deadline &&
       !_unconfirmed &&
+      _recordedOnCheck != true &&
       (_saved?.canReplace ?? !widget.selection.$2.wasSubmitted);
+
+  bool get _mayCheckCurrentStatus =>
+      !_locked &&
+      _sameSession &&
+      _request == null &&
+      _readError == null &&
+      !_editing &&
+      !_deadline &&
+      !_unconfirmed &&
+      !widget.selection.$2.wasSubmitted &&
+      _saved == null &&
+      _recordedOnCheck != true;
+
+  Future<void> _checkCurrentStatus() async {
+    if (!_mayCheckCurrentStatus) return;
+    final (student, task) = widget.selection;
+    final request = CancelToken();
+    setState(() => _request = request);
+    try {
+      final recorded = await widget.runtime.directory
+          .recheckOwnHomeworkRecordedStatus(
+            widget.school,
+            student,
+            task,
+            cancel: request,
+          );
+      if (!_current(request)) return;
+      setState(() {
+        _request = null;
+        _recordedOnCheck = recorded;
+      });
+    } on DirectoryFailure catch (error) {
+      if (!_current(request)) return;
+      setState(() {
+        _request = null;
+        _readError = error;
+      });
+    }
+  }
 
   void _forget() {
     _locked = true;
@@ -172,6 +213,7 @@ class _StudentHomeworkSubmissionViewState
     _request?.cancel();
     _request = null;
     _saved = null;
+    _recordedOnCheck = null;
     _draft.clear();
   }
 
@@ -426,7 +468,16 @@ class _StudentHomeworkSubmissionViewState
                 '${locale.formatFullDate(saved.submittedAt.toLocal())}',
               ),
             if (saved == null && !_editing && !_unconfirmed && !_deadline)
-              const Text('No submitted answer is recorded for this homework.'),
+              Semantics(
+                liveRegion: true,
+                child: Text(switch (_recordedOnCheck) {
+                  true =>
+                    'A submitted answer is recorded. Return to My homework to open it.',
+                  false => 'No submitted answer was recorded at the last check.',
+                  null =>
+                    'No submitted answer was listed. Check the current status to confirm.',
+                }),
+              ),
           ],
         ),
         3 => _actions(saved),
@@ -518,6 +569,11 @@ class _StudentHomeworkSubmissionViewState
           FilledButton(
             onPressed: _openEditor,
             child: Text(saved == null ? 'Write answer' : 'Revise answer'),
+          ),
+        if (_mayCheckCurrentStatus)
+          OutlinedButton(
+            onPressed: _checkCurrentStatus,
+            child: const Text('Check current submission status'),
           ),
         if (_unconfirmed && !_verifiedRecordedAnswer)
           OutlinedButton(
