@@ -231,9 +231,11 @@ async function renderConference(target:URL,{linked,enabled=true,calls}: {linked:
     [conferenceLib+'academic-view']:{academicView:<T,>(read:Promise<T>)=>read,signedSchool:async(id:string)=>{
       calls.push(['school',id]);return {school:{id:school,displayName:'Synthetic School'},token:syntheticToken};
     }},
+    [conferenceLib+'api']:{ApiError},
     [conferenceLib+'auth']:{key:()=>ticketKey},
     [conferenceLib+'guardian-contracts']:{CHILD_PAGE_SIZE},
     [conferenceLib+'member-conference-api']:{
+      IncompleteMemberConferencePage: class IncompleteMemberConferencePage extends Error {},
       async memberConferencesEnabled(token:string,id:string){calls.push(['conferences',token,id]);return enabled;},
       async memberConferenceChildren(token:string,id:string,after?:string){
         calls.push(['linked',token,id,after]);return linked.filter(({studentId})=>!after||studentId>after);
