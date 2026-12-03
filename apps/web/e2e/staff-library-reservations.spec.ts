@@ -74,3 +74,38 @@ test('guided cancellation rechecks the current queue; manage-only exact cancella
   expect(calls.filter(row=>row.tenant===full&&row.method==='PUT')).toHaveLength(1);
   expect(calls.filter(row=>row.method==='PUT').map(row=>row.body)).toEqual([{expectedRevision:0},{expectedRevision:0},{expectedRevision:0}]);
 });
+
+test('an incomplete hold queue blocks reviewed cancellation and recovers only on exact manual retry',async({page,context,request})=>{
+  await signIn(page);
+  const retryBook='b6d1b34c-9078-408b-b259-9bb708a3f9f9',samePage=holds(full,retryBook)+'?after=80';
+  const trace=async()=>(await(await request.get(stats)).json() as
+    {tenant:string;route:string;method:string;after?:number;limit?:number;status?:number}[])
+    .filter(row=>row.tenant===full&&(row.route==='books/'+retryBook+'/reservations'||row.route.startsWith('books/'+retryBook+'/reservations/')));
+  const prior=(await trace()).length;
+  await page.goto(samePage);
+  await expect(page.getByRole('heading',{name:'Position 21 · Waiting'})).toBeVisible();
+  await page.getByRole('listitem').filter({has:page.getByRole('heading',{name:'Position 21 · Waiting'})})
+    .getByText('Review cancellation',{exact:true}).click();
+  const cancel=page.getByRole('form',{name:'Cancel exact reservation at position 21'});
+  await cancel.getByRole('checkbox').check();
+  await cancel.getByRole('button',{name:'Cancel reviewed reservation'}).click();
+  await expect(cancel.getByRole('alert')).toHaveText('The exact queue entry could not be rechecked. Nothing was submitted.');
+  await expect(cancel.getByText('Receipt:',{exact:false})).toHaveCount(0);
+
+  const refresh=await context.newPage();
+  try{
+    await refresh.goto(samePage);
+    await expect(refresh.getByRole('heading',{name:'This reservation queue page could not be verified'})).toBeVisible();
+    await expect(refresh.getByText('Borrower reference:',{exact:false})).toHaveCount(0);
+    await expect(refresh.getByText('Review cancellation',{exact:true})).toHaveCount(0);
+    await expect(refresh.getByText('No eligible live reservations on this page.',{exact:true})).toHaveCount(0);
+    const retry=refresh.getByRole('link',{name:'Retry this reservation queue page'});
+    await expect(retry).toHaveAttribute('href',samePage);
+    await retry.click();
+    await expect(refresh.getByRole('heading',{name:'Position 21 · Waiting'})).toBeVisible();
+    await expect(refresh.getByRole('heading',{name:'Position 23 · Waiting'})).toBeVisible();
+    const calls=(await trace()).slice(prior);
+    expect(calls.map(({method,after,limit,status})=>({method,after,limit,status}))).toEqual(
+      [200,206,206,200].map(status=>({method:'GET',after:80,limit:21,status})));
+  }finally{await refresh.close();}
+});

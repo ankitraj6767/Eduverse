@@ -67,7 +67,8 @@ const query={year,schoolClass};
 const member='/api/v1/me/schools';
 const reads=[member,caps,yearApi,classApi,itemApi];
 
-function announcementFixture(options:{reply?:Response;manage?:boolean;changed?:boolean;assignedOnly?:boolean;assignment?:boolean}={}){
+function announcementFixture(options:{reply?:Response;publicationReply?:Response;current?:typeof item|typeof published;
+    manage?:boolean;changed?:boolean;assignedOnly?:boolean;assignment?:boolean}={}){
   const calls:{path:string;method:string;query:Record<string,string>;body?:string}[]=[],revalidations:string[]=[];
   const loaded=new Map<string,Record<string,unknown>>();
   const manage=options.manage??true;
@@ -94,11 +95,12 @@ function announcementFixture(options:{reply?:Response;manage?:boolean;changed?:b
     if(path===yearApi)return Response.json([{id:year,label:'Synthetic year',startsOn:'2026-01-01',endsOn:'2026-12-31'}]);
     if(path===classApi)return Response.json([{id:schoolClass,yearId:year,label:'Synthetic class',section:'A'}]);
     assert.deepEqual(Object.fromEntries(url.searchParams),query);
-    if(path===itemApi){assert.equal(method,'GET');return options.reply??Response.json(options.assignedOnly?published:options.changed?{...item,revision:4}:item);}
+    if(path===itemApi){assert.equal(method,'GET');return options.reply??Response.json(
+      options.current??(options.assignedOnly?published:options.changed?{...item,revision:4}:item));}
     assert.equal(method,'PUT');
     if(path===itemApi+'/draft')return Response.json({...item,revision:4,title:'Edited draft',body:'Edited exact text'});
     assert.equal(path,itemApi+'/publication');
-    return Response.json({...item,revision:4,state:'PUBLISHED',publishedAt:'2026-11-26T09:00:00Z'});
+    return options.publicationReply??Response.json({...item,revision:4,state:'PUBLISHED',publishedAt:'2026-11-26T09:00:00Z'});
   };
   function load(file:string):Record<string,unknown>{
     const prior=loaded.get(file);
@@ -130,14 +132,14 @@ function announcementFixture(options:{reply?:Response;manage?:boolean;changed?:b
   }
   const actions=load(resolve(web,where,'actions.ts')) as typeof import('../app/workspace/[schoolId]/announcements/actions.ts');
   const page=load(resolve(web,where,'[noticeId]/page.tsx')) as typeof import('../app/workspace/[schoolId]/announcements/[noticeId]/page.tsx');
-  const submit=(operation:'draft'|'publication')=>{
+  const submit=(operation:'draft'|'publication',state:'PUBLISHED'|'WITHDRAWN'='PUBLISHED')=>{
     const form=new FormData();
     form.set('expectedRevision','3');
     if(operation==='draft'){
       form.set('title','Edited draft');form.set('body','Edited exact text');
       return actions.reviseAnnouncementDraft(classScope,id,form);
     }
-    form.set('confirm','yes');form.set('state','PUBLISHED');
+    form.set('confirm','yes');form.set('state',state);
     return actions.reviewAnnouncementPublication(classScope,id,form);
   };
   return {calls,revalidations,submit,async renderList(search:Query=query){
@@ -268,3 +270,30 @@ test('carried list context grants nothing on invalid hint, removed assignment or
   assert.deepEqual(incomplete.calls.at(-1)?.query,query);
   assert.ok(incomplete.calls.every(({method})=>method==='GET'));
 });
+
+for(const state of ['PUBLISHED','WITHDRAWN'] as const){
+  test('native '+state.toLowerCase()+' receipt preserves the exact reviewed announcement source',async()=>{
+    const current=state==='PUBLISHED'?item:published;
+    const confirmed={...current,state,revision:current.revision+1,publishedAt:'2026-11-26T09:00:00Z'};
+    const altered=[
+      ...(state==='WITHDRAWN'?[{...confirmed,publishedAt:'2026-11-27T09:00:00Z'}]:[]),
+      {...confirmed,title:'Synthetic unseen title'},
+      {...confirmed,body:'Synthetic unseen body'},
+    ];
+    for(const mismatch of altered){
+      const f=announcementFixture({current,publicationReply:Response.json(mismatch)});
+      const result=await f.submit('publication',state);
+      assert.equal(result.kind,'stale');
+      assert.match(result.message??'',/could not be confirmed. Reload the exact announcement/);
+      assert.doesNotMatch(result.message??'',/Synthetic unseen|Published in Eduverse only|withdrawn permanently/);
+      assert.deepEqual(f.paths(),[...reads,itemApi+'/publication']);
+      assert.deepEqual(f.calls.at(-1),{path:itemApi+'/publication',method:'PUT',query,
+        body:JSON.stringify({state,expectedRevision:current.revision})});
+      assert.deepEqual(f.revalidations,[]);
+    }
+    const f=announcementFixture({current,publicationReply:Response.json(confirmed)});
+    assert.equal((await f.submit('publication',state)).kind,'success');
+    assert.deepEqual(f.paths(),[...reads,itemApi+'/publication']);
+    assert.equal(f.revalidations.length,2);
+  });
+}

@@ -61,7 +61,7 @@ export async function reviewAnnouncementPublication(rawScope:unknown,rawId:strin
   try{
     const current=await exactStaffAnnouncement(access.token,scope.data,id.data);
     if(current.revision!==input.data.expectedRevision||nextAnnouncementState(current.state)!==input.data.state)return stale;
-    await changeStaffAnnouncement(access.token,scope.data,id.data,input.data);
+    await changeStaffAnnouncement(access.token,scope.data,current,input.data);
     refresh(scope.data,id.data);
     return {kind:'success',message:input.data.state==='PUBLISHED'?'Published in Eduverse only. No notification was sent.':'Announcement withdrawn permanently from the in-app audience.'};
   }catch(error){return fault(error);}

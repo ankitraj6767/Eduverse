@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {response} from './api';
 import {
   announcementScope,matchesAnnouncementScope,newsId,STAFF_ANNOUNCEMENT_PAGE,staffAnnouncementCapabilitySchema,staffAnnouncementParams,staffAnnouncementSchema,
-  type AnnouncementScope,type announcementDraftInput,type announcementEditInput,type announcementPublicationInput,
+  type AnnouncementScope,type StaffAnnouncement,type announcementDraftInput,type announcementEditInput,type announcementPublicationInput,
 } from './staff-announcement-contracts';
 
 const base=(school:string)=>'/api/v1/schools/'+newsId.parse(school)+'/announcements';
@@ -53,10 +53,12 @@ export async function editStaffAnnouncement(token:string,scope:AnnouncementScope
     row.title!==input.title||row.body!==input.body)throw new Error('Announcement edit not confirmed');
   return row;
 }
-export async function changeStaffAnnouncement(token:string,scope:AnnouncementScope,id:string,input:z.output<typeof announcementPublicationInput>){
-  const result=await response(item(scope,id)+'/publication'+exactParams(scope),token,input,'PUT');
+export async function changeStaffAnnouncement(token:string,scope:AnnouncementScope,before:StaffAnnouncement,input:z.output<typeof announcementPublicationInput>){
+  const result=await response(item(scope,before.id)+'/publication'+exactParams(scope),token,input,'PUT');
   const row=staffAnnouncementSchema.parse(await result.json());
-  if(result.status!==200||row.state!==input.state||row.id!==id||row.revision!==input.expectedRevision+1||!matchesAnnouncementScope(scope,row))
+  // A publication transition preserves the exact reviewed text; withdrawal also preserves its original publication time.
+  if(result.status!==200||row.state!==input.state||row.id!==before.id||row.revision!==input.expectedRevision+1||!matchesAnnouncementScope(scope,row)||
+    row.title!==before.title||row.body!==before.body||(input.state==='WITHDRAWN'&&row.publishedAt!==before.publishedAt))
     throw new Error('Announcement status not confirmed');
   return row;
 }

@@ -1,7 +1,8 @@
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../../lib/academic-view';
-import {readExactRecognition,readRecognitionActions} from '../../../../../../../lib/staff-recognition-api';
+import {ApiError} from '../../../../../../../lib/api';
+import {IncompleteRecognitionActions,readExactRecognition,readRecognitionActions} from '../../../../../../../lib/staff-recognition-api';
 import {recognitionId,recognitionKindLabel,recognitionScope,recognitionStateLabel,recognitionTransitions,staffRecognitionPath}
   from '../../../../../../../lib/staff-recognition-contracts';
 import {HomeworkFrame} from '../../../../homework/frame';
@@ -19,8 +20,15 @@ export default async function ExactRecognition({params,searchParams}:{
   const row=await academicView(readExactRecognition(token,scope.data,record.data));
   // This is only a list return, not part of this record's selector or authority.
   const listAfter=after.success&&after.data&&after.data<row.id?after.data:undefined;
-  const actions=grants.canReview||grants.canPublish?await academicView(readRecognitionActions(token,scope.data,record.data)):null;
-  const choices=recognitionTransitions(grants,row,actions);
+  const terminal=row.state==='WITHDRAWN'||row.state==='DECLINED';
+  const unverified=Symbol('unverified recognition review options');
+  const actions=!terminal&&(grants.canReview||grants.canPublish)?
+    await academicView(readRecognitionActions(token,scope.data,record.data)).catch<typeof unverified>((error:unknown)=>{
+      if(error instanceof IncompleteRecognitionActions||(error instanceof ApiError&&[502,503,504].includes(error.status))||
+        (error instanceof DOMException&&error.name==='TimeoutError'))return unverified;
+      throw error;
+    }):null;
+  const choices=recognitionTransitions(grants,row,actions===unverified?null:actions);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Exact positive recognition" caption="Positive achievements">
     <p><a href={staffRecognitionPath(scope.data,undefined,listAfter)}>Back to this student's recognition</a></p>
     <section className="panel" aria-labelledby="recognition-title">
@@ -30,7 +38,9 @@ export default async function ExactRecognition({params,searchParams}:{
       <p>Recorded <time dateTime={row.recordedOn}>{row.recordedOn}</time>
         {row.releasedOn&&<> · First released <time dateTime={row.releasedOn}>{row.releasedOn}</time></>}</p>
       <p className="hint">Recognition {row.id}</p>
-      {choices.length>0?<RecognitionStateForm scope={scope.data} prior={row} choices={choices}/>:
+      {actions===unverified?<><p role="alert">Review options could not be verified. No recognition change can be submitted from this view.</p>
+        <p><a href={staffRecognitionPath(scope.data,row.id,listAfter)}>Check review options again</a></p></>:
+        choices.length>0?<RecognitionStateForm scope={scope.data} prior={row} choices={choices}/>:
         <p>No recognition change is available to this signed-in staff account for this exact record.</p>}
     </section>
   </HomeworkFrame>;
