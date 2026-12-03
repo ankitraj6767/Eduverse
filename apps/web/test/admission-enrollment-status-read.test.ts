@@ -74,15 +74,12 @@ function fixture(grants=permissions){
 }
 const checkPath=workspace+'?caseListAfter='+cursor+'&amp;revisionAfter=0';
 
-test('ordinary approved case fails closed on malformed or unrelated enrollment evidence and permits only a fresh read of the same case',async()=>{
+test('ordinary approved case can recheck undecodable or incomplete enrollment without resending',async()=>{
   const f=fixture();
   for(const failed of [
     ()=>new Response('{'+wrong,{status:200,headers:{'Content-Type':'application/json'}}),
-    ()=>Response.json({...receipt,studentId:null,studentNumber:wrong}),
-    ()=>Response.json({...receipt,caseId:otherCase,studentNumber:wrong}),
     ()=>Response.json({...receipt,studentNumber:wrong},{status:206}),
     ()=>Response.json({...receipt,studentNumber:wrong},{headers:{'Content-Range':'items 0-0/1'}}),
-    ()=>{throw new TypeError(wrong);},
     ()=>new Response(null,{status:503}),
   ]){
     f.reply(failed);
@@ -119,4 +116,19 @@ test('known exact absence, native denial and missing enrollment read permission 
   assert.match(hidden,/Your role cannot view enrollment status for this approved case/);
   assert.doesNotMatch(hidden,/Check enrollment status|Synthetic enroll control|SYNTHETIC-ENROLLED|Continue to class placement/);
   assert.ok(!without.calls.includes(exact));
+});
+
+test('wrong-case evidence, decoded shape failure and unrelated exceptions stay hard failures',async()=>{
+  const f=fixture();
+  f.reply(()=>Response.json({...receipt,caseId:otherCase,studentNumber:wrong}));
+  await assert.rejects(f.render(),{message:'Unexpected enrollment'});
+  assert.equal(f.calls.filter(path=>path===exact).length,1);
+  f.reply(()=>Response.json({...receipt,studentId:null,studentNumber:wrong}));
+  await assert.rejects(f.render(),{name:'ZodError'});
+  assert.equal(f.calls.filter(path=>path===exact).length,1);
+  for(const error of [new TypeError(wrong),new SyntaxError(wrong)]){
+    f.reply(()=>{throw error;});
+    await assert.rejects(f.render(),(cause:unknown)=>cause===error);
+    assert.equal(f.calls.filter(path=>path===exact).length,1);
+  }
 });
