@@ -5,10 +5,10 @@ export LC_ALL=C
 umask 077
 
 die() { printf 'Native V106 fixture: %s\n' "$1" >&2; exit 1; }
-api=16b871c200674c4828100d9f5c58cb6349f88685
-pre=d5880e77d6371a739ccac4c5543f3c537c9ab3ea
-post=24aa5c58a8b8a147a25a35d96e69011d4ea53919
-patch_sha=646789192ee24e89975e93a790f4030f013e0f3dd63b93af69c48ae8cdc72de1
+api=2e7369a84d851b128fc5a8f14b78977b4f53d5e0
+pre=92e75ada839a16056e4dc7818eeb18c427eea225
+post=a14b699de3b4171bd4feddf78ef13260b2a8df7a
+patch_sha=09e0d7bc20a8718eb95a1e33ac59d2e639d9683d42ffed2919c4841c413e5dde
 rel=apps/api/src/test/java/com/eduverse/ReportCardAvailabilityTest.java
 test_name=onlyAnExplicitSyntheticObserverReceivesTheCommittedGuardianFixture
 id=${EDUVERSE_QA_PG_SERVICE_ID:-}
@@ -127,9 +127,9 @@ cases = suite.findall("testcase")
 if (
     suite.tag != "testsuite"
     or suite.get("name") != "com.eduverse.ReportCardAvailabilityTest"
-    or suite.get("tests") != "6"
+    or suite.get("tests") != "7"
     or any(suite.get(key) != "0" for key in ("errors", "failures", "skipped"))
-    or len(cases) != 6
+    or len(cases) != 7
     or any(any(child.tag in {"error", "failure", "skipped"} for child in case) for case in cases)
     or sum(case.get("name") == sys.argv[2] for case in cases) != 1
 ):
@@ -138,4 +138,4 @@ PY
 "${psql[@]}" --dbname=postgres --command='drop database eduverse_v106_fixture' >/dev/null ||
   die 'cannot remove the synthetic fixture database.'
 created=0
-printf '%s\n' 'Native V106 fixture: exact synthetic observer plus five existing tests passed; database removed.'
+printf '%s\n' 'Native V106 fixture: exact synthetic observer plus six existing tests passed; database removed.'
