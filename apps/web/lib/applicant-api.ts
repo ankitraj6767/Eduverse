@@ -1,6 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { ApiError, response } from './api';
+import { brandSchema } from './contracts';
 import { applicantFormKey, applicantSchool, applicationSchema, publicFormSchema, publicFormSummary, receiptSchema, verifiedApplicantStatusSchema } from './applicant-contracts';
 
 const root = (school: string) => '/api/v1/public/schools/' + applicantSchool.parse(school) + '/admission-forms';
@@ -36,6 +37,25 @@ export async function publishedForm(school: string, form: string) {
     if (value.formKey !== form) throw new Error('Unexpected public form');
     return value;
   } catch (error) { if (error instanceof ApiError && error.status === 404) return null; throw error; }
+}
+
+// The anonymous retry is a navigation aid, not evidence that a form exists.
+export async function publishedSchoolForApplicationRetry(school: string) {
+  const expected = applicantSchool.parse(school);
+  try {
+    const result = await response('/api/v1/public/schools/' + expected);
+    const media = result.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
+    if (result.status !== 200 || result.headers.has('Content-Range') || media !== 'application/json') {
+      void result.body?.cancel().catch(() => {});
+      return false;
+    }
+    const brand = brandSchema.safeParse(await result.json());
+    return brand.success && brand.data.slug === expected;
+  } catch (error) {
+    if (error instanceof ApiError || error instanceof SyntaxError || error instanceof TypeError ||
+        (error instanceof DOMException && error.name === 'TimeoutError')) return false;
+    throw error;
+  }
 }
 
 export async function privateReceipt(token: string, school: string, form: string) {

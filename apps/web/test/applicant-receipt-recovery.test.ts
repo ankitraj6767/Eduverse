@@ -14,7 +14,8 @@ const requireExternal = createRequire(import.meta.url);
 const school = 'cedar-school';
 const formKey = 'grade-five';
 const token = 'fictional-owner';
-const formPath = '/api/v1/public/schools/' + school + '/admission-forms/' + formKey;
+const brandPath = '/api/v1/public/schools/' + school;
+const formPath = brandPath + '/admission-forms/' + formKey;
 const mine = formPath + '/my-application';
 const context = mine + '/cancellation';
 const cancelPath = '/schools/' + school + '/apply/' + formKey + '/cancel';
@@ -23,9 +24,11 @@ const receipt = {reference,outcome:'ADMITTED',submittedAt:'2026-01-01T00:00:00Z'
 const form = {formKey,title:'Grade Five Admission',guidance:'Help with new admissions',questions:[]};
 const notFound = new Error('Synthetic not-found boundary');
 const formControl = 'TEST: applicant form';
+const schoolBrand = {slug:school,displayName:'Fixture Public School',brandColor:'#112244',timezone:'Asia/Kolkata',locale:'en-IN'};
 type Fixture = {
   session?: string | null;
   publicReply?: number | object | Error;
+  brandReply?: number | object | Error;
   ownReply?: number | object | Error;
   cancelReply?: number | object | Error;
 };
@@ -47,7 +50,7 @@ function fixture(options: Fixture = {}, root = web) {
         ? options.ownReply ?? (authorization === 'Bearer ' + token ? receipt : 404)
         : input.pathname === context
           ? options.cancelReply ?? {outcome:'OPEN',revision:3,canCancel:true}
-          : 404;
+          : input.pathname === brandPath ? options.brandReply ?? 404 : 404;
     if (value instanceof Error) throw value;
     if (value instanceof Response) return value;
     if (typeof value === 'number') return new Response('Untrusted upstream body', {status:value});
@@ -112,14 +115,39 @@ test('real public 503 and typed timeout preserve an exact signed receipt without
     assert.deepEqual(target.metadata.robots,{index:false,follow:false});
   }
 });
-test('same failure still fails closed for anonymous and accounts without an exact receipt',async()=>{
-  for(const [session,ownReply,expected] of [[null,404,1],['fictional-other',404,2]] as const){
-    const target=fixture({session,publicReply:503,ownReply});
-    await assert.rejects(target.render(),{status:503});
-    assert.equal(target.received.length,expected);
-    assert.deepEqual(target.received[0],[formPath,null]);
-    if(session) assert.deepEqual(target.received[1],[mine,'Bearer '+session]);
+test('anonymous exact-form outage offers one manual retry only after fresh exact public-school verification',async()=>{
+  for(const publicReply of [502,503,504,new DOMException('Private fixture deadline','TimeoutError'),
+    Response.json(form,{status:202}),Response.json(form,{headers:{'Content-Range':'items 0-1/2'}})]){
+    const target=fixture({session:null,publicReply,brandReply:schoolBrand});
+    const html=await target.render();
+    assert.match(html,/Application form temporarily unavailable/);
+    assert.match(html,/No application details were opened or submitted/);
+    assert.ok(html.includes('href="/schools/'+school+'/apply/'+formKey+'">Check the form again</a>'));
+    assert.doesNotMatch(html,/TEST: applicant form|Sign in to apply|Check verified status only|not currently accepting|Grade Five Admission|Private fixture deadline|Fixture Public School/);
+    assert.deepEqual(target.received,[[formPath,null],[brandPath,null]]);
   }
+  const restored=fixture({session:null});
+  assert.match(await restored.render(),/Grade Five Admission/);
+  assert.deepEqual(restored.received,[[formPath,null]]);
+});
+
+test('anonymous retry cannot infer public authority and a signed-in account still uses its own receipt read',async()=>{
+  for(const brandReply of [401,403,404,503,{...schoolBrand,slug:'another-school'},Response.json(schoolBrand,{status:202}),
+    Response.json(schoolBrand,{headers:{'Content-Range':'items 0-1/2'}}),
+    new Response(JSON.stringify(schoolBrand),{headers:{'Content-Type':'text/plain'}})]){
+    const unverified=fixture({session:null,publicReply:503,brandReply});
+    await assert.rejects(unverified.render(),{status:503});
+    assert.deepEqual(unverified.received,[[formPath,null],[brandPath,null]]);
+  }
+  const incomplete=fixture({session:null,publicReply:Response.json(form,{status:202}),brandReply:404});
+  await assert.rejects(incomplete.render(),{message:'Incomplete published application form'});
+  assert.deepEqual(incomplete.received,[[formPath,null],[brandPath,null]]);
+  const refused=fixture({session:null,publicReply:403,brandReply:schoolBrand});
+  await assert.rejects(refused.render(),{status:403});
+  assert.deepEqual(refused.received,[[formPath,null]]);
+  const signed=fixture({session:'fictional-other',publicReply:503,ownReply:404,brandReply:schoolBrand});
+  await assert.rejects(signed.render(),{status:503});
+  assert.deepEqual(signed.received,[[formPath,null],[mine,'Bearer fictional-other']]);
 });
 test('an expired receipt session can renew for the exact form during a temporary public intake outage',async()=>{
   const signIn='/auth/login?applySchool='+school+'&amp;applyForm='+formKey;
@@ -326,7 +354,7 @@ test('a nonfinal or ranged publication cannot open the signed-in editor but offe
   }
 });
 
-test('incomplete publication preserves verified owner receipts, but never reclassifies anonymous, expired, denied or closed forms',async()=>{
+test('incomplete publication preserves verified owner receipts, but never reclassifies unverified anonymous, expired, denied or closed forms',async()=>{
   const owned=unfinishedDefinition(incompleteEnvelopeOptions[1]!);
   const f=fixture({publicReply:owned.response});
   const html=await f.render();
@@ -337,11 +365,11 @@ test('incomplete publication preserves verified owner receipts, but never reclas
 
   for(const [session,ownReply,boundary] of [[null,404,undefined],[token,401,undefined],[token,403,{status:403}]] as const){
     const incomplete=unfinishedDefinition(incompleteEnvelopeOptions[2]!);
-    const denied=fixture({session,ownReply,publicReply:incomplete.response});
+    const denied=fixture({session,ownReply,publicReply:incomplete.response,brandReply:503});
     if (boundary) await assert.rejects(denied.render(),boundary);
     else await assert.rejects(denied.render());
     assert.equal(incomplete.parsed(),0);
-    assert.deepEqual(denied.received,session?ownReads:[ownReads[0]]);
+    assert.deepEqual(denied.received,session?ownReads:[ownReads[0],[brandPath,null]]);
   }
   const closed=await fixture({publicReply:404,ownReply:404}).render();
   assert.match(closed,/not currently accepting/);

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show Size;
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -144,6 +145,60 @@ void main() {
     await tester.pump();
     await tap(tester, 'Review note');
   }
+
+  testWidgets(
+    'refreshes the exact later notes page and hides old notes until authorized',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final pending = Completer<(int, Object?)>();
+      var laterReads = 0;
+      var blocked = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _cap && blocked) return (200, {'enabled': false});
+        if (r.path != _messages) return standard(r);
+        if (r.queryParameters['after'] == null) {
+          return (200, List.generate(50, (i) => message(i + 1)));
+        }
+        return ++laterReads == 2 ? pending.future : (200, [message(51)]);
+      });
+
+      await open(tester, adapter);
+      expect(find.text('Refresh this notes page'), findsNothing);
+      await tap(tester, 'Next page');
+      final old = find.text('Synthetic support note 51');
+      expect(old, findsOneWidget);
+
+      final before = adapter.requests.length;
+      await tap(tester, 'Refresh this notes page', settle: false);
+      await tester.pump();
+      expect(old, findsNothing);
+      pending.complete((200, [message(51), message(52)]));
+      await tester.pumpAndSettle();
+      final added = find.text('Synthetic support note 52');
+      expect(added, findsOneWidget);
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _cap,
+        _detail(1),
+        _messages,
+      ]);
+      expect(adapter.requests.last.queryParameters, {'limit': 50, 'after': 50});
+
+      await tap(tester, 'Return to first page');
+      expect(adapter.requests.last.queryParameters, {'limit': 50});
+      expect(find.text('Refresh this notes page'), findsNothing);
+      await tap(tester, 'Next page');
+
+      blocked = true;
+      final denied = adapter.requests.length;
+      await tap(tester, 'Refresh this notes page');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(old, findsNothing);
+      expect(added, findsNothing);
+      expect(adapter.requests.skip(denied).map((r) => r.path), [_cap]);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
 
   test(
     'fresh own parent proof per page, ordered sequence after, and no staff endpoints',
@@ -411,7 +466,7 @@ void main() {
       expect(find.text('Write a private note'), findsOneWidget);
       await tap(tester, 'Review note');
       await tap(tester, 'Confirm private note');
-      expect(find.text('The school confirmed your note.'), findsOneWidget);
+      expect(find.text('Your note was saved to this ticket.'), findsOneWidget);
       expect(find.text(_entry), findsOneWidget);
       expect(adapter.requests.where((r) => r.method == 'POST'), hasLength(1));
     },
@@ -454,7 +509,7 @@ void main() {
       await tap(tester, 'Review unchanged note');
       expect(find.text('Edit note'), findsNothing);
       await tap(tester, 'Retry same note');
-      expect(find.text('The school confirmed your note.'), findsOneWidget);
+      expect(find.text('Your note was saved to this ticket.'), findsOneWidget);
       final writes = adapter.requests.where((r) => r.method == 'POST').toList();
       expect(writes, hasLength(2));
       expect(jsonEncode(writes.first.data), jsonEncode(writes.last.data));
@@ -485,7 +540,7 @@ void main() {
       await tester.pumpAndSettle();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
-      expect(find.text('The school confirmed your note.'), findsNothing);
+      expect(find.text('Your note was saved to this ticket.'), findsNothing);
       expect(find.text(_entry), findsNothing);
       expect(find.text('Retry same note'), findsNothing);
       expect(adapter.requests.where((r) => r.method == 'POST'), hasLength(1));

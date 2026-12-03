@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { ApiError } from '../../../../../lib/api';
-import { IncompletePublishedApplicationForm, privateReceipt, publishedForm } from '../../../../../lib/applicant-api';
+import { IncompletePublishedApplicationForm, privateReceipt, publishedForm, publishedSchoolForApplicationRetry } from '../../../../../lib/applicant-api';
 import { getApplicantCancellation } from '../../../../../lib/applicant-cancellation-api';
 import { applicantCancellationPath } from '../../../../../lib/applicant-cancellation-contracts';
 import { RevalidatePrivatePage } from '../../../../workspace/[schoolId]/my-report-cards/print-controls';
@@ -42,11 +42,16 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
   const signInAfterPublicOutage=signInAgain&&published.kind==='unavailable'&&(
     (published.error instanceof ApiError&&[502,503,504].includes(published.error.status))||
     (published.error instanceof DOMException&&published.error.name==='TimeoutError'));
-  const checkFormAgain=published.kind==='unavailable'&&published.error instanceof IncompletePublishedApplicationForm&&
-    receiptRead?.kind==='missing';
+  const publicRetry=!token&&published.kind==='unavailable'&&(
+    published.error instanceof IncompletePublishedApplicationForm||
+    (published.error instanceof ApiError&&[502,503,504].includes(published.error.status))||
+    (published.error instanceof DOMException&&published.error.name==='TimeoutError'))
+    ?await publishedSchoolForApplicationRetry(slug):false;
+  const checkFormAgain=published.kind==='unavailable'&&(
+    publicRetry||(published.error instanceof IncompletePublishedApplicationForm&&receiptRead?.kind==='missing'));
   // A signed-in receipt outage can show the same exact read-only retry even
-  // if the public form is also unavailable. An incomplete form alone is only
-  // recoverable here after checking that the signed-in account has no receipt.
+  // if the public form is also unavailable. For anonymous recovery, a fresh exact
+  // public school read is required; it says nothing about whether the form is open.
   // A known expired session can still offer same-form sign-in without
   // treating an unrelated temporary public failure as a closed form.
   if (published.kind==='unavailable'&&!receipt&&receiptRead?.kind!=='unavailable'&&!checkFormAgain&&!signInAfterPublicOutage)

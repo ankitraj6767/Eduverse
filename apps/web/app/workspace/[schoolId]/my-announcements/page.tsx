@@ -5,7 +5,7 @@ import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
-import { memberAnnouncementsEnabled, readMemberAnnouncements } from '../../../../lib/member-announcement-api';
+import { IncompleteMemberAnnouncementPage, memberAnnouncementsEnabled, readMemberAnnouncements } from '../../../../lib/member-announcement-api';
 import {
   MEMBER_ANNOUNCEMENT_PAGE, memberAnnouncementDetailUrl, memberAnnouncementsQuery, memberAnnouncementsUrl, type AnnouncementSelection,
 } from '../../../../lib/member-announcement-contracts';
@@ -68,7 +68,8 @@ export default async function MemberAnnouncements({ params, searchParams }: {
   const records = showFeed ? await academicView(readMemberAnnouncements(token, school.id, {
     child: selected?.studentId, after, allowClass: Boolean(selected || own),
   }).catch((cause: unknown) => {
-    if ((cause instanceof ApiError && cause.status >= 500 && cause.status <= 599) ||
+    if (cause instanceof IncompleteMemberAnnouncementPage ||
+        (cause instanceof ApiError && cause.status >= 500 && cause.status <= 599) ||
         (cause instanceof DOMException && cause.name === 'TimeoutError')) return null;
     throw cause;
   })) : [];
