@@ -273,6 +273,7 @@ void main() {
       expect(adapter.requests.map((r) => r.path), [
         membershipPath,
         myClassesPath,
+        myClassesPath,
         projection29,
       ]);
       expect(find.text('Synthetic student 009'), findsOneWidget);
@@ -310,9 +311,117 @@ void main() {
       expect(adapter.requests.map((r) => r.path), [
         membershipPath,
         myClassesPath,
+        myClassesPath,
         projection28,
       ]);
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'My Classes clears ordinary marks when its exact assignment is removed',
+    (tester) async {
+      var removed = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          membershipPath => (200, [staffMember]),
+          myClassesPath => (
+            200,
+            removed ? [secondAssignment] : [firstAssignment],
+          ),
+          // The dated roster is independently readable; do not use it as a
+          // fallback after losing the selected My Classes assignment.
+          projection28 => (200, [entry(8, status: 'LATE', revision: 1)]),
+          _ => (404, null),
+        },
+      );
+      await openMyClasses(tester, adapter);
+      await tester.tap(find.text('My assigned Grade One'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Class attendance'));
+      await tester.pumpAndSettle();
+      await pickFirstAttendanceDay(tester, '28');
+      expect(find.text('Synthetic student 008'), findsOneWidget);
+      expect(find.text('Attendance: Late'), findsOneWidget);
+      final before = adapter.requests.length;
+      removed = true;
+      final refresh = find.text('Refresh official attendance');
+      await tester.ensureVisible(refresh);
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Attendance access is no longer available.'),
+        findsOneWidget,
+      );
+      expect(find.text('Synthetic student 008'), findsNothing);
+      expect(find.text('Attendance: Late'), findsNothing);
+      expect(find.text('No students are placed in this class.'), findsNothing);
+      expect(
+        adapter.requests.skip(before).map((r) => (r.method, r.path)),
+        [('GET', myClassesPath)],
+      );
+    },
+  );
+
+  test(
+    'ordinary assigned reads require complete fresh availability and a current epoch',
+    () async {
+      var state = 'ready';
+      final pending = Completer<(int, Object?)>();
+      final started = Completer<void>();
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == myClassesPath) {
+          return switch (state) {
+            'disabled' => (200, [
+              {
+                ...firstAssignment,
+                'attendanceAvailable': false,
+                'canMarkAttendance': false,
+              },
+            ]),
+            'partial' => (206, [firstAssignment]),
+            _ => (200, [firstAssignment]),
+          };
+        }
+        if (r.path == projection28) {
+          started.complete();
+          return pending.future;
+        }
+        return (404, null);
+      });
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final selection = (await directory.myClasses(school)).single;
+      final day = DateTime.utc(2028, 2, 28);
+      state = 'disabled';
+      await expectLater(
+        directory.currentAssignedClassAttendance(school, selection, day),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      state = 'partial';
+      await expectLater(
+        directory.currentAssignedClassAttendance(school, selection, day),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      expect(adapter.requests.map((r) => r.path), [
+        myClassesPath,
+        myClassesPath,
+        myClassesPath,
+      ]);
+
+      state = 'ready';
+      final task = expectLater(
+        directory.currentAssignedClassAttendance(school, selection, day),
+        failure(DirectoryFailureKind.signInRequired),
+      );
+      await started.future;
+      session.suspendProtectedReads();
+      pending.complete((200, [entry(8, status: 'LATE', revision: 1)]));
+      await task;
+      expect(adapter.requests.skip(3).map((r) => (r.method, r.path)), [
+        ('GET', myClassesPath),
+        ('GET', projection28),
+      ]);
     },
   );
 

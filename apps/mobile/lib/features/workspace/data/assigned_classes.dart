@@ -72,12 +72,19 @@ extension AssignedClassDirectory on SchoolDirectory {
   Future<List<AssignedClass>> myClasses(
     SchoolMembership school, {
     CancelToken? cancel,
+  }) => _readAssignedClasses(school, cancel: cancel);
+
+  Future<List<AssignedClass>> _readAssignedClasses(
+    SchoolMembership school, {
+    CancelToken? cancel,
+    bool requireCompleteResponse = false,
   }) async {
     final generation = _session.generation;
     final epoch = _session.protectedReadEpoch;
     final records = await _get(
       '/api/v1/schools/${school.id}/my-classes',
       cancel: cancel,
+      requireCompleteResponse: requireCompleteResponse,
       parse: (item) => AssignedClass._parse(
         _assignmentAuthority,
         school.id,
@@ -115,6 +122,48 @@ extension AssignedClassDirectory on SchoolDirectory {
   }) async {
     final path = _assignedPath(school, assigned);
     return _studentPage('$path/students', after: after, cancel: cancel);
+  }
+
+  /// The My Classes read must not fall back to a broader school-wide roster
+  /// grant when the member no longer has this exact class assignment.
+  Future<AttendancePage> currentAssignedClassAttendance(
+    SchoolMembership school,
+    AssignedClass assigned,
+    DateTime date, {
+    String? after,
+    CancelToken? cancel,
+  }) async {
+    _assignedPath(school, assigned);
+    if (!assigned.attendanceAvailable) throw _forbidden;
+    final day = DateTime.utc(date.year, date.month, date.day);
+    if (day.isBefore(assigned.startsOn) || day.isAfter(assigned.endsOn)) {
+      throw _invalidDate;
+    }
+    if (after != null && !_studentNumber.hasMatch(after)) throw _invalid;
+
+    final assignments = await _readAssignedClasses(
+      school,
+      cancel: cancel,
+      requireCompleteResponse: true,
+    );
+    _assignedPath(school, assigned);
+    final current = assignments
+        .where(
+          (row) =>
+              row.yearId == assigned.yearId && row.classId == assigned.classId,
+        )
+        .firstOrNull;
+    if (current == null || !current.attendanceAvailable) throw _forbidden;
+    final page = await assignedClassAttendance(
+      school,
+      current,
+      day,
+      after: after,
+      cancel: cancel,
+    );
+    _assignedPath(school, assigned);
+    if (cancel?.isCancelled ?? false) throw _unavailable;
+    return page;
   }
 
   Future<AttendancePage> assignedClassAttendance(
