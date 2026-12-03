@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -8,7 +9,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show AppLifecycleState;
+import 'package:material_ui/material_ui.dart' show AppLifecycleState, Card, Scrollable;
 
 import 'my_children_test.dart'
     show activeMember, child, childrenPath, membershipPath, otherMember;
@@ -73,6 +74,27 @@ Map<String, Object?> _page(
   _ledger => (200, _page([_receipt(1, reversed: true), _receipt(2)])),
   _ => (404, null),
 };
+
+class _PointReceiptAdapter extends DirectoryAdapter {
+  _PointReceiptAdapter(super.reply);
+
+  bool noStore = true;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    final reply = await super.fetch(options, data, cancel);
+    if (noStore &&
+        options.path == _ledger &&
+        options.queryParameters['limit'] == 1) {
+      reply.headers['cache-control'] = ['no-store'];
+    }
+    return reply;
+  }
+}
 
 void main() {
   late WorkspaceSession session;
@@ -438,10 +460,18 @@ void main() {
         120,
       );
       expect(find.text('Amount: KWD 0.001'), findsOneWidget);
-      await tester.scrollUntilVisible(
-        find.textContaining('Reversal recorded:').hitTestable(),
-        120,
+      final receiptCard = find.ancestor(
+        of: find.text('Status: Reversed'),
+        matching: find.byType(Card),
       );
+      final reversal = find.descendant(
+        of: receiptCard,
+        matching: find.textContaining('Reversal recorded:'),
+      );
+      expect(reversal, findsOneWidget);
+      await Scrollable.ensureVisible(tester.element(reversal), alignment: 0.5);
+      await tester.pumpAndSettle();
+      expect(reversal.hitTestable(), findsOneWidget);
       expect(find.textContaining('Reversal recorded:'), findsOneWidget);
       expect(find.textContaining('February 29, 2028'), findsWidgets);
       expect(find.textContaining('UTC'), findsOneWidget);
@@ -664,6 +694,148 @@ void main() {
       expect(find.text('Recorded fee receipts'), findsNothing);
       expect(find.text('Remaining on this invoice: KWD 0.002'), findsNothing);
       expect(adapter.requests.where((r) => r.path == _ledger), hasLength(1));
+    },
+  );
+
+  test(
+    'point recheck binds one receipt to one authorized issued invoice and refuses stale wire',
+    () async {
+      final active = _receipt(2);
+      final reverted = {
+        ...active,
+        'reversed': true,
+        'reversedAt': '2028-03-01T00:01:00+05:30',
+      };
+      final restoredBalance = {
+        ..._balance,
+        'recordedMinor': 0,
+        'remainingMinor': 10001,
+      };
+      var wire = _page([reverted], restoredBalance);
+      var revokeAfterPoint = false;
+      var mayRead = true;
+      final adapter = _PointReceiptAdapter((r) {
+        if (r.path == _detail && !mayRead) return (404, null);
+        if (r.path == _ledger && r.queryParameters['limit'] == 1) {
+          if (revokeAfterPoint) mayRead = false;
+          return (200, wire);
+        }
+        return _standard(r);
+      });
+      dio.httpClientAdapter = adapter;
+      final (family, invoices) = await authorized();
+      final link = invoices.first.link;
+      final initial = await directory.myRecordedFeeReceipts(
+        school,
+        family,
+        link,
+      );
+      final selected = initial.receipts.last;
+      final offset = adapter.requests.length;
+      final verified = await directory.recheckMyRecordedReceipt(
+        school,
+        family,
+        link,
+        selected,
+      );
+      expect(verified?.receipt.reversed, isTrue);
+      expect(verified?.formattedAmount, 'KWD 9.999');
+      final calls = adapter.requests.skip(offset).toList();
+      expect(calls.map((r) => (r.method, r.path)), [
+        ('GET', _detail),
+        ('GET', _ledger),
+        ('GET', _detail),
+      ]);
+      expect(calls[1].queryParameters, {'limit': 1, 'after': _receipt(1)['id']});
+      expect(calls[1].headers['Cache-Control'], 'no-store');
+      expect(calls[1].followRedirects, isFalse);
+
+      final beforeForeign = adapter.requests.length;
+      final forbidden = failure(DirectoryFailureKind.forbidden);
+      final invalid = failure(DirectoryFailureKind.invalidResponse);
+      await expectLater(
+        directory.recheckMyRecordedReceipt(
+          school,
+          family,
+          invoices.last.link,
+          selected,
+        ),
+        forbidden,
+      );
+      expect(adapter.requests.length, beforeForeign);
+      Future<ExactFamilyFeeReceipt?> recheck() =>
+          directory.recheckMyRecordedReceipt(school, family, link, selected);
+      adapter.noStore = false;
+      await expectLater(recheck(), invalid);
+      adapter.noStore = true;
+      wire = _page([active]);
+      await expectLater(
+        directory.recheckMyRecordedReceipt(
+          school,
+          family,
+          link,
+          verified!.receipt,
+        ),
+        invalid,
+      );
+      wire = _page([_receipt(3)]);
+      expect(await recheck(), isNull);
+      wire = _page([reverted], restoredBalance);
+      revokeAfterPoint = true;
+      await expectLater(recheck(), forbidden);
+    },
+  );
+
+  testWidgets(
+    'focused receipt recheck removes stale status and shows no invoice or refund conclusion',
+    (tester) async {
+      final waiting = Completer<(int, Object?)>();
+      var pointReads = 0;
+      final adapter = _PointReceiptAdapter((r) {
+        if (r.path == _ledger && r.queryParameters['limit'] == 1) {
+          return ++pointReads == 1 ? waiting.future : (200, _page([]));
+        }
+        return _standard(r);
+      });
+      await openInvoice(tester, adapter);
+      await tapList(tester, 'View recorded receipts');
+      final selected = find.text(_receipt(2)['receiptReference'] as String);
+      final card = find.ancestor(of: selected, matching: find.byType(Card));
+      final button = find.descendant(
+        of: card,
+        matching: find.text('Check this receipt'),
+      ).hitTestable();
+      await tester.scrollUntilVisible(button, 120);
+      await tester.tap(button);
+      await tester.pump();
+      expect(find.text('Status: Recorded'), findsNothing);
+      expect(find.textContaining('Recorded payments:'), findsNothing);
+
+      waiting.complete((
+        200,
+        _page(
+          [
+            {
+              ..._receipt(2),
+              'reversed': true,
+              'reversedAt': '2028-03-01T00:01:00+05:30',
+            },
+          ],
+          {..._balance, 'recordedMinor': 0, 'remainingMinor': 10001},
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Status: Reversed'), findsOneWidget);
+      expect(find.textContaining('not confirm another attempt'), findsOneWidget);
+      expect(find.textContaining('Remaining on this invoice:'), findsNothing);
+      await tapList(tester, 'Recheck this receipt');
+      expect(
+        find.text('This exact receipt could not be verified on this invoice.'),
+        findsOneWidget,
+      );
+      expect(find.text('Status: Reversed'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(pointReads, 2);
     },
   );
 }

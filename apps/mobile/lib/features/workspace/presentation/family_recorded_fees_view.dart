@@ -1,6 +1,6 @@
 part of 'workspace_screen.dart';
 
-class _FamilyRecordedFeesView extends StatelessWidget {
+class _FamilyRecordedFeesView extends StatefulWidget {
   const _FamilyRecordedFeesView({
     required this.school,
     required this.runtime,
@@ -17,107 +17,204 @@ class _FamilyRecordedFeesView extends StatelessWidget {
   final VoidCallback returnToInvoice;
 
   @override
-  Widget build(
-    BuildContext context,
-  ) => _WorkspacePager<FamilyRecordedFeesPage, FamilyReceiptCursor>(
-    load: (after, cancel) => runtime.directory.myRecordedFeeReceipts(
-      school,
-      family,
-      invoice,
-      after: after,
-      cancel: cancel,
-    ),
-    signOut: runtime.session.signOut,
-    errorTitle: 'Recorded receipts could not be loaded',
-    content: (data, page, first, next) => _List(
-      count: data.receipts.length + 4,
-      item: (context, index) {
-        if (index == 0) {
-          return _Heading(
-            'Recorded fee receipts',
-            '${school.displayName} · Invoice ${data.invoiceReference}',
-          );
-        }
-        if (index == 1) {
-          return _WorkspacePageStart(
-            page: page,
-            first: first,
-            label: 'Refresh receipts',
-          );
-        }
-        if (index == 2) {
-          return Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: 8,
-                children: [
-                  Text('Invoice total: ${data.formattedInvoiceTotal}'),
-                  Text('Recorded payments: ${data.formattedRecordedTotal}'),
-                  Text('Remaining on this invoice: ${data.formattedRemaining}'),
-                  const Text(
-                    'This can include future installments. It is not the amount due today. '
-                    'Check the due dates on the issued invoice.',
-                  ),
-                  const Text(
-                    'Only offline payments recorded by the school count. Reversed entries are excluded.',
-                  ),
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: OutlinedButton(
-                      onPressed: returnToInvoice,
-                      child: const Text('Return to issued invoice'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-        if (index == data.receipts.length + 3) {
-          return _WorkspacePageEnd(
-            page: page,
-            empty: data.receipts.isEmpty
-                ? (page == 1
-                      ? 'No offline payments have been recorded for this invoice.'
-                      : 'No more recorded receipts were found.')
-                : null,
-            onNext: data.next == null ? null : () => next(data.next!),
-          );
-        }
-        final receipt = data.receipts[index - 3];
-        final locale = MaterialLocalizations.of(context);
-        final date = locale.formatFullDate(receipt.receivedOn);
-        String utcTimestamp(DateTime instant) {
-          final time = locale.formatTimeOfDay(
-            TimeOfDay.fromDateTime(instant),
-            alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
-          );
-          return '${locale.formatFullDate(instant)} at $time UTC';
-        }
+  State<_FamilyRecordedFeesView> createState() => _FamilyRecordedFeesViewState();
+}
 
-        return Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: 8,
-              children: [
-                Semantics(header: true, child: Text(receipt.reference)),
-                Text('Received (school date): $date'),
-                Text('Method: ${receipt.method.label}'),
-                Text('Amount: ${data.formattedReceipt(receipt)}'),
-                Text(
-                  receipt.reversed ? 'Status: Reversed' : 'Status: Recorded',
-                ),
-                if (receipt.reversedAt case final at?)
-                  Text('Reversal recorded: ${utcTimestamp(at)}'),
-              ],
-            ),
+class _FamilyRecordedFeesViewState extends State<_FamilyRecordedFeesView> {
+  FamilyFeeReceipt? _selected;
+  ({FamilyReceiptCursor after, int page})? _position;
+
+  @override
+  void didUpdateWidget(covariant _FamilyRecordedFeesView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.school.id != widget.school.id ||
+        !identical(oldWidget.invoice, widget.invoice) ||
+        !identical(oldWidget.family, widget.family) ||
+        !identical(oldWidget.runtime, widget.runtime)) {
+      _selected = null;
+      _position = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final school = widget.school;
+    final runtime = widget.runtime;
+    final family = widget.family;
+    final invoice = widget.invoice;
+    final selected = _selected;
+    if (selected != null) {
+      return _AcademicBrowse<ExactFamilyFeeReceipt>(
+        key: ObjectKey(selected),
+        title: 'Current recorded receipt',
+        subtitle: school.displayName,
+        empty: 'This exact receipt could not be verified on this invoice.',
+        load: (cancel) async {
+          final fresh = await runtime.directory.recheckMyRecordedReceipt(
+            school,
+            family,
+            invoice,
+            selected,
+            cancel: cancel,
+          );
+          return [?fresh];
+        },
+        signOut: runtime.session.signOut,
+        refreshLabel: 'Recheck this receipt',
+        headerAction: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton(
+            onPressed: () => setState(() => _selected = null),
+            child: const Text('Back to recorded receipts'),
           ),
+        ),
+        row: (context, verified) => _familyFeeReceiptCard(
+          context,
+          verified.receipt,
+          verified.formattedAmount,
+          exact: true,
+        ),
+      );
+    }
+    return _WorkspacePager<
+      ({FamilyRecordedFeesPage ledger, FamilyReceiptCursor? after}),
+      FamilyReceiptCursor
+    >(
+      initialPosition: _position,
+      load: (after, cancel) async => (
+        ledger: await runtime.directory.myRecordedFeeReceipts(
+          school,
+          family,
+          invoice,
+          after: after,
+          cancel: cancel,
+        ),
+        after: after,
+      ),
+      signOut: runtime.session.signOut,
+      errorTitle: 'Recorded receipts could not be loaded',
+      content: (loaded, page, first, next) {
+        final data = loaded.ledger;
+        return _List(
+          count: data.receipts.length + 4,
+          item: (context, index) {
+            if (index == 0) {
+              return _Heading(
+                'Recorded fee receipts',
+                '${school.displayName} · Invoice ${data.invoiceReference}',
+              );
+            }
+            if (index == 1) {
+              return _WorkspacePageStart(
+                page: page,
+                first: first,
+                label: 'Refresh receipts',
+              );
+            }
+            if (index == 2) {
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 8,
+                    children: [
+                      Text('Invoice total: ${data.formattedInvoiceTotal}'),
+                      Text('Recorded payments: ${data.formattedRecordedTotal}'),
+                      Text(
+                        'Remaining on this invoice: ${data.formattedRemaining}',
+                      ),
+                      const Text(
+                        'This can include future installments. It is not the amount due today. '
+                        'Check the due dates on the issued invoice.',
+                      ),
+                      const Text(
+                        'Only offline payments recorded by the school count. Reversed entries are excluded.',
+                      ),
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: OutlinedButton(
+                          onPressed: widget.returnToInvoice,
+                          child: const Text('Return to issued invoice'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+            if (index == data.receipts.length + 3) {
+              return _WorkspacePageEnd(
+                page: page,
+                empty: data.receipts.isEmpty
+                    ? (page == 1
+                          ? 'No offline payments have been recorded for this invoice.'
+                          : 'No more recorded receipts were found.')
+                    : null,
+                onNext: data.next == null ? null : () => next(data.next!),
+              );
+            }
+            final receipt = data.receipts[index - 3];
+            return _familyFeeReceiptCard(
+              context,
+              receipt,
+              data.formattedReceipt(receipt),
+              onCheck: () => setState(() {
+                final after = loaded.after;
+                _position = after == null ? null : (after: after, page: page);
+                _selected = receipt;
+              }),
+            );
+          },
         );
       },
+    );
+  }
+}
+
+Widget _familyFeeReceiptCard(
+  BuildContext context,
+  FamilyFeeReceipt receipt,
+  String amount, {
+  VoidCallback? onCheck,
+  bool exact = false,
+}) {
+  final locale = MaterialLocalizations.of(context);
+  final date = locale.formatFullDate(receipt.receivedOn);
+  String utcTimestamp(DateTime instant) {
+    final time = locale.formatTimeOfDay(
+      TimeOfDay.fromDateTime(instant),
+      alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+    );
+    return '${locale.formatFullDate(instant)} at $time UTC';
+  }
+
+  return Card(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 8,
+        children: [
+          Semantics(header: true, child: Text(receipt.reference)),
+          Text('Received (school date): $date'),
+          Text('Method: ${receipt.method.label}'),
+          Text('Amount: $amount'),
+          Text(receipt.reversed ? 'Status: Reversed' : 'Status: Recorded'),
+          if (receipt.reversedAt case final at?)
+            Text('Reversal recorded: ${utcTimestamp(at)}'),
+          if (exact)
+            const Text(
+              'This is the school’s recorded status for this receipt only. '
+              'It does not confirm another attempt, that the invoice is paid in full, or any refund.',
+            ),
+          if (onCheck != null)
+            OutlinedButton(
+              onPressed: onCheck,
+              child: const Text('Check this receipt'),
+            ),
+        ],
+      ),
     ),
   );
 }

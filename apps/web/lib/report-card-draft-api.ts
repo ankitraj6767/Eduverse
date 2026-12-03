@@ -23,6 +23,32 @@ export async function reportCardDraft(token: string, scope: ReportCardScope, ver
     throw error;
   }
 }
+
+// A lost write response can be followed by one exact read, never a write or a read of "latest".
+export async function checkReportCardDraftVersion(token: string, scope: ReportCardScope, version: number) {
+  if (!Number.isSafeInteger(version) || version < 1) return { kind: 'unavailable' as const };
+  try {
+    const result = await response(path(scope) + '?' + new URLSearchParams({ version: String(version) }), token);
+    const media = result.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
+    if (result.status !== 200 || result.headers.has('Content-Range') || media !== 'application/json') {
+      void result.body?.cancel().catch(() => {});
+      return { kind: 'unavailable' as const };
+    }
+    const read = reportCardDraftSchema.safeParse(await result.json());
+    return read.success && read.data.version === version
+      ? { kind: 'recorded' as const, draft: read.data }
+      : { kind: 'unavailable' as const };
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return { kind: 'not-returned' as const };
+    if ((error instanceof ApiError && (error.status === 429 || error.status >= 500)) ||
+        error instanceof SyntaxError || error instanceof TypeError ||
+        (error instanceof DOMException && (error.name === 'TimeoutError' || error.name === 'AbortError'))) {
+      return { kind: 'unavailable' as const };
+    }
+    throw error;
+  }
+}
+
 export async function saveReportCardDraft(token: string, scope: ReportCardScope, input: ReportCardDraftInput,
   priorCardId: string | null, template: Pick<ReportTemplate, 'label' | 'sections'>) {
   const result = reportCardDraftSchema.parse(await (await response(path(scope), token, input, 'PUT')).json());

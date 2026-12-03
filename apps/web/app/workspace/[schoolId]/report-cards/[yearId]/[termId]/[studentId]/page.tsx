@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../../../lib/academic-view';
 import { key } from '../../../../../../../lib/auth';
 import { ApiError } from '../../../../../../../lib/api';
-import { reportCardContext, reportCardDraft } from '../../../../../../../lib/report-card-draft-api';
+import { checkReportCardDraftVersion, reportCardContext, reportCardDraft } from '../../../../../../../lib/report-card-draft-api';
 import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftQuery, reportCardDraftUrl, reportCardScopeSchema } from '../../../../../../../lib/report-card-draft-contracts';
 import { draftRosterSource, reportCardDiscoveryUrl, withDraftRosterSource } from '../../../../../../../lib/report-card-discovery-contracts';
 import { reportCardReviewUrl } from '../../../../../../../lib/report-card-review-contracts';
@@ -33,8 +33,9 @@ export default async function ReportCardComposer({ params, searchParams }: {
   const parsed = reportCardDraftQuery.safeParse(raw);
   if (!parsedScope.success || !parsed.success) notFound();
   const scope = parsedScope.data;
-  const { version, template, after } = parsed.data;
+  const { version, check, template, after } = parsed.data;
   if (version !== undefined && (template || after)) notFound();
+  if (check && (version === undefined || raw.fromReleasedSource !== undefined)) notFound();
   const { school, token } = await signedSchool(scope.schoolId);
   if (!school.permissions.includes(REPORT_CARD_DRAFT)) notFound();
   // A missing draft response does not prove a valid student/term; verify it separately.
@@ -42,6 +43,23 @@ export default async function ReportCardComposer({ params, searchParams }: {
   const source = draftRosterSource(raw, scope.termId, target.classId);
   const back = reportCardDiscoveryUrl(school.id, source);
   const draftUrl = (query?: Parameters<typeof reportCardDraftUrl>[1]) => withDraftRosterSource(reportCardDraftUrl(scope, query), source);
+  if (check && version !== undefined) {
+    const recorded = await academicView(checkReportCardDraftVersion(token, scope, version));
+    return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Check private draft version">
+      <section className={'panel ' + styles.panel} aria-labelledby="draft-version-check">
+        <h2 id="draft-version-check">Draft version {version}</h2>
+        <p role="status">{recorded.kind === 'recorded' ?
+          'This exact version is recorded. It does not confirm that your request saved it.' :
+          recorded.kind === 'not-returned' ? 'This exact version was not returned. That does not confirm the save failed.' :
+          'This exact version could not be checked. That does not confirm the save failed.'}</p>
+        <p className="hint">Nothing was retried. A newer draft does not confirm this save.</p>
+        <p><Link className="button secondary" href={draftUrl()} prefetch={false}>Open latest draft</Link></p>
+        {recorded.kind !== 'recorded' && <p><a className="text-link" href={draftUrl({ version, check: true })}>Check this exact version again</a></p>}
+        <p><Link className="text-link" href={back} prefetch={false}>{source ? 'Back to class report roster' : 'Back to report card drafts'}</Link></p>
+      </section>
+      {recorded.kind === 'recorded' && <ReportDraftSnapshot draft={recorded.draft} />}
+    </HomeworkFrame>;
+  }
   const draft = await academicView(reportCardDraft(token, scope, version));
   if (version !== undefined && !draft) notFound();
   const sourceTicket = version !== undefined && typeof raw.fromReleasedSource === 'string' &&

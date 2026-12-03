@@ -7,8 +7,9 @@ import { appOrigin, sessionToken } from '../../../../lib/auth';
 import { ACADEMICS_MANAGE, ACADEMICS_READ, schoolIdSchema } from '../../../../lib/contracts';
 import { createTimetablePeriod } from '../../../../lib/curriculum-api';
 import { newPeriodSchema } from '../../../../lib/curriculum-contracts';
+import { timetableScheduleUnconfirmed } from '../../../../lib/timetable-period-recovery';
 
-export type TimetableState = { kind: 'idle' | 'success' | 'error'; message?: string };
+export type TimetableState = { kind: 'idle' | 'success' | 'error' | 'unconfirmed'; message?: string };
 type Context = { schoolId: string; yearId: string; classId: string; termId: string };
 const fail = (message: string): TimetableState => ({ kind: 'error', message });
 
@@ -24,10 +25,12 @@ export async function schedulePeriod(context: Context, form: FormData): Promise<
     room: form.get('room'), teacherSubject: form.get('teacherSubject'),
   });
   if (!fields.success) return fail('Choose a subject and weekday. The end time must be after the start time on the same school day.');
+  let attempted = false;
   try {
     const membership = (await memberships(token)).find((item) => item.id === schoolId);
     if (!membership || ![ACADEMICS_READ, ACADEMICS_MANAGE].every((key) => membership.permissions.includes(key)))
       return fail('You do not have permission to schedule a period.');
+    attempted = true;
     await createTimetablePeriod(token, schoolId, yearId, classId, termId, fields.data);
     revalidatePath('/workspace/' + schoolId + '/timetable');
     return { kind: 'success', message: 'Weekly period scheduled.' };
@@ -39,6 +42,6 @@ export async function schedulePeriod(context: Context, form: FormData): Promise<
       if (cause.status === 404) return fail('A class, term, subject or active teacher assignment was not found for this school.');
       if (cause.status === 409) return fail('Timetable clash: the class, assigned teacher or room is already booked at this time during an overlapping term. Choose another time or room.');
     }
-    return fail('We could not confirm the period. Reload the timetable before trying again.');
+    return attempted ? timetableScheduleUnconfirmed : fail('Could not check scheduling access. Try again.');
   }
 }

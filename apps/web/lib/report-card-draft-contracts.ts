@@ -10,7 +10,7 @@ const numericRevision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const exactNumericText = z.string().regex(/^(0|[1-9][0-9]{0,15})$/).transform(Number);
 const readVersion = exactNumericText.pipe(numericRevision.min(1));
 export const reportCardScopeSchema = z.object({ schoolId: id, yearId: id, termId: id, studentId: id });
-export const reportCardDraftQuery = z.object({ version: readVersion.optional(), template: id.optional(), after: id.optional() });
+export const reportCardDraftQuery = z.object({ version: readVersion.optional(), check: z.literal('1').optional(), template: id.optional(), after: id.optional() });
 const remarkText = z.string().trim().max(REPORT_REMARK_LIMIT)
   .refine((value) => !/[\p{Cf}\x00-\x09\x0B\x0C\x0E-\x1F\x7F-\x9F]/u.test(value));
 const remark = remarkText.nullish().transform((value) => value || null);
@@ -68,10 +68,10 @@ export type ReportCardDraftInput = z.output<typeof reportCardDraftInputSchema>;
 export type ReportCardDraft = z.output<typeof reportCardDraftSchema>;
 export type ReportCardContext = z.output<typeof reportCardContextSchema>;
 
-export function reportCardDraftUrl(scope: ReportCardScope, query: { version?: number; template?: string; after?: string } = {}) {
+export function reportCardDraftUrl(scope: ReportCardScope, query: { version?: number; check?: true; template?: string; after?: string } = {}) {
   const { schoolId, yearId, termId, studentId } = scope;
   const params = new URLSearchParams({
-    ...(query.version !== undefined ? { version: String(query.version) } : {}),
+    ...(query.version !== undefined ? { version: String(query.version) } : {}), ...(query.check ? { check: '1' } : {}),
     ...(query.template ? { template: query.template } : {}), ...(query.after ? { after: query.after } : {}),
   });
   return '/workspace/' + schoolId + '/report-cards/' + yearId + '/' + termId + '/' + studentId + (params.size ? '?' + params : '');

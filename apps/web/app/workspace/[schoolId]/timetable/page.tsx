@@ -151,7 +151,7 @@ export default async function TimetablePage({ params, searchParams }: {
         {canManage && (yearSubjects === null ?
           <section className="panel"><h2>Schedule a period</h2>
             <p role="status">Scheduling unavailable: subject options could not be loaded. The timetable remains visible.</p></section> :
-          yearSubjects.length ? <PeriodForm key={group.classId + ':' + term.id + ':' + (proposal?Object.values(proposal).join(':'):'fresh')} subjects={yearSubjects} weekdays={termWeekdays(term)} proposal={proposal}
+          yearSubjects.length ? <PeriodForm key={JSON.stringify([school.id, group.yearId, group.classId, term.id, proposal ?? null])} subjects={yearSubjects} weekdays={termWeekdays(term)} proposal={proposal}
           context={{ schoolId: school.id, yearId: group.yearId, classId: group.classId, termId: term.id }} /> :
           <section className="panel"><h2>No subjects to schedule</h2><p className="hint">Add a subject in <Link
             href={workspace + '/curriculum?' + new URLSearchParams({ year: group.yearId })}>Curriculum</Link> first.</p></section>)}

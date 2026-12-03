@@ -27,7 +27,7 @@ export function ReportDraftForm({ scope, draft, template, canWritePrincipal, ros
   const [confirmed, setConfirmed] = useState(false);
   const source = JSON.stringify([scope.schoolId, scope.yearId, scope.termId, scope.studentId, template.id, draft?.id ?? null, draft?.cardRevision ?? 0]);
   // A server refresh may keep this template-keyed editor and its local text mounted.
-  const [editing] = useState(() => ({ source, revision: draft?.cardRevision ?? 0 }));
+  const [editing] = useState(() => ({ source, scope, rosterSource, revision: draft?.cardRevision ?? 0 }));
   const sourceChanged = editing.source !== source;
   const [state, action, pending] = useActionState<CardSaveState, FormData>(
     async (previous, form) => {
@@ -49,6 +49,7 @@ export function ReportDraftForm({ scope, draft, template, canWritePrincipal, ros
   const omittedAttendanceDays = template.sections.some(({ kind }) => kind === 'ATTENDANCE_SUMMARY') ? 0 :
     draft?.content.attendance.reduce((days, entry) => days + entry.recordedDays, 0) ?? 0;
   const omittedEvidence = omittedExams > 0 || omittedAttendanceDays > 0;
+  const checkVersion = state.kind === 'unconfirmed' && editing.revision < Number.MAX_SAFE_INTEGER ? editing.revision + 1 : null;
   const omissionDescription = [
     ...(omittedEvidence ? ['omitted-draft-evidence-detail', 'omitted-draft-evidence-counts'] : []),
     ...(omittedRemarks ? ['omitted-draft-remarks'] : []),
@@ -92,9 +93,12 @@ export function ReportDraftForm({ scope, draft, template, canWritePrincipal, ros
         {pending ? 'Saving…' : 'Save private draft'}
       </button>
       {(needsLatest || reloadDraft(state.kind)) && <a className="button secondary" href={withDraftRosterSource(reportCardDraftUrl(scope), rosterSource)}>Open latest draft</a>}
+      {checkVersion !== null && <a className="button secondary" href={withDraftRosterSource(
+        reportCardDraftUrl(editing.scope, { version: checkVersion, check: true }), editing.rosterSource)}>Check draft version {checkVersion}</a>}
       {state.version && <Link className="button secondary" prefetch={false}
         href={withDraftRosterSource(reportCardDraftUrl(scope, { version: state.version }), rosterSource)}>View saved draft version {state.version}</Link>}
     </div>
+    {checkVersion !== null && <p className="hint">Checking this exact version does not retry the save. A recorded version is not proof that your request saved it.</p>}
     {needsLatest && !pending && !reloadDraft(state.kind) && <p role="alert" className="alert">{changedBase.message}</p>}
     {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'}
       className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
