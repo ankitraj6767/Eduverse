@@ -248,7 +248,7 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
               return _WorkspacePageEnd(
                 page: page,
                 empty: history.data.trips.isEmpty
-                    ? (todayChild != null
+                    ? (child != null
                           ? 'No recorded trips are available for this child on this school date.'
                           : 'No trips were recorded for this service date.')
                     : null,

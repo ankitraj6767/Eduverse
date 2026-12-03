@@ -206,6 +206,8 @@ extension MemberTransportTripsDirectory on SchoolDirectory {
     day,
     child: child,
     cancel: cancel,
+    revalidateExactChild: child != null,
+    requireCompleteAudience: child != null,
   );
 
   Future<MemberRecordedTrips> _memberTransportTrips(
@@ -216,6 +218,7 @@ extension MemberTransportTripsDirectory on SchoolDirectory {
     TransportChild? child,
     CancelToken? cancel,
     bool revalidateExactChild = false,
+    bool requireCompleteAudience = false,
   }) async {
     final scope = _transportScope(school);
     if (access._scope != scope ||
@@ -225,7 +228,13 @@ extension MemberTransportTripsDirectory on SchoolDirectory {
     }
     final chosen = DateTime.utc(day.year, day.month, day.day);
     if (chosen != day || !window._contains(chosen)) throw _invalidDate;
-    final name = await _verifyTransportAudience(school, scope, child, cancel);
+    final name = await _verifyTransportAudience(
+      school,
+      scope,
+      child,
+      cancel,
+      requireCompleteResponse: requireCompleteAudience,
+    );
     final rows = await _get(
       '${_memberTransportPath(school, child)}/trips',
       query: {'day': _schoolDatePath(chosen)},
@@ -237,8 +246,16 @@ extension MemberTransportTripsDirectory on SchoolDirectory {
     );
     if (scope != _transportScope(school)) throw _forbidden;
     if (rows.length > 100) throw _invalid;
+    // Keep recorded history hidden after a changed linked audience. The
+    // school API already guards the exact child/date at its own read.
     final verifiedName = revalidateExactChild
-        ? await _verifyTransportAudience(school, scope, child, cancel)
+        ? await _verifyTransportAudience(
+            school,
+            scope,
+            child,
+            cancel,
+            requireCompleteResponse: requireCompleteAudience,
+          )
         : name;
     return MemberRecordedTrips._(verifiedName, List.unmodifiable(rows));
   }

@@ -94,7 +94,7 @@ else:
         "empty-preview-row": "\n",
     }
     clock_modes = ("clock-refused", "clock-malformed")
-    require(mode in ("after-freeze", "stop-refusal", "pristine-refusal",
+    require(mode in ("after-freeze", "stop-refusal", "pristine-refusal", "repaired-refusal",
                      "remove-refusal", "remove-leftover", *clock_modes)
             or mode in previews or invalid_setting is not None)
     if tool == "initdb":
@@ -136,6 +136,9 @@ else:
                     if mode == "pristine-refusal" and args[8] == "--dbname=drill_current" and phase == "pristine":
                         print("inert pristine assertion canary", file=sys.stderr)
                         raise SystemExit(94)
+                    if mode == "repaired-refusal" and args[8] == "--dbname=drill_current" and phase == "repaired":
+                        trace("post-apply assertion refused")
+                        raise SystemExit(95)
                 if rel.endswith("/preview.sql"):
                     require(args[8] == "--dbname=drill_backup")
                     sys.stdout.write(previews.get(mode, "inert single preview row\n"))
@@ -390,6 +393,28 @@ class SnapshotBoundary(unittest.TestCase):
                 self.assertEqual([row[1] for row in events if row[0] == "cluster operation mocked"],
                                  ["start", "stop"])
                 self.assertFalse((self.root / "private work").exists())
+
+    def test_post_apply_assertion_failure_never_reports_success(self):
+        result, events = self.run_fixture("repaired-refusal", "--apply-reviewed-synthetic", self.reviewed())
+        self.assertEqual(result.returncode, 95, result.stderr)
+        self.assertIn("Verified synthetic preview:", result.stdout)
+        self.assertNotIn("Reviewed repair verified:", result.stdout)
+        self.assertNotIn("Recovery rehearsal completed", result.stdout)
+        self.assertEqual([row for row in events if row[:2] == ["frozen SQL read", FIXTURE + "apply.sql"]
+                          or row[0] in ("restored state assertion mocked", "post-apply assertion refused",
+                                        "cluster operation mocked", "workspace removal mocked")], [
+            ["cluster operation mocked", "start"],
+            ["restored state assertion mocked", "--dbname=drill_source", "pristine"],
+            ["restored state assertion mocked", "--dbname=drill_backup", "pristine"],
+            ["restored state assertion mocked", "--dbname=drill_current", "pristine"],
+            ["restored state assertion mocked", "--dbname=drill_current", "simulated"],
+            ["frozen SQL read", FIXTURE + "apply.sql", "--dbname=drill_current"],
+            ["restored state assertion mocked", "--dbname=drill_current", "repaired"],
+            ["post-apply assertion refused"],
+            ["cluster operation mocked", "stop"],
+            ["workspace removal mocked"],
+        ])
+        self.assertFalse((self.root / "private work").exists())
 
     def test_invalid_preview_never_receives_success_or_reaches_apply(self):
         reviewed = self.reviewed()

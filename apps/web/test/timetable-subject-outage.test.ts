@@ -12,11 +12,14 @@ import ts from 'typescript';
 const web = fileURLToPath(new URL('../',import.meta.url)), external = createRequire(import.meta.url);
 const id = (n: number) => '142c13e0-4cbb-43a5-af49-' + String(n).padStart(12,'0');
 const school = id(1), year = id(2), group = id(3), term = id(4), subject = id(5);
-const assignment = {yearId:year,yearLabel:'2025–26',classId:group,label:'Grade 4',section:'A'};
+const assignment = {yearId:year,yearLabel:'2025–26',startsOn:'2025-07-01',endsOn:'2026-06-30',
+  classId:group,label:'Grade 4',section:'A',attendanceAvailable:true,canMarkAttendance:false};
 const path = '/api/v1/schools/' + school + '/academic-years';
 const terms = path + '/' + year + '/classes/' + group + '/timetable-terms';
 const periods = path + '/' + year + '/classes/' + group + '/terms/' + term + '/timetable';
 const subjects = path + '/' + year + '/subjects';
+const otherSchool = id(7);
+const assignmentsPath=(tenant:string)=>'/api/v1/schools/'+tenant+'/my-classes';
 const actor = 'synthetic-authorized-session';
 const noAccess = new Error('Synthetic not-found'), signIn = new Error('Synthetic sign-in redirect');
 const notice = /Scheduling unavailable: subject options could not be loaded/;
@@ -24,7 +27,7 @@ const notice = /Scheduling unavailable: subject options could not be loaded/;
 type TimetableQuery = {year?:string;class?:string;term?:string;view?:string};
 type ClassChoice = {id:string;yearId:string;label:string;section:string};
 function fixture({ mode='manage', subjectResult, periodStatus=200, periodResult, termWindow, renderEditor=false,
-  classChoices, classStatus=200, assignmentAvailable=true, termResult }: {
+  classChoices, classStatus=200, assignmentAvailable=true, termResult, otherMembership=false, assignmentResponse }: {
   mode?: 'manage' | 'read' | 'assigned',
   subjectResult?: number | object[] | Error,
   periodStatus?: number,
@@ -34,6 +37,8 @@ function fixture({ mode='manage', subjectResult, periodStatus=200, periodResult,
   classChoices?: ClassChoice[],
   classStatus?: number,
   assignmentAvailable?: boolean,
+  otherMembership?: boolean,
+  assignmentResponse?: (tenant:string)=>Response,
   termResult?: number | object[],
 } = {}) {
   const calls: string[] = [];
@@ -46,7 +51,19 @@ function fixture({ mode='manage', subjectResult, periodStatus=200, periodResult,
     assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+actor);
     const url=input.pathname; calls.push(url);
     if(url==='/api/v1/me/schools')return responder([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
-      permissions:mode==='manage'?['academics.read','academics.manage']:mode==='read'?['academics.read']:[]}]);
+      permissions:mode==='manage'?['academics.read','academics.manage']:mode==='read'?['academics.read']:[]},
+      ...(otherMembership?[{id:otherSchool,slug:'secondary-school',displayName:'Secondary school',permissions:[]}]:[])]);
+    for(const tenant of [school,otherSchool]){
+      if(url===assignmentsPath(tenant)){
+        assert.equal(mode,'assigned');
+        return assignmentResponse?.(tenant)??responder(assignmentAvailable?[assignment]:[]);
+      }
+    }
+    if(url===terms.replace(school,otherSchool))
+      return responder([{id:term,label:'Secondary term',startsOn:'2025-07-01',endsOn:'2025-10-01'}]);
+    if(url===periods.replace(school,otherSchool))
+      return responder([{id:id(6),subjectId:subject,subjectCode:'ART',subjectLabel:'Secondary arts',
+        weekday:2,startsAt:'08:00',endsAt:'09:00',room:'Secondary room'}]);
     if(url===path)return responder([{id:year,label:'2025–26',startsOn:'2025-07-01',endsOn:'2026-06-30'}]);
     if(url===path+'/'+year+'/classes')return classStatus===200
       ? responder(classChoices??[{id:group,yearId:year,label:'Grade 4',section:'A'}])
@@ -81,9 +98,6 @@ function fixture({ mode='manage', subjectResult, periodStatus=200, periodResult,
       if(name.endsWith('.module.css'))return {sheet:'sheet',heading:'heading',controls:'controls',tableScroll:'tableScroll',periods:'periods',incomplete:'incomplete'};
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor,key:unexpected};
-      if(path===resolve(web,'lib/assigned-class-api'))return {assignedClasses:async(token:string,tenant:string)=>{
-        assert.equal(token,actor);assert.equal(tenant,school);assert.equal(mode,'assigned');return assignmentAvailable?[assignment]:[];
-      }};
       if(path===resolve(web,'lib/teacher-substitution-capability-api'))return {getTeacherSubstitutionCapabilities:unexpected};
       if(path===resolve(web,'lib/staff-substitution-contracts'))return {staffSubstitutionPath:unexpected};
       if(path===resolve(web,'lib/dated-lesson-plan-contracts'))return {canDiscoverLessonPlan:()=>false,lessonPlanPath:unexpected};
@@ -224,7 +238,7 @@ test('unlisted classes outside an independently verified year and class list kee
   for(const assignmentAvailable of [false,true]){
     const narrowed=fixture({mode:'assigned',assignmentAvailable});
     await assert.rejects(narrowed.render(school,{year,class:id(52),term}),noAccess);
-    assert.deepEqual(narrowed.calls,[memberRead]);
+    assert.deepEqual(narrowed.calls,[memberRead,assignmentsPath(school)]);
   }
   for(const [status,reason] of [[401,signIn],[403,noAccess],[404,noAccess],[503,{status:503}]] as const){
     const refused=fixture({classStatus:status});
@@ -297,7 +311,7 @@ test('assigned staff may print only the selected authorized class; stale or ambi
   const exact={year,class:group,term,view:'print'};
   const assigned=fixture({mode:'assigned'});
   assert.match(await assigned.render(school,exact),/Print this class timetable/);
-  assert.deepEqual(assigned.calls,['/api/v1/me/schools',terms,periods]);
+  assert.deepEqual(assigned.calls,['/api/v1/me/schools',assignmentsPath(school),terms,periods]);
   for(const query of [{...exact,class:id(83)},{...exact,term:id(88)},{year,class:group,view:'print'},
     {...exact,weekday:'1'},{...exact,view:'anything'}]){
     const bad=fixture();
@@ -382,7 +396,7 @@ test('ordinary assigned weekly view rejects incomplete responses and reopens onl
     id: id(6), subjectId: subject, subjectCode: 'MATH', subjectLabel: 'Mathematics',
     weekday: 2, startsAt: '08:00', endsAt: '09:00', room: 'Room 4',
   };
-  const reads = ['/api/v1/me/schools', terms, periods];
+  const reads = ['/api/v1/me/schools', assignmentsPath(school), terms, periods];
   for (const incomplete of [
     () => Response.json([], { status: 206 }),
     () => Response.json([validPeriod], { headers: { 'Content-Range': 'items 0-0/2' } }),
@@ -413,10 +427,65 @@ test('ordinary assigned weekly view rejects incomplete responses and reopens onl
 
   const revoked = fixture({ mode: 'assigned', assignmentAvailable: false });
   await assert.rejects(revoked.render(school, exact), (error: unknown) => error === noAccess);
-  assert.deepEqual(revoked.calls, ['/api/v1/me/schools']);
+  assert.deepEqual(revoked.calls, ['/api/v1/me/schools',assignmentsPath(school)]);
   for (const [periodStatus, expected] of [[401, signIn], [403, noAccess], [404, noAccess]] as const) {
     const denied = fixture({ mode: 'assigned', periodStatus });
     await assert.rejects(denied.render(school, exact), (error: unknown) => error === expected);
     assert.deepEqual(denied.calls, reads);
   }
+});
+
+
+test('an incomplete assignment list hides the old timetable after a two-school switch and keeps one exact retry', async () => {
+  const exact={year,class:group,term};
+  for(const response of [{status:202},{status:206},{status:200,headers:{'Content-Range':'items 0-0/2'}}]){
+    let fresh=false;
+    const f=fixture({mode:'assigned',otherMembership:true,assignmentResponse:tenant=>Response.json(
+      tenant===school?[assignment]:[{...assignment,label:fresh?'Verified secondary assignment':'Unverified secondary assignment'}],
+      tenant===school||fresh?{}:response)});
+    assert.match(await f.render(school,exact),/Mathematics/);
+    f.calls.length=0;
+    const unavailable=await f.render(otherSchool,exact);
+    assert.match(unavailable,/Class assignments could not be verified/);
+    assert.doesNotMatch(unavailable,/Unverified secondary assignment|Mathematics|Secondary arts|No weekly periods|Open print view/);
+    const retry=unavailable.match(/href="([^"]+)">Retry this timetable<[/]a>/)?.[1];
+    assert.ok(retry);
+    const target=new URL(retry.replaceAll('&amp;','&'),'https://synthetic.test');
+    assert.equal(target.pathname,'/workspace/'+otherSchool+'/timetable');
+    assert.deepEqual(Object.fromEntries(target.searchParams),exact);
+    assert.deepEqual(f.calls,['/api/v1/me/schools',assignmentsPath(otherSchool)]);
+    fresh=true;
+    f.calls.length=0;
+    const verified=await f.render(otherSchool,Object.fromEntries(target.searchParams));
+    assert.match(verified,/Verified secondary assignment/);
+    assert.match(verified,/Secondary arts/);
+    assert.doesNotMatch(verified,/Mathematics|Class assignments could not be verified/);
+    assert.deepEqual(f.calls,['/api/v1/me/schools',assignmentsPath(otherSchool),
+      terms.replace(school,otherSchool),periods.replace(school,otherSchool)]);
+  }
+});
+
+test('complete assigned responses still support the exact second school, and a known empty or denied access never falls back', async () => {
+  const exact={year,class:group,term};
+  const f=fixture({mode:'assigned',otherMembership:true,assignmentResponse:tenant=>Response.json(
+    [{...assignment,label:tenant===school?'Grade 4':'Secondary assignment'}])});
+  const available=await f.render(otherSchool,exact);
+  assert.match(available,/Secondary assignment/);assert.match(available,/Secondary arts/);
+  assert.doesNotMatch(available,/Mathematics|Class assignments could not be verified/);
+  assert.deepEqual(f.calls,['/api/v1/me/schools',assignmentsPath(otherSchool),
+    terms.replace(school,otherSchool),periods.replace(school,otherSchool)]);
+  for(const response of [Response.json([]),new Response(null,{status:403})]){
+    const denied=fixture({mode:'assigned',otherMembership:true,assignmentResponse:()=>response});
+    await assert.rejects(denied.render(otherSchool,exact),(error)=>error===noAccess);
+    assert.deepEqual(denied.calls,['/api/v1/me/schools',assignmentsPath(otherSchool)]);
+  }
+});
+
+test('assignment verification also blocks printing but maintains the exact scoped manual print retry', async () => {
+  const f=fixture({mode:'assigned',assignmentResponse:()=>Response.json([assignment],{status:206})});
+  const unavailable=await f.render(school,{year,class:group,term,view:'print'});
+  assert.match(unavailable,/Class assignments could not be verified/);
+  assert.doesNotMatch(unavailable,/Print this class timetable|Mathematics|No weekly periods/);
+  assert.ok(unavailable.includes('/workspace/'+school+'/timetable?year='+year+'&amp;class='+group+'&amp;term='+term+'&amp;view=print'));
+  assert.deepEqual(f.calls,['/api/v1/me/schools',assignmentsPath(school)]);
 });

@@ -975,6 +975,7 @@ const requestHandler = async (request, response) => {
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (await admissionPlacementFixture?.route(path, request, response, read, json)) return;
   if (path.pathname === '/health/timetable-print') return timetablePrintFixture.health(request, read, json);
+  if (path.pathname === '/health/timetable-assignment') return timetablePrintFixture.assignmentHealth(request, read, json);
   timetablePrintFixture.observe(path, request);
   if (routeServiceDayFixture.api(path,request,response,json)) return;
   if (request.headers.authorization === 'Bearer ' + guardianSwitchToken)
@@ -3707,7 +3708,13 @@ const requestHandler = async (request, response) => {
     return response.end();
   }
   const assignedList = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-classes$/);
-  if (assignedList) return json(200, [instructorSchool, homeworkReader].includes(assignedList[1]) ? instructorClasses : []);
+  if (assignedList) {
+    if (timetablePrintFixture.assignmentPartial(path, request)) {
+      response.setHeader('Content-Range', 'items 0-0/3');
+      return json(206, [{ ...instructorClasses[1], label: 'Unverified partial class fixture' }]);
+    }
+    return json(200, [instructorSchool, homeworkReader].includes(assignedList[1]) ? instructorClasses : []);
+  }
   const reviewRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/homework\/([0-9a-f-]+)\/submissions(?:\/([0-9a-f-]+)\/feedback(\/publication)?)?$/);
   if (reviewRoute) {
     const [, tenant, yearId, classId, work, student, publication] = reviewRoute;
