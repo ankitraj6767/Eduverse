@@ -62,6 +62,16 @@ export default async function AttendanceCorrectionsPage({ params, searchParams }
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Attendance corrections" caption={caption}>
     <p className="lead">Correction requests on <time dateTime={date}>{date}</time> are private. Only approval by a different authorized staff member changes the official mark.</p>
     <p><a className="button secondary" href={attendanceUrl}>{canReadAttendance ? 'Back to class attendance' : 'Back to school workspace'}</a></p>
+    <form className="panel attendance-date" action={workspace + '/attendance/corrections'} method="get" aria-label="Choose date for correction history">
+      <input type="hidden" name="year" value={year} />
+      <input type="hidden" name="class" value={classId} />
+      <div>
+        <label htmlFor="correction-history-date">Correction history date</label>
+        <input id="correction-history-date" type="date" name="date" defaultValue={date} required />
+        <p className="hint">Choose another school date in {rights.yearLabel} for this same class. Changing dates starts at the first page.</p>
+      </div>
+      <button type="submit" className="button secondary">Show corrections for this date</button>
+    </form>
     {rights.requiresApprovalForExisting && <p className="hint">This school requires independent approval for changes to existing attendance marks.</p>}
     <div className={styles.layout}>
       {mayRequest && <section className={'panel ' + styles.panel}>

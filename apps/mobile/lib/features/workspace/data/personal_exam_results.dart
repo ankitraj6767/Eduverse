@@ -33,6 +33,18 @@ class ReleasedExamResult {
 
   String? get points => _points == null ? null : _showPoints(_points);
   String get maximumPoints => _showPoints(_maximum);
+
+  /// Percentage of this released exam's points, not a grade or weighted mark.
+  String? get percentageOfExamPoints {
+    final earned = _points;
+    if (status != ExamResultStatus.scored || earned == null) return null;
+    // The parser bounds both operands to integer hundredths. Round once,
+    // using the same arithmetic and boundary labels as the own Web view.
+    final hundredths = (20000 * earned + _maximum) ~/ (2 * _maximum);
+    if (hundredths == 0 && earned > 0) return '<0.01%';
+    if (hundredths == 10000 && earned < _maximum) return '>99.99%';
+    return '${_showPoints(hundredths)}%';
+  }
 }
 
 String _showPoints(int cents) =>

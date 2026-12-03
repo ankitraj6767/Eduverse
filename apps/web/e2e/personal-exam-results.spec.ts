@@ -24,6 +24,8 @@ test('student requests a released result explicitly and sees exact points or neu
   await page.getByRole('link', { name: 'View my result for Linked science exam' }).click();
   await expect(page.getByRole('heading', { name: 'Released exam result' })).toBeVisible();
   await expect(page.getByText('8.10 out of 10.00')).toBeVisible();
+  await expect(page.getByText('Percentage of exam points', { exact: true })).toBeVisible();
+  await expect(page.getByText('81.00%', { exact: true })).toBeVisible();
   await expect(page.getByText('Fixture Student', { exact: true })).toBeVisible();
   await expect(page.getByText('Hidden draft mark')).toHaveCount(0);
   expect((await page.goto(ownPath))?.headers()['cache-control']).toContain('no-store');
@@ -65,6 +67,7 @@ test('guardian chooses an exact linked child; altered scopes never query any rel
   expect(await (await request.get(stats)).json()).toEqual(before);
   await page.getByRole('link', { name: 'View result for Synthetic Learner' }).click();
   await expect(page.getByText('9.05 out of 10.00')).toBeVisible();
+  await expect(page.getByText('Percentage of exam points', { exact: true })).toHaveCount(0);
   await expect(page.getByText('A1', { exact: true })).toBeVisible();
   await expect(page.getByRole('link',{name:'Open print view for my result'})).toHaveCount(0);
   expect(await (await request.get(stats)).json()).toEqual([...before, { exam, child }]);

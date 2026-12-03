@@ -27,6 +27,9 @@ test('disabled modules hide entry, class authors lack school-wide writes, and re
   await page.getByRole('link',{name:'Published class fixture'}).click();
   await expect(page.getByText('Only published class news.')).toBeVisible();
   await expect(page.getByRole('form',{name:'Review announcement withdrawal'})).toHaveCount(0);
+  const readOnlyEdit=new URL(page.url());
+  readOnlyEdit.searchParams.set('edit','draft');
+  expect((await page.goto(readOnlyEdit.href))?.status()).toBe(404);
 });
 test('assigned teacher reviews exact draft edits, publishes without notification, and permanently withdraws',async({page,context,request})=>{
   await login(page);
@@ -54,10 +57,41 @@ test('assigned teacher reviews exact draft edits, publishes without notification
   expect((await old.goto(exact))?.headers()['cache-control']).toContain('no-store');
   const stale=old.getByRole('form',{name:'Review announcement publication'});
   await stale.getByLabel('I reviewed this exact announcement and audience.').check();
-  await page.getByText('Edit private draft',{exact:true}).click();
-  await page.getByLabel('Draft title').fill('Fictional class update revised');
-  await page.getByLabel('Draft text').fill('Text after revision.');
-  await page.getByRole('button',{name:'Save announcement text'}).click();
+  await page.getByRole('link',{name:'Edit private draft',exact:true}).click();
+  expect(new URL(page.url()).searchParams.get('edit')).toBe('draft');
+  await expect(publish).toHaveCount(0);
+  const draftTitle=page.getByLabel('Draft title');
+  await expect(draftTitle).toBeEditable();
+  await draftTitle.fill('Will be discarded');
+  await page.getByRole('link',{name:'Review saved draft (discards unsaved text)',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Fictional class update',level:1})).toBeVisible();
+  await expect(publish.getByRole('button',{name:'Publish in Eduverse'})).toBeDisabled();
+  await page.getByRole('link',{name:'Edit private draft',exact:true}).click();
+  const draftText=page.getByLabel('Draft text');
+  await expect(draftTitle).toBeEditable();
+  await expect(draftText).toBeEditable();
+  await draftTitle.fill('Fictional class update revised');
+  await draftText.fill('Text after revision.');
+  await expect(publish).toHaveCount(0);
+
+  let releaseSave=()=>{};
+  const waitForSave=new Promise<void>((resolve)=>{releaseSave=resolve;});
+  await page.route((url)=>url.pathname===new URL(exact).pathname,async route=>{
+    if(route.request().method()==='POST'&&route.request().headers()['next-action'])await waitForSave;
+    await route.continue();
+  });
+  try{
+    await page.getByRole('button',{name:'Save announcement text'}).click();
+    await expect(page.getByRole('button',{name:'Saving…',exact:true})).toBeDisabled();
+    await expect(publish).toHaveCount(0);
+    await expect(page.getByRole('link',{name:/Review saved draft/})).toHaveCount(0);
+    const whileSaving=(await(await request.get(stats)).json()).filter((row:{id:string,event:string})=>row.id===id);
+    expect(whileSaving.map((row:{event:string})=>row.event)).toEqual(['create']);
+  }finally{releaseSave();}
+  await expect(page.getByText('Draft text updated. The audience did not change.',{exact:true})).toBeVisible();
+  await page.unrouteAll();
+  await expect(publish).toHaveCount(0);
+  await page.getByRole('link',{name:'Review saved draft',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Fictional class update revised',level:1})).toBeVisible();
   await expect(publish.getByRole('button',{name:'Publish in Eduverse'})).toBeDisabled();
   await stale.getByRole('button',{name:'Publish in Eduverse'}).click();

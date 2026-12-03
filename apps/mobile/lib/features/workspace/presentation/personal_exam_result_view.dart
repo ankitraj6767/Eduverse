@@ -67,6 +67,7 @@ class _ReleasedExamDetails extends StatelessWidget {
       );
     }
     final points = result.points;
+    final percentage = result.percentageOfExamPoints;
     final grade = result.gradeLabel;
     return Semantics(
       liveRegion: true,
@@ -82,6 +83,8 @@ class _ReleasedExamDetails extends StatelessWidget {
                 Text('Points: $points out of ${result.maximumPoints}')
               else
                 Text('Maximum points: ${result.maximumPoints}'),
+              if (percentage != null)
+                Text('Percentage of exam points: $percentage'),
               if (grade != null) Text('Grade: $grade'),
               Text('Released version: ${result.version}'),
             ],

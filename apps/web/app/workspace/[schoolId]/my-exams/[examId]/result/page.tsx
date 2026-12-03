@@ -8,7 +8,7 @@ import { CHILD_PAGE_SIZE } from '../../../../../../lib/guardian-contracts';
 import { personalExams } from '../../../../../../lib/personal-exam-api';
 import { PERSONAL_EXAM_PAGE, personalExamCalendarHeadingId } from '../../../../../../lib/personal-exam-contracts';
 import { releasedExamResult } from '../../../../../../lib/personal-exam-result-api';
-import { ownExamPrintUrl, personalExamResultUrl, pointsText, resultQuerySchema } from '../../../../../../lib/personal-exam-result-contracts';
+import { ownExamPrintUrl, personalExamResultUrl, pointsText, releasedExamPointsPercentage, resultQuerySchema } from '../../../../../../lib/personal-exam-result-contracts';
 import { ownStudent } from '../../../../../../lib/student-homework-api';
 import { HomeworkFrame } from '../../../homework/frame';
 import styles from '../../../homework/homework.module.css';
@@ -60,6 +60,7 @@ export default async function LinkedExamResult({ params, searchParams }: {
     }) : null;
   const temporaryFailure = resultRead?.kind === 'temporarily-unavailable';
   const result = resultRead?.kind === 'loaded' ? resultRead.result : null;
+  const percentage = query.view === 'self' && result ? releasedExamPointsPercentage(result) : null;
   // Only a confirmed result carries the verified session position back to the calendar.
   const back = result ? calendarPage + '#' + personalExamCalendarHeadingId(session.id) : calendarPage;
   // An unavailable exact child result does not reprove the earlier calendar or learner context.
@@ -88,6 +89,7 @@ export default async function LinkedExamResult({ params, searchParams }: {
             <dt className="hint">Points</dt>
             <dd>{pointsText(result.points)} out of {pointsText(result.maximumPoints)}</dd>
           </>}
+          {percentage !== null && <><dt className="hint">Percentage of exam points</dt><dd>{percentage}</dd></>}
           {result.gradeLabel && <><dt className="hint">Grade</dt><dd>{result.gradeLabel}</dd></>}
         </dl> : <p className="hint">No released result is available for this exam.</p>}
         {result&&query.view==='self'&&<p><a className="button secondary"

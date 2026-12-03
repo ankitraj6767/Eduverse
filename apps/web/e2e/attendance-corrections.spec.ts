@@ -106,3 +106,28 @@ test('approval cannot overwrite a newer official mark; stale decision offers a r
     expect(await (await request.get(control)).json()).toMatchObject({ status: 'LATE', revision: 2 });
   } finally { await reviewerContext.close(); }
 });
+
+
+test('a correction-only reviewer can select a school date without loading the class roster or carrying a prior page', async ({ browser, baseURL }) => {
+  const reviewerContext = await browser.newContext({ baseURL });
+  try {
+    await reviewerContext.addCookies([{ name: 'fixture-correction-reviewer', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+    const reviewer = await reviewerContext.newPage();
+    await login(reviewer);
+    await reviewer.goto(corrections + '&after=266ec2d9-d684-49d8-8c9b-ab8410aff407');
+    const datePicker = reviewer.getByRole('form', { name: 'Choose date for correction history', exact: true });
+    await expect(datePicker.getByLabel('Correction history date', { exact: true })).toHaveValue(date);
+    await expect(reviewer.getByRole('link', { name: 'Back to school workspace', exact: true })).toBeVisible();
+    await expect(reviewer.getByRole('heading', { name: 'Request a correction' })).toHaveCount(0);
+    await datePicker.getByRole('button', { name: 'Show corrections for this date', exact: true }).click();
+    expect(Object.fromEntries(new URL(reviewer.url()).searchParams)).toEqual({ year, class: group, date });
+    await expect(reviewer.getByRole('heading', { name: 'Correction requests in this class', exact: true })).toBeVisible();
+    const unauthorizedDate = '2027-07-10';
+    await datePicker.getByLabel('Correction history date', { exact: true }).fill(unauthorizedDate);
+    const denied = reviewer.waitForResponse(response => response.request().isNavigationRequest() &&
+      new URL(response.url()).searchParams.get('date') === unauthorizedDate);
+    await datePicker.getByRole('button', { name: 'Show corrections for this date', exact: true }).click();
+    expect((await denied).status()).toBe(404);
+    expect(Object.fromEntries(new URL(reviewer.url()).searchParams)).toEqual({ year, class: group, date: unauthorizedDate });
+  } finally { await reviewerContext.close(); }
+});

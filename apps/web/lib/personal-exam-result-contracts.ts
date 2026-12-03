@@ -20,6 +20,18 @@ type ExamResultQuery = z.output<typeof resultQuerySchema>;
 export function pointsText(value: number) {
   return value.toFixed(2);
 }
+/** Exact ratio from the validated released points; not an official grade or weighted mark. */
+export function releasedExamPointsPercentage(result: z.output<typeof releasedExamResultSchema>): string | null {
+  if (result.status !== 'SCORED' || result.points === null) return null;
+  const earned = BigInt(pointsText(result.points).replace('.', ''));
+  const maximum = BigInt(pointsText(result.maximumPoints).replace('.', ''));
+  // Round the ratio once, in integer hundredths of one percentage point.
+  const percentHundredths = (20_000n * earned + maximum) / (2n * maximum);
+  // Avoid showing a fractional nonzero score as a zero or a non-perfect score as perfect.
+  if (percentHundredths === 0n && earned > 0n) return '<0.01%';
+  if (percentHundredths === 10_000n && earned < maximum) return '>99.99%';
+  return pointsText(Number(percentHundredths) / 100) + '%';
+}
 export function personalExamResultUrl(school: string, exam: string, query: ExamResultQuery) {
   const values = new URLSearchParams({ view: query.view, ...(query.after ? { after: query.after } : {}) });
   if (query.view === 'family') {

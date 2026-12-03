@@ -20,6 +20,10 @@ test('announcement scope is either exact year+class or explicitly school-wide',(
   assert.equal(staffAnnouncementQuery.safeParse({year,after:id}).success,false);
   assert.equal(exactAnnouncementQuery.safeParse({year}).success,false);
   assert.equal(exactAnnouncementQuery.safeParse({year,schoolClass,after:id}).success,false);
+  assert.deepEqual(exactAnnouncementQuery.parse({year,schoolClass,edit:'draft'}),{year,schoolClass,edit:'draft'});
+  for(const edit of ['yes',['draft','draft']]){
+    assert.equal(exactAnnouncementQuery.safeParse({year,schoolClass,edit}).success,false);
+  }
   assert.equal(scopedAnnouncementPath(classScope,id),'/workspace/'+school+'/announcements/'+id+'?year='+year+'&schoolClass='+schoolClass);
   assert(matchesAnnouncementScope(classScope,{yearId:year,classId:schoolClass}));
   assert(!matchesAnnouncementScope(classScope,{yearId:null,classId:null}));
@@ -68,7 +72,7 @@ const member='/api/v1/me/schools';
 const reads=[member,caps,yearApi,classApi,itemApi];
 
 function announcementFixture(options:{reply?:Response;publicationReply?:Response;current?:typeof item|typeof published;
-    manage?:boolean;changed?:boolean;assignedOnly?:boolean;assignment?:boolean}={}){
+    manage?:boolean;changed?:boolean;assignedOnly?:boolean;assignment?:boolean;realEditor?:boolean}={}){
   const calls:{path:string;method:string;query:Record<string,string>;body?:string}[]=[],revalidations:string[]=[];
   const loaded=new Map<string,Record<string,unknown>>();
   const manage=options.manage??true;
@@ -120,7 +124,7 @@ function announcementFixture(options:{reply?:Response;publicationReply?:Response
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>'synthetic-staff-announcement',appOrigin:()=>origin};
-      if(path===resolve(web,where,'forms'))return {
+      if(path===resolve(web,where,'forms')&&!options.realEditor)return {
         EditAnnouncementDraft:()=>createElement('p',null,'Synthetic editor marker'),
         AnnouncePublication:()=>createElement('p',null,'Synthetic publication review marker'),
       };
@@ -177,9 +181,22 @@ test('an incomplete staff draft read hides its unconfirmed text and all mutation
     const normal=await loaded.render({id:fresh.pathname.split('/').at(-1)!,query:Object.fromEntries(fresh.searchParams) as typeof query});
     assert.match(normal,/Synthetic existing draft/);
     assert.match(normal,/Synthetic exact private text/);
-    assert.match(normal,/Synthetic editor marker/);
+    assert.doesNotMatch(normal,/Synthetic editor marker/);
     assert.match(normal,/Synthetic publication review marker/);
     assert.deepEqual(loaded.paths(),reads);
+    const edit=announcementHref(normal,'Edit private draft');
+    assert.equal(edit.path,fresh.pathname);
+    assert.deepEqual(edit.query,{...query,edit:'draft'});
+    const managedEdit=announcementFixture();
+    const editor=await managedEdit.render({id,query:edit.query});
+    assert.match(editor,/Synthetic editor marker/);
+    assert.doesNotMatch(editor,/Synthetic publication review marker/);
+    assert.deepEqual(managedEdit.paths(),reads);
+    assert.deepEqual(managedEdit.calls.at(-1)?.query,query);
+    const incompleteEdit=announcementFixture({reply:incompleteNotice(envelope).reply});
+    const recovery=await incompleteEdit.render({id,query:edit.query});
+    assert.doesNotMatch(recovery,/Synthetic editor marker|Synthetic publication review marker|Synthetic exact private text/);
+    assert.deepEqual(announcementHref(recovery,'Check this announcement again'),edit);
   }
 });
 
@@ -297,3 +314,20 @@ for(const state of ['PUBLISHED','WITHDRAWN'] as const){
     assert.equal(f.revalidations.length,2);
   });
 }
+
+
+test('the exact draft awaits hydration before its controlled server-rendered text can be edited',async()=>{
+  const f=announcementFixture({realEditor:true});
+  const markup=await f.render({id,query:{...query,edit:'draft'}});
+  assert.match(markup,/aria-label="Edit announcement draft"/);
+  const title=markup.match(/<input(?=[^>]*name="title")[^>]*>/)?.[0];
+  const body=markup.match(/<textarea(?=[^>]*name="body")[^>]*>/)?.[0];
+  assert.match(title??'',/\breadOnly=""/);
+  assert.match(body??'',/\breadOnly=""/);
+  const save=markup.match(/<button[^>]*>Save announcement text<[/]button>/)?.[0];
+  assert.match(save??'',/\bdisabled=""/);
+  assert.deepEqual(announcementHref(markup,'Review saved draft').query,query);
+  assert.doesNotMatch(markup,/discards unsaved text|Review announcement publication/);
+  assert.deepEqual(f.paths(),reads);
+  assert.ok(f.calls.every(({method})=>method==='GET'));
+});
