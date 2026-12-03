@@ -149,6 +149,7 @@ extension GuardianExamResultsDirectory on SchoolDirectory {
       '/children/${currentChild._studentId}/result',
       cancel: cancel,
       rawJsonByteLimit: maxReleasedExamResultBytes,
+      requireCompleteResponse: true,
       onNotFound: () => null,
       parse: _parseReleasedExamResult,
     );

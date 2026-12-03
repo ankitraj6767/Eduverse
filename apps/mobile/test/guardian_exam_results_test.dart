@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui' show Size;
 
 import 'package:dio/dio.dart';
@@ -42,6 +43,25 @@ const _mark = {
   'maximumPoints': 80.5,
   'gradeLabel': 'A+',
 };
+
+class _LinkedMarkAdapter extends DirectoryAdapter {
+  _LinkedMarkAdapter(super.reply);
+
+  bool markContentRange = false;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    final reply = await super.fetch(options, data, cancel);
+    if (markContentRange && options.path == _result) {
+      reply.headers['content-range'] = ['bytes 0-83/160'];
+    }
+    return reply;
+  }
+}
 
 void main() {
   late WorkspaceSession session;
@@ -507,6 +527,48 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Grade: A+'), findsNothing);
       expect(find.textContaining('Linked child 1'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'linked refresh hides incomplete marks and accepts a complete fresh revision',
+    (tester) async {
+      var status = 200;
+      var mark = _mark;
+      final adapter = _LinkedMarkAdapter(
+        (r) => r.path == _result ? (status, mark) : standard(r),
+      );
+      await mount(tester, adapter);
+      await tapInList(tester, 'Examinations');
+      await tapInList(tester, 'View linked result');
+      await tapInList(tester, 'Linked child 1');
+      expect(find.text('Released version: 2'), findsOneWidget);
+
+      status = 206;
+      mark = {..._mark, 'version': 3, 'points': 77.5, 'gradeLabel': 'A'};
+      await tapInList(tester, 'Refresh result');
+      expect(find.text('Linked result could not be verified'), findsOneWidget);
+      expect(find.textContaining('Released version:'), findsNothing);
+      expect(find.textContaining('Points:'), findsNothing);
+      expect(find.textContaining('Linked child 1'), findsNothing);
+
+      status = 200;
+      adapter.markContentRange = true;
+      await tapInList(tester, 'Try again');
+      expect(find.text('Linked result could not be verified'), findsOneWidget);
+      expect(find.textContaining('Released version:'), findsNothing);
+      expect(find.textContaining('Grade:'), findsNothing);
+
+      adapter.markContentRange = false;
+      await tapInList(tester, 'Try again');
+      expect(find.text('Released version: 3'), findsOneWidget);
+      expect(find.text('Points: 77.50 out of 80.50'), findsOneWidget);
+      expect(find.text('Released version: 2'), findsNothing);
+      final marks = adapter.requests.where((r) => r.path.endsWith('/result'));
+      expect(
+        marks.map((r) => (r.method, r.path)),
+        List.filled(4, ('GET', _result)),
+      );
     },
   );
 }

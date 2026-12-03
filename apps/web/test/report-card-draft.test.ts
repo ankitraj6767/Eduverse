@@ -330,6 +330,7 @@ const deniedComposer=new Error('Synthetic report scope unavailable');
 
 function firstDraftFixture(options:{configure?:boolean;canDraft?:boolean;draft?:draftContracts.ReportCardDraft;
   historical?:draftContracts.ReportCardDraft;template?:boolean;contextDenied?:boolean;catalogDenied?:boolean;
+  versionCheck?:()=>Response;
   editorTemplate?:templateContracts.ReportTemplate}={}){
   const calls:string[]=[];
   const grants=[...(options.canDraft===false?[]:[draftContracts.REPORT_CARD_DRAFT]),
@@ -345,6 +346,7 @@ function firstDraftFixture(options:{configure?:boolean;canDraft?:boolean;draft?:
       return Response.json({classId:id,classLabel:'Grade 7',section:'A',studentName:'Synthetic first enrolled learner',termLabel:'Term one',
         startsOn:'2026-01-01',endsOn:'2026-03-01'});
     }
+    if(url===path+'?version=2'&&options.versionCheck)return options.versionCheck();
     if(url===path||url===path+'?version=1'){
       const selected=url.endsWith('?version=1')?options.historical??options.draft:options.draft;
       if(!selected)throw new FixtureApiError(404);
@@ -513,4 +515,60 @@ test('the actual selected template composer associates only present data-omissio
     assert.equal(/Existing remarks in omitted sections/.test(html),expected.includes(remarksId));
     assert.deepEqual(f.calls,[path+'/context',path,templateCatalog+'?limit=25',templateCatalog+'/'+editorTemplate.id]);
   }
+});
+
+test('a response loss offers a manual check of the original next version, never a success or a resend',()=>{
+  const f=fixture(draftAfter,{renderState:uncertain});
+  const first=f.markup();
+  assert.match(first,/\?version=2&amp;check=1">Check draft version 2</);
+  assert.match(first,/A recorded version is not proof that your request saved it/);
+  assert.doesNotMatch(first,/View saved draft version/);
+  const afterRefresh=renderToStaticMarkup(f.render({...draftAfter,version:4,cardRevision:4}));
+  assert.match(afterRefresh,/Check draft version 2/);
+  assert.doesNotMatch(afterRefresh,/Check draft version 5|View saved draft version/);
+  const idle=fixture(draftAfter).markup();
+  assert.doesNotMatch(idle,/Check draft version/);
+  assert.deepEqual(f.calls,[]);
+});
+
+test('staff can recheck one exact private version with fresh scope, without a latest read or authorship claim',async()=>{
+  const exact=firstDraftFixture({versionCheck:()=>Response.json({...draftAfter,cardRevision:5})});
+  const markup=await exact.render({version:'2',check:'1'});
+  assert.match(markup,/This exact version is recorded\. It does not confirm that your request saved it/);
+  assert.match(markup,/Draft version 2/);
+  assert.doesNotMatch(markup,/Draft version 5|Existing exact draft form|Check this exact version again/);
+  assert.deepEqual(exact.calls,[path+'/context',path+'?version=2']);
+
+  for(const versionCheck of [
+    ()=>{throw new FixtureApiError(404);},
+    ()=>{throw new FixtureApiError(503);},
+    ()=>Response.json(draftAfter,{status:202}),
+    ()=>Response.json(draftAfter,{status:206,headers:{'Content-Range':'bytes 0-9/100'}}),
+    ()=>Response.json(draftAfter,{headers:{'Content-Range':'bytes 0-9/100'}}),
+    ()=>new Response('{broken JSON',{headers:{'Content-Type':'application/json'}}),
+    ()=>new Response(JSON.stringify(draftAfter),{headers:{'Content-Type':'text/plain'}}),
+    ()=>Response.json({...draftAfter,version:3,cardRevision:3}),
+    ()=>Response.json({cardRevision:2}),
+  ]){
+    const f=firstDraftFixture({versionCheck});
+    const status=await f.render({version:'2',check:'1'});
+    assert.match(status,/That does not confirm the save failed/);
+    assert.match(status,/Check this exact version again/);
+    assert.doesNotMatch(status,/This exact version is recorded|Fixture learner|Existing exact draft form/);
+    assert.deepEqual(f.calls,[path+'/context',path+'?version=2']);
+  }
+  const removed=firstDraftFixture({versionCheck:()=>{throw new FixtureApiError(403);}});
+  await assert.rejects(removed.render({version:'2',check:'1'}),{message:deniedComposer.message});
+  assert.deepEqual(removed.calls,[path+'/context',path+'?version=2']);
+  const invalidQueries:Record<string,string>[]=[
+    {version:'2',check:'1',template:id},{check:'1'},{version:'2',check:'yes'},{version:'2',check:'1',fromReleasedSource:'fixture'},
+  ];
+  for(const query of invalidQueries){
+    const invalid=firstDraftFixture();
+    await assert.rejects(invalid.render(query),{message:deniedComposer.message});
+    assert.deepEqual(invalid.calls,[]);
+  }
+  const noGrant=firstDraftFixture({canDraft:false});
+  await assert.rejects(noGrant.render({version:'2',check:'1'}),{message:deniedComposer.message});
+  assert.deepEqual(noGrant.calls,[]);
 });
