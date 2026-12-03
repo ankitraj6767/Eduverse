@@ -86,6 +86,12 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
   OwnAttendancePointSelection? _ownPoint;
   ({FamilyAttendanceCursor after, int page})? _fromPoint;
   bool _invalidRange = false;
+  bool _oneDay = false;
+
+  bool get _showsOneDay => widget.child == null && _oneDay;
+
+  String get _changeDatesLabel =>
+      _showsOneDay ? 'Change attendance date' : 'Change date range';
 
   String get _title =>
       widget.child == null ? 'My attendance' : 'Linked attendance';
@@ -117,8 +123,19 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
     });
   }
 
+  void _selectDateMode({required bool oneDay}) {
+    if (widget.child != null || _oneDay == oneDay) return;
+    setState(() {
+      _oneDay = oneDay;
+      _invalidRange = false;
+    });
+  }
+
   void _open() {
-    final range = SchoolCalendarRange.tryParse(_start.text, _end.text);
+    final range = SchoolCalendarRange.tryParse(
+      _start.text,
+      _showsOneDay ? _start.text : _end.text,
+    );
     if (range == null) {
       setState(() => _invalidRange = true);
       return;
@@ -144,6 +161,7 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
     final school = widget.school;
     final child = widget.child;
     final point = _ownPoint;
+    final oneDay = _showsOneDay;
     if (point != null && child == null) return _pointView(point);
     if (range == null) {
       return _List(
@@ -154,16 +172,40 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: 14,
                 children: [
-                  const Text(
-                    'Choose school-local dates to view recorded attendance. Dates can be up to 366 days apart.',
+                  if (child == null)
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('Date range'),
+                          selected: !oneDay,
+                          onSelected: (_) => _selectDateMode(oneDay: false),
+                        ),
+                        ChoiceChip(
+                          label: const Text('One day'),
+                          selected: oneDay,
+                          onSelected: (_) => _selectDateMode(oneDay: true),
+                        ),
+                      ],
+                    ),
+                  Text(
+                    oneDay
+                        ? 'Choose one school-local date to view recorded attendance.'
+                        : 'Choose school-local dates to view recorded attendance. Dates can be up to 366 days apart.',
                   ),
-                  _dateField(_start, 'Start date'),
-                  _dateField(_end, 'End date', last: true),
+                  _dateField(
+                    _start,
+                    oneDay ? 'Attendance date' : 'Start date',
+                    last: oneDay,
+                  ),
+                  if (!oneDay) _dateField(_end, 'End date', last: true),
                   if (_invalidRange)
                     Semantics(
                       liveRegion: true,
                       child: Text(
-                        'Enter real dates in YYYY-MM-DD format, in order and no more than 366 days apart.',
+                        oneDay
+                            ? 'Enter a real date in YYYY-MM-DD format.'
+                            : 'Enter real dates in YYYY-MM-DD format, in order and no more than 366 days apart.',
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.error,
                         ),
@@ -208,7 +250,7 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
             child: _Notice(
               'Attendance dates need review',
               'Review the selected dates before requesting attendance again.',
-              actions: [('Change date range', _returnToRange)],
+              actions: [(_changeDatesLabel, _returnToRange)],
             ),
           );
         }
@@ -254,7 +296,7 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
                 alignment: AlignmentDirectional.centerStart,
                 child: OutlinedButton(
                   onPressed: _returnToRange,
-                  child: const Text('Change date range'),
+                  child: Text(_changeDatesLabel),
                 ),
               );
             }

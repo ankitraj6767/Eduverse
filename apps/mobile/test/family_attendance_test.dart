@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show Size;
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -576,6 +577,8 @@ void main() {
       await tester.tap(find.text('Linked child 1'));
       await tester.pumpAndSettle();
       expect(find.text('Linked child 1'), findsNothing);
+      expect(find.byType(TextField), findsNWidgets(2));
+      expect(find.text('One day'), findsNothing);
       expect(adapter.requests.where((r) => r.path.startsWith(_mine)), isEmpty);
       await enterDates(tester, '2029-03-03');
       await tapInList(tester, 'Show attendance records');
@@ -673,6 +676,74 @@ void main() {
         'to': _day,
         'limit': 50,
       });
+    },
+  );
+
+  testWidgets(
+    'own one-day mode reads one civil day and preserves distinct year marks',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 850));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _mine && r.queryParameters['from'] == _day
+            ? (
+                200,
+                [
+                  {...mark(2), 'yearLabel': 'Second synthetic year'},
+                  {...mark(1), 'yearLabel': 'First synthetic year'},
+                ],
+              )
+            : standard(r),
+      );
+      await mount(tester, adapter, 'My attendance');
+      expect(find.byType(TextField), findsNWidgets(2));
+      await tapInList(tester, 'One day');
+      expect(find.byType(TextField), findsOneWidget);
+      expect(find.text('Attendance date'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path == _mine), isEmpty);
+
+      await tester.enterText(find.byType(TextField), '2027-02-29');
+      await tapInList(tester, 'Show attendance records');
+      expect(
+        find.text('Enter a real date in YYYY-MM-DD format.'),
+        findsOneWidget,
+      );
+      expect(adapter.requests.where((r) => r.path == _mine), isEmpty);
+
+      await tester.enterText(find.byType(TextField), _day);
+      final fromOneDay = adapter.requests.length;
+      await tapInList(tester, 'Show attendance records');
+      expect(find.text('Academic year: First synthetic year'), findsOneWidget);
+      expect(find.text('Academic year: Second synthetic year'), findsOneWidget);
+      expect(
+        find.text('Unrecorded dates are not counted as absences.'),
+        findsOneWidget,
+      );
+      expect(adapter.requests.skip(fromOneDay).map((r) => r.path), [
+        _student,
+        _mine,
+      ]);
+      expect(adapter.requests.last.queryParameters, {
+        'from': _day,
+        'to': _day,
+        'limit': 50,
+      });
+
+      await tapInList(tester, 'Change attendance date');
+      expect(find.byType(TextField), findsOneWidget);
+      await tapInList(tester, 'Date range');
+      expect(find.byType(TextField), findsNWidgets(2));
+      expect(adapter.requests.where((r) => r.path == _mine), hasLength(1));
+      await enterDates(tester, _to);
+      await tapInList(tester, 'Show attendance records');
+      expect(find.text('Change date range'), findsOneWidget);
+      expect(adapter.requests.last.queryParameters, {
+        'from': _from,
+        'to': _to,
+        'limit': 50,
+      });
+      expect(adapter.requests.where((r) => r.path == _mine), hasLength(2));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
 

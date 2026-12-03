@@ -14,10 +14,16 @@ const memberships='/api/v1/me/schools',branding='/api/v1/schools/'+id+'/branding
 const reviewed={displayName:'Synthetic school',brandColor:'#123456',timezone:'Asia/Kolkata',locale:'en-in',publicEnabled:false,expectedRevision:4};
 const saved={slug,displayName:reviewed.displayName,brandColor:reviewed.brandColor,timezone:reviewed.timezone,
   locale:'en-IN',publicEnabled:reviewed.publicEnabled,brandRevision:5};
-const standardCalls=['GET '+memberships,'PUT '+branding];
+const current={...saved,brandRevision:reviewed.expectedRevision};
+const readCalls=['GET '+memberships,'GET '+branding];
+const standardCalls=[...readCalls,'PUT '+branding];
 
-function fixture({result=saved,status=200,range=false,permission=true}:{result?:typeof saved;status?:number;range?:boolean;permission?:boolean}={}){
+function fixture({result=saved,stored=current,status=200,range=false,readStatus=200,readRange=false,permission=true,race=false}:
+  {result?:typeof saved;stored?:typeof saved;status?:number;range?:boolean;readStatus?:number;readRange?:boolean;permission?:boolean;race?:boolean}={}){
   const calls:string[]=[],refreshes:string[]=[],modules=new Map<string,Record<string,unknown>>();
+  let release!:()=>void;
+  const queued=new Promise<void>(resolve=>{release=resolve;});
+  let currentRevision=stored.brandRevision,persisted=0,contenders=0;
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -31,8 +37,21 @@ function fixture({result=saved,status=200,range=false,permission=true}:{result?:
       return Response.json([{id,slug,displayName:saved.displayName,permissions:permission?['schools.brand.configure']:[]}]);
     }
     assert.equal(url.pathname,branding);
+    if(options?.method==='GET'){
+      assert.equal(options?.body,undefined);
+      const snapshot=race&&persisted?{...result,brandRevision:currentRevision}:stored;
+      return Response.json(snapshot,{status:readStatus,headers:readRange?{'Content-Range':'bytes 0-99/300'}:{}});
+    }
     assert.equal(options?.method,'PUT');
     assert.deepEqual(JSON.parse(String(options?.body)),reviewed);
+    if(race){
+      contenders++;
+      if(contenders===2)release();
+      await queued;
+      if(currentRevision!==reviewed.expectedRevision)return Response.json({},{status:409});
+      currentRevision++;
+      persisted++;
+    }
     return Response.json(result,{status,headers:range?{'Content-Range':'bytes 0-99/300'}:{}});
   };
   function load(file:string):Record<string,unknown>{
@@ -54,15 +73,19 @@ function fixture({result=saved,status=200,range=false,permission=true}:{result?:
   }
   const save=load(resolve(root,'app/workspace/[schoolId]/branding/actions.ts')).saveBranding as
     (school:string,form:FormData)=>Promise<SaveState>;
-  const form=new FormData();
-  for(const [key,value] of Object.entries(reviewed))if(key!=='publicEnabled')form.set(key,String(value));
-  return {calls,refreshes,save:()=>save(id,form)};
+  return {calls,refreshes,persisted:()=>persisted,save:(confirmations:string[]=[])=>{
+    const form=new FormData();
+    for(const [key,value] of Object.entries(reviewed))if(key!=='publicEnabled')form.set(key,String(value));
+    for(const confirmation of confirmations)form.append('schoolTimezoneReview',confirmation);
+    return save(id,form);
+  }};
 }
 
 for(const [label,init] of [
   ['a different school slug',{result:{...saved,slug:'different-synthetic-school'}}],
   ['an old or unrelated revision',{result:{...saved,brandRevision:4}}],
   ['opposite public visibility',{result:{...saved,publicEnabled:true}}],
+  ['a different saved school timezone',{result:{...saved,timezone:'Europe/London'}}],
   ['a queued success status',{status:202}],
   ['a partial success status',{status:206}],
   ['a 200 carrying partial metadata',{range:true}],
@@ -91,4 +114,57 @@ test('explicit revision conflict remains distinct and absent membership grant st
   assert.equal((await denied.save()).kind,'error');
   assert.deepEqual(denied.calls,standardCalls.slice(0,1));
   assert.deepEqual(denied.refreshes,[]);
+});
+
+test('changing the institutional timezone requires specific fresh confirmation; native stored name confirms',async()=>{
+  const prior={...current,timezone:'Europe/London'};
+  const exact=JSON.stringify([id,current.brandRevision,prior.timezone,reviewed.timezone]);
+  for(const receipt of [[],[exact,exact],
+    [JSON.stringify(['059ac0fa-22a2-4c47-841a-f1993f35aa29',current.brandRevision,prior.timezone,reviewed.timezone])],
+    [JSON.stringify([id,current.brandRevision,'UTC',reviewed.timezone])],
+    [JSON.stringify([id,current.brandRevision,prior.timezone,'Asia/Tokyo'])],
+    [JSON.stringify([id,current.brandRevision-1,prior.timezone,reviewed.timezone])]]){
+    const f=fixture({stored:prior});
+    assert.deepEqual(await f.save(receipt),{kind:'error',message:'Review and confirm the exact school timezone change before saving.'});
+    assert.deepEqual(f.calls,readCalls);
+    assert.deepEqual(f.refreshes,[]);
+  }
+  const f=fixture({stored:prior});
+  assert.deepEqual(await f.save([exact]),{kind:'success',message:'Branding settings saved.',saved});
+  assert.deepEqual(f.calls,standardCalls);
+  const unchanged=fixture();
+  assert.equal((await unchanged.save([exact])).kind,'error');
+  assert.deepEqual(unchanged.calls,readCalls);
+  assert.deepEqual(unchanged.refreshes,[]);
+});
+
+test('stale, denied, wrong-school or incomplete current setup evidence never enters a branding write',async()=>{
+  const exact=JSON.stringify([id,current.brandRevision,'Europe/London',reviewed.timezone]);
+  const obsolete=fixture({stored:{...current,brandRevision:current.brandRevision+1,timezone:'Europe/London'}});
+  assert.equal((await obsolete.save([exact])).kind,'conflict');
+  assert.deepEqual(obsolete.calls,readCalls);
+  assert.deepEqual(obsolete.refreshes,[]);
+  for(const init of [
+    {readStatus:403},{readStatus:404},{readStatus:503},{readStatus:206},{readRange:true},
+    {stored:{...current,slug:'unrelated-school'}},
+  ]){
+    const f=fixture(init);
+    assert.equal((await f.save([exact])).kind,'error');
+    assert.deepEqual(f.calls,readCalls);
+    assert.deepEqual(f.refreshes,[]);
+  }
+});
+
+test('two exact previews racing across tabs can commit only once, and a later old review does not reach PUT',{timeout:5000},async()=>{
+  const prior={...current,timezone:'Europe/London'};
+  const exact=JSON.stringify([id,current.brandRevision,prior.timezone,reviewed.timezone]);
+  const f=fixture({stored:prior,race:true});
+  const results=await Promise.all([f.save([exact]),f.save([exact])]);
+  assert.deepEqual(results.map(result=>result.kind).sort(),['conflict','success']);
+  assert.equal(f.persisted(),1);
+  assert.equal(f.calls.filter(path=>path==='PUT '+branding).length,2);
+  assert.deepEqual(f.refreshes,['/workspace','/workspace/'+id,'/schools/'+slug]);
+  assert.equal((await f.save([exact])).kind,'conflict');
+  assert.equal(f.calls.filter(path=>path==='PUT '+branding).length,2);
+  assert.equal(f.persisted(),1);
 });

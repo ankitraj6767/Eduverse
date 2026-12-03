@@ -69,7 +69,7 @@ test('school administrator can revise or unpublish branding but cannot overwrite
 
   await page.getByLabel('School display name').fill('Orchard Academy');
   await page.getByLabel('Brand color').fill('#384962');
-  await page.getByLabel('Timezone').fill('Not/A_Timezone');
+  await page.getByRole('textbox', { name: 'Timezone', exact: true }).fill('Not/A_Timezone');
   await page.getByLabel('Language tag').fill('en-GB');
   await page.getByText('Preview draft branding', { exact:true }).click();
   const preview = page.locator('details').filter({hasText:'Preview draft branding'});
@@ -79,12 +79,24 @@ test('school administrator can revise or unpublish branding but cannot overwrite
   const publicPage = await context.newPage();
   expect((await publicPage.goto('/schools/orchard'))?.status()).toBe(200);
   await expect(publicPage.getByRole('heading', { name:'Orchard Learning School' })).toBeVisible();
-  await page.getByRole('button', { name: 'Save branding' }).click();
+  const timezoneReview = page.getByRole('region', { name: 'Review the school timezone change' });
+  const confirmTimezone = timezoneReview.getByRole('checkbox', { name: 'Confirm this school timezone change' });
+  const saveBranding = page.getByRole('button', { name: 'Save branding' });
+  await expect(timezoneReview).toContainText('Saved timezone: Asia/Kolkata');
+  await expect(timezoneReview).toContainText('Proposed timezone: Not/A_Timezone');
+  await expect(saveBranding).toBeDisabled();
+  await confirmTimezone.check();
+  await saveBranding.click();
   await expect(page.getByRole('form', { name: 'School branding' }).getByRole('alert')).toContainText('timezone and language tag');
   await expect(page.getByLabel('School display name')).toHaveValue('Orchard Academy');
-  await page.getByLabel('Timezone').fill('Europe/London');
-  await page.getByRole('button', { name: 'Save branding' }).click();
+  await page.getByRole('textbox', { name: 'Timezone', exact: true }).fill('Europe/London');
+  await expect(timezoneReview).toContainText('Proposed timezone: Europe/London');
+  await expect(confirmTimezone).not.toBeChecked();
+  await expect(saveBranding).toBeDisabled();
+  await confirmTimezone.check();
+  await saveBranding.click();
   await expect(page.getByRole('status')).toHaveText('Branding settings saved.');
+  await expect(timezoneReview).toHaveCount(0);
   expect((await publicPage.goto('/schools/orchard'))?.status()).toBe(200);
   await expect(publicPage.getByRole('heading', { name: 'Orchard Academy' })).toBeVisible();
   await expect(publicPage.getByText('Europe/London')).toBeVisible();

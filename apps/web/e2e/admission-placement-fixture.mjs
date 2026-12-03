@@ -1,0 +1,104 @@
+import { randomUUID } from 'node:crypto';
+
+// Only the ordinary disposable fixture consumes this selector. No signer, cookie, or session is minted here.
+const placementCookieName = 'fixture-enrolled-placement';
+export const placementCookie = placementCookieName + '=enabled';
+export const placementHealth = '/health/enrolled-placement';
+export const placementControl = 'x-eduverse-synthetic-enrolled-placement';
+const id = (n) => '9de6005c-7acc-4711-bd10-' + String(n).padStart(12, '0');
+export const ids = Object.freeze({ school: id(1), foreign: id(2), caseId: id(3), pipeline: id(4),
+  student: id(5), year: id(6), original: id(7), other: id(8) });
+export const labels = Object.freeze({ name: 'Synthetic Enrolled Placement Learner', number: 'FIX-PLACED-1',
+  year: 'Fixture enrollment school year', original: 'Fixture enrolled original class', other: 'Fixture enrolled other class' });
+
+const memberships = [
+  { id: ids.school, slug: 'fixture-enrolled-placement', displayName: 'Fictional Enrolled Placement School',
+    permissions: ['admissions.read', 'academics.read', 'academics.manage', 'students.read'] },
+  { id: ids.foreign, slug: 'fixture-other-placement', displayName: 'Fictional Other Placement School',
+    permissions: ['academics.read', 'academics.manage', 'students.read'] },
+];
+const base = '/api/v1/schools/', school = base + ids.school, foreign = base + ids.foreign;
+const admission = school + '/admission-cases/' + ids.caseId, academics = school + '/academic-years';
+const studentRoute = school + '/students/' + ids.student;
+const classes = [
+  { id: ids.original, yearId: ids.year, label: labels.original, section: 'A' },
+  { id: ids.other, yearId: ids.year, label: labels.other, section: 'B' },
+];
+const student = { id: ids.student, displayName: labels.name, studentNumber: labels.number, revision: 0 };
+const receipt = { caseId: ids.caseId, studentId: ids.student, studentNumber: labels.number, enrolledAt: '2026-11-27T09:02:00Z' };
+const placement = { yearId: ids.year, classId: ids.original, classLabel: labels.original, section: 'A' };
+const initial = () => ({ enrollment: 0, student: 0, placement: 0, roster: 0, scopedAttempts: 0, writesAttempted: 0 });
+
+export function createAdmissionPlacementFixture() {
+  let token, active = false, member = false, counts = initial();
+  return {
+    selected(request) {
+      const candidates = (request.headers.cookie ?? '').split(';').map((entry) => entry.trim()).filter((entry) =>
+        entry.split('=', 1)[0].trim() === placementCookieName);
+      if (candidates.length === 0) return false;
+      return candidates.length === 1 && candidates[0] === placementCookie ? true : null;
+    },
+    identity: () => active ? { subject: 'synthetic-enrolled-placement-reader', token } : null,
+    async route(path, request, response, read, json) {
+      const target = path.pathname;
+      const controlled = target === placementHealth;
+      const trusted = token !== undefined && request.headers.authorization === 'Bearer ' + token;
+      const inSchool = target === school || target.startsWith(school + '/');
+      const inForeign = target === foreign || target.startsWith(foreign + '/');
+      if (!controlled && !trusted && !inSchool && !inForeign) return false;
+      response.setHeader('Cache-Control', 'no-store');
+      if (controlled) {
+        if (request.headers[placementControl] !== '1') { json(404, {}); return true; }
+        if (request.method === 'GET') {
+          json(active ? 200 : 404, active ? counts : {});
+          return true;
+        }
+        if (request.method !== 'POST') { json(405, {}); return true; }
+        if (!/^[1-9][0-9]?$/.test(request.headers['content-length'] ?? '')) { json(400, {}); return true; }
+        let change;
+        try { change = JSON.parse(await read(request)); } catch { json(400, {}); return true; }
+        if (!change || typeof change !== 'object' || Object.keys(change).length !== 1 ||
+            !['start', 'revoke', 'restore', 'finish'].includes(change.action)) { json(400, {}); return true; }
+        if (change.action === 'start') {
+          if (active) { json(409, {}); return true; }
+          token = randomUUID(); counts = initial(); active = true; member = true;
+        } else {
+          if (!active) { json(404, {}); return true; }
+          if (change.action === 'revoke') member = false;
+          if (change.action === 'restore') member = true;
+          if (change.action === 'finish') { active = false; member = false; }
+        }
+        json(200, {});
+        return true;
+      }
+      if (!trusted || !active) { json(401, {}); return true; }
+      if (inSchool || inForeign) counts.scopedAttempts++;
+      if (request.method !== 'GET') { counts.writesAttempted++; json(405, {}); return true; }
+      if (target === '/api/v1/me/schools') { json(200, member ? memberships : memberships.slice(1)); return true; }
+      if (inForeign || !inSchool || !member) { json(404, {}); return true; }
+      if (target === admission) json(200, { id: ids.caseId, pipelineId: ids.pipeline, reference: 'FIX-ADMITTED-1',
+        applicantName: labels.name, stageKey: 'approved', stageLabel: 'Approved', outcome: 'ADMITTED', revision: 1 });
+      else if (target === school + '/admission-pipelines/' + ids.pipeline) json(200, {
+        id: ids.pipeline, label: 'Fixture placement intake', createdAt: '2026-11-26T08:00:00Z',
+        stages: [{ key: 'intake', label: 'Intake', entryPoint: true, outcome: 'OPEN' },
+          { key: 'approved', label: 'Approved', entryPoint: false, outcome: 'ADMITTED' }],
+        transitions: [{ fromStage: 'intake', toStage: 'approved' }],
+      });
+      else if (target === admission + '/history') json(200, [
+        { revision: 0, previousStage: null, nextStage: 'intake', occurredAt: '2026-11-27T09:00:00Z' },
+        { revision: 1, previousStage: 'intake', nextStage: 'approved', occurredAt: '2026-11-27T09:01:00Z' },
+      ].filter(({ revision }) => revision > Number(path.searchParams.get('after') ?? '-1')));
+      else if (target === admission + '/enrollment') { counts.enrollment++; json(200, receipt); }
+      else if (target === studentRoute) { counts.student++; json(200, student); }
+      else if (target === studentRoute + '/placements') { counts.placement++; json(200, [placement]); }
+      else if (target === academics) json(200, [{ id: ids.year, label: labels.year, startsOn: '2026-06-01', endsOn: '2027-05-31' }]);
+      else if (target === academics + '/' + ids.year + '/classes') json(200, classes);
+      else if ([ids.original, ids.other].some((cls) => target === academics + '/' + ids.year + '/classes/' + cls + '/students')) {
+        counts.roster++;
+        json(200, target.endsWith('/' + ids.original + '/students') &&
+          student.studentNumber > (path.searchParams.get('after') ?? '') ? [student] : []);
+      } else json(404, {});
+      return true;
+    },
+  };
+}

@@ -47,6 +47,7 @@ import { createSubjectGroupFixture } from './subject-group-fixture.mjs';
 import { createTransportSupervisorRevokeFixture } from './transport-supervisor-revoke-fixture.mjs';
 import { createCampusDirectoryFixture } from './campus-directory-fixture.mjs';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import { createAdmissionPlacementFixture } from './admission-placement-fixture.mjs';
 import { createTransportRouteServiceDayFixture } from './transport-route-service-day-fixture.mjs';
 import { guardianSchoolSwitchFixture, guardianSwitchCookie, guardianSwitchHealth } from './guardian-school-switch-fixture.mjs';
 
@@ -69,6 +70,7 @@ const familyReportAvailabilityFixture = createFamilyReportAvailabilityFixture();
 const applicantCancellationFixture = createApplicantCancellationFixture();
 const applicantSubmissionFocusFixture = createApplicantSubmissionFocusFixture();
 const homeworkLifecycle = process.env.EDUVERSE_HOMEWORK_ACCEPTANCE === '1';
+const admissionPlacementFixture = homeworkLifecycle ? null : createAdmissionPlacementFixture();
 const port = homeworkLifecycle ? 8347 : 8024;
 const issuer = 'http://127.0.0.1:' + port;
 const origin = 'http://127.0.0.1:' + (homeworkLifecycle ? 3347 : 3024);
@@ -966,6 +968,7 @@ const requestHandler = async (request, response) => {
   const path = new URL(request.url, issuer);
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
+  if (await admissionPlacementFixture?.route(path, request, response, read, json)) return;
   if (path.pathname === '/health/timetable-print') return timetablePrintFixture.health(request, read, json);
   timetablePrintFixture.observe(path, request);
   if (routeServiceDayFixture.api(path,request,response,json)) return;
@@ -1927,12 +1930,18 @@ const requestHandler = async (request, response) => {
     const guardianSwitch = (request.headers.cookie || '').split(/;\s*/).includes(guardianSwitchCookie);
     const programsAuthor = academicProgramsDraftFixture.selected(request);
     const routeServiceDay = routeServiceDayFixture.selected(request);
+    const wantsPlacement = admissionPlacementFixture ? admissionPlacementFixture.selected(request) : false;
+    if (wantsPlacement === null) return json(400, { error: 'invalid_request' });
+    const admissionPlacement = wantsPlacement ? admissionPlacementFixture?.identity()?.token : undefined;
+    if (wantsPlacement && (!admissionPlacement || routeServiceDay || guardianSwitch || programsAuthor ||
+        platform || family || student || correctionReviewer || certificateActor))
+      return json(400, { error: 'invalid_request' });
     if (routeServiceDay === null || (routeServiceDay && (guardianSwitch || programsAuthor || platform || family || student || correctionReviewer || certificateActor)))
       return json(400, { error: 'invalid_request' });
     if ((guardianSwitch && programsAuthor) ||
         ((guardianSwitch || programsAuthor) && (platform || family || student || correctionReviewer || certificateActor)))
       return json(400, { error: 'invalid_request' });
-    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student, correctionReviewer, certificateActor, guardianSwitch, programsAuthor, routeServiceDay });
+    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student, correctionReviewer, certificateActor, guardianSwitch, programsAuthor, routeServiceDay, admissionPlacement });
     return go(callback + '?' + new URLSearchParams({ code, state: q.get('state') }));
   }
   if (path.pathname === '/token') {
@@ -1950,10 +1959,13 @@ const requestHandler = async (request, response) => {
       return json(400, { error: 'invalid_grant' });
     }
     const routeServiceMember = routeServiceDayFixture.identity(details.routeServiceDay);
+    const placementMember = details.admissionPlacement ? admissionPlacementFixture?.identity() : null;
+    if (details.admissionPlacement && placementMember?.token !== details.admissionPlacement)
+      return json(400, { error: 'invalid_grant' });
     const idToken = await new SignJWT({ nonce: details.nonce })
       .setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).setAudience('fixture').setIssuer(issuer)
-      .setSubject(routeServiceMember ? routeServiceMember.subject : details.programsAuthor ? academicProgramsDraftFixture.subject : details.guardianSwitch ? 'synthetic-guardian-switch' : details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : details.correctionReviewer ? 'synthetic-correction-reviewer' : details.certificateActor ? 'synthetic-certificate-'+details.certificateActor : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
-    return json(200, { access_token: routeServiceMember ? routeServiceMember.token : details.programsAuthor ? academicProgramsDraftFixture.accessToken : details.guardianSwitch ? guardianSwitchToken : details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : details.correctionReviewer ? correctionReviewerToken : details.certificateActor ? fixtureCertificateStaffTokens[details.certificateActor] : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
+      .setSubject(placementMember ? placementMember.subject : routeServiceMember ? routeServiceMember.subject : details.programsAuthor ? academicProgramsDraftFixture.subject : details.guardianSwitch ? 'synthetic-guardian-switch' : details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : details.correctionReviewer ? 'synthetic-correction-reviewer' : details.certificateActor ? 'synthetic-certificate-'+details.certificateActor : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    return json(200, { access_token: placementMember ? placementMember.token : routeServiceMember ? routeServiceMember.token : details.programsAuthor ? academicProgramsDraftFixture.accessToken : details.guardianSwitch ? guardianSwitchToken : details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : details.correctionReviewer ? correctionReviewerToken : details.certificateActor ? fixtureCertificateStaffTokens[details.certificateActor] : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
   }
   if (path.pathname === '/end-session') return go(origin + '/workspace');
   if (await academicProgramsDraftFixture.api(path,request,response,read,json)) return;
