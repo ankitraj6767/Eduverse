@@ -113,7 +113,7 @@ class _AnnouncementChildrenView extends StatelessWidget {
       );
 }
 
-class _MemberAnnouncementsView extends StatelessWidget {
+class _MemberAnnouncementsView extends StatefulWidget {
   const _MemberAnnouncementsView({
     required this.school,
     required this.runtime,
@@ -127,67 +127,136 @@ class _MemberAnnouncementsView extends StatelessWidget {
   final AnnouncementChild? child;
 
   @override
-  Widget build(
-    BuildContext context,
-  ) => _WorkspacePager<MemberAnnouncementsPage, MemberAnnouncementCursor>(
-    load: (after, cancel) => runtime.directory.memberAnnouncements(
-      school,
-      access,
-      child: child,
-      after: after,
-      cancel: cancel,
-    ),
-    signOut: runtime.session.signOut,
-    errorTitle: 'School notices could not be loaded',
-    content: (data, page, first, next) => _List(
-      count: data.notices.length + 3,
-      item: (context, index) {
-        if (index == 0) {
-          final name = data.verifiedChildName;
-          return _Heading(
-            'Published notices',
-            name == null ? school.displayName : '${school.displayName} · $name',
-          );
-        }
-        if (index == 1) {
-          return _WorkspacePageStart(
-            page: page,
-            first: first,
-            label: 'Refresh notices',
-          );
-        }
-        if (index == data.notices.length + 2) {
-          return _WorkspacePageEnd(
-            page: page,
-            empty: data.notices.isEmpty
-                ? (page == 1
-                      ? 'No published notices are available for this account.'
-                      : 'No more published notices were found.')
-                : null,
-            onNext: data.next == null ? null : () => next(data.next!),
-          );
-        }
-        final notice = data.notices[index - 2];
-        final date = MaterialLocalizations.of(
-          context,
-        ).formatFullDate(notice.publishedAt.toLocal());
-        return Card(
-          child: ExpansionTile(
-            title: Text(notice.title),
-            subtitle: Text(
-              '${notice.audience.label}\nPublished (device date): $date',
-            ),
-            expandedCrossAxisAlignment: CrossAxisAlignment.start,
-            childrenPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-            children: [
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: Text(notice.body),
-              ),
-            ],
-          ),
+  State<_MemberAnnouncementsView> createState() =>
+      _MemberAnnouncementsViewState();
+}
+
+class _MemberAnnouncementsViewState extends State<_MemberAnnouncementsView> {
+  MemberAnnouncement? _selection;
+
+  @override
+  void didUpdateWidget(covariant _MemberAnnouncementsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.school.id != widget.school.id ||
+        !identical(oldWidget.access, widget.access) ||
+        !identical(oldWidget.child, widget.child)) {
+      _selection = null;
+    }
+  }
+
+  Widget _selectedNotice(AnnouncementChild child, MemberAnnouncement selected) {
+    final school = widget.school;
+    final runtime = widget.runtime;
+    final access = widget.access;
+    return _AcademicBrowse<MemberAnnouncement>(
+      key: ObjectKey(selected),
+      title: 'Check class notice',
+      subtitle: school.displayName,
+      empty: 'This exact class notice could not be verified as currently visible.',
+      load: (cancel) async {
+        final fresh = await runtime.directory.recheckLinkedClassNotice(
+          school,
+          access,
+          child,
+          selected,
+          cancel: cancel,
         );
+        return [?fresh];
       },
-    ),
-  );
+      signOut: runtime.session.signOut,
+      refreshLabel: 'Recheck this class notice',
+      headerAction: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: OutlinedButton(
+          onPressed: () => setState(() => _selection = null),
+          child: const Text('Back to notices'),
+        ),
+      ),
+      row: (_, fresh) => Card(
+        child: ListTile(
+          title: Text(fresh.title),
+          subtitle: Text(fresh.body),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final school = widget.school;
+    final runtime = widget.runtime;
+    final child = widget.child;
+    final selected = _selection;
+    if (child != null && selected != null) {
+      return _selectedNotice(child, selected);
+    }
+    final access = widget.access;
+    return _WorkspacePager<MemberAnnouncementsPage, MemberAnnouncementCursor>(
+      load: (after, cancel) => runtime.directory.memberAnnouncements(
+        school,
+        access,
+        child: child,
+        after: after,
+        cancel: cancel,
+      ),
+      signOut: runtime.session.signOut,
+      errorTitle: 'School notices could not be loaded',
+      content: (data, page, first, next) => _List(
+        count: data.notices.length + 3,
+        item: (context, index) {
+          if (index == 0) {
+            final name = data.verifiedChildName;
+            return _Heading(
+              'Published notices',
+              name == null ? school.displayName : '${school.displayName} · $name',
+            );
+          }
+          if (index == 1) {
+            return _WorkspacePageStart(
+              page: page,
+              first: first,
+              label: 'Refresh notices',
+            );
+          }
+          if (index == data.notices.length + 2) {
+            return _WorkspacePageEnd(
+              page: page,
+              empty: data.notices.isEmpty
+                  ? (page == 1
+                        ? 'No published notices are available for this account.'
+                        : 'No more published notices were found.')
+                  : null,
+              onNext: data.next == null ? null : () => next(data.next!),
+            );
+          }
+          final notice = data.notices[index - 2];
+          final date = MaterialLocalizations.of(
+            context,
+          ).formatFullDate(notice.publishedAt.toLocal());
+          return Card(
+            child: ExpansionTile(
+              title: Text(notice.title),
+              subtitle: Text(
+                '${notice.audience.label}\nPublished (device date): $date',
+              ),
+              expandedCrossAxisAlignment: CrossAxisAlignment.start,
+              childrenPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+              children: [
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(notice.body),
+                ),
+                if (child != null &&
+                    notice.audience == NoticeAudience.schoolClass)
+                  OutlinedButton(
+                    onPressed: () => setState(() => _selection = notice),
+                    child: const Text('Check this class notice'),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
 }

@@ -475,4 +475,98 @@ void main() {
       expect(adapter.requests.where((r) => r.path == _linked(1)), hasLength(1));
     },
   );
+
+  test('a current linked class notice rechecks one exact row, never a sibling', () async {
+    final original = _notice(4, classOnly: true);
+    var result = <Map<String, Object?>>[original];
+    var linked = true;
+    var status = 200;
+    final adapter = DirectoryAdapter((r) {
+      if (r.path == childrenPath && !linked) return (200, [child(2)]);
+      if (r.path == _linked(1) && r.queryParameters['limit'] == 1) {
+        return (status, result);
+      }
+      return _standard(r);
+    });
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final access = await directory.announcementsAccess(school);
+    final children = await directory.announcementChildren(school, access);
+    final selected = children.children.first;
+    final page = await directory.memberAnnouncements(
+      school,
+      access,
+      child: selected,
+    );
+    final notice = page.notices.single;
+
+    Future<MemberAnnouncement?> recheck() =>
+        directory.recheckLinkedClassNotice(school, access, selected, notice);
+    final offset = adapter.requests.length;
+    expect((await recheck())?.title, 'Synthetic notice 4');
+    final reads = adapter.requests.skip(offset).toList();
+    expect(reads.map((r) => r.path), [
+      _cap,
+      childrenPath,
+      _linked(1),
+      _cap,
+      childrenPath,
+    ]);
+    expect(reads[2].queryParameters, {
+      'limit': 1,
+      'after': _notice(3)['cursor'],
+    });
+    expect(reads.every((r) => r.method == 'GET' && !r.followRedirects), isTrue);
+
+    final beforeSibling = adapter.requests.length;
+    await expectLater(
+      directory.recheckLinkedClassNotice(
+        school,
+        access,
+        children.children.last,
+        notice,
+      ),
+      failure(DirectoryFailureKind.forbidden),
+    );
+    expect(adapter.requests.length, beforeSibling);
+    status = 206;
+    await expectLater(recheck(), failure(DirectoryFailureKind.invalidResponse));
+    status = 200;
+    result = [_notice(5, classOnly: true)];
+    expect(await recheck(), isNull);
+    result = [{...original, 'audience': 'SCHOOL'}];
+    await expectLater(recheck(), failure(DirectoryFailureKind.invalidResponse));
+    linked = false;
+    final beforeRevoked = adapter.requests.length;
+    await expectLater(recheck(), failure(DirectoryFailureKind.forbidden));
+    expect(adapter.requests.skip(beforeRevoked).map((r) => r.path), [
+      _cap,
+      childrenPath,
+    ]);
+  });
+
+  testWidgets(
+    'exact class recheck hides the selected body and does not infer withdrawal',
+    (tester) async {
+      final waiting = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _linked(1) && r.queryParameters['limit'] == 1) {
+          return waiting.future;
+        }
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'Notices for a linked child');
+      await tapList(tester, 'Linked child 1');
+      await tapList(tester, 'Synthetic notice 4');
+      await tapList(tester, 'Check this class notice', settle: false);
+      await tester.pump();
+      expect(find.text(_body), findsNothing);
+      waiting.complete((200, <Object?>[]));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('could not be verified'), findsOneWidget);
+      expect(find.text(_body), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
 }
