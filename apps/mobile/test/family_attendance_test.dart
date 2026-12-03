@@ -626,7 +626,7 @@ void main() {
       final adapter = DirectoryAdapter(
         (r) => switch (r.path) {
           childrenPath when unlink => (200, [child(2)]),
-          _ when r.path == _linked && waiting != null => waiting!.future,
+          _ when r.path == _linked && waiting != null => waiting.future,
           _ => standard(r),
         },
       );
