@@ -305,6 +305,79 @@ void main() {
   );
 
   testWidgets(
+    'partial later calendar page stays unavailable and retry keeps its cursor',
+    (tester) async {
+      var nextRead = 0;
+      final adapter = DirectoryAdapter((request) {
+        if (request.path != _calendar) return standard(request);
+        if (request.queryParameters['after'] == null) {
+          return (200, List.generate(50, (i) => _event(i + 1)));
+        }
+        return switch (++nextRead) {
+          1 => (206, []),
+          2 => (200, [_event(51)]),
+          _ => (200, [_event(52)]),
+        };
+      });
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onResponse: (response, handler) {
+            final request = response.requestOptions;
+            if (request.path == _calendar &&
+                request.queryParameters['after'] != null &&
+                nextRead == 2) {
+              response.headers.set('Content-Range', 'items 0-0/2');
+            }
+            handler.next(response);
+          },
+        ),
+      );
+      await mountCalendar(tester, adapter);
+      await fillDates(tester, _start, _end);
+      await tapInList(tester, 'Show published calendar');
+      expect(nextRead, 0);
+      await tapInList(tester, 'Next page', 400);
+      expect(find.text('School calendar could not be loaded'), findsOneWidget);
+      expect(
+        find.text('No more published calendar dates were found.'),
+        findsNothing,
+      );
+      expect(find.text('View event registration'), findsNothing);
+      expect(nextRead, 1);
+
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('School calendar could not be loaded'), findsOneWidget);
+      expect(find.text('Synthetic calendar entry 51'), findsNothing);
+      expect(find.text('View event registration'), findsNothing);
+      expect(nextRead, 2);
+
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic calendar entry 52'), findsOneWidget);
+      expect(find.text('Synthetic calendar entry 51'), findsNothing);
+      expect(find.text('View event registration'), findsOneWidget);
+      expect(find.text('Next page'), findsNothing);
+      expect(nextRead, 3);
+      final calendarReads = adapter.requests.where((r) => r.path == _calendar);
+      expect(calendarReads, hasLength(4));
+      for (final request in calendarReads.skip(1)) {
+        expect(request.queryParameters, {
+          'from': _start,
+          'to': _end,
+          'limit': 50,
+          'after': _event(50)['id'],
+        });
+      }
+      expect(calendarReads.every((r) => r.method == 'GET'), isTrue);
+      expect(
+        adapter.requests.where((r) => r.path.startsWith('$_calendar/events/')),
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets(
     'refresh hides old published data and distinguishes empty from revoked',
     (tester) async {
       var state = 0;

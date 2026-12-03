@@ -153,6 +153,9 @@ extension SchoolCalendarDirectory on SchoolDirectory {
       },
       cancel: cancel,
       badRequest: _invalidDate,
+      // A truncated keyset page cannot prove the published rows or its end,
+      // including when reused as the exact event registration readback.
+      requireCompleteResponse: true,
       parse: (item) => PublishedCalendarEvent._parse(
         range,
         item,

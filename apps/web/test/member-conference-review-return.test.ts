@@ -29,6 +29,8 @@ const denied = new Error('Synthetic private refusal');
 function fixture() {
   const calls: string[] = [], modules = new Map<string, Record<string, unknown>>();
   let linked = true;
+  type List = 'slots' | 'reservations';
+  const override: Partial<Record<List, () => Response>> = {};
   const fetchFixture: typeof fetch = async (url, options) => {
     assert.ok(url instanceof URL);
     assert.equal(url.origin, origin);
@@ -42,9 +44,9 @@ function fixture() {
     if (url.pathname === roster)
       return Response.json(children.filter(row => row.studentId > (url.searchParams.get('after') ?? '') && (linked || row.studentId !== child)));
     const after = url.searchParams.get('after') ?? '';
-    if (url.pathname === path + '/slots') return Response.json(slots.filter(row => row.id > after));
+    if (url.pathname === path + '/slots') return override.slots?.() ?? Response.json(slots.filter(row => row.id > after));
     assert.equal(url.pathname, path + '/reservations');
-    return Response.json(bookings.filter(row => row.id > after).map(row => ({ ...row, active: true, canCancel: true })));
+    return override.reservations?.() ?? Response.json(bookings.filter(row => row.id > after).map(row => ({ ...row, active: true, canCancel: true })));
   };
   function load(file: string): Record<string, unknown> {
     const cached = modules.get(file);
@@ -68,7 +70,10 @@ function fixture() {
     return module.exports;
   }
   const { default: Page } = load(resolve(web, 'app/workspace/[schoolId]/my-conferences/page.tsx')) as typeof import('../app/workspace/[schoolId]/my-conferences/page');
-  return { calls, revoke: () => { linked = false; },
+  return { calls, revoke: () => { linked = false; }, reply(kind: List, value?: () => Response) {
+    if (value) override[kind] = value;
+    else delete override[kind];
+  },
     async render(selection?: string) {
       return renderToStaticMarkup(await Page({ params: Promise.resolve({ schoolId: school }),
         searchParams: Promise.resolve(selection ? { selection } : {}) }));
@@ -128,4 +133,46 @@ test('existing unpaged review links still return to the original canonical child
   const [back] = links(await f.render(review), 'Back to conferences');
   assert.ok(back);
   assert.deepEqual(await openMemberConference(key, back, session, school), { kind: 'child', child, childAfter });
+});
+
+test('both conference pages must be complete before showing availability, reservations or actions', async () => {
+  const f = fixture();
+  const expected = [member, caps, roster + '?limit=25&after=' + childAfter,
+    path + '/slots?limit=25&after=' + slotsAfter, path + '/reservations?limit=25&after=' + ownAfter];
+  const selection = await sealMemberConference(key, session, school, { kind: 'child', child, childAfter, slotsAfter, ownAfter });
+  for (const kind of ['slots', 'reservations'] as const) {
+    for (const reply of [
+      () => Response.json([], {status: 202}),
+      () => Response.json([], {status: 206}),
+      () => Response.json([], {headers: {'Content-Range': 'items 0-0/2'}}),
+      () => new Response(null, {status: 503}),
+      () => { throw new DOMException('Synthetic timeout', 'TimeoutError'); },
+    ]) {
+      f.reply(kind, reply);
+      f.calls.length = 0;
+      const html = await f.render(selection);
+      assert.match(html, /Conference pages could not be verified/);
+      assert.doesNotMatch(html, /Fictional learner|Synthetic (slot|booking)|Available times|My reservations|No (available conference times|active reservations)|Review (reservation|cancellation)|Next page/);
+      assert.deepEqual(links(html, 'Check these same conference pages again'), [selection]);
+      assert.deepEqual(f.calls, expected);
+    }
+    f.reply(kind);
+  }
+  f.calls.length = 0;
+  const restored = await f.render(selection);
+  assert.match(restored, /Synthetic slot 25/);
+  assert.match(restored, /Synthetic booking 25/);
+  assert.deepEqual(f.calls, expected);
+
+  // Incomplete data from one request cannot outrank hard denial on the other.
+  for (const [first, second] of [['slots', 'reservations'], ['reservations', 'slots']] as const) {
+    for (const status of [401, 403, 404]) {
+      f.reply(first, () => Response.json([], {status: 206}));
+      f.reply(second, () => new Response(null, {status}));
+      f.calls.length = 0;
+      await assert.rejects(f.render(selection), denied);
+      assert.deepEqual(f.calls, expected);
+      f.reply(first); f.reply(second);
+    }
+  }
 });
