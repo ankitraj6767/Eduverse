@@ -11,8 +11,8 @@ import {getPlacementProvenance} from './placement-provenance-api';
 import {canReadPlacementProvenance,placementProvenanceScope,type PlacementProvenanceScope} from './placement-provenance-contracts';
 
 const id=z.uuid(), selection=z.string().min(30).max(1800), recorded=z.iso.datetime({offset:true});
-export const promotionQuery=z.strictObject({selection,targetYear:id.optional(),targetClass:id.optional()})
-  .refine(value=>!value.targetClass||!!value.targetYear);
+export const promotionQuery=z.strictObject({selection,targetYear:id.optional(),targetClass:id.optional(),recorded:selection.optional()})
+  .refine(value=>value.recorded?!value.targetYear&&!value.targetClass:!value.targetClass||!!value.targetYear);
 const target=z.strictObject({targetYearId:id,targetClassId:id});
 const academicYears=z.array(academicYearSchema).max(200).refine(rows=>distinct(rows.map(row=>row.id))&&
   rows.every(row=>row.startsOn<=row.endsOn));
@@ -26,6 +26,8 @@ const hash=z.string().regex(/^[a-f0-9]{64}$/);
 const sealedScope=target.extend({source:placementProvenanceScope,basis:hash});
 const claims=z.object({actor:hash,review:sealedScope});
 const audience='eduverse-reviewed-academic-promotion-v1', issuer='eduverse-web', ttl='5m';
+const recordedAudience='eduverse-recorded-academic-promotion-read-v1';
+const recordedClaims=target.extend({actor:hash,school:id,sourceTicket:hash}).strict();
 const binding=(token:string)=>createHash('sha256').update(token).digest('hex');
 export const promotionFingerprint=(value:ReviewedPromotion)=>binding(JSON.stringify(review.parse(value)));
 
@@ -37,6 +39,11 @@ export function promotionPath(school:string,source:string,targetYear?:string,tar
   return '/workspace/'+id.parse(school)+'/academics/promotion?'+new URLSearchParams({
     selection:selection.parse(source),...(targetYear?{targetYear:id.parse(targetYear)}:{}),
     ...(targetYear&&targetClass?{targetClass:id.parse(targetClass)}:{}),
+  });
+}
+export function recordedPromotionCheckPath(school:string,source:string,recorded:string){
+  return '/workspace/'+id.parse(school)+'/academics/promotion?'+new URLSearchParams({
+    selection:selection.parse(source),recorded:selection.parse(recorded),
   });
 }
 export class IncompletePromotionBasis extends Error {}
@@ -101,6 +108,29 @@ export async function openReviewedPromotion(key:Uint8Array,token:string,school:s
     return saved.actor===binding(token)&&saved.review.source.school===school?saved.review:null;
   }catch{return null;}
 }
+// This locator cannot be opened by the write path. The source selection already
+// carries its school/class/learner references; bind its exact bytes instead of repeating them.
+export async function sealRecordedPromotionCheck(key:Uint8Array,token:string,original:string,basis:ReviewedPromotion){
+  const {source,year,cls}=review.parse(basis);
+  const data=recordedClaims.parse({actor:binding(token),school:source.school,sourceTicket:binding(selection.parse(original)),
+    targetYearId:year.id,targetClassId:cls.id});
+  return new EncryptJWT(data).setProtectedHeader({alg:'dir',enc:'A256GCM'})
+    .setIssuer(issuer).setAudience(recordedAudience).setIssuedAt().setExpirationTime(ttl).encrypt(key);
+}
+export async function openRecordedPromotionCheck(key:Uint8Array,token:string,school:string,original:string,value:unknown){
+  const selected=selection.safeParse(value);
+  if(!selected.success)return null;
+  try{
+    const {payload}=await jwtDecrypt(selected.data,key,{issuer,audience:recordedAudience,keyManagementAlgorithms:['dir'],
+      contentEncryptionAlgorithms:['A256GCM'],requiredClaims:['iat','exp'],maxTokenAge:ttl});
+    // Verify JWT standard claims via jose, then project only the application claims.
+    const saved=recordedClaims.parse({actor:payload.actor,school:payload.school,sourceTicket:payload.sourceTicket,
+      targetYearId:payload.targetYearId,targetClassId:payload.targetClassId});
+    return saved.actor===binding(token)&&saved.school===school&&saved.sourceTicket===binding(selection.parse(original))
+      ?{targetYearId:saved.targetYearId,targetClassId:saved.targetClassId}:null;
+  }catch{return null;}
+}
+
 const receipt=z.strictObject({studentId:id,sourceYearId:id,targetYearId:id,targetClassId:id,promotedAt:recorded});
 export async function recordReviewedPromotion(token:string,verified:ReviewedPromotion){
   const {source,year,cls}=verified;

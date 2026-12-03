@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show Size;
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -367,6 +368,126 @@ void main() {
         failure(DirectoryFailureKind.invalidDate),
       );
       expect(adapter.requests.where((r) => r.path == _ownTrips), hasLength(1));
+    },
+  );
+
+  test(
+    'linked school-today rejects incomplete pages and child revoked after response',
+    () async {
+      var status = 200;
+      var windowStatus = 200;
+      Object? wire = <Object?>[];
+      var revoked = false;
+      var revokeOnExactRead = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _windowPath) return (windowStatus, _window);
+        if (r.path == childrenPath && revoked) return (200, [child(2)]);
+        if (r.path == _childTrips(1)) {
+          if (revokeOnExactRead) revoked = true;
+          return (status, wire);
+        }
+        return standard(r);
+      });
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.memberTransportAccess(school);
+      final selected = (await directory.transportChildren(school, access))
+          .children
+          .first;
+      Future<LinkedChildSchoolTodayTrips> read() =>
+          directory.linkedChildRecordedTripsToday(
+            school,
+            access,
+            selected,
+            cancel: CancelToken(),
+          );
+
+      final invalid = failure(DirectoryFailureKind.invalidResponse);
+      windowStatus = 206;
+      await expectLater(read(), invalid);
+      expect(adapter.requests.where((r) => r.path == _childTrips(1)), isEmpty);
+      windowStatus = 200;
+      status = 206;
+      await expectLater(read(), invalid);
+      status = 200;
+      wire = null;
+      await expectLater(read(), invalid);
+      wire = <Object?>[];
+      final verified = await read();
+      expect(verified.window.schoolToday, DateTime.utc(2028, 3, 1));
+      expect(verified.data.verifiedChildName, 'Linked child 1');
+      expect(verified.data.trips, isEmpty);
+      revokeOnExactRead = true;
+      await expectLater(read(), failure(DirectoryFailureKind.forbidden));
+      expect(adapter.requests.last.path, childrenPath);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'linked guardian chooses server school-today without typing or automatic reads',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 850));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      var windowReads = 0;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _windowPath && ++windowReads > 1) {
+          return (
+            200,
+            {
+              ..._window,
+              'schoolToday': '2028-03-02',
+              'earliestDay': '2028-01-31',
+            },
+          );
+        }
+        if (r.path == _childTrips(1) &&
+            r.queryParameters['day'] == '2028-03-02') {
+          return (
+            200,
+            [
+              {
+                ..._trip,
+                'serviceOn': '2028-03-02',
+                'attendance': 'UNMARKED',
+                'routeLabel': 'Synthetic school-today route',
+              },
+            ],
+          );
+        }
+        return standard(r);
+      });
+      await open(tester, adapter, linked: true);
+      await tapList(tester, 'Linked child 1');
+      expect(windowReads, 1);
+      expect(adapter.requests.where((r) => r.path.endsWith('/trips')), isEmpty);
+      final before = adapter.requests.length;
+
+      await tapList(tester, 'Check today’s recorded trips');
+      expect(windowReads, 2);
+      expect(find.textContaining('March 2, 2028'), findsOneWidget);
+      expect(find.text('Pickup · Synthetic school-today route'), findsOneWidget);
+      expect(find.text('Recorded attendance: Not marked'), findsOneWidget);
+      expect(find.text('Recorded attendance: Boarded'), findsNothing);
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _windowPath,
+        _cap,
+        childrenPath,
+        _childTrips(1),
+        _cap,
+        childrenPath,
+      ]);
+      expect(adapter.requests[before + 3].queryParameters, {
+        'day': '2028-03-02',
+      });
+      await tapList(tester, 'Change service date');
+      await fill(tester, _day);
+      await tapList(tester, 'Show recorded trips');
+      expect(find.text('Pickup · Earlier synthetic route'), findsOneWidget);
+      expect(find.text('Refresh recorded trips'), findsOneWidget);
+      expect(adapter.requests.last.path, _childTrips(1));
+      expect(adapter.requests.last.queryParameters, {'day': _day});
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
 

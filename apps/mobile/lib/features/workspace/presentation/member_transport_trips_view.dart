@@ -1,5 +1,11 @@
 part of 'workspace_screen.dart';
 
+typedef _TransportHistoryDay = ({
+  TransportTripWindow window,
+  DateTime day,
+  MemberRecordedTrips data,
+});
+
 class _MemberTransportTripsView extends StatefulWidget {
   const _MemberTransportTripsView({
     required this.school,
@@ -23,11 +29,26 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
   final _date = TextEditingController();
   ({TransportTripWindow window, DateTime day})? _selected;
   bool _invalidInput = false;
+  bool _schoolToday = false;
+
+  @override
+  void didUpdateWidget(covariant _MemberTransportTripsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.school.id != widget.school.id ||
+        !identical(oldWidget.runtime, widget.runtime) ||
+        !identical(oldWidget.access, widget.access) ||
+        !identical(oldWidget.child, widget.child)) {
+      _selected = null;
+      _schoolToday = false;
+      _invalidInput = false;
+    }
+  }
 
   bool _returnToDay() {
-    if (_selected == null) return false;
+    if (_selected == null && !_schoolToday) return false;
     setState(() {
       _selected = null;
+      _schoolToday = false;
       _invalidInput = false;
     });
     return true;
@@ -46,6 +67,15 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
     });
   }
 
+  void _openSchoolToday() {
+    if (widget.child == null) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _invalidInput = false;
+      _schoolToday = true;
+    });
+  }
+
   @override
   void dispose() {
     _date.dispose();
@@ -57,8 +87,10 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
     final runtime = widget.runtime;
     final school = widget.school;
     final access = widget.access;
+    final child = widget.child;
     final selected = _selected;
-    if (selected == null) {
+    final todayChild = _schoolToday ? child : null;
+    if (selected == null && todayChild == null) {
       return _WorkspacePager<TransportTripWindow, Never>(
         load: (_, cancel) => runtime.directory.transportTripWindow(
           school,
@@ -111,34 +143,59 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
                   onPressed: () => _open(window),
                   child: const Text('Show recorded trips'),
                 ),
+                if (child != null)
+                  OutlinedButton(
+                    onPressed: _openSchoolToday,
+                    child: const Text('Check today’s recorded trips'),
+                  ),
               ],
             );
           },
         ),
       );
     }
-    return _WorkspacePager<({MemberRecordedTrips? data}), Never>(
+    return _WorkspacePager<({_TransportHistoryDay? history}), Never>(
       load: (_, cancel) async {
         try {
-          return (
-            data: await runtime.directory.memberTransportTrips(
+          if (todayChild != null) {
+            final fresh = await runtime.directory.linkedChildRecordedTripsToday(
               school,
               access,
-              selected.window,
-              selected.day,
-              child: widget.child,
+              todayChild,
               cancel: cancel,
+            );
+            return (
+              history: (
+                window: fresh.window,
+                day: fresh.window.schoolToday,
+                data: fresh.data,
+              ),
+            );
+          }
+          final chosen = selected!;
+          return (
+            history: (
+              window: chosen.window,
+              day: chosen.day,
+              data: await runtime.directory.memberTransportTrips(
+                school,
+                access,
+                chosen.window,
+                chosen.day,
+                child: child,
+                cancel: cancel,
+              ),
             ),
           );
         } on DirectoryFailure catch (error) {
           if (error.kind != DirectoryFailureKind.invalidDate) rethrow;
-          return (data: null);
+          return (history: null);
         }
       },
       signOut: runtime.session.signOut,
       errorTitle: 'Recorded trips could not be loaded',
       content: (result, page, first, _) {
-        final history = result.data;
+        final history = result.history;
         if (history == null) {
           return Semantics(
             liveRegion: true,
@@ -150,10 +207,10 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
           );
         }
         return _List(
-          count: history.trips.length + 5,
+          count: history.data.trips.length + 5,
           item: (context, index) {
             if (index == 0) {
-              final name = history.verifiedChildName;
+              final name = history.data.verifiedChildName;
               return _Heading(
                 'Recorded transport trips',
                 name == null
@@ -164,9 +221,9 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
             if (index == 1) {
               final localDate = MaterialLocalizations.of(
                 context,
-              ).formatFullDate(selected.day);
+              ).formatFullDate(history.day);
               return Text(
-                '$localDate\nSchool time zone: ${selected.window.timezone}\nSchool records only. These entries are not live updates.',
+                '$localDate\nSchool time zone: ${history.window.timezone}\nSchool records only. These entries are not live updates.',
               );
             }
             if (index == 2) {
@@ -182,19 +239,23 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
               return _WorkspacePageStart(
                 page: page,
                 first: first,
-                label: 'Refresh recorded trips',
+                label: todayChild != null
+                    ? 'Refresh today’s recorded trips'
+                    : 'Refresh recorded trips',
               );
             }
-            if (index == history.trips.length + 4) {
+            if (index == history.data.trips.length + 4) {
               return _WorkspacePageEnd(
                 page: page,
-                empty: history.trips.isEmpty
-                    ? 'No trips were recorded for this service date.'
+                empty: history.data.trips.isEmpty
+                    ? (todayChild != null
+                          ? 'No recorded trips are available for this child on this school date.'
+                          : 'No trips were recorded for this service date.')
                     : null,
                 onNext: null,
               );
             }
-            final trip = history.trips[index - 4];
+            final trip = history.data.trips[index - 4];
             return Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),

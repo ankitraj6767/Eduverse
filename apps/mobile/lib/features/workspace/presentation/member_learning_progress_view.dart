@@ -34,6 +34,7 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
   }
 
   int _readCycle = 0;
+  bool _readOwnLessonsOnly = false;
   LearningCompletionIssue? _error;
 
   @override
@@ -47,11 +48,21 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
     _readCycle++;
   });
 
+  void _setReadMode({required bool lessonsOnly}) => setState(() {
+    _readOwnLessonsOnly = lessonsOnly;
+    _readCycle++;
+  });
+
   Future<void> _markComplete(
     LearningCourseDetail detail,
     PublishedLearningLesson lesson,
   ) async {
-    if (widget.child != null || _save != null || _error != null) return;
+    if (widget.child != null ||
+        _readOwnLessonsOnly ||
+        _save != null ||
+        _error != null) {
+      return;
+    }
     final session = widget.runtime.session;
     final epoch = session.protectedReadEpoch;
     final generation = session.generation;
@@ -141,30 +152,64 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
     if (_save != null) return const _Busy();
     if (_error case final issue?) return _saveFailure(issue);
     final runtime = widget.runtime;
+    final lessonsOnly = _readOwnLessonsOnly;
+    final session = runtime.session;
     return KeyedSubtree(
       key: ValueKey(_readCycle),
-      child: _WorkspacePager<(LearningCourseDetail, LearningProgress), Never>(
+      child: _WorkspacePager<(LearningCourseDetail?, LearningProgress?), Never>(
         load: (_, cancel) async {
+          final epoch = session.protectedReadEpoch;
+          final generation = session.generation;
           final detail = await runtime.directory.learningCourseDetail(
             widget.school,
             widget.access,
             widget.course,
             child: widget.child,
             cancel: cancel,
+            readOwnLessonsOnly: lessonsOnly,
           );
-          final progress = await runtime.directory.learningProgress(
-            widget.school,
-            widget.access,
-            detail,
-            child: widget.child,
-            cancel: cancel,
-          );
-          return (detail, progress);
+          if (lessonsOnly) return (detail, null);
+          try {
+            final progress = await runtime.directory.learningProgress(
+              widget.school,
+              widget.access,
+              detail,
+              child: widget.child,
+              cancel: cancel,
+            );
+            return (detail, progress);
+          } on DirectoryFailure catch (failure) {
+            if (widget.child != null ||
+                failure.kind != DirectoryFailureKind.unavailable ||
+                cancel.isCancelled ||
+                session.generation != generation ||
+                session.protectedReadEpoch != epoch ||
+                session.protectedReadsSuspended) {
+              rethrow;
+            }
+            // Do not keep the first read's private lesson body for recovery.
+            return (null, null);
+          }
         },
         signOut: runtime.session.signOut,
-        errorTitle: 'Course lessons and progress could not be loaded',
+        errorTitle: lessonsOnly
+            ? 'Published lessons could not be verified'
+            : 'Course lessons and progress could not be loaded',
         content: (data, page, first, _) {
           final (detail, progress) = data;
+          if (detail == null) {
+            return _Notice(
+              'Course progress is unavailable',
+              'Read the currently published lessons without viewing or changing progress.',
+              actions: [
+                (
+                  'Read published lessons',
+                  () => _setReadMode(lessonsOnly: true),
+                ),
+                ('Retry course progress', first),
+              ],
+            );
+          }
           return _List(
             count: detail.lessons.length + 5,
             item: (context, index) {
@@ -180,14 +225,18 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
                 return _WorkspacePageStart(
                   page: page,
                   first: first,
-                  label: 'Refresh course',
+                  label: lessonsOnly
+                      ? 'Refresh published lessons'
+                      : 'Refresh course',
                 );
               }
               if (index == 2) {
                 return Semantics(
                   liveRegion: true,
                   child: Text(
-                    '${progress.completedCount} of ${progress.lessonCount} lessons completed',
+                    progress == null
+                        ? 'Read-only lessons. Completion status is unknown.'
+                        : '${progress.completedCount} of ${progress.lessonCount} lessons completed',
                   ),
                 );
               }
@@ -201,9 +250,13 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
                 return Align(
                   alignment: AlignmentDirectional.centerStart,
                   child: OutlinedButton(
-                    onPressed: () => setState(() => _showQuizzes = true),
+                    onPressed: lessonsOnly
+                        ? () => _setReadMode(lessonsOnly: false)
+                        : () => setState(() => _showQuizzes = true),
                     child: Text(
-                      widget.child == null
+                      lessonsOnly
+                          ? 'Return to course progress'
+                          : widget.child == null
                           ? 'View course quizzes'
                           : 'View quiz scores',
                     ),
@@ -211,14 +264,16 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
                 );
               }
               final lesson = detail.lessons[index - 5];
-              final completedOn = progress.completedOn(lesson);
-              final status = completedOn == null
+              final completedOn = progress?.completedOn(lesson);
+              final status = progress == null
+                  ? null
+                  : completedOn == null
                   ? 'Not completed'
                   : 'Completed: ${MaterialLocalizations.of(context).formatFullDate(completedOn)} (school date)';
               return Card(
                 child: ExpansionTile(
                   title: Text('Lesson ${lesson.position}: ${lesson.title}'),
-                  subtitle: Text(status),
+                  subtitle: status == null ? null : Text(status),
                   expandedCrossAxisAlignment: CrossAxisAlignment.start,
                   childrenPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                   children: [
@@ -226,7 +281,9 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
                       alignment: AlignmentDirectional.centerStart,
                       child: Text(lesson.body),
                     ),
-                    if (completedOn == null && widget.child == null)
+                    if (progress != null &&
+                        completedOn == null &&
+                        widget.child == null)
                       Padding(
                         padding: const EdgeInsets.only(top: 12),
                         child: OutlinedButton(

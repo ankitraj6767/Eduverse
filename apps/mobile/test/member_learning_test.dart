@@ -831,6 +831,116 @@ void main() {
   );
 
   testWidgets(
+    'own published lessons can be read after a progress outage, by explicit fresh read',
+    (tester) async {
+      final waiting = Completer<(int, Object?)>();
+      var detailReads = 0;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == ownDetail && ++detailReads == 2) return waiting.future;
+        if (r.path == '$ownDetail/progress') return (503, null);
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'My learning courses');
+      await tapList(tester, 'Synthetic course 1');
+
+      expect(detailReads, 1);
+      expect(find.text('Course progress is unavailable'), findsOneWidget);
+      expect(find.text('Lesson 1: Synthetic lesson 1'), findsNothing);
+      expect(find.text(_lessonBody), findsNothing);
+      final recoveryStart = adapter.requests.length;
+      await tapList(tester, 'Read published lessons', settle: false);
+      for (var i = 0; i < 7; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(detailReads, 2);
+      expect(find.text('Lesson 1: Synthetic lesson 1'), findsNothing);
+      expect(find.text(_lessonBody), findsNothing);
+      waiting.complete((200, _detail()));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Read-only lessons. Completion status is unknown.'),
+        findsOneWidget,
+      );
+      await tapList(tester, 'Lesson 1: Synthetic lesson 1');
+      expect(find.text(_lessonBody), findsOneWidget);
+      expect(find.text('Not completed'), findsNothing);
+      expect(find.text('Mark lesson complete'), findsNothing);
+      expect(find.text('View course quizzes'), findsNothing);
+      expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+      expect(
+        adapter.requests.skip(recoveryStart).map((r) => r.path),
+        [_student, ownDetail, _student, _cap],
+      );
+    },
+  );
+
+  for (final blockedBy in ['partial', 'new revision', 'removed own link']) {
+    testWidgets(
+      'own lesson recovery refuses $blockedBy rather than using the old release',
+      (tester) async {
+        var detailReads = 0;
+        final adapter = DirectoryAdapter((r) {
+          if (r.path == '$ownDetail/progress') return (503, null);
+          if (r.path == ownDetail && ++detailReads == 2) {
+            if (blockedBy == 'partial') return (206, _detail());
+            if (blockedBy == 'new revision') {
+              return (
+                200,
+                {
+                  ..._detail(),
+                  'course': {..._course(1), 'revision': 4},
+                },
+              );
+            }
+          }
+          if (r.path == _student &&
+              detailReads == 2 &&
+              blockedBy == 'removed own link') {
+            return (404, null);
+          }
+          return _standard(r);
+        });
+        await open(tester, adapter);
+        await tapList(tester, 'My learning courses');
+        await tapList(tester, 'Synthetic course 1');
+        await tapList(tester, 'Read published lessons');
+
+        expect(detailReads, 2);
+        expect(find.text('Lesson 1: Synthetic lesson 1'), findsNothing);
+        expect(find.text(_lessonBody), findsNothing);
+        expect(find.text('Not completed'), findsNothing);
+        expect(find.text('Mark lesson complete'), findsNothing);
+        expect(find.text('View course quizzes'), findsNothing);
+        expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+        expect(
+          adapter.requests.where((r) => r.path == '$ownDetail/progress'),
+          hasLength(1),
+        );
+      },
+    );
+  }
+
+  testWidgets(
+    'explicit progress denial does not offer the own lesson recovery',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == '$ownDetail/progress' ? (403, null) : _standard(r),
+      );
+      await open(tester, adapter);
+      await tapList(tester, 'My learning courses');
+      await tapList(tester, 'Synthetic course 1');
+
+      expect(find.text('Read published lessons'), findsNothing);
+      expect(find.text('Lesson 1: Synthetic lesson 1'), findsNothing);
+      expect(find.text(_lessonBody), findsNothing);
+      expect(adapter.requests.where((r) => r.path == ownDetail), hasLength(1));
+      expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+    },
+  );
+
+  testWidgets(
     'linked child shows school progress without any completion action',
     (tester) async {
       final adapter = DirectoryAdapter(

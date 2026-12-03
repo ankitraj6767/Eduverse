@@ -286,19 +286,23 @@ extension MemberLearningDirectory on SchoolDirectory {
     PublishedLearningCourse selected, {
     LearningChild? child,
     CancelToken? cancel,
+    bool readOwnLessonsOnly = false,
   }) async {
     final scope = _learningScope(school);
     if (access._scope != scope ||
         selected._scope != scope ||
         selected._child != child?._id ||
-        (child != null && child._scope != scope)) {
+        (child != null && child._scope != scope) ||
+        (readOwnLessonsOnly && child != null)) {
       throw _forbidden;
     }
     final name = await _verifyLearningAudience(school, scope, child, cancel);
-    final detail = await _getObject(
+    final detail = await _read(
       '${_learningPath(school, child)}/${selected._courseId}',
       cancel: cancel,
+      requireCompleteResponse: child == null,
       parse: (wire) {
+        if (wire is! Map<String, Object?>) throw _invalid;
         final header = wire['course'];
         final rows = wire['lessons'];
         if (header is! Map<String, Object?> ||
@@ -334,6 +338,12 @@ extension MemberLearningDirectory on SchoolDirectory {
         return LearningCourseDetail._(name, course, List.unmodifiable(lessons));
       },
     );
+    if (readOwnLessonsOnly) {
+      // The exact course endpoint enforces placement and publication at the
+      // read. Reprove the own account and the module before returning it.
+      await _verifyLearningAudience(school, scope, null, cancel);
+      await learningAccess(school, cancel: cancel);
+    }
     if (scope != _learningScope(school)) throw _forbidden;
     return detail;
   }

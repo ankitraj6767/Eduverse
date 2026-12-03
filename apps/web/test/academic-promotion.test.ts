@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {existsSync,readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
+import {createHash} from 'node:crypto';
+import {EncryptJWT} from 'jose';
 import {dirname,resolve} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
@@ -15,6 +17,7 @@ const id=(n:number)=>'7fac0000-0000-4000-8000-'+String(n).padStart(12,'0');
 const scope={school:id(1),year:id(2),cls:id(3),student:id(4)};
 const origin='http://127.0.0.1:8080', actor='synthetic-student-promotion-actor', key=Buffer.alloc(32,43);
 const grants=['placement_provenance.read','academics.read','academics.manage','students.read'];
+const verifyGrants=[...grants,'academic_rollover.preview'];
 const otherSchool=id(12);
 const next={id:id(5),label:'Next configured year',startsOn:'2027-01-01',endsOn:'2027-12-31'};
 const sameDate={...next,id:id(6),label:'Alternative on the exact next start'};
@@ -32,19 +35,25 @@ const membership='/api/v1/me/schools', root='/api/v1/schools/'+scope.school, yea
 const exact=years+'/'+source.id+'/classes/'+original.id+'/students/'+scope.student+'/placement-provenance';
 const sourceClasses=years+'/'+source.id+'/classes', targetClasses=years+'/'+next.id+'/classes';
 const record=root+'/students/'+scope.student, placements=record+'/placements', put=years+'/'+source.id+'/students/'+scope.student+'/promotion';
+const diagnostic=years+'/'+source.id+'/classes/'+original.id+'/rollover-preview/students/'+scope.student+'?'+
+  new URLSearchParams({targetYearId:next.id,targetClassId:destination.id});
+const nativePromotion=(reason:string)=>({reason,snapshot:'a'.repeat(64),canUseManualPromotion:
+  ['READY_NEW_PLACEMENT','READY_EXISTING_TARGET_PLACEMENT','ALREADY_PROMOTED'].includes(reason)});
 const denied=new Error('Synthetic not found'), signIn=new Error('Synthetic signin');
 const route='app/workspace/[schoolId]/academics/promotion/';
 type Call={path:string;method:string|undefined;body:unknown};
 type Page=(props:{params:Promise<{schoolId:string}>;searchParams:Promise<Record<string,string>>})=>Promise<ReactNode>;
 type Outcome={kind:string;message:string};
-type ReviewProps={school:string;ticket:string;statusPath:string};
+type ReviewProps={school:string;ticket:string;statusPath:string;recordedCheckPath?:string};
 type Modes={
   actor:string|null;origin:string;grants:string[];sourceStatus:number;sourceProof:unknown;catalogue:unknown;yearStatus:number;
   targetRows:unknown;studentStatus:number;learner:unknown;placements:unknown;writeStatus:number;receipt:unknown;lost:boolean;
+  diagnosticBody:unknown;diagnosticStatus:number;diagnosticHeaders:Record<string,string>;
 };
 function fixture(opts:Partial<Modes>={}){
   const settings:Modes={actor,origin,grants,sourceStatus:200,sourceProof:proof,catalogue:[later,sameDate,next,source],
-    yearStatus:200,targetRows:[destination,another],studentStatus:200,learner,placements:[],writeStatus:200,receipt,lost:false,...opts};
+    yearStatus:200,targetRows:[destination,another],studentStatus:200,learner,placements:[],writeStatus:200,receipt,lost:false,
+    diagnosticBody:nativePromotion('ALREADY_PROMOTED'),diagnosticStatus:200,diagnosticHeaders:{},...opts};
   const calls:Call[]=[], cache=new Map<string,Record<string,unknown>>();
   let currentReview:ReviewProps|undefined;
   const fetcher:typeof fetch=async(url,init)=>{
@@ -65,6 +74,7 @@ function fixture(opts:Partial<Modes>={}){
     assert.equal(init?.method,'GET');
     assert.equal(init.body,undefined);
     if(path===membership)return Response.json([{id:scope.school,slug:'synthetic-school',displayName:'Synthetic school',permissions:settings.grants}]);
+    if(path===diagnostic)return Response.json(settings.diagnosticBody,{status:settings.diagnosticStatus,headers:settings.diagnosticHeaders});
     if(path===exact)return Response.json(settings.sourceProof,{status:settings.sourceStatus,headers:{'Cache-Control':'no-store'}});
     if(path===years)return Response.json(settings.catalogue,{status:settings.yearStatus});
     if(path===sourceClasses)return Response.json([original]);
@@ -257,6 +267,7 @@ test('the client requires hydration and confirmation, drops queued clicks and ke
       module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,ignoreDeprecations:'6.0',
     }});
     const scopeStatus='/workspace/'+scope.school+'/academics/placement-provenance?selection=synthetic-free-test';
+    const recordedCheckPath='/workspace/'+scope.school+'/academics/promotion?selection=synthetic-review-test&recorded=synthetic-recorded-test';
     const mod={exports:{}};
     let active:Promise<void>|undefined;
     compileFunction(outputText,['require','module','exports'])((name:string)=>{
@@ -286,7 +297,7 @@ test('the client requires hydration and confirmation, drops queued clicks and ke
     const component=(mod.exports as {PromotionReview:(p:ReviewProps)=>ReactNode}).PromotionReview;
     return {count:()=>count,awaitActive:()=>active,setReady:()=>{ready=true;},setSuccess:()=>{failed=false;},
       check:()=>onCheck({target:{checked:true}}),submit:()=>onSubmit({preventDefault:()=>{}}),
-      render:()=>renderToStaticMarkup(createElement(component,{school:scope.school,ticket:'synthetic-review-ticket',statusPath:scopeStatus})),
+      render:()=>renderToStaticMarkup(createElement(component,{school:scope.school,ticket:'synthetic-review-ticket',statusPath:scopeStatus,recordedCheckPath})),
       scopeStatus,
     };
   }
@@ -301,6 +312,7 @@ test('the client requires hydration and confirmation, drops queued clicks and ke
   assert.match(failed,/We could not confirm whether this promotion was recorded/);
   assert.doesNotMatch(failed,/Record promotion|Exact receipt/);
   assert.equal(selectionLink(failed,'Check source placement').pathname,new URL(c.scopeStatus,origin).pathname);
+  assert.equal(selectionLink(failed,'Check the exact recorded promotion').searchParams.get('recorded'),'synthetic-recorded-test');
   c.submit();
   assert.equal(c.count(),1);
   const successful=client();
@@ -308,6 +320,92 @@ test('the client requires hydration and confirmation, drops queued clicks and ke
   assert.equal(successful.count(),0);
   successful.check();successful.render();successful.submit();
   await successful.awaitActive();
-  assert.match(successful.render(),/role="status">Exact receipt/);
+  const done=successful.render();
+  assert.match(done,/role="status">Exact receipt/);
+  assert.doesNotMatch(done,/Check the exact recorded promotion/);
   assert.equal(successful.count(),1);
+});
+
+test('after one unconfirmed write exact granted readback establishes only the same persisted target, never resends',async()=>{
+  const f=fixture({grants:verifyGrants,lost:true}),selection=await sourceTicket();
+  const request={selection,targetYear:next.id,targetClass:destination.id};
+  await f.render(request);
+  const review=f.getReview();
+  assert.ok(review.recordedCheckPath);
+  const query=Object.fromEntries(new URL(review.recordedCheckPath,origin).searchParams);
+  assert.deepEqual(Object.keys(query).sort(),['recorded','selection']);
+  assert.equal(query.selection,selection);
+  assert.ok(query.recorded&&!query.recorded.includes(destination.id)&&!query.recorded.includes(scope.student));
+  const beforeInvalid=f.calls.length;
+  assert.equal((await f.submit(scope.school,query.recorded)).kind,'reload');
+  assert.deepEqual(f.calls.slice(beforeInvalid),[]);
+  assert.equal((await f.submit(scope.school,review.ticket)).kind,'unconfirmed');
+  assert.equal(f.writes().length,1);
+  for(const [reason,expected] of [
+    ['ALREADY_PROMOTED',/A promotion is recorded for this exact learner, source placement and target year and class/],
+    ['OTHER_PROMOTION',/not to the selected target/],
+    ['READY_EXISTING_TARGET_PLACEMENT',/An existing target placement is not a promotion/],
+  ] as const){
+    f.settings.diagnosticBody=nativePromotion(reason);
+    const before=f.calls.length,html=await f.render(query);
+    assert.match(html,expected);
+    assert.doesNotMatch(html,/Record promotion|Fixture Learner|Synthetic Grade 6|synthetic-student-promotion-actor/);
+    assert.deepEqual(f.paths().slice(before),[membership,diagnostic]);
+    assert.equal(f.writes().length,1);
+    assert.deepEqual(Object.fromEntries(selectionLink(html,'Check this exact result again').searchParams),query);
+  }
+  f.settings.sourceProof={...proof,outgoingPromotionRecordedAt:receipt.promotedAt};
+  const source=await f.render(request);
+  assert.match(source,/This read does not verify its destination/);
+  assert.doesNotMatch(source,/Check the exact recorded promotion|Record promotion/);
+  assert.equal(f.writes().length,1);
+});
+
+test('the explicit exact check fails closed on missing preview grant, foreign selection or incomplete native evidence',async()=>{
+  const selection=await sourceTicket(), picked=fixture({grants:verifyGrants});
+  await picked.render({selection,targetYear:next.id,targetClass:destination.id});
+  const path=picked.getReview().recordedCheckPath;
+  assert.ok(path);
+  const query=Object.fromEntries(new URL(path,origin).searchParams);
+  const noPreview=fixture();
+  await assert.rejects(noPreview.render(query),denied);
+  assert.deepEqual(noPreview.paths(),[membership]);
+  for(const deniedStatus of [403,404]){
+    const f=fixture({grants:verifyGrants,diagnosticStatus:deniedStatus});
+    await assert.rejects(f.render(query),denied);
+    assert.deepEqual(f.paths(),[membership,diagnostic]);
+    assert.equal(f.writes().length,0);
+  }
+  const wrongUser=fixture({grants:verifyGrants,actor:'wrong-session'});
+  await assert.rejects(wrongUser.render(query),denied);
+  assert.deepEqual(wrongUser.paths(),[membership]);
+  const incomplete=fixture({grants:verifyGrants});
+  await assert.rejects(incomplete.render({...query,targetYear:sameDate.id,targetClass:another.id}),denied);
+  assert.deepEqual(incomplete.paths(),[]);
+  const alternate=await sealPlacementProvenance(key,actor,{...scope,student:id(333)});
+  const recodedSame=await sourceTicket();
+  const digest=(value:string)=>createHash('sha256').update(value).digest('hex');
+  const expired=await new EncryptJWT({
+    actor:digest(actor),school:scope.school,sourceTicket:digest(selection),targetYearId:next.id,targetClassId:destination.id,
+  }).setProtectedHeader({alg:'dir',enc:'A256GCM'}).setIssuer('eduverse-web').setAudience('eduverse-recorded-academic-promotion-read-v1')
+    .setIssuedAt(1).setExpirationTime(301).encrypt(key);
+  for(const mismatched of [{...query,selection:alternate},{...query,selection:recodedSame},
+    {...query,recorded:query.recorded+'!'}, {...query,recorded:picked.getReview().ticket},{...query,recorded:expired}]){
+    const f=fixture({grants:verifyGrants});
+    await assert.rejects(f.render(mismatched),denied);
+    assert.deepEqual(f.paths(),[membership]);
+    assert.equal(f.writes().length,0);
+  }
+  const wrongSchool=fixture({grants:verifyGrants});
+  await assert.rejects(wrongSchool.render(query,otherSchool),denied);
+  assert.deepEqual(wrongSchool.paths(),[membership]);
+  for(const init of [{diagnosticStatus:206},{diagnosticStatus:422},{diagnosticStatus:503},
+    {diagnosticHeaders:{'Content-Range':'bytes 0-1/10'}},{diagnosticBody:{reason:'ALREADY_PROMOTED'}}]){
+    const f=fixture({grants:verifyGrants,...init});
+    const html=await f.render(query);
+    assert.match(html,/No status was inferred/);
+    assert.doesNotMatch(html,/A promotion is recorded|Record promotion/);
+    assert.deepEqual(f.paths(),[membership,diagnostic]);
+    assert.equal(f.writes().length,0);
+  }
 });
