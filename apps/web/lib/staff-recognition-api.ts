@@ -16,8 +16,17 @@ export async function getStaffRecognitionCapability(token:string,school:string){
 export async function readRecognitionDraftContext(token:string,scope:RecognitionScope){
   return recognitionDraftContext.parse(await(await response(exact(scope)+'/draft-context',token)).json());
 }
+export class IncompleteRecognitionActions extends Error {}
 export async function readRecognitionActions(token:string,scope:RecognitionScope,record:string){
-  return recognitionActionFlags.parse(await(await response(exact(scope,record)+'/actions',token)).json());
+  const result=await response(exact(scope,record)+'/actions',token);
+  if(result.status!==200||result.headers.has('content-range')){
+    void result.body?.cancel().catch(()=>{});
+    throw new IncompleteRecognitionActions();
+  }
+  const raw:unknown=await result.json().catch(()=>{throw new IncompleteRecognitionActions();});
+  const actions=recognitionActionFlags.safeParse(raw);
+  if(!actions.success)throw new IncompleteRecognitionActions();
+  return actions.data;
 }
 export async function readRecognitionList(token:string,scope:RecognitionScope,after?:string){
   const query=new URLSearchParams({limit:String(RECOGNITION_PAGE+1),...(after?{after:recognitionId.parse(after)}:{})});

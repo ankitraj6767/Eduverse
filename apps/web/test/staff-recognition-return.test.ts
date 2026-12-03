@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { compileFunction } from 'node:vm';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { ReactNode } from 'react';
+import { createElement, type ReactNode } from 'react';
 import ts from 'typescript';
 
 type Query={after?:string|string[]};
@@ -22,27 +22,39 @@ const rows=Array.from({length:21},(_,i)=>({id:id(i+50),state:'RELEASED',revision
 const tail=rows.at(-1)!, anchor=rows[19]!.id, detail=list+'/'+tail.id;
 const denied=new Error('Synthetic exact route not found');
 
-function fixture({read=true,liveRead=true,detailStatus=200}: {read?:boolean;liveRead?:boolean;detailStatus?:number}={}) {
+const actionFlags={canApprove:false,canDecline:false,canRelease:false,canWithdraw:true};
+function fixture({read=true,liveRead=true,detailStatus=200,publish=false,record=tail}: {
+  read?:boolean;liveRead?:boolean;detailStatus?:number;publish?:boolean;record?:Omit<typeof tail,'releasedOn'> & {releasedOn:string|null};
+}={}) {
   const calls:{path:string;query:Record<string,string>}[]=[];
+  const writes:string[]=[];
+  let actionsReply=()=>Response.json(actionFlags);
   const fetched=async(url:URL,options:RequestInit)=>{
     assert.equal(url.origin,origin);
-    assert.equal(options.method,'GET');
     assert.equal(options.cache,'no-store');
-    assert.equal(options.body,undefined);
     assert.equal(new Headers(options.headers).get('Authorization'),'Bearer synthetic-staff');
+    if(options.method==='PUT'){
+      writes.push(url.pathname);
+      assert.equal(url.pathname,detail+'/state');
+      assert.deepEqual(JSON.parse(String(options.body)),{state:'WITHDRAWN',expectedRevision:2});
+      return Response.json({id:tail.id,state:'WITHDRAWN',revision:3});
+    }
+    assert.equal(options.method,'GET');
+    assert.equal(options.body,undefined);
     const current=url.pathname,query=Object.fromEntries(url.searchParams);
     calls.push({path:current,query});
     if(current===member)return Response.json([{id:schoolId,slug:'synthetic-school',displayName:'Synthetic school',
-      permissions:read?['recognition.records.read']:[]}]);
-    if(current===caps)return Response.json({canRead:liveRead,canDraft:false,canReview:false,canPublish:false,
+      permissions:[...(read?['recognition.records.read']:[]),...(publish?['recognition.publish']:[])]}]);
+    if(current===caps)return Response.json({canRead:liveRead,canDraft:false,canReview:false,canPublish:publish,
       schoolToday:'2026-12-01',titleGuidance:'Positive records only'});
     if(current===list){
       assert.deepEqual(query,{limit:'21',...(query.after?{after:anchor}:{})});
       return Response.json(rows.filter(row=>row.id>(query.after??'')));
     }
+    if(current===detail+'/actions')return actionsReply();
     assert.equal(current,detail);
     assert.deepEqual(query,{});
-    return detailStatus===200?Response.json(tail):new Response(null,{status:detailStatus});
+    return detailStatus===200?Response.json(record):new Response(null,{status:detailStatus});
   };
   const modules=new Map<string,Record<string,unknown>>();
   function load(file:string):Record<string,unknown>{
@@ -58,9 +70,13 @@ function fixture({read=true,liveRead=true,detailStatus=200}: {read?:boolean;live
     const importPath=(name:string):unknown=>{
       if(name==='server-only'||name.endsWith('.module.css'))return {};
       if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw denied;}};
+      if(name==='next/headers')return {headers:async()=>new Headers({origin})};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>'synthetic-staff'};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>'synthetic-staff',appOrigin:()=>origin};
+      if(path===resolve(web,view,'forms'))return {
+        RecognitionStateForm:({choices}:{choices:string[]})=>createElement('form',{'aria-label':'Exact review control'},choices.join(', ')),
+      };
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
     compileFunction(compiled.outputText,['require','module','exports','fetch','process'],{filename:file})(
@@ -75,7 +91,14 @@ function fixture({read=true,liveRead=true,detailStatus=200}: {read?:boolean;live
     return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId,studentId,recordId:tail.id}),
       searchParams:Promise.resolve(query)}));
   }
-  return {calls,render};
+  const change=()=>{
+    const actions=load(resolve(web,view,'actions.ts')) as typeof import('../app/workspace/[schoolId]/students/[studentId]/recognition/actions');
+    const form=new FormData();
+    form.set('target','WITHDRAWN');
+    form.set('confirmed','yes');
+    return actions.changeKnownRecognition({schoolId,studentId},record,form);
+  };
+  return {calls,writes,render,change,setActions(reply:()=>Response){actionsReply=reply;} };
 }
 
 function follow(html:string,label:string){
@@ -132,4 +155,64 @@ test('direct recognition stays on the first page and a return hint cannot change
       options.liveRead===false?[member,caps]:[member,caps,detail]);
     assert.ok(refused.calls.every(({query})=>Object.keys(query).length===0));
   }
+});
+
+test('a temporary or incomplete review-options read preserves exact authorized recognition without an action',async()=>{
+  const route=path+'/'+tail.id;
+  const requested=[member,caps,detail,detail+'/actions'];
+  for(const reply of [
+    ()=>Response.json(actionFlags,{headers:{'Content-Range':'bytes 0-10/200'}}),
+    ()=>Response.json(actionFlags,{status:206}), ()=>Response.json(actionFlags,{status:202}),
+    ()=>Response.json({canWithdraw:true}), ()=>new Response(null,{status:503}),
+  ]){
+    const f=fixture({publish:true});
+    f.setActions(reply);
+    const unresolved=await f.render(route,{after:anchor});
+    assert.match(unresolved,/Synthetic recognition 21.*Released privately.*Revision 2/s);
+    assert.match(unresolved,/Review options could not be verified/);
+    assert.doesNotMatch(unresolved,/Exact review control|No recognition change is available to this signed-in staff account/);
+    const retry=follow(unresolved,'Check review options again');
+    assert.deepEqual(retry,{route,query:{after:anchor}});
+    assert.deepEqual(f.calls.splice(0).map(({path})=>path),requested);
+    assert.deepEqual(f.writes,[]);
+    f.setActions(()=>Response.json(actionFlags));
+    const recovered=await f.render(retry.route,retry.query);
+    assert.match(recovered,/Exact review control.*WITHDRAWN/s);
+    assert.deepEqual(f.calls.map(({path})=>path),requested);
+    assert.deepEqual(f.writes,[]);
+  }
+});
+
+test('terminal staff history needs no action-options read, and nonterminal action denials stay closed',async()=>{
+  const route=path+'/'+tail.id;
+  for(const record of [
+    {...tail,state:'WITHDRAWN',revision:3},
+    {...tail,state:'DECLINED',revision:1,releasedOn:null},
+  ]){
+    const f=fixture({publish:true,record});
+    f.setActions(()=>new Response(null,{status:503}));
+    const body=await f.render(route);
+    assert.match(body,/Synthetic recognition 21/);
+    assert.doesNotMatch(body,/Exact review control|Check review options again/);
+    assert.deepEqual(f.calls.map(({path})=>path),[member,caps,detail]);
+  }
+  for(const status of [401,403,404]){
+    const f=fixture({publish:true});
+    f.setActions(()=>new Response(null,{status}));
+    await assert.rejects(f.render(route),denied);
+    assert.deepEqual(f.calls.map(({path})=>path),[member,caps,detail,detail+'/actions']);
+  }
+});
+
+test('incomplete current action flags never submit a reviewed withdrawal',async()=>{
+  const f=fixture({publish:true});
+  f.setActions(()=>Response.json(actionFlags,{headers:{'Content-Range':'bytes 0-10/200'}}));
+  const result=await f.change();
+  assert.equal(result.kind,'invalid');
+  assert.match(result.message??'',/Nothing was submitted/);
+  assert.deepEqual(f.calls.map(({path})=>path),[member,caps,detail,detail+'/actions']);
+  assert.deepEqual(f.writes,[]);
+  const allowed=fixture({publish:true});
+  assert.equal((await allowed.change()).kind,'saved');
+  assert.deepEqual(allowed.writes,[detail+'/state']);
 });

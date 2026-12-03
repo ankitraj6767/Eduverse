@@ -8,6 +8,8 @@ const book='46022a8c-f3f7-44e6-a846-430e5447e70a';
 const otherBook='b5cc20e1-96a2-43f3-b2d9-21e89b132082';
 const first='4ba4fab0-3e36-47fd-9b40-2331cdb61523';
 const firstBorrower='5dbb0793-7445-46c5-be6c-384b543352ac';
+// Dedicated read-only synthetic book for exactly one full/partial/retry sequence.
+const retryBook='b6d1b34c-9078-408b-b259-9bb708a3f9f9';
 const scopes=[full,reader,writer,libraryOnly,off];
 
 export function createStaffLibraryReservationsFixture(){
@@ -20,6 +22,8 @@ export function createStaffLibraryReservationsFixture(){
     }))],
     [otherBook,[]],
   ]));
+  all.get(full).set(retryBook,all.get(full).get(book).map((row)=>({...row})));
+  let retryQueuePhase=0;
   const memberSchools=scopes.map((id,i)=>({id,slug:'fictional-library-reservations-'+i,displayName:'Fictional Reservation School '+i,
     permissions:id===libraryOnly?['library.read','library.loans.manage']:[
       ...(id!==writer?['library_reservations.staff.read']:[]),...(id!==reader?['library_reservations.staff.manage']:[]),
@@ -41,11 +45,22 @@ export function createStaffLibraryReservationsFixture(){
       if(!canRead)return result(403,{});
       if(!rows)return result(404,{});
       const after=Number(path.searchParams.get('after')??0),limit=Number(path.searchParams.get('limit')??40);
-      return result(200,rows.filter(row=>row.revision===0).map((row,i)=>({...row,position:i+1,state:i<2?'READY':'WAITING'}))
-        .filter(row=>row.cursor>after).slice(0,limit));
+      const page=rows.filter(row=>row.revision===0).map((row,i)=>({...row,position:i+1,state:i<2?'READY':'WAITING'}))
+        .filter(row=>row.cursor>after).slice(0,limit);
+      if(tenant===full&&exactBook===retryBook&&after===80&&limit===21){
+        // Only this isolated test book and exact second page are affected. Other
+        // queue fixtures, including the real synthetic cancellation, stay independent.
+        const phase=retryQueuePhase++%4,status=phase===1||phase===2?206:200;
+        Object.assign(event,{after,limit,status});
+        if(status===206)response.setHeader('Content-Range','items 0-0/3');
+        return result(status,status===206?page.slice(0,1):page);
+      }
+      return result(200,page);
     }
     if(method==='PUT'&&reservation){
       if(!canManage)return result(403,{});
+      // This browser test is required to send no PUT; record and refuse any attempt.
+      if(exactBook===retryBook)return result(409,{});
       const body=JSON.parse(await read(request));Object.assign(event,{reservation,body});
       const row=rows?.find(item=>item.id===reservation);
       if(!row)return result(404,{});
