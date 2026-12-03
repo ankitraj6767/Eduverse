@@ -73,25 +73,28 @@ export default async function InventoryAssets({ params, searchParams }: {
     ...item, url: await link({ kind: 'detail', category: item.categoryId, asset: item.id, categoryAfter: view.categoryAfter,
       catalogueReturn: { category: view.category, categoryAfter: view.categoryAfter, after: view.after } }),
   }))) : [];
+  const origin = view?.kind === 'detail' || view?.kind === 'history' ? view.catalogueReturn : undefined;
+  // Forward only the already sealed catalogue anchors that still belong to this exact asset.
+  const catalogueReturn = exact && origin && origin.category === exact.categoryId &&
+      (!origin.categoryAfter || origin.categoryAfter < exact.categoryId) && (!origin.after || origin.after < exact.id)
+    ? origin : undefined;
   const [nextCategory, nextItem, firstItem, nextHistory, firstHistory, currentAsset, categoryTarget, assetTarget] = await Promise.all([
     categories.length > categoryPage.length ? link({ kind: 'categories', after: categoryPage.at(-1)!.id }) : null,
     view?.kind === 'catalog' && items.length > itemPage.length ? link({ ...view, after: itemPage.at(-1)!.id }) : null,
     view?.kind === 'catalog' && view.after ? link({ ...view, after: undefined }) : null,
-    view?.kind === 'history' && events.length > eventPage.length ? link({ ...view, after: eventPage.at(-1)!.assetRevision }) : null,
-    view?.kind === 'history' && view.after ? link({ ...view, after: undefined }) : null,
-    view?.kind === 'history' ? link({ kind: 'detail', category: view.category, asset: view.asset, categoryAfter: view.categoryAfter }) : null,
+    view?.kind === 'history' && events.length > eventPage.length ? link({ ...view, after: eventPage.at(-1)!.assetRevision, catalogueReturn }) : null,
+    view?.kind === 'history' && view.after ? link({ ...view, after: undefined, catalogueReturn }) : null,
+    view?.kind === 'history' ? link({ kind: 'detail', category: view.category, asset: view.asset, categoryAfter: view.categoryAfter, catalogueReturn }) : null,
     capability.canManage && view?.kind === 'catalog' && category && category.revision < Number.MAX_SAFE_INTEGER
       ? sign({ kind: 'category-target', category: category.id, categoryAfter: view.categoryAfter, expectedRevision: category.revision }) : null,
     capability.canManage && exact && view?.kind === 'detail' && exact.state !== 'RETIRED' && exact.revision < Number.MAX_SAFE_INTEGER
       ? sign({ kind: 'asset-target', asset: exact.id, category: exact.categoryId, expectedRevision: exact.revision }) : null,
   ]);
   const historyUrl = view?.kind === 'detail' && exact
-    ? await link({ kind: 'history', category: exact.categoryId, asset: exact.id, categoryAfter: view.categoryAfter }) : null;
+    ? await link({ kind: 'history', category: exact.categoryId, asset: exact.id, categoryAfter: view.categoryAfter, catalogueReturn }) : null;
 
-  const origin = view?.kind === 'detail' ? view.catalogueReturn : undefined;
-  const catalogueBack = exact && origin && origin.category === exact.categoryId &&
-      (!origin.categoryAfter || origin.categoryAfter < exact.categoryId) && (!origin.after || origin.after < exact.id)
-    ? await link({ kind: 'catalog', ...origin }) : null;
+  const catalogueBack = view?.kind === 'detail' && catalogueReturn
+    ? await link({ kind: 'catalog', ...catalogueReturn }) : null;
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private staff workspace" title="Physical asset register">
     <RevalidatePrivatePage />

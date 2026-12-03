@@ -12,6 +12,8 @@ import { staffSubstitutionPath } from '../../../../lib/staff-substitution-contra
 import {schoolTimetablePath,timetableProposal} from '../../../../lib/timetable-preflight-contracts';
 import { termWeekdays, WEEKDAYS } from '../../../../lib/curriculum-contracts';
 import { key } from '../../../../lib/auth';
+import { classAgendaPath } from '../../../../lib/class-agenda-contracts';
+import { sealClassAgenda } from '../../../../lib/class-agenda-ticket';
 import { canDiscoverLessonPlan, lessonPlanPath } from '../../../../lib/dated-lesson-plan-contracts';
 import { sealLessonSelection } from '../../../../lib/dated-lesson-plan-ticket';
 import { EduverseMark } from '../../../mark';
@@ -68,6 +70,13 @@ export default async function TimetablePage({ params, searchParams }: {
     return <ClassTimetablePrintView school={school.displayName} group={group} term={term} periods={periods}
       back={back} retry={back+'&view=print'} />;
   }
+  // Assignment-only scope is not sufficient to open the staff class agenda.
+  // Its destination rechecks the exact class and separate calendar/exam grants.
+  const classAgenda = academicRead && year && classRecord
+    ? classAgendaPath(school.id, await sealClassAgenda(key(), token, {
+        school: school.id, year: year.id, cls: classRecord.id,
+      }))
+    : undefined;
   const [weeklyPeriods, yearSubjects] = group && term ? await academicView(Promise.all([
     academicRead
       ? timetablePeriods(token, school.id, group.yearId, group.classId, term.id)
@@ -139,6 +148,7 @@ export default async function TimetablePage({ params, searchParams }: {
           <Link className="button secondary" href={selection(year.id, row.id)} aria-label={'Select class ' + row.label + ' section ' + row.section}>Select class</Link>
         </li>)}</ul> : <p className="hint">No classes are available in this academic year.</p>}
       </section>}
+      {classAgenda && <p><a className="button secondary" href={classAgenda}>Check this class’s calendar and exams</a></p>}
       {group && <section className="panel" aria-label="Academic terms"><h2>Select a term</h2>
         {terms.length ? <ul className="academic-list">{terms.map((item) => <li key={item.id}>
           <div><strong>{item.label}</strong><p className="hint">{item.startsOn} to {item.endsOn}</p></div>

@@ -60,7 +60,9 @@ function fixture({rows=[],state='AVAILABLE',revision=0,canRead=true,canManage=fa
       return Response.json(rows.filter(row=>row.id>after).slice(0,25));
     }
     assert.equal(path,history);
-    return Response.json(rows);
+    assert.equal(url.searchParams.get('limit'),'25');
+    const after=Number(url.searchParams.get('after'));
+    return Response.json(rows.filter(row=>row.assetRevision>after).slice(0,25));
   };
   function load(file:string):Record<string,unknown>{
     const cached=cache.get(file);
@@ -227,4 +229,59 @@ test('exact asset retry does not replace hard denials, absence, malformed reads,
   manager.setExactReply(()=>new Response(null,{status:503}));
   await assert.rejects(manager.renderSelection(choice),{status:503});
   assert.deepEqual(manager.paths(),[member,base+'/capabilities',exact]);
+});
+
+
+test('paging the exact state history keeps both authorized catalogue anchors through back to asset details',async()=>{
+  const rows=Array.from({length:25},(_,i)=>i%2===0?event(i+1,'AVAILABLE','OUT_OF_SERVICE'):event(i+1,'OUT_OF_SERVICE','AVAILABLE'));
+  const f=fixture({rows,state:'OUT_OF_SERVICE',revision:25});
+  const signed=await sealAssetRegister(key,token,school.id,{kind:'catalog',category,categoryAfter:categoryCursor,after:assetCursor});
+  const catalogue=await f.renderSelection(signed);
+  const selected=fromLink(catalogue,'Synthetic asset (TAG-1)');
+  const detail=await f.renderSelection(selected);
+  const exactHistory=fromLink(detail,'View state history');
+  const first=await f.renderSelection(exactHistory);
+  const next=fromLink(first,'Next page');
+  const later=await f.renderSelection(next);
+  assert.match(later,/Revision 25/);
+  assert.deepEqual(f.calls.slice(-2),[{path:exact,query:{}},{path:history,query:{limit:'25',after:'24'}}]);
+  const firstAgain=await f.renderSelection(fromLink(later,'First page'));
+  assert.doesNotMatch(firstAgain,/Revision 25/);
+  assert.deepEqual(f.calls.slice(-2),[{path:exact,query:{}},{path:history,query:{limit:'25',after:'0'}}]);
+  for(const page of [later,firstAgain]){
+    const backDetail=fromLink(page,'Back to asset details');
+    const backDetails=await f.renderSelection(backDetail);
+    assert.deepEqual(f.paths().slice(-3),[member,base+'/capabilities',exact]);
+    const backList=fromLink(backDetails,'Back to this asset catalogue page');
+    const restore=await f.renderSelection(backList);
+    assert.match(restore,/Synthetic asset/);
+    assert.doesNotMatch(restore,/Earlier asset/);
+    assert.deepEqual(f.calls.slice(-2),[
+      {path:categoryList,query:{limit:'25',after:categoryCursor}},
+      {path:items,query:{limit:'25',after:assetCursor}},
+    ]);
+  }
+  f.revokeRead();
+  for(const destination of [next,fromLink(later,'Back to asset details')]){
+    await assert.rejects(f.renderSelection(destination),denied);
+    assert.deepEqual(f.paths().slice(-2),[member,base+'/capabilities']);
+  }
+});
+
+
+test('legacy, malformed and unrelated history origins cannot add a catalogue shortcut to exact details',async()=>{
+  const historyPage={kind:'history',asset,category,after:3,categoryAfter:categoryCursor} as const;
+  for(const view of [historyPage,...[
+    {category,categoryAfter:categoryCursor,after:'invalid-cursor'},
+    {category,categoryAfter:categoryCursor,after:asset},
+    {category,categoryAfter:category,after:assetCursor},
+    {category:id(99),categoryAfter:categoryCursor,after:assetCursor},
+  ].map(catalogueReturn=>assetSelection.parse({...historyPage,catalogueReturn}))]){
+    const f=fixture({rows:[retire],state:'RETIRED',revision:7});
+    const html=await f.renderSelection(await sealAssetRegister(key,token,school.id,view));
+    const detail=await f.renderSelection(fromLink(html,'Back to asset details'));
+    assert.match(detail,/Asset details/);
+    assert.doesNotMatch(detail,/Back to this asset catalogue page/);
+    assert.deepEqual(f.paths().slice(-3),[member,base+'/capabilities',exact]);
+  }
 });

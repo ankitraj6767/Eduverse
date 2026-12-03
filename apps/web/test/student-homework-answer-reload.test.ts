@@ -149,3 +149,31 @@ test('mismatched list and exact answer revisions require a manual same-assignmen
     assert.deepEqual(f.reads.splice(0), pageReads);
   }
 });
+
+test('accepted and partial exact saved answers remain unverified even if their revision matches', async () => {
+  const f = fixture();
+  const reads = [member, own, listing + '?limit=31&after=' + after, exact];
+  for (const envelope of [{ status: 201 }, { status: 202 }, { status: 206 },
+    { headers: { 'Content-Range': 'bytes 0-25/75' } }]) {
+    let discarded = 0;
+    f.change(() => new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode(JSON.stringify(answer))); controller.close(); },
+      cancel() { discarded++; },
+    }), envelope));
+    const waiting = await f.page({ after, work });
+    assert.match(waiting, /Fictional exact assignment/);
+    assert.match(waiting, /role="status">We couldn’t check your saved answer/);
+    assert.doesNotMatch(waiting, /Fictional saved answer|Submit revised answer|View feedback|Last submitted|textarea/);
+    assert.equal(discarded, 1, 'The ambiguous saved-answer body must not be opened.');
+    const retry = waiting.match(/href="([^"]+)">Reload latest answer<\/a>/)?.[1]?.replaceAll('&amp;', '&');
+    assert.equal(retry, anchor);
+    assert.deepEqual(f.reads.splice(0), reads, 'Do not retry or change scope automatically.');
+
+    f.change(() => Response.json(answer));
+    const resumed = await f.page(Object.fromEntries(new URL(retry!, origin).searchParams));
+    assert.match(resumed, /Fictional saved answer/);
+    assert.match(resumed, /name="expectedRevision" value="3"/);
+    assert.match(resumed, /Submit revised answer/);
+    assert.deepEqual(f.reads.splice(0), reads);
+  }
+});

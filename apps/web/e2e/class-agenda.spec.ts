@@ -156,3 +156,62 @@ test('move from a month of saved entries to an exact Day and a year-clipped Week
     expect(await calls(request)).toEqual(exactReads);
   }finally{await set(request,{mode:'off',reset:true});}
 });
+
+test('ordinary staff opens only the selected class agenda from its weekly timetable',async({page,request})=>{
+  await set(request,{mode:'visible',reset:true});await login(page);
+  try{
+    const timetable='/workspace/'+school+'/timetable';
+    const term='f84a0000-0000-4000-8000-000000000005';
+    const exactSchedule=new URLSearchParams({year,class:cls,term});
+    const linkName='Check this class’s calendar and exams';
+    await page.goto(timetable+'?year='+year);
+    await expect(page.getByRole('link',{name:linkName,exact:true})).toHaveCount(0);
+
+    await page.goto(timetable+'?'+exactSchedule);
+    await expect(page.getByRole('region',{name:'Weekly timetable periods'}).getByText('ART · Synthetic art')).toBeVisible();
+    await expect(page.getByRole('link',{name:/View roster/})).toHaveCount(0);
+    const open=page.getByRole('link',{name:linkName,exact:true});
+    await expect(open).toBeVisible();
+    const href=await open.getAttribute('href');
+    expect(href).toMatch(/^\/workspace\/[^/]+\/academics\/class-agenda\?selection=/);
+    expect(href).not.toContain(cls);
+    expect(href).not.toContain(term);
+    await open.focus();
+    expect(await calls(request)).toEqual([]);
+    await open.press('Enter');
+    await expect(page.getByRole('heading',{name:'Staff class agenda'})).toBeVisible();
+    await expect(page.getByRole('heading',{name:'Synthetic agenda class · A',exact:true})).toBeVisible();
+    await expect(page.getByRole('link',{name:'Back to this class roster'})).toHaveCount(0);
+    const dayInput=page.getByLabel('Day or week start',{exact:true});
+    await expect(dayInput).toHaveValue('');
+    expect(await calls(request)).toEqual([]);
+
+    await dayInput.fill('2026-11-27');
+    await page.getByRole('button',{name:'Show day'}).click();
+    await expect(page.getByRole('region',{name:'Day view'}).getByRole('heading',{name:'Assessment briefing'})).toHaveCount(2);
+    const reads=[{method:'GET',from:'2026-11-27',to:'2026-11-27'}];
+    expect(await calls(request)).toEqual(reads);
+    const agendaDay=page.url();
+
+    const assignedSchool='8554818c-eb0d-41af-8c34-e89ed704ac82';
+    const assignedSchedule=new URLSearchParams({
+      year:'2c4aff88-e3bb-4c7b-a0f3-6edcf7d4c73f',class:'a941b6f2-b08c-4f00-8cf7-ee0903108564',
+      term:'49a2ba43-f560-472a-a6e3-87d6c9e1cb29',
+    });
+    await page.goto('/workspace/'+assignedSchool+'/timetable?'+assignedSchedule);
+    await expect(page.getByRole('region',{name:'Weekly timetable periods'}).getByText('FIX · Fixture Teacher Subject')).toBeVisible();
+    await expect(page.getByRole('link',{name:linkName,exact:true})).toHaveCount(0);
+    expect((await page.goto(agendaDay.replace(school,assignedSchool)))?.status()).toBe(404);
+    // The ordinary synthetic school grants academics.read; a copied selection still fails.
+    const otherAcademicSchool='4b015a56-bceb-48ae-bdcd-536e529ee9e6';
+    expect((await page.goto(agendaDay.replace(school,otherAcademicSchool)))?.status()).toBe(404);
+
+    await page.goto(timetable+'?'+exactSchedule+'&view=print');
+    await expect(page.getByRole('button',{name:'Print this class timetable',exact:true})).toBeVisible();
+    await expect(page.getByRole('link',{name:linkName,exact:true})).toHaveCount(0);
+    expect(await calls(request)).toEqual(reads);
+    await set(request,{mode:'wrong-grant'});
+    expect((await page.goto(agendaDay))?.status()).toBe(404);
+    expect(await calls(request)).toEqual(reads);
+  }finally{await set(request,{mode:'off',reset:true});}
+});

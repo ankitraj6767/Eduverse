@@ -104,6 +104,42 @@ test('attendance checks are deliberate, exact and distinct from passive review',
   }finally{await set(request,{mode:'off',reset:true});}
 });
 
+test('incomplete passive source response makes no exam claim and retries only the exact released version',async({page,request})=>{
+  await set(request,{mode:'captured-match',reset:true});await login(page);
+  try{
+    await page.goto(root);
+    await page.getByRole('link',{name:'Review sources for released version 2',exact:true}).click();
+    await expect(page.getByText('A newer released source exists',{exact:true})).toBeVisible();
+    const passive=page.url();
+    const exactRead={resource:'sources',version:'2'};
+    expect(await events(request)).toEqual([{resource:'review'},exactRead]);
+    for(const mode of ['passive-pending','passive-partial']){
+      await set(request,{mode});
+      const before=(await events(request)).length;
+      const response=await page.goto(passive);
+      expect(response?.status()).toBe(200);
+      expect(response?.headers()['cache-control']).toContain('no-store');
+      await expect(page.getByRole('heading',{name:'Released report sources temporarily unavailable',exact:true})).toBeVisible();
+      await expect(page.getByText('A newer released source exists',{exact:true})).toHaveCount(0);
+      await expect(page.getByRole('heading',{name:'Exam source references',exact:true})).toHaveCount(0);
+      await expect(page.getByRole('button',{name:'Compare captured attendance',exact:true})).toHaveCount(0);
+      const retry=page.getByRole('link',{name:'Retry this released source review',exact:true});
+      const href=await retry.getAttribute('href');
+      expect(href).toBeTruthy();
+      expect(new URL(href!,passive).href).toBe(passive);
+      await expect(page.getByRole('link',{name:'Back to exact report review',exact:true})).toHaveAttribute('href',root);
+      expect((await events(request)).slice(before)).toEqual([exactRead]);
+    }
+
+    await set(request,{mode:'captured-match'});
+    await page.getByRole('link',{name:'Retry this released source review',exact:true}).click();
+    await expect(page.getByText('A newer released source exists',{exact:true})).toBeVisible();
+    await expect(page.getByText('Not checked',{exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Compare captured attendance',exact:true})).toBeVisible();
+    expect(await events(request)).toEqual([{resource:'review'},exactRead,exactRead,exactRead,exactRead]);
+  }finally{await set(request,{mode:'off',reset:true});}
+});
+
 test('source inspection and explicit attendance comparison return to the same authorized cohort and roster page',async({page,request})=>{
   expect((await set(request,{mode:'captured-match-roster',reset:true})).ok()).toBeTruthy();
   try{

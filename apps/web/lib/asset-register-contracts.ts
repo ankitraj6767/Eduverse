@@ -55,7 +55,7 @@ export const assetSelection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('categories'), after: id.optional() }),
   z.object({ kind: z.literal('catalog'), ...category, categoryAfter: id.optional(), after: id.optional() }),
   z.object({ kind: z.literal('detail'), ...asset, categoryAfter: id.optional(), catalogueReturn }),
-  z.object({ kind: z.literal('history'), ...asset, categoryAfter: id.optional(), after: revision.optional() }),
+  z.object({ kind: z.literal('history'), ...asset, categoryAfter: id.optional(), after: revision.optional(), catalogueReturn }),
   z.object({ kind: z.literal('manage') }),
   z.object({ kind: z.literal('category-target'), ...category, categoryAfter: id.optional(), expectedRevision }),
   z.object({ kind: z.literal('asset-target'), ...assetEdit }),

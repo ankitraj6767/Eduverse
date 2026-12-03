@@ -6,7 +6,7 @@ import {key} from '../../../../../../../../../lib/auth';
 import {draftRosterSourceForTerm,withDraftRosterSource} from '../../../../../../../../../lib/report-card-discovery-contracts';
 import {REPORT_CARD_DRAFT,reportCardDraftUrl} from '../../../../../../../../../lib/report-card-draft-contracts';
 import {openReportReviewReturn,withReportReviewReturn} from '../../../../../../../../../lib/report-card-review-return-ticket';
-import {getReleasedReportSources,IncompleteAttendanceComparison} from '../../../../../../../../../lib/report-card-source-review-api';
+import {getReleasedReportSources,IncompleteReportSourceReview} from '../../../../../../../../../lib/report-card-source-review-api';
 import {canCompareReleasedAttendance,canReviewReleasedReportSources,examSourceMessages,releasedAttendanceMessage,releasedReportReviewPath,releasedReportScope,reportSourceQuery}
   from '../../../../../../../../../lib/report-card-source-review-contracts';
 import {openReportSourceReview} from '../../../../../../../../../lib/report-card-source-review-ticket';
@@ -33,7 +33,7 @@ export default async function ReleasedSourceReviewPage({params,searchParams}:{
   const canCompare=canCompareReleasedAttendance(school.permissions);
   if(compareAttendance&&!canCompare)notFound();
   const sources=await academicView(getReleasedReportSources(token,selected,compareAttendance)).catch((error:unknown)=>{
-    if(error instanceof IncompleteAttendanceComparison)return null;
+    if(error instanceof IncompleteReportSourceReview)return null;
     if(!compareAttendance&&((error instanceof ApiError&&[502,503,504].includes(error.status))||
         (error instanceof DOMException&&error.name==='TimeoutError')))return null;
     throw error;
