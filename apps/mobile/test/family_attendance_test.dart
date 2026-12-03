@@ -808,6 +808,111 @@ void main() {
   );
 
   testWidgets(
+    'guardian checks one recorded child and academic year without another range',
+    (tester) async {
+      var matching = false;
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _linked && r.queryParameters['limit'] == 1
+            ? (
+                200,
+                matching
+                    ? [{...mark(2), 'status': 'PRESENT'}]
+                    : [mark(1)],
+              )
+            : standard(r),
+      );
+      await mount(tester, adapter, 'Linked attendance');
+      await tapInList(tester, 'Linked child 1');
+      await enterDates(tester, _to);
+      await tapInList(tester, 'Show attendance records');
+      expect(
+        adapter.requests.where((r) => r.queryParameters['limit'] == 1),
+        isEmpty,
+      );
+
+      final start = adapter.requests.length;
+      await tapInList(tester, 'Check this child’s recorded mark');
+      expect(
+        find.textContaining('does not mean the child was absent'),
+        findsOneWidget,
+      );
+      expect(find.text('Status: Excused'), findsNothing);
+      expect(find.text('Status: Late'), findsNothing);
+      expect(adapter.requests.skip(start).map((r) => r.path), [
+        childrenPath,
+        _linked,
+        childrenPath,
+      ]);
+      final exact = adapter.requests[start + 1];
+      expect(exact.headers['Authorization'], 'Bearer access-initial');
+      expect(exact.queryParameters, {
+        'from': _day,
+        'to': _day,
+        'limit': 1,
+        'after': mark(3)['cursor'],
+      });
+
+      matching = true;
+      await tapInList(tester, 'Check this mark again');
+      expect(find.text('Linked child’s current recorded mark'), findsOneWidget);
+      expect(find.text('Status: Present'), findsOneWidget);
+      expect(find.text('Status: Excused'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _mine), isEmpty);
+
+      await tapInList(tester, 'Back to attendance records');
+      expect(find.textContaining('Excused: 1'), findsOneWidget);
+      expect(
+        adapter.requests
+            .where((r) => r.path == _linked)
+            .map((r) => r.queryParameters['limit']),
+        [50, 1, 1, 50],
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  test(
+    'linked point cannot cross child and a lost exact link hides a late mark',
+    () async {
+      var removeLink = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _linked && r.queryParameters['limit'] == 1) {
+          removeLink = true;
+          return (200, [mark(2)]);
+        }
+        if (r.path == childrenPath && removeLink) return (200, [child(2)]);
+        return standard(r);
+      });
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final children = (await directory.attendanceChildren(school)).children;
+      final source = await directory.familyAttendance(
+        school,
+        range,
+        child: children.first,
+      );
+      expect(source.records.single.ownPoint, isNull);
+      final point = source.records.single.linkedPoint!;
+      final boundary = adapter.requests.length;
+      await expectLater(
+        directory.linkedAttendancePoint(school, children.last, point),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests, hasLength(boundary));
+      await expectLater(
+        directory.linkedAttendancePoint(school, children.first, point),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests.skip(boundary).map((r) => r.path), [
+        childrenPath,
+        _linked,
+        childrenPath,
+      ]);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
     'refresh discards private results on denial, not as no attendance',
     (tester) async {
       var revoked = false;

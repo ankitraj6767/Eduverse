@@ -46,9 +46,9 @@ class FamilyAttendanceCursor {
   final String _token;
 }
 
-/// A particular own row chosen from a school- and session-scoped list.
-class OwnAttendancePointSelection {
-  const OwnAttendancePointSelection._(this._scope, this._cursor, this.date);
+/// One day and academic year from a school- and session-scoped source list.
+sealed class AttendancePointSelection {
+  const AttendancePointSelection._(this._scope, this._cursor, this.date);
 
   final _FamilyAttendanceScope _scope;
   final String _cursor;
@@ -74,6 +74,25 @@ class OwnAttendancePointSelection {
   }
 }
 
+class OwnAttendancePointSelection extends AttendancePointSelection {
+  const OwnAttendancePointSelection._(
+    super._scope,
+    super._cursor,
+    super.date,
+  ) : super._();
+}
+
+class LinkedAttendancePointSelection extends AttendancePointSelection {
+  const LinkedAttendancePointSelection._(
+    super._scope,
+    super._cursor,
+    super.date,
+    this._child,
+  ) : super._();
+
+  final AttendanceChild _child;
+}
+
 class FamilyAttendanceRecord {
   const FamilyAttendanceRecord._(
     this._cursor,
@@ -83,6 +102,7 @@ class FamilyAttendanceRecord {
     this.section,
     this.yearLabel,
     this.ownPoint,
+    this.linkedPoint,
   );
 
   final String _cursor;
@@ -94,11 +114,13 @@ class FamilyAttendanceRecord {
   final String section;
   final String yearLabel;
   final OwnAttendancePointSelection? ownPoint;
+  final LinkedAttendancePointSelection? linkedPoint;
 
   static FamilyAttendanceRecord _parse(
     SchoolCalendarRange range,
     Map<String, Object?> row, {
     _FamilyAttendanceScope? ownScope,
+    AttendanceChild? child,
   }) {
     final date = _date(row, 'date');
     final cursor = _field(row, 'cursor', 47);
@@ -126,6 +148,9 @@ class FamilyAttendanceRecord {
       ownScope == null
           ? null
           : OwnAttendancePointSelection._(ownScope, cursor, date),
+      child == null
+          ? null
+          : LinkedAttendancePointSelection._(child._scope, cursor, date, child),
     );
   }
 }
@@ -180,6 +205,28 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
     );
   }
 
+  Future<String> _verifiedAttendanceChild(
+    SchoolMembership school,
+    _FamilyAttendanceScope scope,
+    AttendanceChild child,
+    CancelToken? cancel,
+  ) async {
+    final proof = await myChildren(
+      school,
+      after: child._after,
+      cancel: cancel,
+    );
+    if (scope != _familyAttendanceScope(school) ||
+        proof.familyAccess?._scope != _familyScope(school)) {
+      throw _forbidden;
+    }
+    final exact = proof.children
+        .where((row) => row._studentId == child._studentId)
+        .firstOrNull;
+    if (exact == null) throw _forbidden;
+    return exact.displayName;
+  }
+
   Future<FamilyAttendancePage> familyAttendance(
     SchoolMembership school,
     SchoolCalendarRange range, {
@@ -202,18 +249,12 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
       final student = await myStudent(school, cancel: cancel);
       if (student._scope != _studentHomeworkScope(school)) throw _forbidden;
     } else {
-      final proof = await myChildren(
+      verifiedChildName = await _verifiedAttendanceChild(
         school,
-        after: child._after,
-        cancel: cancel,
+        scope,
+        child,
+        cancel,
       );
-      if (proof.familyAccess?._scope != _familyScope(school)) throw _forbidden;
-      for (final row in proof.children) {
-        if (row._studentId == child._studentId) {
-          verifiedChildName = row.displayName;
-        }
-      }
-      if (verifiedChildName == null) throw _forbidden;
       path = '$root/children/${child._studentId}';
     }
     if (scope != _familyAttendanceScope(school)) throw _forbidden;
@@ -231,6 +272,7 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
         range,
         row,
         ownScope: child == null ? scope : null,
+        child: child,
       ),
     );
     if (scope != _familyAttendanceScope(school)) throw _forbidden;
@@ -269,14 +311,36 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
     SchoolMembership school,
     OwnAttendancePointSelection selection, {
     CancelToken? cancel,
+  }) => _attendancePoint(school, selection, cancel: cancel);
+
+  /// The existing native exact-child list with a one-row civil-day/year bound.
+  Future<FamilyAttendanceRecord?> linkedAttendancePoint(
+    SchoolMembership school,
+    AttendanceChild child,
+    LinkedAttendancePointSelection selection, {
+    CancelToken? cancel,
+  }) async {
+    if (!identical(child, selection._child)) throw _forbidden;
+    return _attendancePoint(school, selection, child: child, cancel: cancel);
+  }
+
+  Future<FamilyAttendanceRecord?> _attendancePoint(
+    SchoolMembership school,
+    AttendancePointSelection selection, {
+    AttendanceChild? child,
+    CancelToken? cancel,
   }) async {
     final request = cancel ?? CancelToken();
     bool sameScope() => selection._scope == _familyAttendanceScope(school);
     if (!sameScope()) throw _forbidden;
     if (request.isCancelled) throw _unavailable;
-    final student = await myStudent(school, cancel: request);
-    if (!sameScope() || student._scope != _studentHomeworkScope(school)) {
-      throw _forbidden;
+    if (child == null) {
+      final student = await myStudent(school, cancel: request);
+      if (!sameScope() || student._scope != _studentHomeworkScope(school)) {
+        throw _forbidden;
+      }
+    } else {
+      await _verifiedAttendanceChild(school, selection._scope, child, request);
     }
     final AccessLease lease;
     try {
@@ -296,9 +360,11 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
 
     ensureCurrent();
     final date = _schoolDatePath(selection.date);
+    final root = '/api/v1/schools/${school.id}/my-attendance';
+    final path = child == null ? root : '$root/children/${child._studentId}';
     try {
       final response = await _dio.get<ResponseBody>(
-        '/api/v1/schools/${school.id}/my-attendance',
+        path,
         queryParameters: {
           'from': date,
           'to': date,
@@ -346,14 +412,23 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
       );
       ensureCurrent();
       if (payload is! List<Object?> || payload.length > 1) throw _invalid;
-      if (payload.isEmpty) return null;
-      final row = payload.single;
-      if (row is! Map<String, Object?>) throw _invalid;
-      final mark = FamilyAttendanceRecord._parse(
-        SchoolCalendarRange._(selection.date, selection.date),
-        row,
-      );
-      return mark._cursor == selection._cursor ? mark : null;
+      FamilyAttendanceRecord? mark;
+      if (payload.isNotEmpty) {
+        final row = payload.single;
+        if (row is! Map<String, Object?>) throw _invalid;
+        final candidate = FamilyAttendanceRecord._parse(
+          SchoolCalendarRange._(selection.date, selection.date),
+          row,
+        );
+        if (candidate._cursor == selection._cursor) mark = candidate;
+      }
+      if (child != null) {
+        // An authorized query can observe a removed link as no rows. Recheck
+        // the original child after the read even for inconclusive results.
+        await _verifiedAttendanceChild(school, selection._scope, child, request);
+        ensureCurrent();
+      }
+      return mark;
     } on DioException catch (error) {
       ensureCurrent();
       throw switch (error.response?.statusCode) {

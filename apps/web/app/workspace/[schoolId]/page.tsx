@@ -84,6 +84,7 @@ import { hasObjectiveAccess, objectiveGrants } from '../../../lib/curriculum-obj
 import { getStaffTerminology } from '../../../lib/staff-terminology-api';
 import { getCampusDirectoryCapabilities } from '../../../lib/campus-directory-api';
 import { CAMPUS_DIRECTORY_GRANTS, campusGrants, campusPath } from '../../../lib/campus-directory-contracts';
+import { ASSIGNED_CAMPUS_READ, assignedCampusPath } from '../../../lib/assigned-campus-api';
 import { canUseStaffTerminology, staffTerminologyPath } from '../../../lib/staff-terminology-contracts';
 import { CALENDAR_MANAGE, CALENDAR_READ } from '../../../lib/calendar-event-contracts';
 import { REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT } from '../../../lib/report-template-contracts';
@@ -307,6 +308,7 @@ export default async function Directory({ params, searchParams }: {
         {school.permissions.includes(BRAND_PERMISSION) && <Link className="button secondary" href={base + '/branding'}>Branding settings <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes('schools.modules.manage') && <Link className="button secondary" href={base + '/modules'}>School modules <span aria-hidden="true">→</span></Link>}
         {hasCampusDirectory && <a className="button secondary" href={campusPath(school.id)}>Campus directory <span aria-hidden="true">→</span></a>}
+        {school.permissions.includes(ASSIGNED_CAMPUS_READ) && <a className="button secondary" href={assignedCampusPath(school.id)}>Check a known assigned campus <span aria-hidden="true">→</span></a>}
         {['admissions.read', 'admissions.configure'].some((capability) => school.permissions.includes(capability)) &&
           <Link className="button secondary" href={base + '/admissions'}>Admissions <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(AUDIT_EVENTS_READ) && <Link className="button secondary" href={base + '/audit-events'} prefetch={false}>School audit timeline <span aria-hidden="true">→</span></Link>}

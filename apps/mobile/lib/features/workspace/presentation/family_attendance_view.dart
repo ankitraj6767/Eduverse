@@ -83,7 +83,7 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
   final _start = TextEditingController();
   final _end = TextEditingController();
   SchoolCalendarRange? _range;
-  OwnAttendancePointSelection? _ownPoint;
+  AttendancePointSelection? _point;
   ({FamilyAttendanceCursor after, int page})? _fromPoint;
   bool _invalidRange = false;
   bool _oneDay = false;
@@ -97,7 +97,7 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
       widget.child == null ? 'My attendance' : 'Linked attendance';
 
   bool _returnToRange() {
-    if (_ownPoint != null) {
+    if (_point != null) {
       _leavePoint();
       return true;
     }
@@ -109,16 +109,16 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
     return true;
   }
 
-  void _leavePoint() => setState(() => _ownPoint = null);
+  void _leavePoint() => setState(() => _point = null);
 
   void _openPoint(
-    OwnAttendancePointSelection selection,
+    AttendancePointSelection selection,
     FamilyAttendanceCursor? after,
     int page,
   ) {
-    if (widget.child != null || _range == null) return;
+    if (_range == null) return;
     setState(() {
-      _ownPoint = selection;
+      _point = selection;
       _fromPoint = after == null ? null : (after: after, page: page);
     });
   }
@@ -160,9 +160,28 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
     final runtime = widget.runtime;
     final school = widget.school;
     final child = widget.child;
-    final point = _ownPoint;
+    final point = _point;
     final oneDay = _showsOneDay;
-    if (point != null && child == null) return _pointView(point);
+    if (point is OwnAttendancePointSelection && child == null) {
+      return _pointView(
+        point.date,
+        linked: false,
+        read: (cancel) =>
+            runtime.directory.ownAttendancePoint(school, point, cancel: cancel),
+      );
+    }
+    if (point is LinkedAttendancePointSelection && child != null) {
+      return _pointView(
+        point.date,
+        linked: true,
+        read: (cancel) => runtime.directory.linkedAttendancePoint(
+          school,
+          child,
+          point,
+          cancel: cancel,
+        ),
+      );
+    }
     if (range == null) {
       return _List(
         count: 2,
@@ -319,9 +338,10 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
               );
             }
             final record = data.records[index - 4];
-            final selection = record.ownPoint;
+            final selection = record.ownPoint ?? record.linkedPoint;
             return _AttendanceRecordCard(
               record,
+              linked: child != null,
               check: selection == null
                   ? null
                   : () => _openPoint(selection, data.sourcePageCursor, page),
@@ -332,60 +352,64 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
     );
   }
 
-  Widget _pointView(OwnAttendancePointSelection point) =>
-      _WorkspacePager<({FamilyAttendanceRecord? mark}), Never>(
-        load: (_, cancel) async => (
-          mark: await widget.runtime.directory.ownAttendancePoint(
-            widget.school,
-            point,
-            cancel: cancel,
-          ),
-        ),
-        signOut: widget.runtime.session.signOut,
-        errorTitle: 'Attendance mark could not be verified',
-        content: (result, _, recheck, _) {
-          final mark = result.mark;
-          return _List(
-            count: 3,
-            item: (context, index) {
-              if (index == 0) {
-                return _Heading(
-                  'Check one attendance mark',
-                  '${widget.school.displayName} · '
-                      '${MaterialLocalizations.of(context).formatFullDate(point.date)}',
-                );
-              }
-              if (index == 1) {
-                return mark == null
-                    ? const Text(
-                        'The selected date and academic year could not be verified. '
-                        'This does not mean you were absent.',
-                      )
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Your current recorded mark'),
-                          _AttendanceRecordCard(mark),
-                        ],
-                      );
-              }
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  OutlinedButton(
-                    onPressed: recheck,
-                    child: const Text('Check this mark again'),
-                  ),
-                  OutlinedButton(
-                    onPressed: _leavePoint,
-                    child: const Text('Back to attendance records'),
-                  ),
-                ],
-              );
-            },
+  Widget _pointView(
+    DateTime date, {
+    required bool linked,
+    required Future<FamilyAttendanceRecord?> Function(CancelToken) read,
+  }) => _WorkspacePager<({FamilyAttendanceRecord? mark}), Never>(
+    load: (_, cancel) async => (mark: await read(cancel)),
+    signOut: widget.runtime.session.signOut,
+    errorTitle: 'Attendance mark could not be verified',
+    content: (result, _, recheck, _) {
+      final mark = result.mark;
+      return _List(
+        count: 3,
+        item: (context, index) {
+          if (index == 0) {
+            return _Heading(
+              'Check one attendance mark',
+              '${widget.school.displayName} · '
+                  '${MaterialLocalizations.of(context).formatFullDate(date)}',
+            );
+          }
+          if (index == 1) {
+            return mark == null
+                ? Text(
+                    linked
+                        ? 'The selected date and academic year could not be verified. '
+                              'This does not mean the child was absent.'
+                        : 'The selected date and academic year could not be verified. '
+                              'This does not mean you were absent.',
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        linked
+                            ? 'Linked child’s current recorded mark'
+                            : 'Your current recorded mark',
+                      ),
+                      _AttendanceRecordCard(mark),
+                    ],
+                  );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              OutlinedButton(
+                onPressed: recheck,
+                child: const Text('Check this mark again'),
+              ),
+              OutlinedButton(
+                onPressed: _leavePoint,
+                child: const Text('Back to attendance records'),
+              ),
+            ],
           );
         },
       );
+    },
+  );
 
   Widget _dateField(
     TextEditingController controller,
@@ -405,9 +429,10 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
 }
 
 class _AttendanceRecordCard extends StatelessWidget {
-  const _AttendanceRecordCard(this.record, {this.check});
+  const _AttendanceRecordCard(this.record, {this.check, this.linked = false});
   final FamilyAttendanceRecord record;
   final VoidCallback? check;
+  final bool linked;
 
   @override
   Widget build(BuildContext context) => Card(
@@ -430,7 +455,11 @@ class _AttendanceRecordCard extends StatelessWidget {
           if (check != null)
             OutlinedButton(
               onPressed: check,
-              child: const Text('Check this recorded mark'),
+              child: Text(
+                linked
+                    ? 'Check this child’s recorded mark'
+                    : 'Check this recorded mark',
+              ),
             ),
         ],
       ),
