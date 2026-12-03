@@ -676,6 +676,11 @@ const reportScheduleCalls = { availability: 0, detailCalls: 0, writeCalls: [] };
 const reportReviewStudent = 'daf6859c-c5c8-4414-a29f-30c1fce67bd7';
 let currentReportSources = true;
 const reportReviewPutCalls = [];
+// Opt-in signed cross-role acceptance; never changes the ordinary review state.
+let guardianReviewCrossCheck = null;
+const guardianReviewId = 'e38c7013-2664-4151-af44-dabb2cba94e4';
+const guardianPriorRemarks = 'Previously released synthetic remarks';
+const guardianSuccessorRemarks = 'Synthetic successor version remarks';
 const reportReviewStates = new Map([
   [school, { reviewRevision: 0, approvedVersion: 1, releasedVersion: 1 }],
   [instructorSchool, { reviewRevision: 0, approvedVersion: null, releasedVersion: null }],
@@ -1864,6 +1869,11 @@ const requestHandler = async (request, response) => {
     if (typeof body.replacementListOutage === 'boolean') guardianReplacementListOutage = body.replacementListOutage;
     if (typeof body.advanceOwnAfterList === 'boolean') ownReportAdvance = body.advanceOwnAfterList ? 'armed' : 'idle';
     if (typeof body.listOutage === 'boolean') familyReportListOutage = body.listOutage;
+    if (typeof body.crossCheckReview === 'boolean') {
+      guardianReviewCrossCheck = body.crossCheckReview
+        ? { reviewRevision: 0, approvedVersion: 1, releasedVersion: 1 }
+        : null;
+    }
     return json(200, { updated: true });
   }
   if (path.pathname === '/health/personal-exams' && request.method === 'POST') {
@@ -2134,16 +2144,44 @@ const requestHandler = async (request, response) => {
     response.end(blob);
     return;
   }
-  const familyReportDetail = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/terms\/([0-9a-f-]+)\/my-report-card(?:\/children\/([0-9a-f-]+)|\/(exact))?$/);
+  const familyReportDetail = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/terms\/([0-9a-f-]+)\/my-report-card(?:\/children\/([0-9a-f-]+))?(?:\/(exact))?$/);
   if (familyReportList || familyReportDetail) {
     const detail = Boolean(familyReportDetail);
     const [, tenant, yearOrChild, term, detailChild, exact] = familyReportDetail || familyReportList;
     const linkedChild = detail ? detailChild : yearOrChild;
     familyReportRequests.push({ detail, linkedChild: linkedChild ?? null, term: term ?? null, ...(exact ? { exact: true } : {}) });
     if (request.method !== 'GET') return json(405, {});
-    if (tenant !== school || (linkedChild ? !family || !familyReportLinked || linkedChild !== fixtureStudentId : !student))
-      return json(404, {});
+    if (tenant !== school || (linkedChild
+      ? !family || !familyReportLinked || linkedChild !== (guardianReviewCrossCheck ? reportReviewStudent : fixtureStudentId)
+      : !student)) return json(404, {});
     response.setHeader('Cache-Control', 'no-store');
+    const cursor = exact ? request.headersDistinct['x-eduverse-report-cursor'] : undefined;
+    const versionHeader = exact ? request.headersDistinct['x-eduverse-report-version'] : undefined;
+    if (exact && (path.search || cursor?.length !== 1 || versionHeader?.length !== 1 ||
+        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(cursor[0]) ||
+        !/^[1-9][0-9]{0,15}$/.test(versionHeader[0]) || !Number.isSafeInteger(Number(versionHeader[0]))))
+      return json(400, {});
+    const matchesExact = (id, version) => !exact || (cursor[0] === id && versionHeader[0] === String(version));
+    if (guardianReviewCrossCheck && linkedChild === reportReviewStudent) {
+      const version = guardianReviewCrossCheck.releasedVersion;
+      const row = {
+        cursor: guardianReviewId, yearId: seedYear, termId: draftTerms.id,
+        termLabel: draftTerms.termLabel, templateLabel: draftTemplate.label, version,
+      };
+      if (!detail) {
+        const after = path.searchParams.get('after') || '';
+        return json(200, version != null && row.cursor > after ? [row] : []);
+      }
+      if (yearOrChild !== seedYear || term !== draftTerms.id || version == null || !matchesExact(row.cursor, version))
+        return json(404, {});
+      return json(200, {
+        version, studentName: 'Synthetic review learner', classLabel: 'Grade 1', section: 'A',
+        termLabel: row.termLabel, templateLabel: row.templateLabel, sections: draftTemplate.sections,
+        exams: [], attendance: [],
+        teacherRemarks: version === 1 ? guardianPriorRemarks : guardianSuccessorRemarks,
+        principalRemarks: null,
+      });
+    }
     if (!detail) {
       const after = path.searchParams.get('after') || '';
       const limit = Number(path.searchParams.get('limit') || '50');
@@ -2170,17 +2208,12 @@ const requestHandler = async (request, response) => {
     }
     const selected = familyReportReleased ? fixtureFamilyReports.find((row) => row.yearId === yearOrChild && row.termId === term) : null;
     if (!selected) return json(404, {});
-    if (exact) {
-      const cursor = request.headersDistinct['x-eduverse-report-cursor'];
-      const version = request.headersDistinct['x-eduverse-report-version'];
-      if (path.search || cursor?.length !== 1 || version?.length !== 1 ||
-          !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(cursor[0]) ||
-          !/^[1-9][0-9]{0,15}$/.test(version[0]) || !Number.isSafeInteger(Number(version[0]))) return json(400, {});
-      if (cursor[0] !== selected.cursor || version[0] !== String(currentFixtureFamilyReport(selected, null).version))
-        return json(404, {});
-    }
+    const current = currentFixtureFamilyReport(selected, linkedChild);
+    if (!matchesExact(current.cursor, current.version)) return json(404, {});
     return json(200, {
-      version: linkedChild && familyReportMismatch ? selected.version + 1 : currentFixtureFamilyReport(selected, linkedChild).version,
+      // Deliberately violate an otherwise confirmed guardian detail contract.
+      // The app must reject the unexpected successful body without reproof.
+      version: linkedChild && familyReportMismatch ? current.version + 1 : current.version,
       studentName: linkedChild ? 'Synthetic Learner' : 'Fixture Student',
       classLabel: 'Grade 1', section: 'A', termLabel: selected.termLabel, templateLabel: selected.templateLabel,
       sections: [{ kind: 'TEACHER_REMARKS', heading: 'Teacher note' },
@@ -2277,7 +2310,9 @@ const requestHandler = async (request, response) => {
     return json(200, [{ id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [] }]);
   if (student && path.pathname === '/api/v1/schools/' + school + '/my-children') return json(200, []);
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-children')
-    return json(200, familyReportLinked ? [{ studentId: fixtureStudentId, displayName: 'Synthetic Learner' }] : []);
+    return json(200, familyReportLinked ? [guardianReviewCrossCheck
+      ? { studentId: reportReviewStudent, displayName: 'Synthetic review learner' }
+      : { studentId: fixtureStudentId, displayName: 'Synthetic Learner' }] : []);
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-classes') return json(200, []);
   const correctionReviewer = request.headers.authorization === 'Bearer ' + correctionReviewerToken;
   if (correctionReviewer && path.pathname === '/api/v1/me/schools')
@@ -3862,13 +3897,14 @@ const requestHandler = async (request, response) => {
   if (cardReview) {
     const [, tenant, year, term, student] = cardReview;
     const scheduledStudent = tenant === school && student === reportScheduleStudent;
-    const review = scheduledStudent ? reportScheduleReview : reportReviewStates.get(tenant);
+    const crossCheck = tenant === school && student === reportReviewStudent ? guardianReviewCrossCheck : null;
+    const review = crossCheck || (scheduledStudent ? reportScheduleReview : reportReviewStates.get(tenant));
     if (!review || year !== (tenant === instructorSchool ? instructorYear : seedYear) || term !== draftTerms.id || (!scheduledStudent && student !== reportReviewStudent))
       return json(404, {});
-    const current = { id: 'e38c7013-2664-4151-af44-dabb2cba94e4', templateId: draftTemplate.id, cardRevision: 2, version: 2,
+    const current = { id: guardianReviewId, templateId: draftTemplate.id, cardRevision: 2, version: 2,
       content: { studentName: 'Synthetic review learner', classLabel: 'Grade 1', section: 'A', termLabel: draftTerms.termLabel,
         templateLabel: draftTemplate.label, sections: draftTemplate.sections, exams: [], attendance: [],
-        teacherRemarks: 'Draft remarks', principalRemarks: null } };
+        teacherRemarks: crossCheck ? guardianSuccessorRemarks : 'Draft remarks', principalRemarks: null } };
     response.setHeader('Cache-Control', 'no-store');
     if (request.method === 'GET') return json(200, { review, current });
     if (request.method !== 'PUT') return json(405, {});
