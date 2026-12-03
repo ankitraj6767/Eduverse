@@ -12,7 +12,12 @@ function endpoint(context:AttendanceBatchContext) {
   return '/api/v1/schools/'+schoolId+'/academic-years/'+yearId+'/classes/'+classId+'/attendance/'+date+'/batch/reviewed';
 }
 export async function requireReviewedAttendance(token:string,context:AttendanceBatchContext) {
-  return reviewedAttendanceCapability.parse(await(await response(endpoint(context)+'/capabilities',token)).json());
+  const res=await response(endpoint(context)+'/capabilities',token);
+  if(res.status!==200||res.headers.has('content-range')){
+    void res.body?.cancel().catch(()=>{});
+    throw new Error('Incomplete reviewed attendance capability response.');
+  }
+  return reviewedAttendanceCapability.parse(await res.json());
 }
 export async function saveReviewedAttendance(token:string,context:AttendanceBatchContext,input:ReviewedAttendanceInput) {
   const body=reviewedAttendanceInput.parse(input);

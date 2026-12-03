@@ -1,9 +1,10 @@
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView,signedSchool} from '../../../../../lib/academic-view';
+import {ApiError} from '../../../../../lib/api';
 import {key} from '../../../../../lib/auth';
-import {canReadPlacementTransitionContext,placementTransitionQuery} from '../../../../../lib/placement-transition-context';
-import {readPlacementTransitionContext} from '../../../../../lib/placement-transition-context-api';
+import {canReadPlacementTransitionContext,placementTransitionPath,placementTransitionQuery} from '../../../../../lib/placement-transition-context';
+import {IncompletePlacementTransitionContext,readPlacementTransitionContext} from '../../../../../lib/placement-transition-context-api';
 import {openPlacementTransition} from '../../../../../lib/placement-transition-context-ticket';
 import {HomeworkFrame} from '../../homework/frame';
 import {RevalidatePrivatePage} from '../../my-report-cards/print-controls';
@@ -22,8 +23,22 @@ export default async function ExactPlacementTransitionContextPage({params,search
   const selection=await openPlacementTransition(key(),token,school.id,query.data.selection);
   if(!selection)notFound();
   const {scope,after}=selection;
-  const view=await academicView(readPlacementTransitionContext(token,scope));
+  const view=await academicView(readPlacementTransitionContext(token,scope)).catch((cause:unknown)=>{
+    if(cause instanceof IncompletePlacementTransitionContext||
+        (cause instanceof ApiError&&[502,503,504].includes(cause.status))||
+        (cause instanceof DOMException&&cause.name==='TimeoutError'))return null;
+    throw cause;
+  });
   const back='/workspace/'+school.id+'/academics?'+new URLSearchParams({year:scope.year,class:scope.cls,...(after?{after}:{})});
+  if(view===null)return <HomeworkFrame title="Placement transition context" caption="Private academic staff view" schoolId={school.id} schoolName={school.displayName}>
+    <RevalidatePrivatePage/>
+    <p><a className="text-link" href={back}>Back to selected class roster</a></p>
+    <section className="panel" aria-labelledby="transition-context-unavailable">
+      <h2 id="transition-context-unavailable">Placement transition context could not be verified</h2>
+      <p role="status">No placement or promotion facts are shown. This check made no changes.</p>
+      <p><a className="button secondary" href={placementTransitionPath(school.id,query.data.selection)}>Check this placement context again</a></p>
+    </section>
+  </HomeworkFrame>;
   const answer=(value:boolean)=>value?'Yes':'No';
   return <HomeworkFrame title="Placement transition context" caption="Private academic staff view" schoolId={school.id} schoolName={school.displayName}>
     <RevalidatePrivatePage/>

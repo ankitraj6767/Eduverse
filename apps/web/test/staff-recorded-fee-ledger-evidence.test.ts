@@ -37,7 +37,7 @@ const row = (n: number, amountMinor: number, reversed = false) => ({
 
 async function fixture(recordedMinor: number, payments: Array<ReturnType<typeof row>>, after?: string, permissions=grants,
     options:{ledgerStatus?:number,invoiceStatus?:number,invoiceState?:'ISSUED'|'DRAFT',routeSchool?:string,invoiceMismatch?:boolean,
-      invalidLedger?:boolean}={}) {
+      invalidLedger?:boolean,ledgerEnvelope?:ResponseInit}={}) {
   const cache = new Map<string, object>(), calls: string[] = [];
   const fixtureFetch:typeof fetch=async(input,init)=>{
     assert.ok(input instanceof URL);
@@ -63,7 +63,7 @@ async function fixture(recordedMinor: number, payments: Array<ReturnType<typeof 
     calls.push('ledger');
     if(options.ledgerStatus)return new Response(null,{status:options.ledgerStatus});
     if(options.invalidLedger)return Response.json({balance:'not a ledger'});
-    return Response.json({balance:balance(recordedMinor),payments});
+    return Response.json({balance:balance(recordedMinor),payments},options.ledgerEnvelope);
   };
   function load(file: string) {
     const cached = cache.get(file);
@@ -224,4 +224,30 @@ test('wrong tenant, missing read role, unissued/mismatched invoice and explicit 
     await assert.rejects(f.render(),expected);
     assert.deepEqual(f.calls,calls);
   }
+});
+
+test('an incomplete HTTP receipt page never exposes amounts, records or actions and keeps the exact refresh cursor',async()=>{
+  const cursor=id(3);
+  for(const [after,body,recorded] of [
+    [undefined,[row(4,40)],40],[cursor,[],40],[cursor,[row(4,40)],40],
+  ] as const){
+    for(const ledgerEnvelope of [
+      {status:202},{status:206},{status:206,headers:{'Content-Range':'items 0-0/2'}},
+      {status:200,headers:{'Content-Range':'items 0-0/2'}},
+    ] satisfies ResponseInit[]){
+      const f=await fixture(recorded,[...body],after,grants,{ledgerEnvelope});
+      const html=await f.render();
+      assert.match(html,/Recorded receipts could not be loaded right now/);
+      assert.match(html,/role="alert"/);
+      assert.doesNotMatch(html,/RCPT-|KWD |Currently recorded|Fixture record|Fixture reverse|No recorded receipts|Next receipt page/);
+      assert.ok(html.includes('href="'+invoicePath+'/integrity"'));
+      assert.ok(html.includes('href="'+invoicePath+'/recorded-payments'+(after?'?after='+after:'')+'">Refresh ledger'));
+      assert.deepEqual(f.calls,['school','invoice','ledger']);
+    }
+  }
+  const restored=await fixture(40,[row(4,40)],cursor);
+  const html=await restored.render();
+  assert.match(html,/Fixture reverse/);
+  assert.ok(html.includes(row(4,40).receiptReference));
+  assert.deepEqual(restored.calls,['school','invoice','ledger']);
 });

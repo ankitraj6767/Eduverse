@@ -8,6 +8,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show TextField;
 
 import 'assigned_classes_test.dart'
     show firstAssignment, myClassesPath, secondAssignment, staffMember;
@@ -104,6 +105,18 @@ void main() {
       await tester.tap(button);
       await tester.pumpAndSettle();
     }
+  }
+
+  Future<void> pumpUntilWeeklyRead(
+    WidgetTester tester,
+    DirectoryAdapter adapter,
+    int offset,
+  ) async {
+    for (var i = 0; i < 10; i++) {
+      if (adapter.requests.skip(offset).any((r) => r.path == firstTable)) return;
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+    expect(adapter.requests.skip(offset).any((r) => r.path == firstTable), isTrue);
   }
 
   test(
@@ -372,6 +385,330 @@ void main() {
   );
 
   testWidgets(
+    'explicit school date filters only a fresh complete weekly plan',
+    (tester) async {
+      Completer<(int, Object?)>? pending;
+      final adapter = DirectoryAdapter((r) {
+        final wire = pending;
+        return switch (r.path) {
+          '/api/v1/me/schools' => (200, [staffMember]),
+          myClassesPath => (200, [firstAssignment]),
+          termsPath => (200, [earlyTerm, laterTerm]),
+          firstTable when wire != null => wire.future,
+          firstTable => (200, [mathematics, literature]),
+          nextTable => (
+            200,
+            [{...literature, 'subjectLabel': 'Later term subject', 'weekday': 2}],
+          ),
+          _ => (404, null),
+        };
+      });
+      await openTimetable(tester, adapter);
+      await tester.tap(find.text('Early term'));
+      await tester.pumpAndSettle();
+      expect(find.text('Early term weekly timetable'), findsOneWidget);
+      final before = adapter.requests.length;
+      await tester.tap(find.text('Choose date for weekly plan'));
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField);
+      final showDay = find.text('Show weekly plan for date');
+      await tester.enterText(field, '2028-02-29');
+      await tester.ensureVisible(showDay);
+      await tester.tap(showDay);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Enter a real date within this timetable term.'),
+        findsOneWidget,
+      );
+      expect(adapter.requests, hasLength(before));
+
+      await tester.enterText(field, '2028-02-28');
+      await tester.ensureVisible(showDay);
+      await tester.tap(showDay);
+      await tester.pumpAndSettle();
+      expect(find.text('Early term weekly plan'), findsOneWidget);
+      expect(
+        find.textContaining('Only the weekly pattern is shown.'),
+        findsOneWidget,
+      );
+      expect(find.text('Mathematics'), findsOneWidget);
+      expect(find.text('Literature'), findsNothing);
+      expect(find.text('Check own lesson plan'), findsNothing);
+      final reads = adapter.requests.skip(before).toList();
+      expect(reads.map((r) => r.path), [myClassesPath, firstTable, myClassesPath]);
+      final read = reads[1];
+      expect((read.method, read.path), ('GET', firstTable));
+      expect(read.queryParameters, isEmpty);
+
+      final beforeWeek = adapter.requests.length;
+      await tester.tap(find.text('Show full week'));
+      await tester.pumpAndSettle();
+      expect(find.text('Early term weekly timetable'), findsOneWidget);
+      expect(adapter.requests.skip(beforeWeek).map((r) => r.path), [
+        myClassesPath,
+        firstTable,
+        myClassesPath,
+      ]);
+
+      await tester.tap(find.text('Choose date for weekly plan'));
+      await tester.pumpAndSettle();
+      await tester.enterText(field, '2028-02-28');
+      await tester.ensureVisible(showDay);
+      final lateReply = Completer<(int, Object?)>();
+      pending = lateReply;
+      final beforeLate = adapter.requests.length;
+      await tester.tap(showDay);
+      await tester.pump();
+      await pumpUntilWeeklyRead(tester, adapter, beforeLate);
+      final started = adapter.requests.skip(beforeLate).toList();
+      expect(started.map((r) => r.path), [myClassesPath, firstTable]);
+      final former = started.last;
+      expect(former.path, firstTable);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(former.cancelToken?.isCancelled, isTrue);
+      await tester.tap(find.text('Later term'));
+      await tester.pumpAndSettle();
+      final beforeCanceledReply = adapter.requests.length;
+      lateReply.complete((200, [mathematics]));
+      await tester.pumpAndSettle();
+      expect(adapter.requests, hasLength(beforeCanceledReply));
+      expect(find.text('Later term weekly timetable'), findsOneWidget);
+      expect(find.text('Later term subject'), findsOneWidget);
+      expect(find.text('Mathematics'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'My Classes day hides broad-authorized results on either observed revocation',
+    (tester) async {
+      var assigned = true;
+      Completer<(int, Object?)>? pending;
+      final dualMember = {
+        ...staffMember,
+        'permissions': ['academics.read'],
+      };
+      final adapter = DirectoryAdapter((r) {
+        final waiting = pending;
+        return switch (r.path) {
+          '/api/v1/me/schools' => (200, [dualMember]),
+          myClassesPath => (200, [if (assigned) firstAssignment]),
+          termsPath => (200, [earlyTerm, laterTerm]),
+          // The shared endpoint would still return this row on the broad grant.
+          firstTable when waiting != null => waiting.future,
+          firstTable => (200, [mathematics]),
+          _ => (404, null),
+        };
+      });
+
+      Future<void> selectDate() async {
+        await tester.tap(find.text('Choose date for weekly plan'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), '2028-02-28');
+        final show = find.text('Show weekly plan for date');
+        await tester.ensureVisible(show);
+        await tester.tap(show);
+        await tester.pump();
+      }
+
+      await openTimetable(tester, adapter);
+      await tester.tap(find.text('Early term'));
+      await tester.pumpAndSettle();
+      expect(find.text('Mathematics'), findsOneWidget);
+      final beforeDenied = adapter.requests.length;
+      assigned = false;
+      await selectDate();
+      await tester.pumpAndSettle();
+      expect(adapter.requests.skip(beforeDenied).map((r) => r.path), [
+        myClassesPath,
+      ]);
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Mathematics'), findsNothing);
+
+      assigned = true;
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Early term'));
+      await tester.pumpAndSettle();
+      final response = Completer<(int, Object?)>();
+      pending = response;
+      final beforeRead = adapter.requests.length;
+      await selectDate();
+      await pumpUntilWeeklyRead(tester, adapter, beforeRead);
+      expect(find.text('Mathematics'), findsNothing);
+      expect(adapter.requests.skip(beforeRead).map((r) => r.path), [
+        myClassesPath,
+        firstTable,
+      ]);
+
+      assigned = false;
+      response.complete((200, [mathematics]));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.skip(beforeRead).map((r) => r.path), [
+        myClassesPath,
+        firstTable,
+        myClassesPath,
+      ]);
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Mathematics'), findsNothing);
+      expect(find.text('Early term weekly plan'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  test('My Classes timetable proves its exact assignment on complete pages', () async {
+    final offered = {
+      ...firstAssignment,
+      'attendanceAvailable': false,
+      'canMarkAttendance': false,
+    };
+    var assignments = [offered];
+    var status = 200;
+    var rangeHeader = false;
+    final adapter = DirectoryAdapter(
+      (r) => switch (r.path) {
+        myClassesPath => (status, assignments),
+        termsPath => (200, [earlyTerm]),
+        firstTable => (200, [mathematics]),
+        _ => (404, null),
+      },
+    );
+    dio.httpClientAdapter = adapter;
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onResponse: (response, handler) {
+          if (rangeHeader && response.requestOptions.path == myClassesPath) {
+            response.headers.set('Content-Range', 'items 0-0/2');
+          }
+          handler.next(response);
+        },
+      ),
+    );
+    await signIn();
+    final course = (await directory.myClasses(school)).single;
+    final term = (await directory.currentAssignedTimetableTerms(
+      school,
+      course,
+      cancel: CancelToken(),
+    )).single;
+    expect(adapter.requests.map((r) => r.path), [
+      myClassesPath,
+      myClassesPath,
+      termsPath,
+      myClassesPath,
+    ]);
+    Future<List<TimetablePeriod>> read() =>
+        directory.currentAssignedWeeklyTimetable(
+          school,
+          course,
+          term,
+          weeklyPlanDay: DateTime.utc(2028, 2, 28),
+          cancel: CancelToken(),
+        );
+
+    final before = adapter.requests.length;
+    expect((await read()).single.subjectCode, 'MATH1');
+    expect(adapter.requests.skip(before).map((r) => r.path), [
+      myClassesPath,
+      firstTable,
+      myClassesPath,
+    ]);
+    final invalid = failure(DirectoryFailureKind.invalidResponse);
+    final refused = adapter.requests.length;
+    status = 206;
+    await expectLater(read(), invalid);
+    status = 200;
+    rangeHeader = true;
+    await expectLater(read(), invalid);
+    rangeHeader = false;
+    assignments = [secondAssignment];
+    await expectLater(read(), failure(DirectoryFailureKind.forbidden));
+    expect(adapter.requests.skip(refused).map((r) => r.path), [
+      myClassesPath,
+      myClassesPath,
+      myClassesPath,
+    ]);
+
+    final stopped = CancelToken()..cancel();
+    final beforeStopped = adapter.requests.length;
+    await expectLater(
+      directory.currentAssignedTimetableTerms(
+        school,
+        course,
+        cancel: stopped,
+      ),
+      failure(DirectoryFailureKind.unavailable),
+    );
+    expect(adapter.requests, hasLength(beforeStopped));
+  });
+
+  test('partial timetable packets cannot support a weekly day projection', () async {
+    var status = 200;
+    var rangeHeader = false;
+    var rows = [mathematics, literature];
+    final adapter = DirectoryAdapter(
+      (r) => switch (r.path) {
+        myClassesPath => (200, [firstAssignment]),
+        termsPath => (200, [earlyTerm]),
+        firstTable => (status, rows),
+        _ => (404, null),
+      },
+    );
+    dio.httpClientAdapter = adapter;
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onResponse: (response, handler) {
+          if (rangeHeader && response.requestOptions.path == firstTable) {
+            response.headers.set('Content-Range', 'items 0-0/2');
+          }
+          handler.next(response);
+        },
+      ),
+    );
+    await signIn();
+    final course = (await directory.myClasses(school)).single;
+    final term = (await directory.assignedTimetableTerms(school, course)).single;
+    Future<List<TimetablePeriod>> read(DateTime date) =>
+        directory.currentAssignedWeeklyTimetable(
+          school,
+          course,
+          term,
+          weeklyPlanDay: date,
+          cancel: CancelToken(),
+        );
+    final day = DateTime.utc(2028, 2, 28);
+
+    await expectLater(
+      read(DateTime.utc(2028, 2, 29)),
+      failure(DirectoryFailureKind.invalidDate),
+    );
+    expect(adapter.requests.map((r) => r.path), [myClassesPath, termsPath]);
+    status = 206;
+    await expectLater(read(day), failure(DirectoryFailureKind.invalidResponse));
+    status = 200;
+    rangeHeader = true;
+    await expectLater(read(day), failure(DirectoryFailureKind.invalidResponse));
+    rangeHeader = false;
+    expect((await read(day)).map((row) => row.subjectCode), ['MATH1']);
+
+    String clock(int minute) =>
+        '${(minute ~/ 60).toString().padLeft(2, '0')}:'
+        '${(minute % 60).toString().padLeft(2, '0')}';
+    rows = List.generate(500, (index) => {
+      ...mathematics,
+      'id': '29c75a92-959c-4f9b-ac30-${index.toString().padLeft(12, '0')}',
+      'startsAt': clock(480 + index),
+      'endsAt': clock(481 + index),
+    });
+    expect(
+      await directory.assignedWeeklyTimetable(school, course, term),
+      hasLength(500),
+    );
+    await expectLater(read(day), failure(DirectoryFailureKind.invalidResponse));
+  });
+
+  testWidgets(
     'changing term cancels late requests; current revocation displays no private rows',
     (tester) async {
       final old = Completer<(int, Object?)>();
@@ -388,7 +725,7 @@ void main() {
       await openTimetable(tester, adapter);
       await tester.tap(find.text('Early term'));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 30));
+      await pumpUntilWeeklyRead(tester, adapter, 0);
       final former = adapter.requests.last;
       expect(former.path, firstTable);
       await tester.tap(find.byTooltip('Back'));
