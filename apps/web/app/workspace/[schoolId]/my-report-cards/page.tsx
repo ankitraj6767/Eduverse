@@ -88,11 +88,11 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   if (records && report && (!selected || version === undefined || version > selected.version)) notFound();
   let releaseChanged = !!selected && version !== undefined && version < selected.version;
   let detailUnverified = false;
-  let ownSelectionUnavailable = false;
-  let details = selected && !releaseChanged
+  let exactSelectionUnavailable = false;
+  const details = selected && !releaseChanged
     ? await academicView(releasedReport(token, school.id, selected, child).catch((error: unknown) => {
-        if (mode !== 'student' || !(error instanceof ApiError) || error.status !== 404) throw error;
-        ownSelectionUnavailable = true;
+        if (!(error instanceof ApiError) || error.status !== 404) throw error;
+        exactSelectionUnavailable = true;
         return null;
       })).catch((error: unknown) => {
         if (!(error instanceof InvalidReleasedReportDetail || isTemporaryReportReadFailure(error))) throw error;
@@ -100,38 +100,24 @@ export default async function MyReportCardsPage({ params, searchParams }: {
         return null;
       })
     : null;
-  if (ownSelectionUnavailable && selected) {
-    // An exact 404 may also mean loss of authority or a withdrawn report.
-    // Only an authorized newer row on the same page proves a release change.
-    // Never open a different detail (or retry through the legacy own route).
-    const updated = (await loadReportPage())?.slice(0, FAMILY_REPORT_PAGE).find(({ cursor, yearId, termId }) =>
-      cursor === selected.cursor && yearId === selected.yearId && termId === selected.termId);
-    if (!updated || updated.version <= selected.version) notFound();
-    releaseChanged = true;
-  }
-  if (details && selected && !matchesReleasedSummary(selected, details)) {
-    if (mode === 'student') notFound();
-    // A new revision may release between the authorized list and exact detail reads.
-    // Never render either payload as this requested revision.
-    if (details.version <= selected.version) notFound();
-    // A newer detail is not proof a replacement is still selectable, even if the labels match.
-    // Confirm the same report on the fresh authorized child list before offering list recovery.
+  if (exactSelectionUnavailable && selected) {
+    // Missing can also mean withdrawal, lost access, or an older backend.
+    // Recovery needs positive proof from the same authorized list.
     const fresh = await loadReportPage().catch((error: unknown) => {
-      if (!isTemporaryReportReadFailure(error)) throw error;
+      if (mode === 'student' || !isTemporaryReportReadFailure(error)) throw error;
       return undefined;
     });
     if (fresh === undefined) {
-      // A temporary failure cannot verify the replacement or expose either report.
-      // Keep only the exact private retry/back controls for the original selection.
       detailUnverified = true;
     } else {
       const updated = fresh?.slice(0, FAMILY_REPORT_PAGE).find(({ cursor, yearId, termId }) =>
         cursor === selected.cursor && yearId === selected.yearId && termId === selected.termId);
-      if (!updated || !matchesReleasedSummary(updated, details)) notFound();
+      if (!updated || updated.version <= selected.version) notFound();
       releaseChanged = true;
     }
-    details = null;
   }
+  // An unexpected successful detail cannot prove a different release.
+  if (details && selected && !matchesReleasedSummary(selected, details)) notFound();
 
   // Mint from only the existing authorized list view; no signal API is called on page load.
   const availabilityScope: ReportAvailabilityScope | null = !records || details || releaseChanged || detailUnverified ? null

@@ -37,12 +37,10 @@ export class InvalidReleasedReportDetail extends Error {
 export async function releasedReport(token: string, school: string, selected: FamilyReportSummary, child?: string) {
   const path = root(school) + '/academic-years/' + z.uuid().parse(selected.yearId) + '/terms/' +
     z.uuid().parse(selected.termId) + '/my-report-card';
-  const result = child
-    ? await response(path + childPath(child), token)
-    : await response(path + '/exact', token, undefined, 'GET', {
-      cursor: z.uuid().parse(selected.cursor).toLowerCase(),
-      version: String(familyReportSummary.shape.version.parse(selected.version)),
-    });
+  const result = await response(path + childPath(child) + '/exact', token, undefined, 'GET', {
+    cursor: z.uuid().parse(selected.cursor).toLowerCase(),
+    version: String(familyReportSummary.shape.version.parse(selected.version)),
+  });
   if (result.status !== 200 || result.headers.has('content-range')) {
     void result.body?.cancel().catch(() => {});
     throw new InvalidReleasedReportDetail();

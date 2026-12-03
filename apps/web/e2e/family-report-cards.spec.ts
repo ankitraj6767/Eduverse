@@ -19,7 +19,7 @@ async function reportReads(request: APIRequestContext): Promise<ReportRead[]> {
   return reply.json();
 }
 const childList: ReportRead = { detail: false, linkedChild: child, term: null };
-const childDetail: ReportRead = { detail: true, linkedChild: child, term: reportTerm };
+const childDetail: ReportRead = { detail: true, linkedChild: child, term: reportTerm, exact: true };
 
 async function expectPrivateReleaseRecovery(page: Page, url: string) {
   const response = await page.goto(url);
@@ -128,7 +128,7 @@ test('guardian deliberately chooses child and release, with ordered text, print 
     const mismatchBody = await mismatch?.text();
     for (const canary of ['Synthetic Learner', 'Fixture Progress Summary', 'Literal comment', mark, 'private-fixture-report@example.test'])
       expect(mismatchBody).not.toContain(canary);
-    const afterMismatch = [...afterStale, childList, childDetail, childList];
+    const afterMismatch = [...afterStale, childList, childDetail];
     expect(await reportReads(request)).toEqual(afterMismatch);
 
     expect((await request.post(trace, { data: { mismatch: false, advanceAfterList: true } })).ok()).toBeTruthy();
@@ -350,5 +350,91 @@ test('verified learner must manually choose a replacement after an exact own rel
     expect(await (await request.get(pdfTrace)).json()).toEqual(pdfBefore);
   } finally {
     expect((await request.post(trace, { data: { advanceOwnAfterList: false } })).ok()).toBeTruthy();
+  }
+});
+
+test('guardian keeps the prior report through staff draft and approval, then selects its replacement', async ({ page, browser, baseURL, request }) => {
+  const learner = 'daf6859c-c5c8-4414-a29f-30c1fce67bd7';
+  const year = 'dc8631a2-0982-43d0-aa14-5c945dbfb16b';
+  const term = '49a2ba43-f560-472a-a6e3-87d6c9e1cb29';
+  const selection = 'e38c7013-2664-4151-af44-dabb2cba94e4';
+  const familyList = base + '?mode=children&child=' + learner;
+  const selectedReport = (version: number) => familyList + '&report=' + selection + '&version=' + version;
+  const priorRemarks = 'Previously released synthetic remarks';
+  const successorRemarks = 'Synthetic successor version remarks';
+  const staffTrace = 'http://127.0.0.1:8024/health/report-card-review';
+  const reviewWrites = async () => (await (await request.get(staffTrace)).json()).putCalls;
+  const familyListRead: ReportRead = { detail: false, linkedChild: learner, term: null };
+  const familyDetailRead: ReportRead = { detail: true, linkedChild: learner, term, exact: true };
+  const guardian = await browser.newContext({ baseURL });
+  try {
+    expect((await request.post(trace, { data: { crossCheckReview: true } })).ok()).toBe(true);
+    const start = (await reviewWrites()).length;
+    await guardian.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+    const guardianPage = await guardian.newPage();
+    await signIn(page);
+    await signIn(guardianPage);
+    await page.goto(orchard + '/report-cards/' + year + '/' + term + '/' + learner + '/review');
+    const review = page.getByRole('form', { name: 'Review actions' });
+    const card = guardianPage.getByRole('article', { name: 'Released report card' });
+    const prior = guardianPage.getByRole('link', { name: 'Open report card for Fixture report term, Complete report template, version 1', exact: true });
+    const successor = guardianPage.getByRole('link', { name: 'Open report card for Fixture report term, Complete report template, version 2', exact: true });
+    await expect(page.getByText('Version 1 remains released.', { exact: false })).toBeVisible();
+    await expect(review.getByRole('radio', { name: 'Approve version 2' })).toBeVisible();
+    await guardianPage.goto(base);
+    await guardianPage.getByRole('link', { name: 'Choose a linked child' }).click();
+    await guardianPage.getByRole('link', { name: 'View reports for Synthetic review learner' }).click();
+    await expect(prior).toHaveAttribute('href', selectedReport(1));
+    await expect(successor).toHaveCount(0);
+    await prior.click();
+    await expect(card.getByText(priorRemarks)).toBeVisible();
+    await expect(guardianPage.getByText(successorRemarks)).toHaveCount(0);
+
+    await review.getByRole('radio', { name: 'Approve version 2' }).check();
+    await review.getByRole('checkbox').check();
+    await review.getByRole('button', { name: 'Approve version 2' }).click();
+    await expect(review.getByRole('status')).toContainText('Version 2 approved. It has not been released');
+    const beforeApprovedRead = await reportReads(request);
+    const approved = await guardianPage.reload();
+    expect(approved?.status()).toBe(200);
+    expect(approved?.headers()['cache-control']).toContain('no-store');
+    await expect(card.getByText(priorRemarks)).toBeVisible();
+    await expect(guardianPage.getByText(successorRemarks)).toHaveCount(0);
+    expect(await reportReads(request)).toEqual([...beforeApprovedRead, familyListRead, familyDetailRead]);
+
+    await review.getByRole('radio', { name: 'Release version 2' }).check();
+    await review.getByRole('checkbox').check();
+    await review.getByRole('button', { name: 'Release version 2' }).click();
+    await expect(review.getByRole('status')).toContainText('Version 2 released for verified students and linked guardians');
+    const beforeStale = await reportReads(request);
+    const stale = await guardianPage.reload();
+    expect(stale?.status()).toBe(200);
+    expect(stale?.headers()['cache-control']).toContain('no-store');
+    await expect(guardianPage).toHaveURL(selectedReport(1));
+    const recovery = guardianPage.getByRole('region', { name: 'A newer report version is available', exact: true });
+    await expect(recovery.getByRole('status')).toContainText('Return to the list to choose it.');
+    await expect(card).toHaveCount(0);
+    await expect(guardianPage.getByRole('button', { name: /Download PDF|Print report card/ })).toHaveCount(0);
+    const html = await stale?.text();
+    expect(html).not.toContain(priorRemarks);
+    expect(html).not.toContain(successorRemarks);
+    expect(await reportReads(request)).toEqual([...beforeStale, familyListRead]);
+
+    await recovery.getByRole('link', { name: 'Back to released reports', exact: true }).click();
+    await expect(successor).toHaveAttribute('href', selectedReport(2));
+    await expect(prior).toHaveCount(0);
+    await expect(card).toHaveCount(0);
+    await successor.click();
+    await expect(card.getByText(successorRemarks)).toBeVisible();
+    await expect(guardianPage.getByText(priorRemarks)).toHaveCount(0);
+    expect(await reportReads(request)).toEqual([...beforeStale, familyListRead, familyListRead, familyListRead, familyDetailRead]);
+    const writes = (await reviewWrites()).slice(start);
+    expect(writes.map(({ action, version, expectedReviewRevision }: { action: string; version: number; expectedReviewRevision: number }) =>
+      [action, version, expectedReviewRevision])).toEqual([
+      ['APPROVE', 2, 0], ['RELEASE', 2, 1],
+    ]);
+  } finally {
+    await guardian.close();
+    expect((await request.post(trace, { data: { crossCheckReview: false } })).ok()).toBe(true);
   }
 });
