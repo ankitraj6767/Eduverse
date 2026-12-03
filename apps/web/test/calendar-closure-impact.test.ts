@@ -30,9 +30,10 @@ const rows:CalendarEvent[]=[
 type State=import('../app/workspace/[schoolId]/calendar-events/actions.ts').CalendarSaveState;
 type Submit=(previous:State,form:FormData)=>Promise<State>;
 const origin='https://eduverse.example';
-function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,updateResponse}:{
+function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,updateResponse,calendarResponse}:{
   permissions?:string[]; signedIn?:boolean; calendarStatus?:number;
   updateResponse?:(event:CalendarEvent)=>Response;
+  calendarResponse?:()=>Response;
 }={}){
   const modules = new Map<string, Record<string, unknown>>();
   const calls: {path:string; query:Record<string,string>}[] = [];
@@ -59,7 +60,7 @@ function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,u
     calls.push({path:url.pathname,query:Object.fromEntries(url.searchParams)});
     if(url.pathname===membershipsApi) return Response.json([{...school,permissions}]);
     assert.equal(url.pathname,calendarApi);
-    return calendarStatus===200 ? Response.json(rows) : new Response(null,{status:calendarStatus});
+    return calendarResponse?.() ?? (calendarStatus===200 ? Response.json(rows) : new Response(null,{status:calendarStatus}));
   };
   function load(file:string):Record<string, unknown> {
     const cached=modules.get(file);
@@ -221,4 +222,73 @@ test('unrelated ordinary calendar event still follows original confirmation cont
   f.form(ordinary,range);
   assert.equal((await f.submit('DRAFT',ordinary.revision)).kind,'success');
   assert.deepEqual(f.writes,[calendarApi+'/'+ordinary.id+'/state']);
+});
+
+test('a partial calendar page displays neither closure information nor an empty schedule; exact manual reload recovers', async () => {
+  const after=id(20);
+  let responseNumber=0;
+  const f=fixture({permissions:[CALENDAR_MANAGE],calendarResponse:()=>{
+    responseNumber++;
+    return responseNumber===1 ? Response.json([rows[0], rows[4]],{status:206}) : Response.json(rows);
+  }});
+  const html=await f.render({...range,after});
+  assert.match(html,/Calendar page not verified/);
+  assert.match(html,/This does not mean there are no events or closures/);
+  assert.doesNotMatch(html,/Closure impact|Published class closure|data-change-control|Seat capacity for|Check publication for|No calendar records overlap|First page|Next page/);
+  const href='/workspace/'+school.id+'/calendar-events?from='+range.from+'&amp;to='+range.to+'&amp;after='+after;
+  assert.ok(html.includes('href="'+href+'"'));
+  assert.equal(responseNumber,1);
+  const recovered=await f.render({...range,after});
+  assert.match(recovered,/Published class closure/);
+  assert.match(recovered,/data-change-control/);
+  const exactPublication='/workspace/'+school.id+'/calendar-events/'+rows[4].id+'/publication?on='+rows[4].startsOn+'&amp;revision='+rows[4].revision;
+  assert.ok(recovered.includes('href="'+exactPublication+'">Check publication for Ordinary event'));
+  assert.doesNotMatch(recovered,/Check publication for Published class closure|Calendar page not verified/);
+  assert.equal(responseNumber,2);
+  assert.deepEqual(f.calls.filter(({path})=>path===calendarApi).map(({query})=>query),[
+    {...range,limit:'25',after},{...range,limit:'25',after},
+  ]);
+  assert.deepEqual(f.writes,[]);
+  assert.deepEqual(f.invalidations,[]);
+});
+
+test('calendar page requires one complete, ordered and bounded native date window', async () => {
+  const after=id(20);
+  for(const reply of [
+    ()=>Response.json([],{headers:{'Content-Range':'items 0-0/1'}}),
+    ()=>new Response('['),
+    ()=>Response.json([rows[1],rows[0]]),
+    ()=>Response.json([rows[0],rows[0]]),
+    ()=>Response.json([{...rows[0],id:after}]),
+    ()=>Response.json([{...rows[0],startsOn:'2027-02-01',endsOn:'2027-02-02'}]),
+    ()=>Response.json([{...rows[0],revision:null}]),
+    ()=>new Response(null,{status:503}),
+  ]){
+    const f=fixture({calendarResponse:reply});
+    const html=await f.render({...range,after});
+    assert.match(html,/Calendar page not verified/);
+    assert.doesNotMatch(html,/No calendar records overlap|Closure impact|Next page|data-change-control/);
+    assert.deepEqual(f.calls,[{path:membershipsApi,query:{}},{path:calendarApi,query:{...range,limit:'25',after}}]);
+  }
+  const healthy=fixture({calendarResponse:()=>Response.json([])});
+  assert.match(await healthy.render({...range,after}),/No calendar records overlap these dates/);
+  const denied=fixture({calendarStatus:401}), missing=fixture({calendarStatus:404});
+  await assert.rejects(denied.render({...range,after}),error=>error===signIn);
+  await assert.rejects(missing.render({...range,after}),error=>error===unavailable);
+});
+
+test('an incomplete calendar page cannot support a change to an already opened event', async () => {
+  let responseNumber=0;
+  const f=fixture({permissions:[CALENDAR_MANAGE],
+    updateResponse:()=>{throw new Error('Must not send a PUT');},
+    calendarResponse:()=>++responseNumber===1?Response.json(rows):Response.json(rows,{status:206}),
+  });
+  const rangePage={...range,after:id(20)};
+  assert.match(await f.render(rangePage),/Published class closure/);
+  f.form(rows[0],rangePage);
+  const result=await f.submit('DRAFT',rows[0].revision);
+  assert.notEqual(result.kind,'success');
+  assert.deepEqual(f.writes,[]);
+  assert.deepEqual(f.invalidations,[]);
+  assert.equal(responseNumber,2);
 });

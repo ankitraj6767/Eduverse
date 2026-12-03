@@ -4,7 +4,8 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { getEventCapacityCapability } from '../../../../lib/event-capacity-api';
 import { EVENT_CAPACITY_GRANTS, eventCapacityGrants, eventCapacityPath } from '../../../../lib/event-capacity-contracts';
-import { calendarEvents } from '../../../../lib/calendar-event-api';
+import { ApiError } from '../../../../lib/api';
+import { calendarEvents, IncompleteCalendarEventPage } from '../../../../lib/calendar-event-api';
 import { CALENDAR_EVENT_PAGE, CALENDAR_MANAGE, CALENDAR_READ, calendarAudience, calendarDay, calendarEventUrl, calendarWindowSchema, defaultCalendarWindow } from '../../../../lib/calendar-event-contracts';
 import { HomeworkFrame } from '../homework/frame';
 import styles from './calendar.module.css';
@@ -26,12 +27,16 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
   const candidate = query.from === undefined && query.to === undefined && query.after === undefined ? initial : query;
   const parsed = calendarWindowSchema.safeParse(candidate);
   const view = parsed.success ? parsed.data : initial;
-  const rows = parsed.success ? await academicView(calendarEvents(token, school.id, view)) : [];
-  const hasEventCapacity = rows.some((event) => event.state === 'PUBLISHED' && event.kind === 'EVENT') &&
+  const rows = parsed.success ? await academicView(calendarEvents(token, school.id, view)).catch((error: unknown) => {
+    if (error instanceof IncompleteCalendarEventPage ||
+        (error instanceof ApiError && [502, 503, 504].includes(error.status))) return null;
+    throw error;
+  }) : null;
+  const hasEventCapacity = rows?.some((event) => event.state === 'PUBLISHED' && event.kind === 'EVENT') &&
     EVENT_CAPACITY_GRANTS.some((grant) => school.permissions.includes(grant)) &&
     await getEventCapacityCapability(token, school.id).then((caps) =>
       Object.values(eventCapacityGrants(school.permissions, caps)).some(Boolean)).catch(() => false);
-  const visible = rows.slice(0, CALENDAR_EVENT_PAGE);
+  const visible = rows?.slice(0, CALENDAR_EVENT_PAGE) ?? [];
   const last = visible.at(-1);
   const base = calendarEventUrl(school.id);
   const from = calendarDay.safeParse(query.from);
@@ -48,7 +53,12 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
       </form>
       {!parsed.success && <p role="alert" className="alert">Enter a valid start and end date that are no more than 366 days apart, with the start first.</p>}
     </section>
-    {parsed.success && <section className={'panel ' + styles.panel} aria-labelledby="calendar-list-heading">
+    {parsed.success && rows === null && <section className={'panel ' + styles.panel} aria-labelledby="calendar-unavailable-heading">
+      <h2 id="calendar-unavailable-heading">Calendar page not verified</h2>
+      <p role="alert" className="alert">Could not verify calendar records for these dates. This does not mean there are no events or closures.</p>
+      <p><a className="button secondary" href={calendarEventUrl(school.id, view)}>Reload this calendar page</a></p>
+    </section>}
+    {rows !== null && <section className={'panel ' + styles.panel} aria-labelledby="calendar-list-heading">
       <h2 id="calendar-list-heading">Calendar records</h2>
       {visible.length ? <ul className={styles.list}>{visible.map((event) => <li className={styles.item} key={event.id}>
         <h3>{event.title}</h3>
@@ -64,6 +74,10 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
               ? 'This draft does not block work unless published. Other closures may still apply.'
               : 'This cancelled closure does not block work. Other closures may still apply.'}
         </p>}
+        {event.state === 'PUBLISHED' && event.kind === 'EVENT' && event.revision > 0 &&
+          <p><a className="button secondary" href={base + '/' + event.id + '/publication?' + new URLSearchParams({
+            on: event.startsOn, revision: String(event.revision),
+          })}>Check publication for {event.title}</a></p>}
         {hasEventCapacity && event.state === 'PUBLISHED' && event.kind === 'EVENT' &&
           <p><a className="button secondary" href={eventCapacityPath(school.id, event.id) + '?' + new URLSearchParams({
             calendarFrom: view.from, calendarTo: view.to, ...(view.after ? { calendarAfter: view.after } : {}),
