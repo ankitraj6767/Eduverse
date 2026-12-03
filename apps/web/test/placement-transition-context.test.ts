@@ -137,14 +137,32 @@ test('scope tickets, current effective permissions, exact API denial and incompl
     await assert.rejects(f.render('exact',target),e=>e===(status===401?renew:denied));
     assert.deepEqual(f.calls,[membership,exact]);
   }
-  for(const reply of [
-    ()=>Response.json(facts,{status:206,headers:{'cache-control':'no-store'}}),
-    ()=>Response.json(facts),
-    ()=>Response.json(facts,{headers:{'cache-control':'no-store','content-range':'bytes 0-4/10'}}),
-  ]){
-    f.setReply(reply);
-    await assert.rejects(f.render('exact',target),/Incomplete placement transition context/);
-  }
   f.setReply(()=>Response.json({...facts,studentName:'private field should not surface'},{headers:{'cache-control':'no-store'}}));
   await assert.rejects(f.render('exact',target),{name:'ZodError'});
+});
+
+test('an unverified exact placement check keeps its sealed selection and original roster cursor without showing facts',async()=>{
+  const f=fixture();
+  const target={selection:await sealPlacementTransition(key,token,{school,year,cls,student},after)};
+  for(const reply of [
+    ...[202,206].map(status=>()=>Response.json(facts,{status,headers:{'cache-control':'no-store'}})),
+    ()=>Response.json(facts),
+    ()=>Response.json(facts,{headers:{'cache-control':'no-store','content-range':'bytes 0-4/10'}}),
+    ...[502,503,504].map(status=>()=>new Response(null,{status})),
+    ()=>{throw new DOMException('Synthetic timeout','TimeoutError');},
+  ]){
+    f.setReply(reply);
+    const html=await f.render('exact',target);
+    assert.match(html,/Placement transition context could not be verified/);
+    assert.match(html,/No placement or promotion facts are shown/);
+    assert.doesNotMatch(html,/School date at lookup|Outgoing promotion recorded for this placement|<dd>|<form|Approve|Enroll|Withdraw student/);
+    assert.deepEqual(f.calls,[membership,exact]);
+    const retry=link(html,'Check this placement context again');
+    assert.equal(retry.url.pathname,route);
+    assert.deepEqual(retry.query,target);
+    assert.deepEqual(link(html,'Back to selected class roster').query,{year,class:cls,after});
+  }
+  f.setReply(()=>Response.json(facts,{headers:{'cache-control':'no-store'}}));
+  assert.match(await f.render('exact',target),/School date at lookup.*2026-12-01.*Asia\/Kolkata/);
+  assert.deepEqual(f.calls,[membership,exact]);
 });

@@ -8,7 +8,7 @@ import { showMinorAmount } from '../../../../../../../lib/fee-plan-contracts';
 import { auditTimeLabel } from '../../../../../../../lib/school-audit-contracts';
 import { invoiceIntegrityPath } from '../../../../../../../lib/invoice-integrity-contracts';
 import { RECORDED_PAYMENT_PAGE, recordedFeeMethodLabels, staffReceiptRowsReconcile } from '../../../../../../../lib/recorded-fee-payment-contracts';
-import { staffRecordedFeeLedger } from '../../../../../../../lib/recorded-fee-payments';
+import { IncompleteStaffFeeLedgerRead, staffRecordedFeeLedger } from '../../../../../../../lib/recorded-fee-payments';
 import { FeeFrame } from '../../../frame';
 import { offlineLedgerAccess } from './access';
 import { RecordFeeForm } from './record-form';
@@ -40,9 +40,10 @@ export default async function OfflinePaymentLedger({params, searchParams}: {
   try {
     ledger = await academicView(staffRecordedFeeLedger(token, school.id, invoice.id, cursor.data));
   } catch (cause) {
-    // Only an upstream failure after exact issued-invoice access is verified
-    // gets recovery navigation. Authorization or contract failures stay closed.
-    if (cause instanceof ApiError && cause.status >= 500 && cause.status < 600)
+    // Recover only after exact issued-invoice access, without interpreting
+    // an incomplete envelope as a valid amount, receipt or end of this page.
+    if (cause instanceof IncompleteStaffFeeLedgerRead ||
+        (cause instanceof ApiError && cause.status >= 500 && cause.status < 600))
       return unavailable('Recorded receipts could not be loaded right now.');
     throw cause;
   }

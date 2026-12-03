@@ -42,7 +42,7 @@ extension _AssignedTimetableRoute on _SchoolPickerState {
         subtitle:
             '${assigned.yearLabel} · ${assigned.label} · Section: ${assigned.section}',
         empty: 'No timetable terms are available for this class.',
-        load: (cancel) => runtime.directory.assignedTimetableTerms(
+        load: (cancel) => runtime.directory.currentAssignedTimetableTerms(
           school,
           assigned,
           cancel: cancel,
@@ -64,19 +64,136 @@ extension _AssignedTimetableRoute on _SchoolPickerState {
         },
       );
     }
-    return _AcademicBrowse<(int? day, TimetablePeriod? period)>(
+    return _AssignedWeeklyTimetable(
       key: ObjectKey(term),
-      title: '${term.label} weekly timetable',
-      subtitle:
-          '${assigned.yearLabel} · ${assigned.label} · Section: ${assigned.section}. '
-          'Times are local to the school.',
-      empty: 'No periods are scheduled for this term.',
+      school: school,
+      assigned: assigned,
+      term: term,
+      runtime: runtime,
+      selectPlan: _selectLessonPeriod,
+    );
+  }
+}
+
+class _AssignedWeeklyTimetable extends StatefulWidget {
+  const _AssignedWeeklyTimetable({
+    required super.key,
+    required this.school,
+    required this.assigned,
+    required this.term,
+    required this.runtime,
+    required this.selectPlan,
+  });
+
+  final SchoolMembership school;
+  final AssignedClass assigned;
+  final AssignedTimetableTerm term;
+  final WorkspaceRuntime runtime;
+  final ValueChanged<TimetablePeriod> selectPlan;
+
+  @override
+  State<_AssignedWeeklyTimetable> createState() =>
+      _AssignedWeeklyTimetableState();
+}
+
+class _AssignedWeeklyTimetableState extends State<_AssignedWeeklyTimetable> {
+  final _date = TextEditingController();
+  DateTime? _day;
+  bool _choosing = false;
+  bool _invalidDate = false;
+  int _readVersion = 0;
+
+  void _showDate() {
+    final day = widget.term.weeklyPlanDate(_date.text);
+    if (day == null) {
+      setState(() => _invalidDate = true);
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _day = day;
+      _choosing = false;
+      _invalidDate = false;
+      _readVersion++;
+    });
+  }
+
+  @override
+  void dispose() {
+    _date.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final school = widget.school;
+    final assigned = widget.assigned;
+    final term = widget.term;
+    final runtime = widget.runtime;
+    final day = _day;
+    final label = day == null
+        ? null
+        : MaterialLocalizations.of(context).formatMediumDate(day);
+    return _AcademicBrowse<(int?, TimetablePeriod?)>(
+      key: ValueKey((day, _readVersion)),
+      title: day == null
+          ? '${term.label} weekly timetable'
+          : '${term.label} weekly plan',
+      subtitle: day == null
+          ? '${assigned.yearLabel} · ${assigned.label} · Section: ${assigned.section}. '
+              'Times are local to the school.'
+          : '${assigned.yearLabel} · ${assigned.label} · Section: ${assigned.section}. '
+              '$label · School-local date. Only the weekly pattern is shown. '
+              'Holiday, cancellation and substitution changes are not confirmed.',
+      empty: day == null
+          ? 'No periods are scheduled for this term.'
+          : 'No weekly plan periods are listed for this school-local date.',
+      headerAction: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 8,
+        children: [
+          if (_choosing) ...[
+            TextField(
+              controller: _date,
+              decoration: const InputDecoration(
+                labelText: 'School-local date (YYYY-MM-DD)',
+              ),
+              onSubmitted: (_) => _showDate(),
+            ),
+            if (_invalidDate)
+              const Semantics(
+                liveRegion: true,
+                child: Text('Enter a real date within this timetable term.'),
+              ),
+            OutlinedButton(
+              onPressed: _showDate,
+              child: const Text('Show weekly plan for date'),
+            ),
+          ] else
+            OutlinedButton(
+              onPressed: () => setState(() => _choosing = true),
+              child: const Text('Choose date for weekly plan'),
+            ),
+          if (day != null)
+            TextButton(
+              onPressed: () => setState(() {
+                _day = null;
+                _choosing = false;
+                _invalidDate = false;
+                _date.clear();
+                _readVersion++;
+              }),
+              child: const Text('Show full week'),
+            ),
+        ],
+      ),
       refreshLabel: 'Refresh timetable',
       load: (cancel) async {
-        final periods = await runtime.directory.assignedWeeklyTimetable(
+        final periods = await runtime.directory.currentAssignedWeeklyTimetable(
           school,
           assigned,
           term,
+          weeklyPlanDay: day,
           cancel: cancel,
         );
         final rows = <(int?, TimetablePeriod?)>[];
@@ -92,14 +209,14 @@ extension _AssignedTimetableRoute on _SchoolPickerState {
       },
       signOut: runtime.session.signOut,
       row: (context, row) {
-        final (day, period) = row;
-        if (day != null) {
+        final (weekday, period) = row;
+        if (weekday != null) {
           return Padding(
             padding: const EdgeInsets.only(top: 12, bottom: 4),
             child: Semantics(
               header: true,
               child: Text(
-                _weekdays[day - 1],
+                _weekdays[weekday - 1],
                 style: Theme.of(context).textTheme.titleLarge,
               ),
             ),
@@ -121,9 +238,9 @@ extension _AssignedTimetableRoute on _SchoolPickerState {
                   '${slot.subjectCode} · ${slot.startsAt} to ${slot.endsAt}',
                 ),
                 if (slot.room != null) Text('Room: ${slot.room}'),
-                if (school.canReadAssignedLessonPlans)
+                if (day == null && school.canReadAssignedLessonPlans)
                   OutlinedButton(
-                    onPressed: () => _selectLessonPeriod(slot),
+                    onPressed: () => widget.selectPlan(slot),
                     child: const Text('Check own lesson plan'),
                   ),
               ],

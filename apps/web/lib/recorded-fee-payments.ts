@@ -9,10 +9,19 @@ import {
 const staffPath = (school: string, invoice: string) => '/api/v1/schools/' + z.uuid().parse(school) +
   '/fee-invoices/' + z.uuid().parse(invoice) + '/recorded-payments';
 
+export class IncompleteStaffFeeLedgerRead extends Error {
+  constructor() { super('Incomplete staff recorded fee ledger'); }
+}
+
 export async function staffRecordedFeeLedger(token: string, school: string, invoice: string, after?: string) {
   const query = new URLSearchParams({limit: String(RECORDED_PAYMENT_PAGE + 1)});
   if (after) query.set('after', z.uuid().parse(after));
-  return recordedFeeLedgerSchema.parse(await (await response(staffPath(school, invoice) + '?' + query, token)).json());
+  const result = await response(staffPath(school, invoice) + '?' + query, token);
+  if (result.status !== 200 || result.headers.has('Content-Range')) {
+    void result.body?.cancel().catch(() => {});
+    throw new IncompleteStaffFeeLedgerRead();
+  }
+  return recordedFeeLedgerSchema.parse(await result.json());
 }
 export async function recordOfflineFee(token: string, school: string, invoice: string, payment: NewRecordedFeePayment) {
   const result = await response(staffPath(school, invoice), token, payment, 'POST');

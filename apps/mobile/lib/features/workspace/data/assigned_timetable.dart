@@ -24,6 +24,15 @@ class AssignedTimetableTerm {
   final DateTime startsOn;
   final DateTime endsOn;
 
+  /// Checks a civil date within this exact term, not whether school is open.
+  DateTime? weeklyPlanDate(String text) {
+    final day = SchoolCalendarRange.tryParse(text, text)?.from;
+    if (day == null || day.isBefore(startsOn) || day.isAfter(endsOn)) {
+      return null;
+    }
+    return day;
+  }
+
   static AssignedTimetableTerm _parse(
     _TimetableScope scope,
     AssignedClass assigned,
@@ -46,6 +55,7 @@ class AssignedTimetableTerm {
   }
 }
 
+const _nativeTimetablePeriodLimit = 500;
 final _subjectCode = RegExp(r'^[A-Z0-9][A-Z0-9_-]{0,23}$');
 final _schoolClock = RegExp(r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$');
 
@@ -135,6 +145,7 @@ extension AssignedTimetableDirectory on SchoolDirectory {
     final terms = await _get(
       '$path/timetable-terms',
       cancel: cancel,
+      requireCompleteResponse: true,
       parse: (json) => AssignedTimetableTerm._parse(scope, assigned, json),
     );
     if (terms.length > 100 ||
@@ -142,6 +153,93 @@ extension AssignedTimetableDirectory on SchoolDirectory {
       throw _invalid;
     }
     return terms;
+  }
+
+  Future<List<AssignedTimetableTerm>> currentAssignedTimetableTerms(
+    SchoolMembership school,
+    AssignedClass assigned, {
+    required CancelToken cancel,
+  }) => _withCurrentTimetableAssignment(
+    school,
+    assigned,
+    cancel,
+    () => assignedTimetableTerms(school, assigned, cancel: cancel),
+  );
+
+  /// My Classes may use only a currently listed assignment, not a separate
+  /// school-wide grant. This is a pre/post display guard, not an atomic lease.
+  Future<List<TimetablePeriod>> currentAssignedWeeklyTimetable(
+    SchoolMembership school,
+    AssignedClass assigned,
+    AssignedTimetableTerm term, {
+    DateTime? weeklyPlanDay,
+    required CancelToken cancel,
+  }) async {
+    _assignedPath(school, assigned);
+    if (term._scope != _timetableScope(school, assigned)) throw _forbidden;
+    final day = weeklyPlanDay == null
+        ? null
+        : DateTime.utc(
+            weeklyPlanDay.year,
+            weeklyPlanDay.month,
+            weeklyPlanDay.day,
+          );
+    if (day != null &&
+        (day.isBefore(term.startsOn) || day.isAfter(term.endsOn))) {
+      throw _invalidDate;
+    }
+    return _withCurrentTimetableAssignment(
+      school,
+      assigned,
+      cancel,
+      () async {
+        final periods = await assignedWeeklyTimetable(
+          school,
+          assigned,
+          term,
+          cancel: cancel,
+        );
+        if (day == null) return periods;
+        // The API can silently truncate a weekly list at the native cap.
+        if (periods.length == _nativeTimetablePeriodLimit) throw _invalid;
+        return List<TimetablePeriod>.unmodifiable(
+          periods.where((period) => period.weekday == day.weekday),
+        );
+      },
+    );
+  }
+
+  Future<T> _withCurrentTimetableAssignment<T>(
+    SchoolMembership school,
+    AssignedClass assigned,
+    CancelToken cancel,
+    Future<T> Function() read,
+  ) async {
+    Future<void> proveAssignment() async {
+      _assignedPath(school, assigned);
+      if (cancel.isCancelled) throw _unavailable;
+      final records = await _readAssignedClasses(
+        school,
+        cancel: cancel,
+        requireCompleteResponse: true,
+      );
+      _assignedPath(school, assigned);
+      if (cancel.isCancelled) throw _unavailable;
+      if (!records.any(
+        (row) =>
+            row.yearId == assigned.yearId && row.classId == assigned.classId,
+      )) {
+        // An absent row in the bounded listing is not fresh assignment proof.
+        throw _forbidden;
+      }
+    }
+
+    await proveAssignment();
+    final result = await read();
+    await proveAssignment();
+    _assignedPath(school, assigned);
+    if (cancel.isCancelled) throw _unavailable;
+    return result;
   }
 
   Future<List<TimetablePeriod>> assignedWeeklyTimetable(
@@ -155,9 +253,10 @@ extension AssignedTimetableDirectory on SchoolDirectory {
     final periods = await _get(
       '$path/terms/${term._entityId}/timetable',
       cancel: cancel,
+      requireCompleteResponse: true,
       parse: (row) => TimetablePeriod._parse(term, row),
     );
-    if (periods.length > 500 ||
+    if (periods.length > _nativeTimetablePeriodLimit ||
         !timetableSubjectIdentityIsCoherent(
           periods.map(
             (period) => (

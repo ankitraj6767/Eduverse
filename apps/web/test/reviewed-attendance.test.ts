@@ -223,3 +223,84 @@ test('the explicit checked receipt requires a complete response for the original
     assert.equal(parsed,reads);
   }
 });
+
+test('only a complete exact capability opens receipt-enabled attendance or allows an existing review to advance',async()=>{
+  const token='synthetic-reviewed-staff',origin='https://eduverse.example.test';
+  const endpoint='/api/v1/schools/'+context.schoolId+'/academic-years/'+context.yearId+
+    '/classes/'+context.classId+'/attendance/'+context.date+'/batch/reviewed/capabilities';
+  const secret=randomBytes(32),ticket=await sealReviewedAttendance(secret,a,attempt);
+  const edited={marks:[{studentId:id(11),status:'LATE' as const,expectedRevision:0}]};
+  const denied=new Error('not found');
+  const Editor=()=>null;
+  for(const [status,range,allowed] of [
+    [200,null,true],[202,null,false],[206,null,false],[206,'bytes 0-9/20',false],[200,'bytes 0-9/20',false],
+  ] as const){
+    const calls:unknown[][]=[];
+    let parsed=0;
+    const api=load<typeof import('../lib/reviewed-attendance-api.ts')>('../lib/reviewed-attendance-api.ts',{
+      'server-only':{}, './attendance-batch-contracts':batchContracts,'./reviewed-attendance-contracts':reviewedContracts,
+      './api':{response:async(...args:unknown[])=>{
+        assert.deepEqual(args,[endpoint,token],'capability denial must not send attendance or look up a receipt');
+        calls.push(args);
+        const reply=Response.json({enabled:true},{status,headers:{
+          'cache-control':'no-store',...(range?{'content-range':range}:{}),
+        }});
+        const read=reply.json.bind(reply);
+        reply.json=()=>{parsed++;return read();};
+        return reply;
+      }},
+    });
+    const track:unknown[][]=[];
+    const shared={
+      [lib+'api']:{ApiError:Error},[lib+'attendance-batch-contracts']:batchContracts,
+      [lib+'attendance-batch-api']:{
+        proveAttendanceBatch:async(...args:unknown[])=>{
+          track.push(['scope',...args]);
+          return {schoolName:'Synthetic school',yearLabel:'Year',classLabel:'Class 7',section:'A'};
+        },
+        loadBatchPage:async(...args:unknown[])=>{
+          track.push(['roster',...args]);
+          return roster;
+        },
+      },
+      [lib+'reviewed-attendance-api']:api,
+      [lib+'reviewed-attendance-session']:{reviewedAttendanceSession:async()=>({token,binding:a})},
+    };
+    const page=load<typeof import('../app/workspace/[schoolId]/attendance/batch/reviewed/page.tsx')>(editorPath+'page.tsx',{
+      ...shared,
+      'next/link':({children}:{children:ReactNode})=>createElement('a',{},children),
+      'next/navigation':{notFound:()=>{throw denied;},redirect:()=>assert.fail('Unexpected redirect')},
+      [lib+'reviewed-attendance-contracts']:reviewedContracts,
+      '../../../../../mark':{EduverseMark:()=>null},
+      '../../../my-report-cards/print-controls':{RevalidatePrivatePage:()=>null},
+      './editor':{ReviewedAttendanceEditor:Editor},
+    });
+    const actions=load<typeof import('../app/workspace/[schoolId]/attendance/batch/reviewed/actions.ts')>(editorPath+'actions.ts',{
+      ...shared,'next/headers':{headers:async()=>new Headers({origin})},
+      [lib+'auth']:{appOrigin:()=>origin,key:()=>secret},
+      [lib+'reviewed-attendance-ticket']:{openReviewedAttendance,sealReviewedAttendance},
+    });
+    const open=()=>page.default({params:Promise.resolve({schoolId:context.schoolId}),
+      searchParams:Promise.resolve({year:context.yearId,class:context.classId,date:context.date,after:context.after,view:context.view})});
+    if(allowed){
+      assert.ok(find(await open(),node=>node.type===Editor));
+      const prep=await actions.prepareReviewedAttendance(context,edited);
+      assert.equal(prep.kind,'review');
+      if(prep.kind==='review')assert.deepEqual((await openReviewedAttendance(secret,a,prep.ticket))?.input.marks,edited.marks);
+      assert.deepEqual(track,[['scope',token,context],['roster',token,context],['scope',token,context],['roster',token,context]]);
+      assert.equal(parsed,2);
+    }else{
+      await assert.rejects(open(),error=>error===denied);
+      assert.equal((await actions.prepareReviewedAttendance(context,edited)).kind,'stop');
+      const submit=await actions.submitReviewedAttendance(ticket,true);
+      assert.equal(submit.kind,'stop');
+      if(submit.kind==='stop')assert.match(submit.message,/No changes were sent/);
+      const verify=await actions.checkReviewedAttendance(ticket);
+      assert.equal(verify.kind,'uncertain');
+      if(verify.kind==='uncertain')assert.match(verify.message,/No changes were sent/);
+      assert.deepEqual(track,Array.from({length:4},()=>['scope',token,context]));
+      assert.equal(parsed,0);
+    }
+    assert.deepEqual(calls,Array.from({length:allowed?2:4},()=>[endpoint,token]));
+  }
+});
