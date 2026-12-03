@@ -90,6 +90,22 @@ test('scoped same-day start freezes exact rider, stale marks fail, end closes wr
   await expect(page.getByText('Synthetic boarding stop · Boarded',{exact:true})).toBeVisible();
   await stale.getByRole('button',{name:'Save reviewed mark'}).click();
   await expect(stale.getByRole('alert')).toContainText('trip or rider changed');
+  const check=old.getByRole('link',{name:'Check recorded mark for Fictional frozen rider'});
+  const href=await check.getAttribute('href');
+  expect(href).toBeTruthy();
+  const observation=new URL(href!,old.url());
+  expect(observation.pathname).toBe(exact+'/check-rider');
+  expect([...observation.searchParams.keys()]).toEqual(['selection']);
+  const before=await(await request.get(stats)).json();
+  await check.click();
+  const observed=old.getByRole('region',{name:'Current recorded rider mark'});
+  await expect(observed.getByText('Fictional frozen rider · Boarded',{exact:true})).toBeVisible();
+  await expect(observed.getByText('It does not confirm a previous save',{exact:false})).toBeVisible();
+  await expect(old.getByRole('button',{name:'Save reviewed mark'})).toHaveCount(0);
+  expect(await(await request.get(stats)).json()).toEqual(before);
+  observation.pathname=observation.pathname.replace(trip,future);
+  expect((await old.goto(observation.href))?.status()).toBe(404);
+  await expect(old.getByText('Fictional frozen rider',{exact:false})).toHaveCount(0);
   await old.close();
 
   await action.getByLabel('Trip action').selectOption('ENDED');
