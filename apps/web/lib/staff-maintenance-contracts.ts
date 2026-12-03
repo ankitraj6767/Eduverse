@@ -26,7 +26,7 @@ export const staffMaintenanceRequest=z.strictObject({...receiptShape,kind:mainte
 export const staffMaintenanceScope=z.strictObject({school:maintenanceId,category:maintenanceId,facility:maintenanceId});
 export const staffMaintenanceHomeQuery=z.strictObject({category:maintenanceId.optional(),facility:maintenanceId.optional()})
   .refine(input=>!!input.category===!!input.facility);
-export const staffMaintenanceQueueQuery=z.strictObject({after:maintenanceId.optional()});
+export const staffMaintenanceQueueQuery=z.strictObject({after:maintenanceId.optional(),view:z.literal('closed').optional()});
 export const staffMaintenanceInput=z.strictObject({state:maintenanceTarget,expectedRevision:revision.max(2)});
 export type MaintenanceState=z.output<typeof maintenanceState>;
 export type MaintenanceTarget=z.output<typeof maintenanceTarget>;
@@ -37,6 +37,9 @@ export type StaffMaintenanceScope=z.output<typeof staffMaintenanceScope>;
 export const maintenanceStaffGrants=(permissions:readonly string[],capability:StaffMaintenanceCapability)=>({
   canRead:capability.canRead&&permissions.includes(MAINTENANCE_READ),canManage:capability.canManage&&permissions.includes(MAINTENANCE_MANAGE),
 });
+export function isTerminalMaintenanceState(state:MaintenanceState){
+  return state==='RESOLVED'||state==='DECLINED'||state==='CANCELLED';
+}
 export function nextMaintenanceStates(state:MaintenanceState):readonly MaintenanceTarget[]{
   return state==='OPEN'?['TRIAGED','DECLINED']:state==='TRIAGED'?['IN_PROGRESS','DECLINED']:state==='IN_PROGRESS'?['RESOLVED']:[];
 }
@@ -50,4 +53,9 @@ export function staffMaintenancePath(raw:StaffMaintenanceScope,item?:string,afte
   if(item&&after)throw new Error('Exact maintenance request cannot carry a page cursor');
   return staffMaintenanceHome(school)+'/'+category+'/'+facility+(item?'/'+maintenanceId.parse(item):'')+
     (after?'?'+new URLSearchParams({after:maintenanceId.parse(after)}):'');
+}
+
+export function closedMaintenanceQueuePath(scope:StaffMaintenanceScope,after?:string){
+  const base=staffMaintenancePath(scope,undefined,after);
+  return base+(after?'&':'?')+'view=closed';
 }

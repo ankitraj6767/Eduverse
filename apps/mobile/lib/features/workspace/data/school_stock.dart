@@ -33,11 +33,33 @@ class StockItemsPage {
 }
 
 class StockMovementsPage {
-  const StockMovementsPage._(this.item, this.movements, this.next);
+  const StockMovementsPage._(
+    this.item,
+    this.movements,
+    this.next,
+    this.sourceCursor,
+  );
   final SchoolStockItem item;
   final List<SchoolStockMovement> movements;
   final StockMovementsCursor? next;
+  final StockMovementsCursor? sourceCursor;
+
+  StockMovementSelection? select(SchoolStockMovement movement) =>
+      movements.contains(movement)
+      ? StockMovementSelection._(item, movement)
+      : null;
 }
+
+class StockMovementSelection {
+  const StockMovementSelection._(this._item, this._movement);
+  final SchoolStockItem _item;
+  final SchoolStockMovement _movement;
+}
+
+typedef RecordedStockMovement = ({
+  SchoolStockItem item,
+  SchoolStockMovement? movement,
+});
 
 final _stockCode = RegExp(r'^[A-Z0-9][A-Z0-9._-]{0,39}$');
 final _stockControl = RegExp(
@@ -119,6 +141,7 @@ class SchoolStockMovement {
     this.previousQuantity,
     this.resultingQuantity,
     this.schoolDay,
+    this._recordedAt,
   );
   final String _entryId;
   final int _revision;
@@ -127,6 +150,17 @@ class SchoolStockMovement {
   final int previousQuantity;
   final int resultingQuantity;
   final DateTime schoolDay;
+  final DateTime _recordedAt;
+
+  bool _sameRecord(SchoolStockMovement other) =>
+      _entryId == other._entryId &&
+      _revision == other._revision &&
+      direction == other.direction &&
+      amount == other.amount &&
+      previousQuantity == other.previousQuantity &&
+      resultingQuantity == other.resultingQuantity &&
+      schoolDay == other.schoolDay &&
+      _recordedAt == other._recordedAt;
 
   static SchoolStockMovement _parse(Map<String, Object?> json) {
     final direction = switch (json['direction']) {
@@ -151,7 +185,7 @@ class SchoolStockMovement {
     if (before + signed != after) throw _invalid;
     // Validate the wire clock, but display the server-captured school-local day.
     // Device timezone or the UTC day is not a substitute for it.
-    _directoryInstant(json, 'movedAt');
+    final recordedAt = _directoryInstant(json, 'movedAt');
     return SchoolStockMovement._(
       _id(json),
       _stockInteger(json, 'itemRevision', 1, _stockMaxRevision),
@@ -160,6 +194,7 @@ class SchoolStockMovement {
       before,
       after,
       _date(json, 'movedOn'),
+      recordedAt,
     );
   }
 }
@@ -312,6 +347,55 @@ extension SchoolStockDirectory on SchoolDirectory {
       rows.length == SchoolDirectory.pageSize && revision < _stockMaxRevision
           ? StockMovementsCursor._(scope, item._itemId, revision, balance)
           : null,
+      after,
     );
+  }
+
+  /// A bounded read of the selected historical movement, not current stock.
+  Future<RecordedStockMovement> schoolStockMovementRecord(
+    SchoolMembership school,
+    SchoolStockAccess access,
+    StockMovementSelection selected, {
+    required CancelToken cancel,
+  }) async {
+    final scope = _stockScope(school);
+    if (access._scope != scope || selected._item._scope != scope) {
+      throw _forbidden;
+    }
+    final item = await schoolStockItem(
+      school,
+      access,
+      selected._item,
+      cancel: cancel,
+    );
+    final expected = selected._movement;
+    final movement = await _read<SchoolStockMovement?>(
+      '${_stockEndpoint(school)}/items/${item._itemId}/movements',
+      query: {'limit': 1, 'after': expected._revision - 1},
+      cancel: cancel,
+      requireCompleteResponse: true,
+      retryUnauthorized: false,
+      rawJsonByteLimit: 8192,
+      parse: (body) {
+        if (body is! String) throw _invalid;
+        final wire = jsonDecode(body);
+        if (wire is! List<Object?> || wire.length > 1) throw _invalid;
+        if (wire.isEmpty) return null;
+        final row = wire.single;
+        if (row is! Map<String, Object?>) throw _invalid;
+        final found = SchoolStockMovement._parse(row);
+        if (found._revision < expected._revision ||
+            (found._revision != expected._revision &&
+                found._entryId == expected._entryId)) {
+          throw _invalid;
+        }
+        if (found._revision > expected._revision) return null;
+        if (!found._sameRecord(expected)) throw _invalid;
+        return found;
+      },
+    );
+    await _recheckStock(school, scope, cancel);
+    if (cancel.isCancelled) throw _unavailable;
+    return (item: item, movement: movement);
   }
 }

@@ -18,12 +18,17 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
   SchoolStockAccess? _access;
   SchoolStockItem? _selection;
   bool _ledger = false;
+  StockMovementSelection? _movement;
+  ({StockMovementsCursor after, int page})? _ledgerPosition;
 
   bool _back() {
     if (_access == null) return false;
     setState(() {
-      if (_ledger) {
+      if (_movement != null) {
+        _movement = null;
+      } else if (_ledger) {
         _ledger = false;
+        _ledgerPosition = null;
       } else if (_selection != null) {
         _selection = null;
       } else {
@@ -39,6 +44,8 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
     final selected = _selection;
     if (access == null) return _entry();
     if (selected == null) return _list(access);
+    final movement = _movement;
+    if (movement != null) return _movementRecord(access, movement);
     return _ledger ? _movements(access, selected) : _detail(access, selected);
   }
 
@@ -162,6 +169,7 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
     SchoolStockAccess access,
     SchoolStockItem selected,
   ) => _WorkspacePager<StockMovementsPage, StockMovementsCursor>(
+    initialPosition: _ledgerPosition,
     load: (after, cancel) => widget.runtime.directory.schoolStockMovements(
       widget.school,
       access,
@@ -202,6 +210,7 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
           );
         }
         final movement = data.movements[index - 3];
+        final entry = data.select(movement);
         final locale = MaterialLocalizations.of(context);
         final unit = data.item.unitLabel;
         return Card(
@@ -225,12 +234,90 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
                 Text(
                   'After: ${_stockQuantity(context, movement.resultingQuantity, unit)}',
                 ),
+                if (entry != null)
+                  OutlinedButton(
+                    onPressed: () => setState(() {
+                      final source = data.sourceCursor;
+                      _ledgerPosition = source == null
+                          ? null
+                          : (after: source, page: page);
+                      _movement = entry;
+                    }),
+                    child: const Text('Check recorded movement'),
+                  ),
               ],
             ),
           ),
         );
       },
     ),
+  );
+  Widget _movementRecord(
+    SchoolStockAccess access,
+    StockMovementSelection chosen,
+  ) => _WorkspacePager<RecordedStockMovement, Never>(
+    load: (_, cancel) => widget.runtime.directory.schoolStockMovementRecord(
+      widget.school,
+      access,
+      chosen,
+      cancel: cancel,
+    ),
+    signOut: widget.runtime.session.signOut,
+    errorTitle: 'Recorded movement could not be verified',
+    content: (data, page, refresh, _) {
+      final movement = data.movement;
+      return _List(
+        count: 4,
+        item: (context, index) {
+          final unit = data.item.unitLabel;
+          return switch (index) {
+            0 => _Heading(
+              'Recorded movement check',
+              '${data.item.label} · ${data.item.code}',
+            ),
+            1 => Semantics(
+              liveRegion: true,
+              child: movement == null
+                  ? const Text(
+                      'The selected movement could not be verified. This does not mean it was never recorded.',
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 6,
+                      children: [
+                        Text(
+                          MaterialLocalizations.of(context).formatFullDate(
+                            movement.schoolDay,
+                          ),
+                        ),
+                        Text(
+                          '${movement.direction.label}: ${_stockQuantity(context, movement.amount, unit)}',
+                        ),
+                        Text(
+                          'Before this movement: ${_stockQuantity(context, movement.previousQuantity, unit)}',
+                        ),
+                        Text(
+                          'After this movement: ${_stockQuantity(context, movement.resultingQuantity, unit)}',
+                        ),
+                        const Text(
+                          'These are historical balances, not current stock.',
+                        ),
+                      ],
+                    ),
+            ),
+            2 => _WorkspacePageStart(
+              page: page,
+              first: refresh,
+              label: 'Recheck this movement',
+            ),
+            _ => OutlinedButton(
+              onPressed: _back,
+              child: const Text('Back to movement history'),
+            ),
+          };
+        },
+      );
+    },
   );
 }
 

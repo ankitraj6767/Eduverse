@@ -477,6 +477,209 @@ void main() {
   );
 
   testWidgets(
+    'check one historical stock movement without substituting a later revision',
+    (tester) async {
+      var matching = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _moves && r.queryParameters['limit'] == 1) {
+          return (200, [matching ? _receipt(1) : _used]);
+        }
+        return r.path == _moves ? (200, [_receipt(1)]) : _standard(r);
+      });
+      await open(tester, adapter);
+      await detail(tester);
+      await tap(tester, 'View movement history');
+      expect(
+        adapter.requests.where((r) => r.queryParameters['limit'] == 1),
+        isEmpty,
+      );
+      final before = adapter.requests.length;
+      await tap(tester, 'Check recorded movement');
+
+      expect(
+        find.textContaining('does not mean it was never recorded'),
+        findsOneWidget,
+      );
+      expect(find.text('Received: 1,000 cones'), findsNothing);
+      expect(find.text('Used: 1,000 cones'), findsNothing);
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _cap,
+        _detail,
+        _moves,
+        _cap,
+      ]);
+      final point = adapter.requests[before + 2];
+      expect(point.queryParameters, {'limit': 1, 'after': 1});
+      expect(point.headers['Authorization'], 'Bearer access-initial');
+
+      matching = true;
+      await tap(tester, 'Recheck this movement');
+      expect(find.text('Recorded movement check'), findsOneWidget);
+      expect(find.text('Tuesday, February 29, 2028'), findsOneWidget);
+      expect(find.text('Received: 1,000 cones'), findsOneWidget);
+      expect(find.text('After this movement: 1,000 cones'), findsOneWidget);
+      expect(
+        find.text('These are historical balances, not current stock.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('On hand at last check'), findsNothing);
+      await tap(tester, 'Back to movement history');
+      expect(find.text('Movement history'), findsOneWidget);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  test(
+    'stock movement proof fails closed for another school, partial or changed rows, and late denial',
+    () async {
+      var pointStatus = 206;
+      var record = _receipt(1);
+      var revokeOnRecord = false;
+      var revoked = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _moves && r.queryParameters['limit'] == 1) {
+          if (revokeOnRecord) revoked = true;
+          return (pointStatus, [record]);
+        }
+        if (r.path == _cap && revoked) return (403, null);
+        return _standard(r);
+      });
+      final access = await authorized(adapter);
+      final items = await directory.schoolStockItems(school, access);
+      final item = items.items.first;
+      final original = await directory.schoolStockMovements(
+        school,
+        access,
+        item,
+      );
+      final selected = original.select(original.movements.first)!;
+      final other = SchoolMembership.fromJson({
+        ...otherMember,
+        'permissions': ['inventory.stock.read'],
+      });
+      final before = adapter.requests.length;
+      await expectLater(
+        directory.schoolStockMovementRecord(
+          other,
+          access,
+          selected,
+          cancel: CancelToken(),
+        ),
+        denied,
+      );
+      expect(adapter.requests, hasLength(before));
+
+      Future<RecordedStockMovement> check() =>
+          directory.schoolStockMovementRecord(
+            school,
+            access,
+            selected,
+            cancel: CancelToken(),
+          );
+      await expectLater(check(), bad);
+      pointStatus = 200;
+      record = {..._receipt(1), 'movedOn': '2028-03-01'};
+      await expectLater(check(), bad);
+      record = _receipt(1);
+      revokeOnRecord = true;
+      await expectLater(check(), denied);
+      expect(
+        adapter.requests.where((r) => r.queryParameters['limit'] == 1),
+        hasLength(3),
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'exact stock check restores a later page and a locked workspace drops the pending record',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      var advanced = false;
+      var holdPoint = false;
+      final started = Completer<void>();
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _detail) {
+          return (
+            200,
+            _item(
+              1,
+              revision: advanced ? 104 : 102,
+              balance: advanced ? 0 : 51000,
+            ),
+          );
+        }
+        if (r.path != _moves) return _standard(r);
+        if (r.queryParameters['limit'] == 1) {
+          if (holdPoint) {
+            started.complete();
+            return pending.future;
+          }
+          return (200, [_receipt(51)]);
+        }
+        if (r.queryParameters['after'] == 100) {
+          return (200, [_receipt(51)]);
+        }
+        return (200, List.generate(50, (index) => _receipt(index + 1)));
+      });
+      await open(tester, adapter);
+      await detail(tester);
+      await tap(tester, 'View movement history');
+      final next = find.text('Next page').hitTestable();
+      await tester.scrollUntilVisible(
+        next,
+        400,
+        maxScrolls: 100,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(adapter.requests.last.path, _moves);
+      expect(adapter.requests.last.queryParameters['after'], 100);
+
+      // A subsequent issue consumes the current balance without rewriting the
+      // selected original receipt's historical before and after values.
+      advanced = true;
+      await tap(tester, 'Check recorded movement');
+      expect(find.text('After this movement: 51,000 cones'), findsOneWidget);
+      expect(find.text('Before this movement: 50,000 cones'), findsOneWidget);
+      expect(find.textContaining('On hand at last check'), findsNothing);
+
+      await tap(tester, 'Back to movement history');
+      expect(find.text('After: 51,000 cones'), findsOneWidget);
+      expect(adapter.requests.last.path, _moves);
+      expect(adapter.requests.last.queryParameters, {
+        'limit': 50,
+        'after': 100,
+      });
+
+      holdPoint = true;
+      await tap(tester, 'Check recorded movement', settle: false);
+      for (var i = 0; i < 30 && !started.isCompleted; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(started.isCompleted, isTrue);
+      final protectedRead = adapter.requests.last;
+      expect(protectedRead.path, _moves);
+      expect(protectedRead.queryParameters, {'limit': 1, 'after': 101});
+      expect(find.text('After this movement: 51,000 cones'), findsNothing);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(protectedRead.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, [_receipt(51)]));
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Recorded movement check'), findsNothing);
+      expect(find.text('After this movement: 51,000 cones'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
     'inactive workspace cancels private ledger and ignores its late response',
     (tester) async {
       final gate = Completer<(int, Object?)>();

@@ -13,15 +13,41 @@ const exact=(scope:StaffMaintenanceScope,id:string)=>queue(scope)+'/'+maintenanc
 export async function staffFacilityMaintenanceCapability(token:string,school:string){
   return staffMaintenanceCapability.parse(await(await response(base(school)+'/maintenance/capabilities',token)).json());
 }
-export async function readStaffFacilityMaintenanceQueue(token:string,scope:StaffMaintenanceScope,after?:string){
+export class IncompleteMaintenanceHistory extends Error {
+  constructor(){super('Incomplete maintenance history');}
+}
+function requireCompleteHistory(result:Response){
+  if(result.status!==200||result.headers.has('content-range')||
+    result.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase()!=='application/json'||
+    !result.headers.get('cache-control')?.split(',').some(value=>value.trim().toLowerCase()==='no-store')){
+    void result.body?.cancel().catch(()=>{});
+    throw new IncompleteMaintenanceHistory();
+  }
+}
+export async function readStaffFacilityMaintenanceQueue(token:string,scope:StaffMaintenanceScope,after?:string,closed=false){
   const query=new URLSearchParams({limit:String(MAINTENANCE_PAGE+1),...(after?{after:maintenanceId.parse(after)}:{})});
-  const rows=z.array(staffMaintenanceRequest).max(MAINTENANCE_PAGE+1).parse(await(await response(queue(scope)+'?'+query,token)).json());
-  if(rows.some((row,index)=>row.id<=(index?rows[index-1].id:after??'')))throw new Error('Unexpected exact facility maintenance order');
+  const result=await response(queue(scope)+'?'+query,token);
+  if(closed)requireCompleteHistory(result);
+  const schema=z.array(staffMaintenanceRequest).max(MAINTENANCE_PAGE+1);
+  const body=await result.json();
+  const parsed=closed?schema.safeParse(body):undefined;
+  if(parsed&&!parsed.success)throw new IncompleteMaintenanceHistory();
+  const rows=parsed?.data??schema.parse(body);
+  if(rows.some((row,index)=>row.id<=(index?rows[index-1].id:after??''))){
+    if(closed)throw new IncompleteMaintenanceHistory();
+    throw new Error('Unexpected exact facility maintenance order');
+  }
   return rows;
 }
-export async function readExactStaffMaintenanceRequest(token:string,scope:StaffMaintenanceScope,id:string){
-  const row=staffMaintenanceRequest.parse(await(await response(exact(scope,id),token)).json());
-  if(row.id!==id)throw new Error('Unexpected exact maintenance request');
+export async function readExactStaffMaintenanceRequest(token:string,scope:StaffMaintenanceScope,id:string,closed=false){
+  const result=await response(exact(scope,id),token);
+  if(closed)requireCompleteHistory(result);
+  const parsed=staffMaintenanceRequest.safeParse(await result.json());
+  if(!parsed.success||parsed.data.id!==id){
+    if(closed)throw new IncompleteMaintenanceHistory();
+    throw new Error('Unexpected exact maintenance request');
+  }
+  const row=parsed.data;
   return row;
 }
 export async function advanceExactStaffMaintenance(token:string,scope:StaffMaintenanceScope,id:string,state:MaintenanceTarget,expectedRevision:number){
