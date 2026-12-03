@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
 import { reportCardCohorts, reportCardRoster } from '../../../../lib/report-card-discovery-api';
 import { canPreviewPlacementReport, exactPlacementReportContext, hasCurrentReportPlacement, openPlacementReport, placementReportChoices, placementReportCohorts, placementReportToken, placementReportUrl } from '../../../../lib/placement-report-preview';
@@ -33,14 +34,30 @@ export default async function ReportCardDiscovery({ params, searchParams }: {
     if (!canPreviewPlacementReport(school.permissions)) notFound();
     const placement = await openPlacementReport(key(), token, school.id, selection);
     if (!placement || !await academicView(hasCurrentReportPlacement(token, placement))) notFound();
-    const page = await academicView(placementReportCohorts(token, school.id, cohortAfter));
-    if (!page) notFound();
-    const { choices, next } = placementReportChoices(placement, page);
-    const selected = cohort ? choices.find((item) => item.cursor === cohort) : undefined;
-    if (cohort && !selected) notFound();
-    const target = selected ? await academicView(exactPlacementReportContext(token, placement, selected.termId)) : null;
-    if (selected && !target) notFound();
     const handoff = (options?: Parameters<typeof placementReportUrl>[2]) => placementReportUrl(school.id, selection, options);
+    const verified = await (async () => {
+      const page = await academicView(placementReportCohorts(token, school.id, cohortAfter));
+      if (!page) notFound();
+      const { choices, next } = placementReportChoices(placement, page);
+      const selected = cohort ? choices.find((item) => item.cursor === cohort) : undefined;
+      if (cohort && !selected) notFound();
+      const target = selected ? await academicView(exactPlacementReportContext(token, placement, selected.termId)) : null;
+      if (selected && !target) notFound();
+      return { choices, next, selected, target };
+    })().catch((error: unknown) => {
+      if ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+        (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+      throw error;
+    });
+    if (!verified) return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting"
+      title="Report placement check temporarily unavailable">
+      <section className={'panel ' + styles.panel} aria-labelledby="report-placement-unavailable">
+        <h2 id="report-placement-unavailable">Could not verify the report context</h2>
+        <p role="status">No report details are shown. No draft was opened, saved, or published.</p>
+        <Link className="button secondary" href={handoff({ cohort, cohortAfter })} prefetch={false}>Retry this report placement check</Link>
+      </section>
+    </HomeworkFrame>;
+    const { choices, next, selected, target } = verified;
 
     return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Report-card placement check">
       <p className="lead">Check which term belongs to the recorded placement before opening the regular report workflow.</p>
