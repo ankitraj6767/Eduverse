@@ -3,12 +3,13 @@
 import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
 import { ApiError, memberships } from '../../../../../../../../lib/api';
-import { appOrigin, sessionToken } from '../../../../../../../../lib/auth';
+import { appOrigin, key, sessionToken } from '../../../../../../../../lib/auth';
 import { REPORT_CARD_APPROVE, reportCardScopeSchema } from '../../../../../../../../lib/report-card-draft-contracts';
+import { reportReleaseCheckPath, sealReportReleaseCheck } from '../../../../../../../../lib/report-card-release-check';
 import { changeReportReview, reviewedReport } from '../../../../../../../../lib/report-card-review-api';
-import { availableReviewActions, REPORT_CARD_PUBLISH, reportCardReviewUrl, reportReviewInput, reportReviewUnconfirmedMessage } from '../../../../../../../../lib/report-card-review-contracts';
+import { availableReviewActions, REPORT_CARD_PUBLISH, reportCardReviewUrl, reportReviewInput, reportReviewUnconfirmedMessage, type ReviewedReport } from '../../../../../../../../lib/report-card-review-contracts';
 
-export type ReviewSaveState = { kind: 'idle' | 'success' | 'error' | 'conflict' | 'outdated' | 'unconfirmed'; message?: string };
+export type ReviewSaveState = { kind: 'idle' | 'success' | 'error' | 'conflict' | 'outdated' | 'unconfirmed'; message?: string; releaseCheck?: string };
 
 export async function saveReportReview(rawScope: unknown, form: FormData): Promise<ReviewSaveState> {
   if ((await headers()).get('origin') !== appOrigin()) return { kind: 'error', message: 'Request not permitted.' };
@@ -24,6 +25,7 @@ export async function saveReportReview(rawScope: unknown, form: FormData): Promi
   const conflict: ReviewSaveState = { kind: 'conflict', message: 'This report card or its review status changed. Nothing was changed. Reload and review the latest version before trying again.' };
   const denied: ReviewSaveState = { kind: 'error', message: 'You cannot perform this action for this report card.' };
   let attempted = false;
+  let releaseBasis: ReviewedReport | undefined;
   try {
     const school = (await memberships(token)).find(({ id }) => id === scope.data.schoolId);
     if (!school?.permissions.includes(rule)) return denied;
@@ -32,6 +34,7 @@ export async function saveReportReview(rawScope: unknown, form: FormData): Promi
         !availableReviewActions(previous.review, previous.current.version, school.permissions)
           .some(({ action, version }) => action === input.data.action && version === input.data.version)) return conflict;
     try {
+      if (input.data.action === 'RELEASE') releaseBasis = previous;
       attempted = true;
       await changeReportReview(token, scope.data, input.data, previous);
     } catch (error) {
@@ -55,6 +58,15 @@ export async function saveReportReview(rawScope: unknown, form: FormData): Promi
       if (error.status === 401) return { kind: 'error', message: 'Sign in again before changing this report card.' };
       if (error.status === 403 || error.status === 404) return denied;
       if (error.status === 400) return { kind: 'error', message: 'This report card action is invalid.' };
+    }
+    if (attempted && releaseBasis && (!(error instanceof ApiError) || error.status >= 500)) {
+      try {
+        const selection = await sealReportReleaseCheck(key(), token, scope.data, releaseBasis);
+        return { kind: 'unconfirmed', message: reportReviewUnconfirmedMessage,
+          releaseCheck: reportReleaseCheckPath(scope.data, selection) };
+      } catch {
+        // The existing general exact reload remains available without a ticket.
+      }
     }
     return attempted ? { kind: 'unconfirmed', message: reportReviewUnconfirmedMessage } :
       { kind: 'error', message: 'The current report review could not be checked. Try again.' };

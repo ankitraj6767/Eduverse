@@ -13,7 +13,7 @@ const titles = { APPROVE: 'Approve', RELEASE: 'Release', WITHDRAW: 'Withdraw' };
 const needsReload = (kind: ReviewSaveState['kind']) => kind === 'conflict' || kind === 'unconfirmed';
 
 type ConfirmedReview = { card: string; revision: number; action: ReportReviewAction; version: number };
-type ReviewFormState = ReviewSaveState & { completion?: ConfirmedReview };
+type ReviewFormState = ReviewSaveState & { completion?: ConfirmedReview; releaseCheckCard?: string };
 
 export function ReportReviewForm({ scope, report, canApprove, canPublish, reloadHref }: {
   scope: ReportCardScope; report: ReviewedReport; canApprove: boolean; canPublish: boolean; reloadHref: string;
@@ -51,7 +51,7 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish, reload
       const { action, version, expectedReviewRevision } = submitted.data;
       return { ...result, completion: { card, action, version, revision: expectedReviewRevision } };
     }
-    return result;
+    return result.kind === 'unconfirmed' && result.releaseCheck ? { ...result, releaseCheckCard: card } : result;
   }, { kind: 'idle' });
   const completion = state.completion?.card === card ? state.completion : undefined;
   const awaitingLatest = completion !== undefined && revision <= completion.revision;
@@ -117,6 +117,7 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish, reload
       {!!options.length && <button type="submit" className="button" disabled={locked || !current || !confirmed}>
         {pending ? 'Applying…' : current ? titles[current.action] + ' version ' + current.version : 'Apply selected action'}
       </button>}
+      {unconfirmed && canPublish && state.releaseCheckCard === card && state.releaseCheck && <a className="button secondary" href={state.releaseCheck}>Check this exact release</a>}
       {(needsReload(state.kind) || awaitingLatest) && <a ref={unconfirmed ? reloadReview : undefined} aria-describedby={reloadDescription}
         className="button secondary" href={reloadHref}>Reload review status</a>}
     </div>

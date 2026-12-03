@@ -120,7 +120,8 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
   };
   const reviewApi=load<typeof import('../lib/report-card-review-api.ts')>('../lib/report-card-review-api.ts',shared);
   const actions=load<typeof import('../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/review/actions.ts')>(fileRoot+'actions.ts',
-    name=>name.endsWith('/report-card-review-api')?reviewApi:shared(name));
+    name=>name.endsWith('/report-card-review-api')?reviewApi:
+      name.endsWith('/report-card-release-check')?{sealReportReleaseCheck:async()=>{throw new Error('Legacy fixture uses exact reload only');}}:shared(name));
   const forms=load<typeof import('../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/review/form.tsx')>(fileRoot+'form.tsx',name=>{
     if(name==='./actions')return opts.lostClient?{saveReportReview:async()=>{clientCalls++;throw new Error('Synthetic response lost');}}:actions;
     if(name==='react')return {useActionState:(fn:typeof dispatch)=>{dispatch=fn;return [visibleReply,()=>{},pending];},
@@ -536,4 +537,17 @@ test('ambiguous release focus preserves outside intent and does not run for know
   detached.focus.document.activeElement=detached.focus.body;
   detached.focus.commit(element(view,'a',p=>p.children==='Reload review status'));
   assert.equal(detached.focus.focuses(),0);
+});
+
+test('unconfirmed release can offer a plain exact read link alongside the original review reload',async()=>{
+  const endpoint=webPath+'/release-check?selection=synthetic-opaque-check';
+  const releaseCheckCard=JSON.stringify([reportScope.schoolId,reportScope.yearId,reportScope.termId,reportScope.studentId,approved.current.id]);
+  const state={...unconfirmed,releaseCheck:endpoint,releaseCheckCard};
+  const f=wire(approved,afterRelease,{renderState:state});
+  const body=f.html();
+  assert.ok(body.includes('href="'+endpoint+'">Check this exact release</a>'));
+  assert.match(body,/Reload review status/);
+  assert.doesNotMatch(renderToStaticMarkup(f.view(approved,{...reportScope,schoolId:id(7)},state)),/Check this exact release/);
+  assert.doesNotMatch(renderToStaticMarkup(f.view({...approved,current:{...approved.current,id:id(8)}},reportScope,state)),/Check this exact release/);
+  assert.deepEqual(f.requests,[]);
 });
