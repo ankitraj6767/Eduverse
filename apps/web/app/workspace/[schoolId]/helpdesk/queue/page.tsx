@@ -18,6 +18,7 @@ export default async function HelpdeskQueue({params,searchParams}:{
   const {state,after}=filter.data,all=await academicView(listStaffHelpdeskQueue(token,school.id,filter.data));
   const rows=all.slice(0,HELPDESK_PAGE),next=all.length>HELPDESK_PAGE&&rows.at(-1)?.id;
   const queue=staffHelpdeskPath(school.id,'queue');
+  const queueContext=staffHelpdeskPath(school.id,'queue',undefined,filter.data).slice(queue.length);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Private helpdesk queue" caption="Staff ticket access">
     <p><a href={staffHelpdeskPath(school.id)}>Back to staff helpdesk</a></p>
     <section className={'panel '+styles.panel} aria-labelledby="staff-helpdesk-tickets">
@@ -29,7 +30,7 @@ export default async function HelpdeskQueue({params,searchParams}:{
         <div><button type="submit" className="button secondary">Apply state filter</button></div>
       </form>
       {rows.length?<ul className={styles.items}>{rows.map(row=><li className={styles.item} key={row.id}>
-        <h3><a href={staffHelpdeskPath(school.id,'queue',row.id)}>{row.title}</a></h3>
+        <h3><a href={staffHelpdeskPath(school.id,'queue',row.id)+queueContext}>{row.title}</a></h3>
         <p>{row.categoryLabel} · {HELPDESK_LABELS[row.state]}{row.assignedToMe?' · Assigned to you':''}</p>
       </li>)}</ul>:<p>No tickets match this state on this page.</p>}
       {(after||next)&&<nav aria-label="Ticket queue pages" className="pagination">

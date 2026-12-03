@@ -7,19 +7,26 @@ import {getExactHelpdeskRecovery} from '../../../../../../lib/helpdesk-orphan-re
 import {canReadHelpdeskRecovery,exactHelpdeskRecoveryPath,matchesHelpdeskRecoveryContext} from '../../../../../../lib/helpdesk-orphan-recovery-contracts';
 import {sealHelpdeskRecovery} from '../../../../../../lib/helpdesk-orphan-recovery-ticket';
 import {exactStaffHelpdeskTicket} from '../../../../../../lib/staff-helpdesk-api';
-import {allowedHelpdeskOperation,HELPDESK_LABELS,staffHelpdeskId,staffHelpdeskPath} from '../../../../../../lib/staff-helpdesk-contracts';
+import {allowedHelpdeskOperation,HELPDESK_LABELS,helpdeskQueueQuery,staffHelpdeskId,staffHelpdeskPath} from '../../../../../../lib/staff-helpdesk-contracts';
 import {staffNotePath} from '../../../../../../lib/staff-helpdesk-messages-contracts';
 import {HomeworkFrame} from '../../../homework/frame';
 import styles from '../../../homework/homework.module.css';
 import {staffHelpdeskAccess} from '../../access';
 import {HelpdeskActionForm} from '../../forms';
 
-export const metadata:Metadata={title:'Exact staff helpdesk ticket',robots:{index:false,follow:false}};
+export const metadata:Metadata={title:'Exact staff helpdesk ticket',robots:{index:false,follow:false},referrer:'no-referrer'};
 export const dynamic='force-dynamic';
-export default async function StaffHelpdeskTicket({params}:{params:Promise<{schoolId:string;ticketId:string}>}){
+export default async function StaffHelpdeskTicket({params,searchParams}:{
+  params:Promise<{schoolId:string;ticketId:string}>;searchParams?:Promise<Record<string,string|string[]|undefined>>;
+}){
   const {schoolId,ticketId}=await params,id=staffHelpdeskId.safeParse(ticketId);
   if(!id.success)notFound();
   const {school,token,grants}=await staffHelpdeskAccess(schoolId,'canRead');
+  // The queue filter is a return-location hint only, never a ticket selector or proof of its current state.
+  const context=helpdeskQueueQuery.safeParse((await searchParams)??{});
+  const queue=staffHelpdeskPath(school.id,'queue');
+  const back=context.success?staffHelpdeskPath(school.id,'queue',undefined,context.data):queue;
+  const retry=staffHelpdeskPath(school.id,'queue',id.data)+back.slice(queue.length);
   const ticket=await academicView(exactStaffHelpdeskTicket(token,school.id,id.data)).catch((error:unknown)=>{
     if((error instanceof ApiError&&[502,503,504].includes(error.status))||
       (error instanceof DOMException&&error.name==='TimeoutError'))return null;
@@ -27,11 +34,11 @@ export default async function StaffHelpdeskTicket({params}:{params:Promise<{scho
   });
   if(!ticket)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
     title="Helpdesk ticket temporarily unavailable" caption="Staff ticket access">
-    <p><a href={staffHelpdeskPath(school.id,'queue')}>Back to private queue</a></p>
+    <p><a href={back}>Back to private queue</a></p>
     <section className="panel" aria-labelledby="helpdesk-read-retry">
       <h2 id="helpdesk-read-retry">Could not check this ticket</h2>
       <p role="status">No ticket details are shown. Retry to check this ticket again.</p>
-      <a className="button secondary" href={staffHelpdeskPath(school.id,'queue',id.data)}>Retry this ticket</a>
+      <a className="button secondary" href={retry}>Retry this ticket</a>
     </section>
   </HomeworkFrame>;
   const operation=grants.canManage?allowedHelpdeskOperation(ticket):null;
@@ -43,7 +50,7 @@ export default async function StaffHelpdeskTicket({params}:{params:Promise<{scho
         : null,
     ).catch(()=>null) : null;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={ticket.title} caption="Exact private helpdesk ticket">
-    <p><a href={staffHelpdeskPath(school.id,'queue')}>Back to private queue</a></p>
+    <p><a href={back}>Back to private queue</a></p>
     <section className={'panel '+styles.panel} aria-label="Exact ticket details">
       <p>{ticket.categoryLabel} · {HELPDESK_LABELS[ticket.state]}{ticket.assignedToMe?' · Assigned to you':''}</p>
       <p><strong>Ticket ID:</strong> {ticket.id} · Revision {ticket.revision}</p>
