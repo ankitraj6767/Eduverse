@@ -17,12 +17,20 @@ export async function memberConferencesEnabled(token: string, school: string) {
 export async function memberConferenceChildren(token: string, school: string, after?: string) {
   return linkedChildren(token, school, after, CHILD_PAGE_SIZE + 1);
 }
+export class IncompleteMemberConferencePage extends Error {
+  constructor() { super('Incomplete member conference page'); }
+}
 export async function memberConferenceList(token: string, school: string, child: string, kind: 'slots' | 'reservations', after?: string) {
   const query = new URLSearchParams({
     limit: String(MEMBER_CONFERENCE_PAGE + 1), ...(after ? { after: z.uuid().parse(after) } : {}),
   });
   const path = forChild(school, child) + '/' + kind + '?' + query;
-  const body = await (await response(path, token)).json();
+  const result = await response(path, token);
+  if (result.status !== 200 || result.headers.has('Content-Range')) {
+    void result.body?.cancel().catch(() => {});
+    throw new IncompleteMemberConferencePage();
+  }
+  const body = await result.json();
   const rows = kind === 'slots' ? memberConferenceSlotPage.parse(body) : memberConferenceBookingPage.parse(body);
   if (!orderedConferencePage(rows, after)) throw new Error('Unexpected private conference page');
   return rows;

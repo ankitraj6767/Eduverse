@@ -1,9 +1,10 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
-import { memberConferencesEnabled, memberConferenceChildren, memberConferenceList } from '../../../../lib/member-conference-api';
+import { IncompleteMemberConferencePage, memberConferencesEnabled, memberConferenceChildren, memberConferenceList } from '../../../../lib/member-conference-api';
 import {
   MEMBER_CONFERENCE_PAGE, memberConferenceQuery, memberConferenceUrl, showConferenceTime,
   type MemberConferenceSelection, type MemberConferenceItem,
@@ -28,6 +29,28 @@ function Details({ item }: { item: MemberConferenceItem }) {
     <div><dt>School time zone</dt><dd>{item.timezone}</dd></div>
   </dl>;
 }
+async function readConferencePages(token: string, school: string, child: string, slotsAfter?: string, ownAfter?: string) {
+  const [slots, bookings] = await Promise.allSettled([
+    memberConferenceList(token, school, child, 'slots', slotsAfter),
+    memberConferenceList(token, school, child, 'reservations', ownAfter),
+  ]);
+  if (slots.status === 'fulfilled' && bookings.status === 'fulfilled') return [slots.value, bookings.value] as const;
+
+  // A fast outage or incomplete sibling must not conceal a definitive denial.
+  for (const result of [slots, bookings]) {
+    if (result.status === 'rejected' && result.reason instanceof ApiError &&
+        [401, 403, 404].includes(result.reason.status)) throw result.reason;
+  }
+  for (const result of [slots, bookings]) {
+    if (result.status === 'fulfilled') continue;
+    const cause: unknown = result.reason;
+    if (!(cause instanceof IncompleteMemberConferencePage) &&
+        !(cause instanceof ApiError && [502, 503, 504].includes(cause.status)) &&
+        !(cause instanceof DOMException && cause.name === 'TimeoutError')) throw cause;
+  }
+  return null;
+}
+
 export default async function MemberConferences({ params, searchParams }: {
   params: Promise<{ schoolId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
@@ -60,10 +83,17 @@ export default async function MemberConferences({ params, searchParams }: {
   const slotsAfter = opened?.kind === 'child' ? opened.slotsAfter : undefined;
   const ownAfter = opened?.kind === 'child' ? opened.ownAfter : undefined;
   const showingList = opened?.kind === 'child' && childScope;
-  const [slots, bookings] = showingList ? await academicView(Promise.all([
-    memberConferenceList(token, school.id, showingList.child, 'slots', slotsAfter),
-    memberConferenceList(token, school.id, showingList.child, 'reservations', ownAfter),
-  ])) : [[], []];
+  const pages = showingList ? await academicView(readConferencePages(token, school.id, showingList.child, slotsAfter, ownAfter)) : null;
+  if (showingList && !pages && selection) return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
+      caption="Private school portal" title="Parent–teacher conferences">
+    <RevalidatePrivatePage />
+    <section className="panel" aria-labelledby="conference-pages-unverified">
+      <h2 id="conference-pages-unverified">Conference pages could not be verified</h2>
+      <p role="status">No times or reservations are shown. This check did not book or cancel anything.</p>
+      <p><a className="button secondary" href={memberConferenceUrl(school.id, selection)}>Check these same conference pages again</a></p>
+    </section>
+  </HomeworkFrame>;
+  const [slots, bookings] = pages ?? [[], []];
   const lists = showingList ? await Promise.all([
     { operation: 'book' as const, label: 'Available times', items: slots, after: slotsAfter },
     { operation: 'cancel' as const, label: 'My reservations', items: bookings, after: ownAfter },
