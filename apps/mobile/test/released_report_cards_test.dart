@@ -42,6 +42,32 @@ Map<String, Object?> _summary(int i) => {
   'version': 7,
 };
 
+class _OwnDetailEnvelopeAdapter extends DirectoryAdapter {
+  _OwnDetailEnvelopeAdapter(super.reply, {required this.ranged});
+
+  final bool ranged;
+  bool incomplete = true;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    if (options.path != _detail) return super.fetch(options, data, cancel);
+    requests.add(options);
+    return ResponseBody.fromString(
+      jsonEncode(_card),
+      incomplete && !ranged ? 206 : 200,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-store'],
+        if (incomplete && ranged) 'content-range': ['bytes 0-511/1024'],
+      },
+    );
+  }
+}
+
 final _card = {
   'version': 7,
   'studentName': 'Synthetic learner',
@@ -1220,6 +1246,43 @@ void main() {
       expect(adapter.requests.where((r) => r.path == laterPath), hasLength(1));
     },
   );
+
+  for (final ranged in [false, true]) {
+    testWidgets(
+      'own exact report hides ${ranged ? 'ranged 200' : '206'} before retry',
+      (tester) async {
+        final adapter = _OwnDetailEnvelopeAdapter(standard, ranged: ranged);
+        await mount(tester, adapter);
+        await tapInList(tester, 'My report cards');
+        await tapInList(tester, 'Synthetic term 1');
+        expect(find.text('Report card could not be verified'), findsOneWidget);
+        expect(find.text('Learning reflections'), findsNothing);
+        expect(find.text('Released report card not available'), findsNothing);
+        expect(find.text(_remarks), findsNothing);
+
+        adapter.incomplete = false;
+        final start = adapter.requests.length;
+        await tester.tap(find.text('Try again'));
+        await tester.pumpAndSettle();
+        expect(find.text('Learning reflections'), findsOneWidget);
+        expect(adapter.requests.skip(start).map((r) => r.path), [
+          _proof,
+          _cards,
+          _detail,
+        ]);
+        final reads = adapter.requests.where((r) => r.path == _detail);
+        expect(reads, hasLength(2));
+        for (final read in reads) {
+          expect(read.queryParameters, isEmpty);
+          expect(read.headers[_cursorHeader], _summary(1)['cursor']);
+          expect(read.headers[_versionHeader], '7');
+          expect(read.method, 'GET');
+        }
+        expect(adapter.requests.where((r) => r.path == _legacyDetail), isEmpty);
+        expect(adapter.requests.where((r) => r.path == _familyDetail), isEmpty);
+      },
+    );
+  }
 
   testWidgets(
     'own report withdrawal announces the unavailable heading without recycling private content',

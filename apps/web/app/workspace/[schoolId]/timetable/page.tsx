@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicClasses, academicYears, ApiError } from '../../../../lib/api';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
-import { assignedClasses } from '../../../../lib/assigned-class-api';
+import { assignedClasses, IncompleteAssignedClasses } from '../../../../lib/assigned-class-api';
 import { ACADEMICS_MANAGE, ACADEMICS_READ, schoolIdSchema } from '../../../../lib/contracts';
 import { IncompletePrintableTimetable, printableTimetablePeriods, subjects, timetablePeriods, timetableTerms } from '../../../../lib/curriculum-api';
 import { getTeacherSubstitutionCapabilities } from '../../../../lib/teacher-substitution-capability-api';
@@ -37,18 +37,24 @@ export default async function TimetablePage({ params, searchParams }: {
   if (academicRead && query.year && !year) notFound();
   const schoolClasses = year ? await academicView(academicClasses(token, school.id, year.id)) : [];
   const classRecord = schoolClasses.find(({ id, yearId }) => id === query.class && yearId === query.year);
-  const assignments = academicRead ? [] : await academicView(assignedClasses(token, school.id));
-  if (!academicRead && !assignments.length) notFound();
+  const loadedAssignments = academicRead ? [] : await academicView(
+    assignedClasses(token, school.id, { requireCompleteResponse: true }).catch((error: unknown) => {
+      if (error instanceof IncompleteAssignedClasses) return null;
+      throw error;
+    }));
+  const assignments = loadedAssignments ?? [];
+  if (!academicRead && loadedAssignments !== null && !assignments.length) notFound();
   const assigned = assignments.find(({ yearId, classId }) => yearId === query.year && classId === query.class);
   // Only a fresh school-wide class list for a verified year can offer a
   // parent chooser. Assignment-only or denied selections cannot use it.
   const recoverClassChoice = !!(academicRead && year && query.class && !classRecord);
-  if ((!academicRead && query.year && !assigned) || (query.class && !classRecord && !assigned && !recoverClassChoice)) notFound();
+  if (loadedAssignments !== null && ((!academicRead && query.year && !assigned) ||
+      (query.class && !classRecord && !assigned && !recoverClassChoice))) notFound();
   const group = year && classRecord ? { yearId: year.id, yearLabel: year.label, classId: classRecord.id, label: classRecord.label, section: classRecord.section } : assigned;
   const terms = group ? await academicView(timetableTerms(token, school.id, group.yearId, group.classId)) : [];
   const term = terms.find(({ id }) => id === query.term);
-  if (query.term && !term && !recoverClassChoice) notFound();
-  if (printing) {
+  if (loadedAssignments !== null && query.term && !term && !recoverClassChoice) notFound();
+  if (printing && loadedAssignments !== null) {
     if (!group || !term || recoverClassChoice) notFound();
     const periods = await academicView(printableTimetablePeriods(token, school.id, group.yearId, group.classId, term.id).catch((error: unknown) => {
       if (error instanceof IncompletePrintableTimetable ||
@@ -106,7 +112,13 @@ export default async function TimetablePage({ params, searchParams }: {
       </nav>
       <p className="eyebrow">{group ? group.label + ' · Section ' + group.section : year?.label ?? school.displayName}</p><h1>Weekly timetable</h1>
       <p className="lead">Periods recur each week within the selected term. All times are in the school’s local time.</p>
-      {!query.year && <section className="panel" aria-label={academicRead ? 'Academic years' : 'Assigned classes'}>
+      {loadedAssignments === null && <section className="panel" aria-labelledby="timetable-assignments-unverified">
+        <h2 id="timetable-assignments-unverified">Class assignments could not be verified</h2>
+        <p role="alert">No classes, terms or periods are shown until your assignments can be verified.</p>
+        <a className="button secondary" href={query.year
+          ? selection(query.year, query.class, query.term) + (printing ? '&view=print' : '') : base}>Retry this timetable</a>
+      </section>}
+      {loadedAssignments !== null && !query.year && <section className="panel" aria-label={academicRead ? 'Academic years' : 'Assigned classes'}>
         <h2>{academicRead ? 'Select an academic year' : 'Select an assigned class'}</h2>
         {academicRead ? years.length ? <ul className="academic-list">{years.map((row) => <li key={row.id}>
           <strong>{row.label}</strong><Link className="button secondary" href={selection(row.id)} aria-label={'Select year ' + row.label}>Select year</Link>

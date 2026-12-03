@@ -465,6 +465,7 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       cancel: cancel,
       onNotFound: () => null,
       rawJsonByteLimit: _maxReleasedReportBytes,
+      requireCompleteResponse: own != null,
       parse: (wire) => _parseReleasedReportCard(wire, selection),
     );
   }

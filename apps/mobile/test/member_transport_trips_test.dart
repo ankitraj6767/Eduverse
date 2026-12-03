@@ -485,8 +485,9 @@ void main() {
       await tapList(tester, 'Show recorded trips');
       expect(find.text('Pickup · Earlier synthetic route'), findsOneWidget);
       expect(find.text('Refresh recorded trips'), findsOneWidget);
-      expect(adapter.requests.last.path, _childTrips(1));
-      expect(adapter.requests.last.queryParameters, {'day': _day});
+      final dated = adapter.requests.lastWhere((r) => r.path == _childTrips(1));
+      expect(dated.queryParameters, {'day': _day});
+      expect(adapter.requests.last.path, childrenPath);
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
@@ -540,6 +541,66 @@ void main() {
             .map((r) => r.path),
         [_childTrips(1)],
       );
+    },
+  );
+
+  testWidgets(
+    'manual child date rejects partial history and hides late data after unlink',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 850));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final waiting = Completer<(int, Object?)>();
+      var stage = 0;
+      var linked = true;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == childrenPath && !linked) return (200, [child(2)]);
+        if (r.path == _childTrips(1)) {
+          if (stage == 0) return (206, <Object?>[]);
+          if (stage == 2) return waiting.future;
+        }
+        return standard(r);
+      });
+      await open(tester, adapter, linked: true);
+      await tapList(tester, 'Linked child 1');
+      await fill(tester, _day);
+      await tapList(tester, 'Show recorded trips');
+      expect(find.text('Recorded trips could not be loaded'), findsOneWidget);
+      expect(find.text('Pickup · Earlier synthetic route'), findsNothing);
+      expect(
+        find.textContaining('No recorded trips are available'),
+        findsNothing,
+      );
+
+      stage = 1;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Pickup · Earlier synthetic route'), findsOneWidget);
+
+      stage = 2;
+      await tapList(tester, 'Refresh recorded trips', settle: false);
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(adapter.requests.last.path, _childTrips(1));
+      expect(find.text('Pickup · Earlier synthetic route'), findsNothing);
+      linked = false;
+      waiting.complete((200, [_trip]));
+      await tester.pumpAndSettle();
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Pickup · Earlier synthetic route'), findsNothing);
+      expect(
+        find.textContaining('No recorded trips are available'),
+        findsNothing,
+      );
+      expect(adapter.requests.last.path, childrenPath);
+      final trips = adapter.requests.where((r) => r.path.endsWith('/trips'));
+      expect(trips.map((r) => r.path), List.filled(3, _childTrips(1)));
+      expect(
+        trips.map((r) => r.queryParameters['day']),
+        List.filled(3, _day),
+      );
+      expect(adapter.requests.where((r) => r.path == _windowPath), hasLength(1));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
 
