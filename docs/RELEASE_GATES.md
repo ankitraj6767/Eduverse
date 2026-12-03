@@ -19,6 +19,8 @@ the services are not deployed. Start rollout with synthetic staging after a targ
 Use [the requirements](PRODUCT_REQUIREMENTS.md) and
 [implementation tracker](IMPLEMENTATION_TRACKER.md) for module-level scope and
 current verification.
+For installed-app configuration compatibility and fallback, use the separate
+[Scenario J qualification](SCENARIO_J_CONFIGURATION_COMPATIBILITY.md).
 
 ## Post-build local image metadata check
 

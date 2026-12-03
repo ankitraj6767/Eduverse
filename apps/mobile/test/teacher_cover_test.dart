@@ -451,4 +451,120 @@ void main() {
       expect(adapter.requests.where((r) => r.path == _mine), hasLength(1));
     },
   );
+
+  test('exact cover recheck proves the same day and UUID with one bounded GET', () async {
+    const rowId = '00000000-0000-0000-0001-000000000000';
+    const before = '00000000-0000-0000-0000-ffffffffffff';
+    final original = {..._cover(1), 'id': rowId};
+    final adapter = DirectoryAdapter((r) {
+      if (r.path != _mine) return _standard(r);
+      return (200, [
+        if (r.queryParameters['limit'] == 1)
+          {...original, 'subjectLabel': 'Fresh exact cover'}
+        else
+          original,
+      ]);
+    });
+    await signIn(adapter);
+    final dates = await todayDates();
+    final list = await directory.myTeacherCover(school, dates);
+    final requests = adapter.requests.length;
+    final fresh = await directory.recheckOwnTeacherCover(
+      school,
+      dates,
+      list.occurrences.single,
+    );
+    expect(fresh?.subject, 'Fresh exact cover');
+    final point = adapter.requests.skip(requests).toList();
+    expect(point.map((r) => r.path), [_cap, _profile, _mine, _cap, _profile]);
+    expect(point[2].queryParameters, {
+      'from': _today,
+      'to': _today,
+      'limit': 1,
+      'after': before,
+    });
+    expect(point.every((r) => r.method == 'GET' && !r.followRedirects), isTrue);
+  });
+
+  test('point read rejects a stale slot and incomplete result; zero UUID omits cursor', () async {
+    const zero = '00000000-0000-0000-0000-000000000000';
+    final original = {..._cover(1), 'id': zero};
+    var answer = (200, <Map<String, Object?>>[original]);
+    final adapter = DirectoryAdapter((r) {
+      if (r.path != _mine) return _standard(r);
+      if (r.queryParameters['limit'] != 1) return (200, [original]);
+      expect(r.queryParameters.containsKey('after'), isFalse);
+      return answer;
+    });
+    await signIn(adapter);
+    final dates = await todayDates();
+    final list = await directory.myTeacherCover(school, dates);
+    final item = list.occurrences.single;
+    Future<OwnTeacherCover?> recheck() =>
+        directory.recheckOwnTeacherCover(school, dates, item);
+    expect(await recheck(), isNotNull);
+    answer = (206, [original]);
+    await expectLater(recheck(), invalid);
+    answer = (200, [{...original, 'termId': _id(995)}]);
+    await expectLater(recheck(), invalid);
+    answer = (200, [_cover(2)]);
+    expect(await recheck(), isNull);
+  });
+
+  test('late capability loss prevents a valid point response from rendering', () async {
+    var mayCover = true;
+    final adapter = DirectoryAdapter((r) {
+      if (r.path == _cap) return (200, _capability(cover: mayCover));
+      if (r.path == _mine && r.queryParameters['limit'] == 1) {
+        mayCover = false;
+      }
+      return _standard(r);
+    });
+    await signIn(adapter);
+    final dates = await todayDates();
+    final listed = await directory.myTeacherCover(school, dates);
+    final before = adapter.requests.length;
+    await expectLater(
+      directory.recheckOwnTeacherCover(school, dates, listed.occurrences.single),
+      forbidden,
+    );
+    expect(adapter.requests.skip(before).map((r) => r.path), [
+      _cap,
+      _profile,
+      _mine,
+      _cap,
+    ]);
+  });
+
+  testWidgets(
+    'exact recheck clears the range row and a missing occurrence does not infer cancellation',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter((r) {
+        if (r.path != _mine || r.queryParameters['limit'] != 1) {
+          return _standard(r);
+        }
+        return pending.future;
+      });
+      await open(tester, adapter);
+      await tap(tester, 'Show my confirmed cover');
+      await tap(tester, 'Check this occurrence', settle: false);
+      await tester.pump();
+      expect(find.text('Synthetic math cover'), findsNothing);
+      pending.complete((200, <Object?>[]));
+      await tester.pumpAndSettle();
+      expect(find.text('Cover occurrence'), findsOneWidget);
+      expect(
+        find.text('This occurrence could not be verified as your confirmed cover.'),
+        findsOneWidget,
+      );
+      expect(find.text('Synthetic math cover'), findsNothing);
+      expect(
+        adapter.requests.where(
+          (r) => r.path == _mine && r.queryParameters['limit'] == 1,
+        ),
+        hasLength(1),
+      );
+    },
+  );
 }

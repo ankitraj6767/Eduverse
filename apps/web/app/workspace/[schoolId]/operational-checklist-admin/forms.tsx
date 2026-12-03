@@ -1,6 +1,6 @@
 'use client';
 import {useActionState,useState,useSyncExternalStore} from 'react';
-import {checklistAdminCodes,checklistAdminKnownRevision,checklistAdminPath,sameChecklistCodes,type ChecklistAdminCode,
+import {checklistAdminCodes,checklistAdminKnownRevision,checklistAdminPath,checklistDailyPath,sameChecklistCodes,type ChecklistAdminCode,
   type ChecklistAdminDayScope,type ChecklistAdminKind,type ChecklistAdminViewDay,type ChecklistAdminViewTemplate}
   from '../../../../lib/operational-checklist-admin-contracts';
 import {checklistCodeLabels,checklistKindLabels,operationalChecklistCode,operationalChecklistKind} from '../../../../lib/operational-checklist-day-contracts';
@@ -109,8 +109,17 @@ export function ChecklistRetireForm({school,prior}:{school:string;prior:Checklis
 export function ChecklistCloseForm({scope,day}:{scope:ChecklistAdminDayScope;day:ChecklistAdminViewDay}){
   const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [checked,setChecked]=useState(false);
-  const [result,submit,busy]=useActionState<ChecklistAdminSave,FormData>(async(_prior,form)=>{
-    const next=await closeReviewedChecklist(scope,day,form);setChecked(false);return next;
+  const [result,submit,busy]=useActionState<ChecklistAdminSave,FormData>(async(prior,form)=>{
+    if(locked(prior))return prior;
+    let next:ChecklistAdminSave;
+    try {
+      next=await closeReviewedChecklist(scope,day,form);
+    } catch(cause) {
+      if(!(cause instanceof TypeError||cause instanceof DOMException&&['AbortError','TimeoutError'].includes(cause.name)))throw cause;
+      next={kind:'uncertain',message:'We couldn’t confirm closure. Check this exact school day; no retry was made.'};
+    }
+    setChecked(false);
+    return next;
   },{kind:'idle'});
   return <form action={submit} className={styles.form} aria-label="Review terminal checklist closure">
     <fieldset className={styles.form} disabled={!ready||busy||locked(result)}>
@@ -122,6 +131,6 @@ export function ChecklistCloseForm({scope,day}:{scope:ChecklistAdminDayScope;day
       <button type="submit" className="button primary" disabled={!checked}>{busy?'Checking…':'Close reviewed checklist permanently'}</button>
     </fieldset>
     {message(result)}
-    {locked(result)&&<p><a href={checklistAdminPath(scope.school,scope)}>Reload this exact daily checklist</a></p>}
+    {locked(result)&&<p><a href={checklistDailyPath(scope.school,scope)}>Reload this exact daily checklist</a></p>}
   </form>;
 }

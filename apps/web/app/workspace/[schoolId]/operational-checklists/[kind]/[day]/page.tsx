@@ -74,7 +74,7 @@ export default async function OperationalChecklistDayPage({params}:{
     <section className="panel" aria-labelledby="checklist-day">
       <h2 id="checklist-day">Routine status</h2>
       {daily ? <>
-        <p><strong>{daily.state==='OPEN'?'Open':'Closed'}</strong> · Frozen template version {daily.templateVersion}.</p>
+        <p><strong>{daily.state==='OPEN'?'Open':'Closed'}</strong> · Frozen template version {daily.templateVersion} · Revision {daily.revision}.</p>
         {!current&&<p className="hint">This school day is in the past. Its checklist is read-only.</p>}
         {current&&daily.state==='CLOSED'&&<p className="hint">Closed routines cannot be reopened or changed.</p>}
         {current&&daily.state==='OPEN'&&!caps.canComplete&&<p className="hint">You can view this checklist but do not have permission to check or undo items.</p>}
